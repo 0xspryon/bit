@@ -300,6 +300,88 @@ describe("a report reviewer reads report.md and every cited request (Follow-ups 
   });
 });
 
+describe("on Pi, proxy_unreachable needs the proxy to have failed, or to be absent (Follow-ups M, item 5)", () => {
+  const PI = { driver: "pi" };
+  const offering = (tools: readonly string[]): MessageEntry => ({
+    ...entry(reply),
+    offered: tools,
+  });
+  const CAIDO = [
+    "tool_search",
+    "bit-triager_submit_verdict",
+    "mcp__caido__caido_get_request",
+  ];
+
+  test("a tool search is no look on Pi, as it still is on Claude Code", () => {
+    expect(looked(search("tool_search"), unreachable, CITED, PI)).toBe(false);
+    expect(
+      looked(
+        [offering(CAIDO), ...search("tool_search")],
+        unreachable,
+        CITED,
+        PI,
+      ),
+    ).toBe(false);
+    expect(
+      looked(search("ToolSearch"), unreachable, CITED, {
+        driver: "claude-code",
+      }),
+    ).toBe(true);
+    expect(looked(search("ToolSearch"), unreachable, CITED)).toBe(true);
+  });
+
+  test("a call to a non-bit MCP tool that failed is a look; one to bit's own is not", () => {
+    expect(
+      looked(
+        [offering(CAIDO), ...answered(GET, '{"id":"12"}', { failed: true })],
+        unreachable,
+        CITED,
+        PI,
+      ),
+    ).toBe(true);
+    expect(
+      looked(
+        answered("mcp__bit-triager__submit_verdict", "{}", { failed: true }),
+        unreachable,
+        CITED,
+        PI,
+      ),
+    ).toBe(false);
+    // A failed shell call is no proxy call either.
+    expect(
+      looked(answered("bash", "{}", { failed: true }), unreachable, CITED, PI),
+    ).toBe(false);
+  });
+
+  test("a read that succeeded is a look: the session may have found the session headers hidden", () => {
+    expect(
+      looked([offering(CAIDO), ...read(["12"])], unreachable, CITED, PI),
+    ).toBe(true);
+  });
+
+  test("a session whose loadout offered no non-bit MCP tool at all may say so unread; with no loadout to read, it may not", () => {
+    const bare = ["tool_search", "mcp__bit-triager__submit_verdict"];
+    expect(
+      looked(
+        [offering(bare), ...search("tool_search")],
+        unreachable,
+        CITED,
+        PI,
+      ),
+    ).toBe(true);
+    // Offered once and narrowed away later is still offered: it was there to call.
+    expect(
+      looked([offering(CAIDO), offering(bare)], unreachable, CITED, PI),
+    ).toBe(false);
+    expect(looked([entry(reply)], unreachable, CITED, PI)).toBe(false);
+  });
+
+  test("every other verdict on Pi is held as before", () => {
+    expect(looked(read(CITED), valid, CITED, PI)).toBe(true);
+    expect(looked([offering([])], valid, CITED, PI)).toBe(false);
+  });
+});
+
 describe("the guard of one service", () => {
   const run = (
     read: Effect.Effect<readonly MessageEntry[], HarnessFailure>,

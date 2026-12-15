@@ -296,6 +296,68 @@ describe("piMessageEntries", () => {
     };
     expect(sessionName(parsed(file([first, second])).entries)).toBe("two");
   });
+
+  test("an assistant entry carries the loadout in force when it was written, and none before the first (Follow-ups M, item 5)", () => {
+    const before = entry(
+      null,
+      { message: assistant([{ type: "text", text: "no loadout yet" }]) },
+      "p",
+    );
+    const start = entry(
+      "p",
+      {
+        message: {
+          role: "system",
+          toolsAdded: [
+            { name: "read" },
+            { name: "tool_search" },
+            { name: "bit-mcp__record" },
+          ],
+          timestamp: 1,
+        },
+      },
+      "s1",
+    );
+    const first = entry(
+      "s1",
+      { message: assistant([{ type: "text", text: "one" }]) },
+      "x1",
+    );
+    const loaded = entry(
+      "x1",
+      {
+        message: {
+          role: "system",
+          toolsAdded: [{ name: "mcp__caido__caido_get_request" }],
+          toolsRemoved: [{ name: "read" }],
+          timestamp: 2,
+        },
+      },
+      "s2",
+    );
+    const second = entry(
+      "s2",
+      { message: assistant([{ type: "text", text: "two" }]) },
+      "x2",
+    );
+    const replay = replayOf(file([before, start, first, loaded, second]));
+    expect(replay.map((each) => each.text)).toEqual([
+      "no loadout yet",
+      "one",
+      "two",
+    ]);
+    expect(replay[0]?.offered).toBeUndefined();
+    expect([...(replay[1]?.offered ?? [])].sort()).toEqual([
+      "bit-mcp__record",
+      "read",
+      "tool_search",
+    ]);
+    expect([...(replay[2]?.offered ?? [])].sort()).toEqual([
+      "bit-mcp__record",
+      "mcp__caido__caido_get_request",
+      "tool_search",
+    ]);
+  });
 });
 
 describe("PiNarrator", () => {

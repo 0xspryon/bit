@@ -41,6 +41,7 @@ import { seedEveryTargetsTestAgents } from "../agent/testAgents";
 import type { MessageEntry } from "../harness/agentHarness";
 import { HarnessTransportError } from "../harness/errors";
 import type { OperatorMcpServers } from "../harness/operatorMcp";
+import { PI_DRIVER, type DriverKind } from "../harness/identity";
 import { STUB_INSTANCE, stubHarness } from "../harness/stubHarness";
 import { HarnessResolver } from "../harness/resolver";
 import { McpCredentials } from "../mcp/credentials";
@@ -380,6 +381,8 @@ const world = (options?: {
   readonly budgetMs?: number;
   /** What every checker session's messages hold (Follow-ups F, A): none by default. */
   readonly messages?: readonly MessageEntry[];
+  /** The instance's harness driver (Follow-ups M, item 5): the stub's own by default. */
+  readonly driver?: DriverKind;
 }) => {
   const root = scratch("bit-reports-");
   const fleetRoot = join(root, "fleet");
@@ -410,6 +413,10 @@ const world = (options?: {
     ) => Effect.Effect<void>;
   } = {};
   const harness = stubHarness({
+    instance:
+      options?.driver === undefined
+        ? STUB_INSTANCE
+        : { ...STUB_INSTANCE, driver: options.driver },
     // Only a session this harness created has messages, as with a real harness: a guard
     // that read another session id would find none (Follow-ups F review 1, n1, G6).
     messages: (sessionId) =>
@@ -1406,6 +1413,19 @@ describe("a report triager's proxy_unreachable when it never looked for the prox
     const search = { tool: "tool_search", input: '{"query":"caido"}' };
     expect(await asks(session(search), valid)).toEqual([true, false]);
     expect(await asks(session(search))).toEqual([false, false]);
+  });
+
+  test("on Pi a search is no look for proxy_unreachable: the run is watched with its instance's driver (Follow-ups M, item 5)", async () => {
+    const search = { tool: "tool_search", input: '{"query":"caido"}' };
+    expect(
+      await asks(
+        world({
+          scripts: [{ _tag: "hang" }],
+          messages: callMessages([search]),
+          driver: PI_DRIVER,
+        }),
+      ),
+    ).toEqual([true, false]);
   });
 
   test("a valid sent with the cause proxy_unreachable from a session that only searched is refused once, as a valid (fuk R1-n1)", async () => {

@@ -426,6 +426,13 @@ export interface MessageEntry {
    */
   readonly processExit?: { readonly duringTurn: boolean };
   /**
+   * On an `assistant` entry, the tools declared to the model when it was produced, by name
+   * (Follow-ups M, item 5): Pi records its loadout in the session file, and this is the
+   * loadout in force at that entry. Absent where the harness keeps none (Claude Code) or
+   * before the first one; the triage guard then cannot tell what the session was offered.
+   */
+  readonly offered?: readonly string[];
+  /**
    * Set on a `user` entry the **harness wrote itself** rather than one anybody sent, by what
    * it marks; absent on everything else (A6 F10 review).
    *

@@ -69,6 +69,19 @@
  * proofs are not required: a report may have none, and which of them a claim rests on is the
  * reviewer's to judge.
  *
+ * **On Pi, `proxy_unreachable` needs the proxy to have failed** (Follow-ups M, item 5; F-K1).
+ * Pi declares MCP tools outright and its `tool_search` loads only deferred ones, so a Pi
+ * triager's search for the proxy always answers "No matching tools found." — and counted as a
+ * look, it let a lazy `proxy_unreachable` through. On Pi that cause is a look only if a call to
+ * an MCP tool that is not bit's came back failed, or the session was offered no such tool at
+ * all, read from the loadout Pi records ({@link MessageEntry.offered}); with no loadout to
+ * read, only the call counts. A call that succeeded is a look too: the session read the proxy,
+ * and the cause's other meaning is session headers it found hidden. Claude Code keeps the rule above: it lists MCP tools by
+ * name only until searched for, so there a search that found nothing is the true answer. bit
+ * tells the two apart by the run's harness driver, which it chose when it started the
+ * session (`claude-code` or `pi`), never by what a tool is called; and "not bit's" is the MCP
+ * naming both harnesses use with bit's server prefix, so no proxy is named here either.
+ *
  * The run's one question is marked as asked in the same step that finds it unasked, before
  * anything that can yield — the check of a taken verdict, then the read of its messages —
  * so two verdict calls of one run that arrive together cannot both be refused,
@@ -114,10 +127,12 @@ export interface VerdictAsked {
 }
 
 /**
- * What a run's session is held to beyond its cited ids: the files of its folder it must read
- * (`report.md` for a report reviewer, Follow-ups M item 4).
+ * What a run's session is held to beyond its cited ids: the harness driver bit started it on
+ * (`proxy_unreachable` on Pi, Follow-ups M item 5), and the files of its folder it must read
+ * (`report.md` for a report reviewer, item 4).
  */
 export interface LookScope {
+  readonly driver?: string | undefined;
   readonly files?: readonly string[] | undefined;
 }
 
@@ -144,13 +159,13 @@ interface Succeeded {
 }
 
 /**
- * The session's calls that succeeded: each `toolCall` whose `toolResult` came back and is
- * not marked failed. A refusal, a denial and an error all read as a failed result on both
- * harnesses; a call still waiting for its result has not succeeded.
+ * The session's calls that came back, each with whether it failed: each `toolCall` whose
+ * `toolResult` is there. A refusal, a denial and an error all read as a failed result on both
+ * harnesses; a call still waiting for its result has not come back.
  */
-const succeededCalls = (
+const answeredCalls = (
   messages: readonly MessageEntry[],
-): readonly Succeeded[] => {
+): readonly (Succeeded & { readonly failed: boolean })[] => {
   const parts = messages.flatMap((entry) => entry.parts);
   const results = new Map<
     string,
@@ -161,11 +176,24 @@ const succeededCalls = (
   return parts.flatMap((part) => {
     if (part._tag !== "toolCall") return [];
     const result = results.get(part.callId);
-    return result === undefined || result.failed
+    return result === undefined
       ? []
-      : [{ tool: part.tool, input: part.input, output: result.output }];
+      : [
+          {
+            tool: part.tool,
+            input: part.input,
+            output: result.output,
+            failed: result.failed,
+          },
+        ];
   });
 };
+
+/** The session's calls that succeeded ({@link answeredCalls} not marked failed). */
+const succeededCalls = (
+  messages: readonly MessageEntry[],
+): readonly Succeeded[] =>
+  answeredCalls(messages).filter((call) => !call.failed);
 
 /** bit's own tool: `submit_verdict` under either harness's spelling. */
 const isOwn = (tool: string): boolean => tool.endsWith(OWN_TOOL);
@@ -199,6 +227,8 @@ export const looked = (
   cited: readonly string[],
   scope: LookScope = {},
 ): boolean => {
+  if (searchCounts(asked) && scope.driver === "pi")
+    return piUnreachable(messages);
   const calls = succeededCalls(messages);
   if (searchCounts(asked))
     return calls.some((call) => call.tool === undefined || !isOwn(call.tool));
@@ -221,11 +251,31 @@ export const looked = (
   return readsEvery(asked) ? ids.every(read) : ids.some(read);
 };
 
+/**
+ * Whether a Pi session may say the proxy is unreachable (Follow-ups M, item 5): a call to an
+ * MCP tool that is not bit's came back failed, or no loadout it recorded offered one. A
+ * session with no recorded loadout is held to the failed call. A call to one that succeeded
+ * counts as well: that session read the proxy, and may have found the session headers hidden,
+ * which is the cause's other meaning.
+ */
+const piUnreachable = (messages: readonly MessageEntry[]): boolean => {
+  const named = (tool: string | undefined): tool is string =>
+    tool !== undefined && isOtherMcpTool(tool);
+  if (answeredCalls(messages).some((call) => named(call.tool))) return true;
+  const loadouts = messages.flatMap((entry) =>
+    entry.offered === undefined ? [] : [entry.offered],
+  );
+  return (
+    loadouts.length > 0 &&
+    !loadouts.some((tools) => tools.some((tool) => named(tool)))
+  );
+};
+
 interface Watched {
   readonly read: Effect.Effect<readonly MessageEntry[], HarnessFailure>;
   /** The ids of the requests the claim or report cites, as the triager was given them. */
   readonly cited: readonly string[];
-  /** The files the run must read ({@link LookScope}). */
+  /** The run's harness driver and the files it must read ({@link LookScope}). */
   readonly scope: LookScope;
   /** Done once the run's verdict is taken: a later call is answered with it, not refused. */
   readonly given: Deferred.Deferred<void>;
