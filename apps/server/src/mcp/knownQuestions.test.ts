@@ -21,7 +21,13 @@ import { TargetStores } from "../persistence/targetStores";
 import { AttemptEnds } from "../run/steering";
 import { McpCredentials, type IssuedCredential } from "./credentials";
 import { McpCallCounter } from "./server";
-import { knownQuestionsDetail, questionSubjectOf } from "./tools";
+import { ASSET_MEMBERS_DESCRIPTION } from "@bit/contracts";
+
+import {
+  knownQuestionsDetail,
+  questionSubjectOf,
+  RECORD_OBSERVATION_DESCRIPTION,
+} from "./tools";
 
 const directory = mkdtempSync(join(tmpdir(), "bit-known-questions-"));
 const databaseFile = join(directory, "hunt.sqlite");
@@ -321,5 +327,22 @@ describe("record_observation shows the known questions once per call (encv D2)",
       otherToken,
     );
     expect(plain.isError ? plain.text : "recorded").toBe("recorded");
+  });
+});
+
+describe("what a worker noticed on the way is named where it writes the call (encv D4)", () => {
+  test("record_observation's description and the members field ask for a noticed member and its question", () => {
+    const text = RECORD_OBSERVATION_DESCRIPTION.replace(/\s+/g, " ");
+    for (const needle of [
+      "Do the same for what you noticed on the way that your intent is not about",
+      "looks encoded, hashed or signed",
+      "untested_dimensions as { question, about } naming that member.",
+    ])
+      expect(text).toContain(needle);
+    for (const needle of [
+      "or that you noticed on the way though your intent is not about it",
+      "A noticed member gets its question in untested_dimensions, about naming it.",
+    ])
+      expect(ASSET_MEMBERS_DESCRIPTION).toContain(needle);
   });
 });

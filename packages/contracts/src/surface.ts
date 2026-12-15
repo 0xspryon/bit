@@ -241,7 +241,7 @@ export const isMemberRefusal = (
 
 /** What the `members` parameter of an asset link says. */
 export const ASSET_MEMBERS_DESCRIPTION =
-  "What this request carried that the observation is about, besides its url and method, by name: cookie: session, header: x-tenant, query: state, body: user.id (a nested JSON field by dots), path: id, fragment: access_token. Each becomes a node of the surface tree — a cookie or header under the host, any other under this entry's operation — which an untested dimension's about and an intent's nodes can name. A host link (no method) carries only cookies and headers. Leave it out when the observation is about the request as a whole.";
+  "What this request carried besides its url and method that the observation is about, or that you noticed on the way though your intent is not about it (a value that looks encoded, hashed or signed; a header or parameter that changes what the app does), by name: cookie: session, header: x-tenant, query: state, body: user.id (a nested JSON field by dots), path: id, fragment: access_token. Each becomes a node of the surface tree — a cookie or header under the host, any other under this entry's operation — which an untested dimension's about and an intent's nodes can name. A host link (no method) carries only cookies and headers. A noticed member gets its question in untested_dimensions, about naming it. Leave it out when nothing the request carried stands out.";
 
 /** One node of a chain, from the host down: what {@link surfaceNodePath} reads. */
 export interface SurfaceNodeStep {
