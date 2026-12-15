@@ -11,6 +11,7 @@ import {
   TASK_POINTER,
   TASK_PROTOCOL,
   WORKER_ASSET_LINKS_PROTOCOL,
+  WORKER_NOTICED_PROTOCOL,
   taskProtocol,
   agentPreview,
   goalProtocolText,
@@ -43,12 +44,27 @@ describe("roleSystemPrompt", () => {
       BODY,
       TASK_PROTOCOL,
       WORKER_ASSET_LINKS_PROTOCOL,
+      WORKER_NOTICED_PROTOCOL,
       TASK_POINTER,
     ];
     expect(`${order(text, pieces)} ${String(ascending(text, pieces))}`).toMatch(
       / true$/,
     );
     expect(text.endsWith(TASK_POINTER)).toBe(true);
+  });
+
+  test("a worker notes what it meets on the way in its own observation, briefly, and returns to its intent (encv D4)", () => {
+    const text = WORKER_NOTICED_PROTOCOL.replace(/\s+/g, " ");
+    for (const needle of [
+      "Your intent comes first.",
+      "at most three local tool calls",
+      "Never send a modified or forged request your own intent does not need.",
+      "Put it in the observation you record for your intent",
+      'add that request with relation "used"',
+      '{ question, about: "cookie: session" }',
+      "Return to your intent.",
+    ])
+      expect(text).toContain(needle);
   });
 
   test("a planner stage: the body, the stage's opening, the task protocol, the pointer", () => {

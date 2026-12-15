@@ -233,6 +233,17 @@ describe("the rules for reading the record live in the role protocol (thin brief
       expect(RECORD_READING_RULES).toContain(needle);
   });
 
+  test("a question about a node: an intent that takes it on names that node and fitting worker skills, one intent per distinct question, and the objective ranks them when the limit is short (encv D5)", () => {
+    const rule = RECORD_READING_RULES.replace(/\s+/g, " ");
+    for (const needle of [
+      'A question with an "about" line is about that node',
+      "an intent that takes it on names that node among its nodes, and the worker skills that fit it",
+      "give each distinct question its own intent, and none to one that asks what another there already asks",
+      "those that bear most directly on the objective go first",
+    ])
+      expect(rule).toContain(needle);
+  });
+
   test("no opening still describes Records, condensed lines or the coverage index", () => {
     for (const protocol of [
       stageOpening("main"),
