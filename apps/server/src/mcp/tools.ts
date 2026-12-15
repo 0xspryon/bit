@@ -76,7 +76,7 @@ import {
   RecordAssetResultWire,
   RecordObservationInputWire,
   RecordObservationResultWire,
-  MEMBER_KINDS,
+  MEMBER_KIND_PATTERN,
   dimensionAbout,
   isMemberRefusal,
   memberKeyOf,
@@ -190,7 +190,9 @@ export const RECORD_OBSERVATION_DESCRIPTION = [
   "about a host or service as a whole \u2014 link the host: its url, no method.",
   "When the observation is about something the request carried besides its url and",
   "method, list it in that entry's members by kind and name: cookie: session,",
-  "header: x-tenant, query: state, body: user.id, path: id, fragment: access_token.",
+  "header: x-tenant, query: state, body: user.id, path: id, fragment: access_token;",
+  "what its response returned is response body: avatar or response header: x-request-id",
+  "(a cookie the response set is cookie: \u2026).",
   "Each becomes a node of the target's surface tree (a cookie or header under the",
   "host, the rest under the request's operation) that every sighting is linked to.",
   "",
@@ -336,9 +338,7 @@ export const questionSubjectOf = (
 ): { readonly member?: string; readonly path: string } => {
   const spelled = memberKeyOf(about);
   if (!isMemberRefusal(spelled)) return { member: spelled.key, path: about };
-  const tail = new RegExp(` (${MEMBER_KINDS.join("|")}): (.+)$`, "iu").exec(
-    about,
-  );
+  const tail = new RegExp(` (${MEMBER_KIND_PATTERN}): (.+)$`, "iu").exec(about);
   if (tail !== null) {
     const member = memberKeyOf(`${tail[1] ?? ""}: ${tail[2] ?? ""}`);
     if (!isMemberRefusal(member)) return { member: member.key, path: about };

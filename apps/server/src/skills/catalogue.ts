@@ -135,8 +135,8 @@ At most three tool calls on the value, all local: you send nothing to the target
    and compare.
 3. Put what you saw in the observation you record for your intent: name the value's
    member in the assets entry of the request that carried it (\`cookie: session\`,
-   \`query: ref\`, \`body: user.id\`; add that request with relation \`used\` if your
-   observation does not list it), and add an untested dimension about it that says what you
+   \`query: ref\`, \`body: user.id\`, or \`response body: avatar\` for one its response
+   returned; add that request with relation \`used\` if your observation does not list it), and add an untested dimension about it that says what you
    saw: \`{ question: "session is base64 JSON holding uid 7 for alice: is it trusted
    unsigned?", about: "cookie: session" }\`. Quote the value in full: engagement credentials
    are made for the audit, and bit keeps them as sent.

@@ -159,7 +159,15 @@ export type SurfaceLevel = typeof SurfaceLevel.Type;
 
 /* ── Members (encv) ──────────────────────────────────────────────────────── */
 
-/** What a request carries a member in. */
+/**
+ * Where a member travels: the first six in the request, the last two in its response (fun,
+ * R1-L5), so a field the response returned is never read as one the client sends. A cookie
+ * is one kind both ways: the cookie a response sets is the one later requests carry.
+ *
+ * A member recorded before the response kinds existed keeps its key: `body: avatar` reads
+ * as a request-body field, whatever the worker meant then. Its sightings and questions stay
+ * on it; naming `response body: avatar` makes the response's own node beside it.
+ */
 export const MEMBER_KINDS = [
   "cookie",
   "header",
@@ -167,12 +175,22 @@ export const MEMBER_KINDS = [
   "body",
   "path",
   "fragment",
+  "response header",
+  "response body",
 ] as const;
 export type MemberKind = (typeof MEMBER_KINDS)[number];
 
-/** Whether a member of this kind hangs under the host (a cookie, a header) or the operation. */
+/**
+ * Whether a member of this kind hangs under the host (a cookie, a header either way) or the
+ * operation.
+ */
 export const memberHangsOnHost = (kind: MemberKind): boolean =>
-  kind === "cookie" || kind === "header";
+  kind === "cookie" || kind === "header" || kind === "response header";
+
+/** A member kind as a pattern that takes any spelling {@link memberKeyOf} reads. */
+export const MEMBER_KIND_PATTERN = MEMBER_KINDS.map((kind) =>
+  kind.replace(" ", "[\\s_-]+"),
+).join("|");
 
 /** One member as bit keeps it: its kind, its name, and its key — the node's key, `cookie: session`. */
 export interface MemberIdentity {
@@ -192,11 +210,12 @@ const MEMBER_NAME_MAX = 200;
 
 /** The sentence every refused member spelling ends with: what a good one looks like. */
 export const MEMBER_SPELLING =
-  "A member is <kind>: <name>, the kind one of cookie, header, query, body, path or fragment: cookie: session, header: x-tenant, query: state, body: user.id (a nested JSON field by dots), path: id, fragment: access_token";
+  "A member is <kind>: <name>, the kind one of cookie, header, query, body, path or fragment for what the request carried, or response header or response body for what its response returned (a cookie a response set is a cookie): cookie: session, header: x-tenant, query: state, body: user.id (a nested JSON field by dots), path: id, fragment: access_token, response body: avatar, response header: x-request-id";
 
 /**
  * A member spelling (`cookie: session`, `Header:X-Tenant`) as bit keeps it, or why it does
- * not read. The kind is case-insensitive and written lowercase; a header's name is
+ * not read. The kind is case-insensitive and written lowercase, a two-word kind with one
+ * space (`Response-Body` is `response body`); a header's name, either way, is
  * lowercased (HTTP header names are case-insensitive); every other name is kept as written,
  * trimmed. One space follows the colon in the key.
  */
@@ -206,7 +225,8 @@ export const memberKeyOf = (
   const colon = spelling.indexOf(":");
   const kindWord = (colon === -1 ? spelling : spelling.slice(0, colon))
     .trim()
-    .toLowerCase();
+    .toLowerCase()
+    .replace(/[\s_-]+/gu, " ");
   const kind = MEMBER_KINDS.find((each) => each === kindWord);
   if (colon === -1 || kind === undefined)
     return {
@@ -214,7 +234,8 @@ export const memberKeyOf = (
       detail: `'${spelling}' is not a member. ${MEMBER_SPELLING}`,
     };
   const raw = spelling.slice(colon + 1).trim();
-  const name = kind === "header" ? raw.toLowerCase() : raw;
+  const name =
+    kind === "header" || kind === "response header" ? raw.toLowerCase() : raw;
   if (
     name === "" ||
     [...name].some((char) => {
@@ -241,7 +262,7 @@ export const isMemberRefusal = (
 
 /** What the `members` parameter of an asset link says. */
 export const ASSET_MEMBERS_DESCRIPTION =
-  "What this request carried that the observation is about, besides its url and method, by name: cookie: session, header: x-tenant, query: state, body: user.id (a nested JSON field by dots), path: id, fragment: access_token. Each becomes a node of the surface tree — a cookie or header under the host, any other under this entry's operation — which an untested dimension's about and an intent's nodes can name. A host link (no method) carries only cookies and headers. Leave it out when the observation is about the request as a whole.";
+  "What this request carried, or its response returned, that the observation is about, besides its url and method, by name: cookie: session, header: x-tenant, query: state, body: user.id (a nested JSON field by dots), path: id, fragment: access_token; from the response, response body: avatar or response header: x-request-id (a cookie it set is cookie: …). Each becomes a node of the surface tree — a cookie or header under the host, any other under this entry's operation — which an untested dimension's about and an intent's nodes can name. A host link (no method) carries only cookies and headers. Leave it out when the observation is about the request as a whole.";
 
 /** One node of a chain, from the host down: what {@link surfaceNodePath} reads. */
 export interface SurfaceNodeStep {

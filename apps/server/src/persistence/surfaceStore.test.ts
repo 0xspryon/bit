@@ -3883,3 +3883,55 @@ describe("a member a question is about is never pruned (fun, R1-L1)", () => {
     ]);
   });
 });
+
+describe("a member the response returned is not one the request carried (fun, R1-L5)", () => {
+  test("response body and response header are kinds of their own, spelled loosely, a response header under the host and a response body under the operation, beside a request body of the same name", async () => {
+    expect(memberKeyOf("Response-Body: avatar")).toEqual({
+      kind: "response body",
+      name: "avatar",
+      key: "response body: avatar",
+    });
+    expect(memberKeyOf("response_header: X-Request-Id")).toMatchObject({
+      key: "response header: x-request-id",
+    });
+    const refusal = memberKeyOf("reply: avatar");
+    expect(isMemberRefusal(refusal) ? refusal.detail : "").toContain(
+      "response body: avatar",
+    );
+    const lines = await withSeeded((store) =>
+      Effect.gen(function* () {
+        yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: "obs-response-members",
+            assets: [
+              {
+                url: `${BASE}/api/me`,
+                method: "GET",
+                relation: "tested",
+                members: [
+                  "response body: avatar",
+                  "body: avatar",
+                  "response header: X-Request-Id",
+                ],
+              },
+              {
+                url: BASE,
+                relation: "used",
+                members: ["response header: x-request-id"],
+              },
+            ],
+          }),
+        );
+        return (yield* treeLines(store)).filter((line) =>
+          line.includes("[member]"),
+        );
+      }),
+    );
+    expect(lines).toEqual([
+      "shop.test:8080 response header: x-request-id [member] 0/1",
+      "GET shop.test:8080/api/me body: avatar [member] 0/1",
+      "GET shop.test:8080/api/me response body: avatar [member] 0/1",
+    ]);
+  });
+});

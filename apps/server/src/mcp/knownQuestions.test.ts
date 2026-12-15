@@ -249,6 +249,13 @@ describe("the subject of a question's about (encv D2)", () => {
     expect(questionSubjectOf("GET a.test:80/cart")).toEqual({
       path: "GET a.test:80/cart",
     });
+    // A response's member (fun, R1-L5), its two-word kind spelled loosely.
+    expect(
+      questionSubjectOf("GET a.test:80/api/me Response-Body: avatar"),
+    ).toEqual({
+      member: "response body: avatar",
+      path: "GET a.test:80/api/me Response-Body: avatar",
+    });
   });
 
   test("the list names each question by address, text, node and status, at most ten, and says what to do", () => {
