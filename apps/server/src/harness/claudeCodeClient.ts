@@ -104,7 +104,11 @@
  *   instead (`subagentFrame`: its tool lines and its last words, which a finished card
  *   quotes), and they are what a V2 view of its own thread would read (`SubagentState`).
  */
-import { spawn as spawnChild, type ChildProcess } from "node:child_process";
+import {
+  spawn as spawnChild,
+  type ChildProcess,
+  type ChildProcessWithoutNullStreams,
+} from "node:child_process";
 import { readFileSync } from "node:fs";
 
 import {
@@ -415,17 +419,23 @@ const effortOfRow = (row: ModelInfo): ModelOptionDescriptor | undefined => {
 };
 
 /**
- * The models a stock instance offers once its CLI has answered (fun fix 1, L4): **the CLI's
- * rows decide**, in its order, each under the id bit's written list gives it when a row names
- * one (by value, by the id it resolves to, or dated: {@link claudeCodeEffortDescriptor}), and
- * otherwise under the id it resolves to — `fable` is `claude-fable-5-1` — or its own value.
- * The `default` row is the CLI's pick, not a model, and is left out; a model two rows name is
- * offered once. A written entry keeps what it says (a label, when one is written), so the
- * written list stays the source of names; a model only the CLI names is shown by its id, as
- * every written one without a label is.
+ * The models a stock instance offers once its CLI has answered (fun fix 1, L4; fuo, N-L2):
+ * **the CLI is authoritative where it speaks, and bit's written list fills the gaps.**
  *
- * Only a stock instance's: one with a catalogue of its own (an aliasing provider's
- * `opus`/`sonnet`) keeps it, and takes only the levels from the rows.
+ * - The CLI's rows come first, in its order, each under the id bit's written list gives it
+ *   when a row names one (by value, by the id it resolves to, or dated:
+ *   {@link claudeCodeEffortDescriptor}), and otherwise under the id it resolves to — `fable`
+ *   is `claude-fable-5-1` — or its own value. The `default` row is the CLI's pick, not a
+ *   model, and is left out; a model two rows name is offered once.
+ * - Then every written model no row names, in the written order. A folder Claude Code has
+ *   barely used lists only its aliases, and a saved `claude-opus-5 @ high` must still be
+ *   offered, and sent, as high there (N-L2); the levels it takes are the written ones
+ *   ({@link claudeCodeEffortDescriptor} says nothing of a model no row names).
+ *
+ * A written entry keeps what it says (a label, when one is written), so the written list
+ * stays the source of names; a model only the CLI names is shown by its id, as every written
+ * one without a label is. Only a stock instance's: one with a catalogue of its own (an
+ * aliasing provider's `opus`/`sonnet`) keeps it, and takes only the levels from the rows.
  */
 export const claudeCodeOfferedModels = (
   written: readonly HarnessModelView[],
@@ -441,8 +451,128 @@ export const claudeCodeOfferedModels = (
     if (offered.some((model) => model.id === id)) continue;
     offered.push(known ?? { id });
   }
+  for (const entry of written) {
+    if (!offered.some((model) => model.id === entry.id)) offered.push(entry);
+  }
   return offered;
 };
+
+/**
+ * What an instance holds after a CLI answered again (fuo, N-n2): **the latest answer
+ * decides every model it names**, its rows first and in its order; a model only an earlier
+ * answer named keeps that answer's row. So a later list never shrinks what an earlier one
+ * offered — a session whose CLI started before the folder knew the rest answers with the
+ * aliases only, and may answer after one that knew more — and a list of the same length
+ * that names a new model is taken, which the longer-wins rule it replaces did not do.
+ */
+export const claudeCodeLatestRows = (
+  earlier: readonly ModelInfo[] | undefined,
+  latest: readonly ModelInfo[],
+): readonly ModelInfo[] => [
+  ...latest,
+  ...(earlier ?? []).filter(
+    (each) => !latest.some((row) => row.value === each.value),
+  ),
+];
+
+/**
+ * A Claude Code CLI the SDK asked for, started by this harness and contained: a session's
+ * (`spawnOwnedCli`) and the start's model list's ({@link listModelsContained}) alike (fuo,
+ * N-n3: one implementation, not two).
+ */
+interface ContainedCli {
+  readonly child: ChildProcess;
+  /** Whether the kernel confirmed at spawn that the child leads its own group. */
+  readonly ownsGroup: boolean;
+  /** The scope when there is one, which holds everything the CLI starts; else a tracker. */
+  readonly tree: ProcessTree;
+  readonly scope: ScopeHandle | undefined;
+  /** The owned-process record, so the next boot ends a CLI this server left running. */
+  readonly record: string | undefined;
+}
+
+/**
+ * Starts the CLI the SDK was going to start, with bit's own settings out of its environment
+ * ({@link agentEnvironment}), `detached` so that it leads a process group of its own, in a
+ * systemd user scope of its own when the server can give one (watched against the server's
+ * pid), and under an owned-process record. What each caller does with the child's stderr,
+ * and how it stops it, stays the caller's. `contained` is `undefined` when the spawn gave no
+ * pid: there is nothing to track or record then.
+ */
+const spawnContainedCli = (
+  spawnOptions: SpawnOptions,
+  where: {
+    readonly scopes: UserScopes | undefined;
+    /** The scope unit's own part of its name (`scopeUnitFor`). */
+    readonly unitName: string;
+    readonly description: string;
+    readonly memoryMax: string | undefined;
+    readonly serverPid: number;
+    readonly recordDirectory: string | undefined;
+    /** What the record says the process is; never the CLI's argv, which carries its MCP. */
+    readonly recordCommand: string;
+  },
+): {
+  readonly child: ChildProcessWithoutNullStreams;
+  readonly contained: ContainedCli | undefined;
+} => {
+  const unit =
+    where.scopes === undefined
+      ? undefined
+      : scopeUnitFor(where.scopes, where.unitName);
+  const launched =
+    unit === undefined
+      ? { file: spawnOptions.command, args: spawnOptions.args }
+      : scopedCommand(unit, {
+          description: where.description,
+          memoryMax: where.memoryMax,
+          watchedPid: where.serverPid,
+          file: spawnOptions.command,
+          args: spawnOptions.args,
+        });
+  const child = spawnChild(launched.file, launched.args, {
+    ...(spawnOptions.cwd === undefined ? {} : { cwd: spawnOptions.cwd }),
+    // bit's own settings are not the agent's, nor its shells' and MCP servers'.
+    env: agentEnvironment(spawnOptions.env),
+    stdio: ["pipe", "pipe", "pipe"],
+    detached: true,
+    windowsHide: true,
+  });
+  const pid = child.pid;
+  if (pid === undefined) return { child, contained: undefined };
+  const ownsGroup = leadsOwnGroup(pid);
+  const scope =
+    unit === undefined || where.scopes === undefined
+      ? undefined
+      : scopeHandle(where.scopes, unit);
+  return {
+    child,
+    contained: {
+      child,
+      ownsGroup,
+      tree: scope ?? trackProcessTree(pid, ownsGroup),
+      scope,
+      record:
+        where.recordDirectory === undefined
+          ? undefined
+          : recordOwnedProcess(where.recordDirectory, {
+              pid,
+              command: `${where.recordCommand}${unit === undefined ? "" : ` (${unit})`}`,
+            }),
+    },
+  };
+};
+
+/**
+ * What a CLI held outside this process, let go once it and everything it started are gone:
+ * its owned-process record (the next boot has nothing of it to end), and its scope, cleared
+ * from the user manager if it ended `failed`. Never fails.
+ */
+const releaseContained = (cli: ContainedCli): Effect.Effect<void> =>
+  Effect.suspend(() => {
+    if (cli.record !== undefined) forgetOwnedProcess(cli.record);
+    return cli.scope === undefined ? Effect.void : cli.scope.release;
+  });
 
 /**
  * One run of a model lister, contained as a session's CLI is (fun fix 1, M1): its CLI in a
@@ -468,56 +598,21 @@ const listModelsContained = (
 ): Effect.Effect<readonly ModelInfo[], unknown> =>
   Effect.suspend(() => {
     const abortController = new AbortController();
-    const started: {
-      child: ChildProcess;
-      tree: ProcessTree;
-      scope: ScopeHandle | undefined;
-      record: string | undefined;
-    }[] = [];
+    const started: ContainedCli[] = [];
     const spawn = (spawnOptions: SpawnOptions): SpawnedProcess => {
-      const unit =
-        input.scopes === undefined
-          ? undefined
-          : scopeUnitFor(input.scopes, `models-${input.instanceId}`);
-      const launched =
-        unit === undefined
-          ? { file: spawnOptions.command, args: spawnOptions.args }
-          : scopedCommand(unit, {
-              description: `bit Claude Code model list of ${input.instanceId}`,
-              memoryMax: input.memoryMax,
-              watchedPid: input.serverPid,
-              file: spawnOptions.command,
-              args: spawnOptions.args,
-            });
-      const child = spawnChild(launched.file, launched.args, {
-        ...(spawnOptions.cwd === undefined ? {} : { cwd: spawnOptions.cwd }),
-        env: agentEnvironment(spawnOptions.env),
-        stdio: ["pipe", "pipe", "pipe"],
-        detached: true,
-        windowsHide: true,
+      const { child, contained } = spawnContainedCli(spawnOptions, {
+        scopes: input.scopes,
+        unitName: `models-${input.instanceId}`,
+        description: `bit Claude Code model list of ${input.instanceId}`,
+        memoryMax: input.memoryMax,
+        serverPid: input.serverPid,
+        recordDirectory: input.recordDirectory,
+        recordCommand: `Claude Code model list of ${input.instanceId}`,
       });
       // Read and dropped: an unread pipe fills and stalls the CLI.
       child.stderr.resume();
       child.stderr.on("error", () => undefined);
-      const pid = child.pid;
-      if (pid !== undefined) {
-        const scope =
-          unit === undefined || input.scopes === undefined
-            ? undefined
-            : scopeHandle(input.scopes, unit);
-        started.push({
-          child,
-          tree: scope ?? trackProcessTree(pid, leadsOwnGroup(pid)),
-          scope,
-          record:
-            input.recordDirectory === undefined
-              ? undefined
-              : recordOwnedProcess(input.recordDirectory, {
-                  pid,
-                  command: `Claude Code model list of ${input.instanceId}${unit === undefined ? "" : ` (${unit})`}`,
-                }),
-        });
-      }
+      if (contained !== undefined) started.push(contained);
       return child;
     };
     const stopAll = Effect.suspend(() => {
@@ -547,8 +642,7 @@ const listModelsContained = (
               );
               return;
             }
-            if (each.record !== undefined) forgetOwnedProcess(each.record);
-            if (each.scope !== undefined) yield* each.scope.release;
+            yield* releaseContained(each);
           }),
         { concurrency: "unbounded", discard: true },
       );
@@ -823,41 +917,48 @@ const MODEL_PROBE_SETTINGS = JSON.stringify({ disableAllHooks: true });
  * `.claude.json` (and a backup of it) into a folder that had none, which is the CLI's own
  * first-run state and not something the SDK lets a caller turn off.
  */
-export const liveClaudeCodeModelLister: ClaudeCodeModelLister = async ({
-  env,
-  spawn,
-  abortController,
-}) => {
-  let release: () => void = () => undefined;
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const silent: AsyncIterable<SDKUserMessage> = {
-    [Symbol.asyncIterator]: () => ({
-      next: () => held.then(() => ({ done: true as const, value: undefined })),
-    }),
+export const claudeCodeModelListerOf =
+  (query: typeof sdkQuery): ClaudeCodeModelLister =>
+  async ({ env, spawn, abortController }) => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const silent: AsyncIterable<SDKUserMessage> = {
+      [Symbol.asyncIterator]: () => ({
+        next: () =>
+          held.then(() => ({ done: true as const, value: undefined })),
+      }),
+    };
+    const probe = query({
+      prompt: silent,
+      options: {
+        env: agentEnvironment(env ?? process.env),
+        settingSources: ["user"],
+        extraArgs: { settings: MODEL_PROBE_SETTINGS },
+        persistSession: false,
+        plugins: [],
+        strictMcpConfig: true,
+        mcpServers: {},
+        abortController,
+        spawnClaudeCodeProcess: spawn,
+      },
+    });
+    try {
+      return await probe.supportedModels();
+    } finally {
+      release();
+      probe.close();
+    }
   };
-  const probe = sdkQuery({
-    prompt: silent,
-    options: {
-      env: agentEnvironment(env ?? process.env),
-      settingSources: ["user"],
-      extraArgs: { settings: MODEL_PROBE_SETTINGS },
-      persistSession: false,
-      plugins: [],
-      strictMcpConfig: true,
-      mcpServers: {},
-      abortController,
-      spawnClaudeCodeProcess: spawn,
-    },
-  });
-  try {
-    return await probe.supportedModels();
-  } finally {
-    release();
-    probe.close();
-  }
-};
+
+/**
+ * The lister the server passes (`main.ts`): {@link claudeCodeModelListerOf} over the real
+ * SDK's `query`. A test passes its own `query` to the factory instead, so the probe's
+ * options are pinned without starting a CLI (fuo, N-L3: R1, R2).
+ */
+export const liveClaudeCodeModelLister: ClaudeCodeModelLister =
+  claudeCodeModelListerOf(sdkQuery);
 
 /** The real SDK. The default, and the only thing the server passes. */
 export const liveClaudeCodeSdk: ClaudeCodeSdk = {
@@ -4273,6 +4374,12 @@ export const claudeCodeHarness = (
 
       /** The layer's own scope, so the pump below outlives the fiber that started it. */
       const harnessScope = yield* Effect.scope;
+      /**
+       * What the layer was built with, the server's logger included, for a line logged from
+       * a callback outside any fiber of it: `Effect.runPromise` there logs through a default
+       * runtime instead, and the server's logger never sees it (fuo, N-n1).
+       */
+      const builtWith = yield* Effect.context<never>();
 
       /*
        * The CLI build the SDK carries and spawns — we never set `pathToClaudeCodeExecutable`
@@ -4319,14 +4426,16 @@ export const claudeCodeHarness = (
         else listFailed = true;
       }
       /**
-       * What a session's own CLI said (fix 1, L2), taken when it names more models than what
-       * is held: a CLI's list is fixed at its start, and a folder's first sessions fetch the
-       * rest of it, so a later answer only ever adds to an earlier one. Never shrinks the list
-       * an operator already sees.
+       * What a session's own CLI said (fix 1, L2; fuo, N-n2): a CLI's list is fixed at its
+       * start, and a folder's first sessions fetch the rest of it, so a session's answer can
+       * know more than the start's. It decides every model it names, and a model only an
+       * earlier answer named stays ({@link claudeCodeLatestRows}); the written list fills
+       * what neither names ({@link claudeCodeOfferedModels}). A start that failed or listed
+       * only the aliases therefore never shrinks the list, and its notice goes once a session
+       * has answered.
        */
       const sessionListed = (rows: readonly ModelInfo[]): void => {
-        if (cliRows !== undefined && rows.length <= cliRows.length) return;
-        cliRows = rows;
+        cliRows = claudeCodeLatestRows(cliRows, rows);
         listFailed = false;
       };
       const efforted = (model: HarnessModelView): HarnessModelView => {
@@ -4510,7 +4619,7 @@ export const claudeCodeHarness = (
           // and so is its owned-process record, for the next boot.
           if (outcome !== "survived") {
             if (record.cli === cli) record.cli = undefined;
-            yield* released(cli);
+            yield* releaseContained(cli);
           }
           forgetIfFinished(record);
           if (outcome === "survived") {
@@ -4524,17 +4633,6 @@ export const claudeCodeHarness = (
               { sessionId: record.sessionId, pid: child.pid },
             );
           }
-        });
-
-      /**
-       * What a CLI held outside this process, let go once it and everything it started are
-       * gone: its owned-process record (the next boot has nothing of it to end), and its
-       * scope, cleared from the user manager if it ended `failed`. Never fails.
-       */
-      const released = (cli: OwnedCli): Effect.Effect<void> =>
-        Effect.suspend(() => {
-          if (cli.record !== undefined) forgetOwnedProcess(cli.record);
-          return cli.scope === undefined ? Effect.void : cli.scope.release;
         });
 
       /**
@@ -4595,54 +4693,20 @@ export const claudeCodeHarness = (
        */
       const spawnOwnedCli =
         (record: SessionRecord) => (spawnOptions: SpawnOptions) => {
-          const unit =
-            scopes === undefined
-              ? undefined
-              : scopeUnitFor(scopes, record.sessionId);
-          const launched =
-            unit === undefined
-              ? { file: spawnOptions.command, args: spawnOptions.args }
-              : scopedCommand(unit, {
-                  description: `bit Claude Code session ${record.sessionId}`,
-                  memoryMax: options.memoryMax,
-                  watchedPid: serverPid,
-                  file: spawnOptions.command,
-                  args: spawnOptions.args,
-                });
-          const child = spawnChild(launched.file, launched.args, {
-            ...(spawnOptions.cwd === undefined
-              ? {}
-              : { cwd: spawnOptions.cwd }),
-            // bit's own settings are not the agent's, nor its shells' and MCP servers'.
-            env: agentEnvironment(spawnOptions.env),
-            stdio: ["pipe", "pipe", "pipe"],
-            detached: true,
-            windowsHide: true,
+          const { child, contained } = spawnContainedCli(spawnOptions, {
+            scopes,
+            unitName: record.sessionId,
+            description: `bit Claude Code session ${record.sessionId}`,
+            memoryMax: options.memoryMax,
+            serverPid,
+            recordDirectory: options.recordDirectory,
+            recordCommand: `Claude Code CLI of session ${record.sessionId}`,
           });
           const pid = child.pid;
-          const ownsGroup = pid !== undefined && leadsOwnGroup(pid);
-          const scope =
-            unit === undefined || scopes === undefined || pid === undefined
-              ? undefined
-              : scopeHandle(scopes, unit);
           const cli: OwnedCli | undefined =
-            pid === undefined
+            contained === undefined
               ? undefined
-              : {
-                  child,
-                  ownsGroup,
-                  // The scope holds everything the CLI starts; the tracker is the fallback.
-                  tree: scope ?? trackProcessTree(pid, ownsGroup),
-                  scope,
-                  record:
-                    options.recordDirectory === undefined
-                      ? undefined
-                      : recordOwnedProcess(options.recordDirectory, {
-                          pid,
-                          command: `Claude Code CLI of session ${record.sessionId}${unit === undefined ? "" : ` (${unit})`}`,
-                        }),
-                  stopping: undefined,
-                };
+              : { ...contained, stopping: undefined };
           record.cli = cli;
           // See `OwnedCli.tree`. Unref'd: a CLI's watch must not keep the server alive.
           const watch =
@@ -4695,7 +4759,9 @@ export const claudeCodeHarness = (
                 if (!cli.tree.alive()) {
                   record.cli = undefined;
                   forgetIfFinished(record);
-                  void Effect.runPromise(released(cli)).catch(() => undefined);
+                  void Effect.runPromise(releaseContained(cli)).catch(
+                    () => undefined,
+                  );
                 } else if (cli.stopping === undefined) {
                   void Effect.runPromise(
                     Effect.andThen(
@@ -4733,7 +4799,7 @@ export const claudeCodeHarness = (
               ).catch(() => undefined);
             }
           });
-          if (pid !== undefined && !ownsGroup && scope === undefined) {
+          if (cli !== undefined && !cli.ownsGroup && cli.scope === undefined) {
             void Effect.runPromise(
               Effect.logWarning(
                 "could not verify a Claude Code CLI leads its own process group; ending its session stops the CLI only, not the tools it started",
@@ -4876,20 +4942,21 @@ export const claudeCodeHarness = (
        * (fun fix 1, L2): a folder no session had run in answered the start's probe with its
        * five aliases, and only a CLI started after one has run there knows the rest. Only
        * when the instance asks at all ({@link ClaudeCodeHarnessOptions.modelLister}); not
-       * awaited, so the session's stream never waits on it, and a failure is logged and
-       * changes nothing.
+       * awaited, so the session's stream never waits on it, and a failure is logged as a
+       * warning and changes nothing.
        */
       const askSessionModels = (live: HarnessQuery): void => {
         if (lister === undefined) return;
         const ask = live.supportedModels?.bind(live);
         if (ask === undefined) return;
         ask().then(sessionListed, (cause: unknown) => {
-          void Effect.runPromise(
-            Effect.logDebug(
+          // A warning, so it shows at the server's default level (fuo, N-n1).
+          Effect.runForkWith(builtWith)(
+            Effect.logWarning(
               "a Claude Code session did not list its models; the instance's list is unchanged",
               { instanceId: options.instanceId, cause },
             ),
-          ).catch(() => undefined);
+          );
         });
       };
 
@@ -6916,7 +6983,7 @@ export const claudeCodeHarness = (
           if (outcome === "survived") return "survived" as const;
           if (record.cli === cli) record.cli = undefined;
           // Here as well as in the exit handler, which skips a CLI no longer `record.cli`.
-          yield* released(cli);
+          yield* releaseContained(cli);
           forgetIfFinished(record);
           return "gone" as const;
         });
