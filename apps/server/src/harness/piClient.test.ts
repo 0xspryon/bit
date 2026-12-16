@@ -1407,6 +1407,14 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
         ),
       );
       await Effect.runPromise(second.harness.waitForIdle(sessionId));
+      // Idle is the harness's; the listener is a fiber of its own that drains the session's
+      // queue when it is next scheduled, and under a full suite's load that can be after
+      // this line (fup, O-L2: reproduced with a listener 150 ms behind, which fails here
+      // with `[]` exactly as the two logged flakes did).
+      await until(
+        () => details(seen, "reply").length > 0,
+        "the second reply to reach the listener",
+      );
       expect(details(seen, "reply").map((reply) => reply.text)).toEqual([
         "second reply",
       ]);
