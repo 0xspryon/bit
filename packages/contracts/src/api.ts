@@ -123,6 +123,7 @@ import {
   SurfaceSplitDraft,
   SurfaceTreeView,
 } from "./surface";
+import { GoalSurfaceView, SurfaceNodeRecordsView } from "./surfaceGraph";
 import { ScopeEntryDraft, ScopeLabelDraft, ScopeView } from "./scope";
 import { GoalDraft, GoalEndDraft, GoalPauseDraft, GoalView } from "./goal";
 import {
@@ -2953,6 +2954,41 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
         error: [
           BriefNotFound,
           BriefDeleteRefused,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
+     * One goal's surface tree (SGP): every node with that goal's counts, as its agents'
+     * `read_surface` reads them — the store's `surfaceStructure(goalId)`, as it is. Its
+     * observation counts take the goals it reads (ST4) and leave dismissed ones out.
+     * Read-only. A goal another target holds is not found here.
+     */
+    HttpApiEndpoint.get(
+      "goalSurface",
+      "/targets/:targetId/goals/:goalId/surface",
+      {
+        params: { targetId: Schema.String, goalId: Schema.String },
+        success: GoalSurfaceView,
+        error: [GoalNotFound, TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /**
+     * What one goal has recorded on one node (SGP): its observations there, its questions
+     * about it, and its unfinished intents that name it — each with its goal. Read-only.
+     * A path that names no node is {@link SurfacePathUnknown} with the nearest that exist.
+     */
+    HttpApiEndpoint.get(
+      "goalSurfaceNode",
+      "/targets/:targetId/goals/:goalId/surface/node",
+      {
+        params: { targetId: Schema.String, goalId: Schema.String },
+        query: { path: Schema.String },
+        success: SurfaceNodeRecordsView,
+        error: [
+          GoalNotFound,
+          SurfacePathUnknown,
           TargetNotFound,
           TargetUnavailable,
         ],
