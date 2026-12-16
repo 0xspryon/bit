@@ -369,11 +369,12 @@ const effortOfRow = (row: ModelInfo): ModelOptionDescriptor | undefined => {
  * The models a stock instance offers: **the CLI's answer, as it gave it** (fup, item 1 —
  * the operator, 2026-12-16: "bit doesn't even have an internal list of models").
  *
- * - The CLI's rows, in its order. The `default` row is the CLI's pick, not a model, and is
- *   left out; a model two rows name is offered once.
- * - Each under the id it resolves to — `opus` is `claude-opus-5-5`, `fable`
- *   `claude-fable-5-1` — or its own value, so an attempt row records which build ran and a
- *   goal saved on an earlier build's picker names the same id.
+ * - The CLI's rows, in its order, each under its own value — `opus`, `claude-fable-5-2`,
+ *   what a run passes back to the CLI. The `default` row is the CLI's pick, not a model,
+ *   and is left out; a value two rows give is offered once.
+ * - An alias carries the model it resolves to as `reportedAs` (`opus` is
+ *   `claude-opus-5-5`, which the CLI's frames name), so a goal saved under that full id on
+ *   an earlier picker still finds the row and its levels ({@link listedModelOf}).
  * - Named as the CLI names it (`displayName`), with the levels its row gives
  *   ({@link claudeCodeEffortDescriptor}).
  *
@@ -388,13 +389,15 @@ export const claudeCodeOfferedModels = (
   const offered: HarnessModelView[] = [];
   for (const row of rows) {
     if (row.value === "default") continue;
-    const id = row.resolvedModel ?? row.value;
+    const id = row.value;
     if (offered.some((model) => model.id === id)) continue;
     const descriptor = effortOfRow(row);
     const label = row.displayName.trim();
+    const resolved = row.resolvedModel?.trim() ?? "";
     offered.push({
       id,
       ...(label === "" || label === id ? {} : { label }),
+      ...(resolved === "" || resolved === id ? {} : { reportedAs: resolved }),
       ...(descriptor === undefined ? {} : { optionDescriptors: [descriptor] }),
     });
   }

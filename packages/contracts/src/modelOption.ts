@@ -217,13 +217,23 @@ export type HarnessModelView = typeof HarnessModelView.Type;
 
 /**
  * The entry a stored or picked model id names in a harness's list, for what it offers and
- * whether it is listed at all (fup, item 1): by its id, or by the same model in another
- * spelling of the release date — a goal saved as `claude-haiku-4-5` against a list the
- * harness now gives as `claude-haiku-4-5-20251001` ({@link modelKey}). Narrower than
- * {@link catalogueEntryOf}, which also reads provider names and provider prefixes for a
- * screen: what a run is checked and resolved against is the id, or that id dated.
+ * whether it is listed at all (fup, item 1):
+ *
+ * 1. by its id;
+ * 2. by the same model in another spelling of the release date — a goal saved as
+ *    `claude-haiku-4-5` against a list the harness now gives as `claude-haiku-4-5-20251001`
+ *    ({@link modelKey});
+ * 3. by the model an alias resolves to — a goal saved as `claude-opus-5-5` against a list
+ *    that names it only as `opus` (`reportedAs: claude-opus-5-5`), the way Claude Code
+ *    lists its aliases.
+ *
+ * Each step only when exactly one entry matches: two aliases for one model (z.ai's
+ * `sonnet` and `haiku`, both `glm-5.3-flash`) leave the id unlisted rather than guessed.
+ * Narrower than {@link catalogueEntryOf}, which also reads provider prefixes for a screen.
  */
-export const listedModelOf = <M extends { readonly id: string }>(
+export const listedModelOf = <
+  M extends { readonly id: string; readonly reportedAs?: string | undefined },
+>(
   models: readonly M[] | undefined,
   model: string,
 ): M | undefined => {
@@ -232,7 +242,12 @@ export const listedModelOf = <M extends { readonly id: string }>(
   if (exact !== undefined) return exact;
   const key = modelKey(model);
   const same = models.filter((entry) => modelKey(entry.id) === key);
-  return same.length === 1 ? same[0] : undefined;
+  if (same.length > 0) return same.length === 1 ? same[0] : undefined;
+  const resolved = models.filter(
+    (entry) =>
+      entry.reportedAs !== undefined && modelKey(entry.reportedAs) === key,
+  );
+  return resolved.length === 1 ? resolved[0] : undefined;
 };
 
 /**

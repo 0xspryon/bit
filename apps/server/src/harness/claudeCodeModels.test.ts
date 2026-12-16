@@ -301,23 +301,52 @@ const STOCK_ROWS: readonly ModelInfo[] = [
 ];
 
 describe("a stock instance offers the models its CLI lists, as it lists them (fun fix 1, L4; fup, item 1)", () => {
-  test("the CLI's rows in its order, under the id each resolves to, the default first; nothing bit wrote down is added", async () => {
+  test("the CLI's rows in its order, each under its own value, the default first; nothing bit wrote down is added", async () => {
     const built = await instanceOf({
       modelLister: listing(() => Promise.resolve(STOCK_ROWS)),
     });
     expect(levelsByModel(built.instance.models)).toEqual([
       "claude-sonnet-5: effort default,low,medium,high,xhigh,max",
-      "claude-opus-5-5: effort default,low,medium,high,xhigh,max",
+      "opus: effort default,low,medium,high,xhigh,max",
       "claude-fable-5-2: effort default,low,medium,high,xhigh,max",
-      "claude-sonnet-5-5: effort default,low,medium,high,xhigh,max",
-      "claude-haiku-5-5: effort default,low,medium,high,xhigh,max",
-      "claude-fable-5-1: effort default,low,medium,high,xhigh,max",
+      "sonnet: effort default,low,medium,high,xhigh,max",
+      "haiku: effort default,low,medium,high,xhigh,max",
+      "fable: effort default,low,medium,high,xhigh,max",
       "claude-haiku-4-5-20251001: none",
       "claude-opus-5: effort default,low,medium,high,xhigh,max",
       "claude-opus-4-6: effort default,low,medium,high,max",
       "claude-sonnet-4-6: effort default,low,medium,high,max",
     ]);
+    // An alias says which model it is, as the CLI resolved it.
+    expect(
+      built.instance.models
+        .filter((model) => model.reportedAs !== undefined)
+        .map((model) => `${model.id}=${model.reportedAs}`),
+    ).toEqual([
+      "opus=claude-opus-5-5",
+      "sonnet=claude-sonnet-5-5",
+      "haiku=claude-haiku-5-5",
+      "fable=claude-fable-5-1",
+    ]);
     expect(built.instance.notice).toBeUndefined();
+  });
+
+  test("a goal saved under the full id an alias resolves to finds the alias's row and its levels, and still sends that id", async () => {
+    const built = await instanceOf({
+      modelLister: listing(() => Promise.resolve(STOCK_ROWS)),
+    });
+    expect(built.thinking("claude-opus-5-5", "high")).toEqual({
+      options: [{ id: "effort", value: "high" }],
+      dropped: [],
+    });
+    expect(built.thinking("claude-haiku-5-5", "xhigh")).toEqual({
+      options: [{ id: "effort", value: "xhigh" }],
+      dropped: [],
+    });
+    expect(built.thinking("opus", "max")).toEqual({
+      options: [{ id: "effort", value: "max" }],
+      dropped: [],
+    });
   });
 
   test("on a folder Claude Code has barely used, its aliases are what is offered, and a model it does not list takes no level (F-N1)", async () => {
@@ -328,11 +357,15 @@ describe("a stock instance offers the models its CLI lists, as it lists them (fu
     expect(levelsByModel(built.instance.models)).toEqual([
       // The default, which the CLI does not list: shown, nothing known of it.
       "claude-sonnet-5: none",
-      "claude-opus-5-5: effort default,low,medium,high,xhigh,max",
+      "opus: effort default,low,medium,high,xhigh,max",
       "claude-fable-5-2: effort default,low,medium,high,xhigh,max",
-      "claude-sonnet-5-5: effort default,low,medium,high,xhigh,max",
-      "claude-haiku-5-5: effort default,low,medium,high,xhigh,max",
-      "claude-fable-5-1: effort default,low,medium,high,xhigh,max",
+      "sonnet: effort default,low,medium,high,xhigh,max",
+      "haiku: effort default,low,medium,high,xhigh,max",
+      "fable: effort default,low,medium,high,xhigh,max",
+    ]);
+    // A goal saved under the full id an alias resolves to keeps its level.
+    expect(built.thinking("claude-sonnet-5-5", "high").options).toEqual([
+      { id: "effort", value: "high" },
     ]);
     expect(built.thinking("claude-opus-5", "high")).toEqual({
       options: undefined,
@@ -384,13 +417,39 @@ describe("a stock instance offers the models its CLI lists, as it lists them (fu
     ]);
   });
 
+  test("on z.ai with no catalogue of its own, the CLI's aliases are offered verbatim; a provider name two aliases share is not guessed", async () => {
+    const built = await instanceOf({
+      modelLister: listing(() =>
+        Promise.resolve([
+          row("default", FIVE, "glm-5.3[1m]"),
+          row("opus", FIVE, "glm-5.3"),
+          row("sonnet", FIVE, "glm-5.3-flash"),
+          row("haiku", FIVE, "glm-5.3-flash"),
+        ]),
+      ),
+      configDir: "/cc/zai",
+      defaultModel: "sonnet",
+    });
+    expect(
+      built.instance.models.map(
+        (model) => `${model.id}=${model.reportedAs ?? ""}`,
+      ),
+    ).toEqual(["sonnet=glm-5.3-flash", "opus=glm-5.3", "haiku=glm-5.3-flash"]);
+    expect(built.thinking("glm-5.3", "low").options).toEqual([
+      { id: "effort", value: "low" },
+    ]);
+    expect(built.thinking("glm-5.3-flash", "low").dropped).toEqual([
+      "thinking:low",
+    ]);
+  });
+
   test("the CLI's default row is its pick, not a model: a model only it resolves to is not offered", () => {
     expect(
       claudeCodeOfferedModels([
         row("default", FIVE, "claude-opus-5-5[1m]"),
         row("opus", FIVE, "claude-opus-5-5"),
       ]).map((model) => model.id),
-    ).toEqual(["claude-opus-5-5"]);
+    ).toEqual(["opus"]);
   });
 
   test("each model is named as the CLI names it", () => {
@@ -401,9 +460,9 @@ describe("a stock instance offers the models its CLI lists, as it lists them (fu
         { ...row("sonnet", "none", "claude-sonnet-5-5"), displayName: " " },
       ]),
     ).toEqual([
-      { id: "claude-opus-5-5", label: "Opus 5.5" },
+      { id: "opus", label: "Opus 5.5", reportedAs: "claude-opus-5-5" },
       { id: "claude-opus-4-8" },
-      { id: "claude-sonnet-5-5" },
+      { id: "sonnet", reportedAs: "claude-sonnet-5-5" },
     ]);
   });
 });

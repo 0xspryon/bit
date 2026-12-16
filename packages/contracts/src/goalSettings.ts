@@ -325,6 +325,8 @@ export interface SettingsCatalogue {
     readonly defaultModel: string;
     readonly models: readonly {
       readonly id: string;
+      /** The model an alias resolves to, which a goal saved under it still finds. */
+      readonly reportedAs?: string | undefined;
       readonly optionDescriptors?:
         | readonly { readonly options: readonly { readonly id: string }[] }[]
         | undefined;

@@ -1067,6 +1067,41 @@ describe("the check while a harness is down", () => {
     ]);
   });
 
+  test("a goal saved under the full id an alias resolves to is found through the alias, with its levels; one two aliases share is not (fup, item 1)", () => {
+    const aliases: SettingsCatalogue = {
+      definitions: BUILT_IN_GOAL_AGENT_DEFINITIONS,
+      instances: [
+        {
+          ...ready,
+          models: [
+            { id: "claude-sonnet-5" },
+            {
+              id: "opus",
+              reportedAs: "claude-opus-5-5",
+              optionDescriptors: [
+                { options: [{ id: "default" }, { id: "low" }, { id: "high" }] },
+              ],
+            },
+            { id: "sonnet", reportedAs: "glm-5.3-flash" },
+            { id: "haiku", reportedAs: "glm-5.3-flash" },
+          ],
+        },
+      ],
+    };
+    const problems = (model: string, thinking: string | null) =>
+      goalSettingsProblems(
+        withChallengerPill({ harness: "claude-code", model, thinking }),
+        aliases,
+      ).map((problem) => problem.message);
+    expect(problems("claude-opus-5-5", "high")).toEqual([]);
+    expect(problems("claude-opus-5-5", "max")).toEqual([
+      "Challenger 1 sets the thinking level 'max', which 'claude-opus-5-5' does not offer (it offers default, low, high).",
+    ]);
+    expect(problems("glm-5.3-flash", null)).toEqual([
+      "Challenger 1 names the model 'glm-5.3-flash', which Claude Code does not list.",
+    ]);
+  });
+
   test("a harness this server does not configure is refused, down or not", () => {
     expect(
       goalSettingsProblems(
