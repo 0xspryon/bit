@@ -97,8 +97,9 @@ what the app does, an input it does not seem to check — note it and carry on:
 3. Return to your intent. A planner gives such a question an intent of its own.
 Before each record_observation, look back over what the responses you got set or returned —
 Set-Cookie headers and other headers, tokens, ids, links — including what a script of yours
-handled for you: anything of that kind you have not noted yet goes into this observation the
-same way.`;
+handled for you. Read it from the responses' own headers and bodies, not from a client's
+stored copy, which can filter some out. Anything of that kind you have not noted yet goes
+into this observation the same way.`;
 
 /**
  * How a worker cites the stored proxy requests an observation rests on (findings loop F4).

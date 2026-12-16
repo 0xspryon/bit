@@ -68,6 +68,9 @@ describe("roleSystemPrompt", () => {
       "Before each record_observation, look back over what the responses you got set or returned",
       "Set-Cookie headers",
       "including what a script of yours handled for you",
+      // Fix 1, M2: a run that read its client's store filtered an HttpOnly cookie out.
+      "Read it from the responses' own headers and bodies, not from a client's",
+      "stored copy, which can filter some out.",
     ])
       expect(text).toContain(needle);
     // Said once, here: the record_observation description does not repeat it.
