@@ -747,6 +747,21 @@ describe("the latest answer replaces the earlier one where it speaks, and every 
     expect(seen.after).toContain("claude-opus-4-6");
   });
 
+  test("a session that does not list its models is logged as a warning through the server's logger, and changes nothing (N-n1)", async () => {
+    const logged: string[] = [];
+    const { sdk } = sessionSdk(() => Promise.reject(new Error("no answer")));
+    const seen = await afterOneSession(
+      { sdk, modelLister: listing(() => Promise.resolve(FRESH)) },
+      { logged },
+    );
+    expect(seen.after).toEqual(seen.before);
+    expect(
+      logged.filter((line) =>
+        line.includes("a Claude Code session did not list its models"),
+      ),
+    ).toEqual([expect.stringMatching(/^Warn/u) as unknown as string]);
+  });
+
   test("an instance with model labels takes a session's refresh too (N-L1)", async () => {
     const { sdk } = sessionSdk(STOCK_ROWS);
     const labelled = await Effect.runPromise(

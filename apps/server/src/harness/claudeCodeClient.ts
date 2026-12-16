@@ -4367,6 +4367,12 @@ export const claudeCodeHarness = (
 
       /** The layer's own scope, so the pump below outlives the fiber that started it. */
       const harnessScope = yield* Effect.scope;
+      /**
+       * What the layer was built with, the server's logger included, for a line logged from
+       * a callback outside any fiber of it: `Effect.runPromise` there logs through a default
+       * runtime instead, and the server's logger never sees it (fuo, N-n1).
+       */
+      const builtWith = yield* Effect.context<never>();
 
       /*
        * The CLI build the SDK carries and spawns — we never set `pathToClaudeCodeExecutable`
@@ -4929,20 +4935,21 @@ export const claudeCodeHarness = (
        * (fun fix 1, L2): a folder no session had run in answered the start's probe with its
        * five aliases, and only a CLI started after one has run there knows the rest. Only
        * when the instance asks at all ({@link ClaudeCodeHarnessOptions.modelLister}); not
-       * awaited, so the session's stream never waits on it, and a failure is logged and
-       * changes nothing.
+       * awaited, so the session's stream never waits on it, and a failure is logged as a
+       * warning and changes nothing.
        */
       const askSessionModels = (live: HarnessQuery): void => {
         if (lister === undefined) return;
         const ask = live.supportedModels?.bind(live);
         if (ask === undefined) return;
         ask().then(sessionListed, (cause: unknown) => {
-          void Effect.runPromise(
-            Effect.logDebug(
+          // A warning, so it shows at the server's default level (fuo, N-n1).
+          Effect.runForkWith(builtWith)(
+            Effect.logWarning(
               "a Claude Code session did not list its models; the instance's list is unchanged",
               { instanceId: options.instanceId, cause },
             ),
-          ).catch(() => undefined);
+          );
         });
       };
 
