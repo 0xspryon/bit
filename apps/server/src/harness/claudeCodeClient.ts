@@ -419,17 +419,23 @@ const effortOfRow = (row: ModelInfo): ModelOptionDescriptor | undefined => {
 };
 
 /**
- * The models a stock instance offers once its CLI has answered (fun fix 1, L4): **the CLI's
- * rows decide**, in its order, each under the id bit's written list gives it when a row names
- * one (by value, by the id it resolves to, or dated: {@link claudeCodeEffortDescriptor}), and
- * otherwise under the id it resolves to — `fable` is `claude-fable-5-1` — or its own value.
- * The `default` row is the CLI's pick, not a model, and is left out; a model two rows name is
- * offered once. A written entry keeps what it says (a label, when one is written), so the
- * written list stays the source of names; a model only the CLI names is shown by its id, as
- * every written one without a label is.
+ * The models a stock instance offers once its CLI has answered (fun fix 1, L4; fuo, N-L2):
+ * **the CLI is authoritative where it speaks, and bit's written list fills the gaps.**
  *
- * Only a stock instance's: one with a catalogue of its own (an aliasing provider's
- * `opus`/`sonnet`) keeps it, and takes only the levels from the rows.
+ * - The CLI's rows come first, in its order, each under the id bit's written list gives it
+ *   when a row names one (by value, by the id it resolves to, or dated:
+ *   {@link claudeCodeEffortDescriptor}), and otherwise under the id it resolves to — `fable`
+ *   is `claude-fable-5-1` — or its own value. The `default` row is the CLI's pick, not a
+ *   model, and is left out; a model two rows name is offered once.
+ * - Then every written model no row names, in the written order. A folder Claude Code has
+ *   barely used lists only its aliases, and a saved `claude-opus-5 @ high` must still be
+ *   offered, and sent, as high there (N-L2); the levels it takes are the written ones
+ *   ({@link claudeCodeEffortDescriptor} says nothing of a model no row names).
+ *
+ * A written entry keeps what it says (a label, when one is written), so the written list
+ * stays the source of names; a model only the CLI names is shown by its id, as every written
+ * one without a label is. Only a stock instance's: one with a catalogue of its own (an
+ * aliasing provider's `opus`/`sonnet`) keeps it, and takes only the levels from the rows.
  */
 export const claudeCodeOfferedModels = (
   written: readonly HarnessModelView[],
@@ -445,8 +451,29 @@ export const claudeCodeOfferedModels = (
     if (offered.some((model) => model.id === id)) continue;
     offered.push(known ?? { id });
   }
+  for (const entry of written) {
+    if (!offered.some((model) => model.id === entry.id)) offered.push(entry);
+  }
   return offered;
 };
+
+/**
+ * What an instance holds after a CLI answered again (fuo, N-n2): **the latest answer
+ * decides every model it names**, its rows first and in its order; a model only an earlier
+ * answer named keeps that answer's row. So a later list never shrinks what an earlier one
+ * offered — a session whose CLI started before the folder knew the rest answers with the
+ * aliases only, and may answer after one that knew more — and a list of the same length
+ * that names a new model is taken, which the longer-wins rule it replaces did not do.
+ */
+export const claudeCodeLatestRows = (
+  earlier: readonly ModelInfo[] | undefined,
+  latest: readonly ModelInfo[],
+): readonly ModelInfo[] => [
+  ...latest,
+  ...(earlier ?? []).filter(
+    (each) => !latest.some((row) => row.value === each.value),
+  ),
+];
 
 /**
  * A Claude Code CLI the SDK asked for, started by this harness and contained: a session's
@@ -4386,14 +4413,16 @@ export const claudeCodeHarness = (
         else listFailed = true;
       }
       /**
-       * What a session's own CLI said (fix 1, L2), taken when it names more models than what
-       * is held: a CLI's list is fixed at its start, and a folder's first sessions fetch the
-       * rest of it, so a later answer only ever adds to an earlier one. Never shrinks the list
-       * an operator already sees.
+       * What a session's own CLI said (fix 1, L2; fuo, N-n2): a CLI's list is fixed at its
+       * start, and a folder's first sessions fetch the rest of it, so a session's answer can
+       * know more than the start's. It decides every model it names, and a model only an
+       * earlier answer named stays ({@link claudeCodeLatestRows}); the written list fills
+       * what neither names ({@link claudeCodeOfferedModels}). A start that failed or listed
+       * only the aliases therefore never shrinks the list, and its notice goes once a session
+       * has answered.
        */
       const sessionListed = (rows: readonly ModelInfo[]): void => {
-        if (cliRows !== undefined && rows.length <= cliRows.length) return;
-        cliRows = rows;
+        cliRows = claudeCodeLatestRows(cliRows, rows);
         listFailed = false;
       };
       const efforted = (model: HarnessModelView): HarnessModelView => {

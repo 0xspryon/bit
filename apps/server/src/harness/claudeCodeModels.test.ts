@@ -1,8 +1,9 @@
 /**
- * Which Claude Code models an instance offers and which take an effort level (fun, R1-L6 and
- * fix 1, L4): what the instance's CLI says in `supportedModels()`, read once at its start
- * by the lister the server passes, decides it — a written list only when the CLI cannot be
- * asked, and then the instance says so on the picker. A pill's thinking reaches
+ * Which Claude Code models an instance offers and which take an effort level (fun, R1-L6,
+ * fix 1, L4, and fuo, N-L2): what the instance's CLI says in `supportedModels()`, read at
+ * its start by the lister the server passes and again by each session's CLI, decides every
+ * model it names, and bit's written list fills the gaps — the whole of it when the CLI
+ * cannot be asked, and then the instance says so on the picker. A pill's thinking reaches
  * the SDK as `effort` for every model the CLI takes one on, an alias and a dated id included.
  */
 import { describe, expect, test } from "bun:test";
@@ -260,6 +261,10 @@ describe("when the CLI and bit's written list both name a model, the CLI decides
       "claude-opus-5-5: effort default,low,high",
       "claude-sonnet-5-5: none",
       "claude-haiku-5-5: effort default,low",
+      // Not named by the CLI: the written list's (fuo, N-L2).
+      "claude-opus-5: effort default,low,medium,high,xhigh,max",
+      "claude-sonnet-4-5: none",
+      "claude-haiku-4-5: none",
     ]);
   });
 });
@@ -280,7 +285,7 @@ const STOCK_ROWS: readonly ModelInfo[] = [
 ];
 
 describe("a stock instance offers the models its CLI lists (fun fix 1, L4)", () => {
-  test("the CLI's rows decide, under bit's ids where it has one, the default first; a written model the CLI does not list is not offered", async () => {
+  test("the CLI's rows decide, under bit's ids where it has one, the default first; a written model the CLI does not list is offered after them, with its written levels (fuo, N-L2)", async () => {
     const built = await instanceOf({
       modelLister: listing(() => Promise.resolve(STOCK_ROWS)),
     });
@@ -295,12 +300,63 @@ describe("a stock instance offers the models its CLI lists (fun fix 1, L4)", () 
       "claude-opus-5: effort default,low,medium,high,xhigh,max",
       "claude-opus-4-6: effort default,low,medium,high,max",
       "claude-sonnet-4-6: effort default,low,medium,high,max",
+      // Written, not listed by this account's CLI: the written list fills the gap.
+      "claude-sonnet-4-5: none",
     ]);
-    // Written, never listed by this account's CLI.
-    expect(
-      built.instance.models.some((model) => model.id === "claude-sonnet-4-5"),
-    ).toBe(false);
     expect(built.instance.notice).toBeUndefined();
+  });
+
+  test("on a folder Claude Code has barely used, a saved `claude-opus-5 @ high` is still offered and resolves to high (fuo, N-L2)", async () => {
+    // What a folder no session has run in lists: its aliases only.
+    const built = await instanceOf({
+      modelLister: listing(() => Promise.resolve(STOCK_ROWS.slice(0, 6))),
+    });
+    expect(levelsByModel(built.instance.models)).toEqual([
+      "claude-sonnet-5: effort default,low,medium,high,xhigh,max",
+      "claude-opus-5-5: effort default,low,medium,high,xhigh,max",
+      "claude-fable-5-2: effort default,low,medium,high,xhigh,max",
+      "claude-sonnet-5-5: effort default,low,medium,high,xhigh,max",
+      "claude-haiku-5-5: effort default,low,medium,high,xhigh,max",
+      "claude-fable-5-1: effort default,low,medium,high,xhigh,max",
+      "claude-opus-5: effort default,low,medium,high,xhigh,max",
+      "claude-sonnet-4-5: none",
+      "claude-haiku-4-5: none",
+    ]);
+    expect(built.thinking("claude-opus-5", "high")).toEqual({
+      options: [{ id: "effort", value: "high" }],
+      dropped: [],
+    });
+  });
+
+  test("on z.ai the written aliases are the CLI's aliases, so its two models and their levels are unchanged", async () => {
+    // What the z.ai folder's CLI answered (bit_evidence/fun-review2/probe/raw-list.out).
+    const ZAI_ROWS = [
+      row("default", FIVE, "glm-5.3[1m]"),
+      row("opus", FIVE, "glm-5.3"),
+      row("fable", FIVE, "claude-fable-5-1"),
+      row("sonnet", FIVE, "glm-5.3-flash"),
+      row("haiku", FIVE, "glm-5.3-flash"),
+    ];
+    const built = await instanceOf({
+      modelLister: listing(() => Promise.resolve(ZAI_ROWS)),
+      configDir: "/cc/zai",
+      models: [
+        { id: "sonnet", label: "GLM-5.3 Flash" },
+        { id: "opus", label: "GLM-5.3" },
+      ],
+    });
+    expect(
+      built.instance.models.map(
+        (model) =>
+          `${model.id} (${model.label ?? ""}): ${levelsOf(model.optionDescriptors?.[0])}`,
+      ),
+    ).toEqual([
+      "sonnet (GLM-5.3 Flash): effort default,low,medium,high,xhigh,max",
+      "opus (GLM-5.3): effort default,low,medium,high,xhigh,max",
+    ]);
+    expect(built.thinking("opus", "low").options).toEqual([
+      { id: "effort", value: "low" },
+    ]);
   });
 
   test("a default the CLI does not list is still offered first, with what bit's list says of it", async () => {
@@ -318,10 +374,13 @@ describe("a stock instance offers the models its CLI lists (fun fix 1, L4)", () 
 
   test("the CLI's default row is its pick, not a model: a model only it resolves to is not offered", () => {
     expect(
-      claudeCodeOfferedModels(CLAUDE_CODE_MODELS, [
-        row("default", FIVE, "claude-opus-5-5[1m]"),
-        row("opus", FIVE, "claude-opus-5-5"),
-      ]).map((model) => model.id),
+      claudeCodeOfferedModels(
+        [{ id: "claude-opus-5-5" }],
+        [
+          row("default", FIVE, "claude-opus-5-5[1m]"),
+          row("opus", FIVE, "claude-opus-5-5"),
+        ],
+      ).map((model) => model.id),
     ).toEqual(["claude-opus-5-5"]);
   });
 
@@ -475,8 +534,14 @@ const DONE = {
   uuid: "00000000-0000-4000-8000-00000000ffff",
 } as unknown as SDKMessage;
 
-/** A session whose CLI answers `supportedModels()` with `rows`, counting the asks. */
-const sessionSdk = (rows: readonly ModelInfo[] | undefined) => {
+/**
+ * A session whose CLI answers `supportedModels()` with `rows`, or with what `rows()` settles
+ * to, counting the asks; `undefined`: a CLI that cannot be asked.
+ */
+const sessionSdk = (
+  rows:
+    readonly ModelInfo[] | (() => Promise<readonly ModelInfo[]>) | undefined,
+) => {
   const asks: number[] = [];
   const sdk: ClaudeCodeSdk = {
     ...NO_SESSION_SDK,
@@ -501,7 +566,9 @@ const sessionSdk = (rows: readonly ModelInfo[] | undefined) => {
           : {
               supportedModels: () => {
                 asks.push(Date.now());
-                return Promise.resolve(rows);
+                return typeof rows === "function"
+                  ? rows()
+                  : Promise.resolve(rows);
               },
             }),
         close: () => undefined,
@@ -517,36 +584,68 @@ const sessionSdk = (rows: readonly ModelInfo[] | undefined) => {
   return { sdk, asks };
 };
 
-const afterOneSession = (options: ClaudeCodeHarnessOptions) =>
-  Effect.runPromise(
-    Effect.scoped(
-      Effect.gen(function* () {
-        const harness = yield* AgentHarness;
-        const before = harness.instance.models.map((model) => model.id);
-        const sessionId = newClaudeCodeSessionId();
-        yield* harness.createSession({
-          title: "bit: t",
-          model: "claude-sonnet-5",
-          directory: "/tmp/ws",
-          sessionId,
-        });
-        yield* harness.prompt(sessionId, "go");
-        yield* harness.waitForIdle(sessionId);
-        yield* Effect.promise(
-          () => new Promise((resolve) => setTimeout(resolve, 20)),
-        );
-        return {
-          before,
-          after: harness.instance.models.map((model) => model.id),
-        };
-      }).pipe(
-        Effect.provide(
-          claudeCodeHarness({ controlTimeout: "2 seconds", ...options }),
-        ),
-        Effect.orDie,
+/**
+ * One session's turn on a fresh layer: the instance's list before it, when the turn is idle
+ * and `settle` ms later, its notice before and after, and how long the turn took.
+ */
+const afterOneSession = (
+  options: ClaudeCodeHarnessOptions,
+  {
+    settle = 20,
+    logged,
+  }: { readonly settle?: number; readonly logged?: string[] } = {},
+) => {
+  const run = Effect.scoped(
+    Effect.gen(function* () {
+      const harness = yield* AgentHarness;
+      const ids = () => harness.instance.models.map((model) => model.id);
+      const before = ids();
+      const noticeBefore = harness.instance.notice;
+      const sessionId = newClaudeCodeSessionId();
+      yield* harness.createSession({
+        title: "bit: t",
+        model: "claude-sonnet-5",
+        directory: "/tmp/ws",
+        sessionId,
+      });
+      const started = Date.now();
+      yield* harness.prompt(sessionId, "go");
+      yield* harness.waitForIdle(sessionId);
+      const turn = Date.now() - started;
+      const atIdle = ids();
+      yield* Effect.promise(
+        () => new Promise((resolve) => setTimeout(resolve, settle)),
+      );
+      return {
+        before,
+        atIdle,
+        after: ids(),
+        levels: levelsByModel(harness.instance.models),
+        noticeBefore,
+        noticeAfter: harness.instance.notice,
+        turn,
+      };
+    }).pipe(
+      Effect.provide(
+        claudeCodeHarness({ controlTimeout: "2 seconds", ...options }),
       ),
+      Effect.orDie,
     ),
   );
+  return Effect.runPromise(
+    logged === undefined
+      ? run
+      : run.pipe(
+          Effect.provide(
+            Logger.layer([
+              Logger.make<unknown, void>(({ message, logLevel }) => {
+                logged.push(`${logLevel}: ${JSON.stringify(message)}`);
+              }),
+            ]),
+          ),
+        ),
+  );
+};
 
 describe("a session's own CLI refreshes the instance's list, for free (fun fix 1, L2)", () => {
   const FRESH = STOCK_ROWS.slice(0, 6);
@@ -576,6 +675,73 @@ describe("a session's own CLI refreshes the instance's list, for free (fun fix 1
     const seen = await afterOneSession({ sdk });
     expect(asks).toHaveLength(0);
     expect(seen.after).toEqual(seen.before);
+  });
+});
+
+describe("the latest answer replaces the earlier one where it speaks, and every reader sees it (fuo)", () => {
+  const FRESH = STOCK_ROWS.slice(0, 6);
+
+  test("a list of the same length that names a new model is taken, and a model only the earlier one named stays (N-n2)", async () => {
+    const latest = [
+      ...FRESH.filter((each) => each.value !== "fable"),
+      row("claude-opus-4-8", FIVE),
+    ];
+    expect(latest).toHaveLength(FRESH.length);
+    const { sdk } = sessionSdk(latest);
+    const seen = await afterOneSession({
+      sdk,
+      modelLister: listing(() => Promise.resolve(FRESH)),
+    });
+    expect(seen.before).not.toContain("claude-opus-4-8");
+    expect(seen.after).toContain("claude-opus-4-8");
+    expect(seen.after).toContain("claude-fable-5-1");
+  });
+
+  test("the latest answer decides the levels of every model it names; one it does not name keeps the earlier answer's (N-n2)", async () => {
+    const { sdk } = sessionSdk([row("claude-opus-4-6", "none")]);
+    const seen = await afterOneSession({
+      sdk,
+      modelLister: listing(() => Promise.resolve(STOCK_ROWS)),
+    });
+    expect(seen.levels).toContain("claude-opus-4-6: none");
+    expect(seen.levels).toContain(
+      "claude-sonnet-4-6: effort default,low,medium,high,max",
+    );
+    // Shorter, and nothing taken away.
+    expect([...seen.after].sort()).toEqual([...seen.before].sort());
+  });
+
+  test("a start that failed shows bit's list and says so; a session's answer replaces both, and the notice goes (R3)", async () => {
+    const { sdk } = sessionSdk(STOCK_ROWS);
+    const seen = await afterOneSession({
+      sdk,
+      modelLister: listing(() => Promise.reject(new Error("no CLI"))),
+    });
+    expect(seen.noticeBefore ?? "").toContain("did not say");
+    expect(seen.before).not.toContain("claude-opus-4-6");
+    expect(seen.noticeAfter).toBeUndefined();
+    expect(seen.after).toContain("claude-opus-4-6");
+    // Nothing written is lost.
+    for (const id of seen.before) expect(seen.after).toContain(id);
+  });
+
+  test("the refresh is never awaited: a late answer does not hold the turn, and lands when it comes (R4b)", async () => {
+    const { sdk, asks } = sessionSdk(
+      () =>
+        new Promise((resolve) =>
+          setTimeout(() => {
+            resolve(STOCK_ROWS);
+          }, 600),
+        ),
+    );
+    const seen = await afterOneSession(
+      { sdk, modelLister: listing(() => Promise.resolve(FRESH)) },
+      { settle: 900 },
+    );
+    expect(asks).toHaveLength(1);
+    expect(seen.turn).toBeLessThan(400);
+    expect(seen.atIdle).not.toContain("claude-opus-4-6");
+    expect(seen.after).toContain("claude-opus-4-6");
   });
 });
 
