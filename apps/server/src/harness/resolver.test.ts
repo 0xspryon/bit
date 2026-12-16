@@ -389,4 +389,62 @@ describe("the instance file's model labels (goal port D1)", () => {
       },
     );
   });
+
+  test("labels read the driver's instance on every read, so a list and a notice that move after the start reach a labelled instance too (fuo, N-L1)", async () => {
+    // A Claude Code instance's `models` and `notice` are getters a session's CLI moves.
+    let models: readonly string[] = ["claude-haiku-4-5"];
+    let notice: string | undefined = "bit's own list";
+    const moving: HarnessInstance = {
+      ...instanceFor(ALPHA),
+      defaultModel: "claude-haiku-4-5",
+      get models() {
+        return models.map((id) => ({ id }));
+      },
+      get notice() {
+        return notice;
+      },
+    };
+    await withResolver(
+      [
+        {
+          ...working(ALPHA),
+          layer: Layer.succeed(AgentHarness, stubHarness({ instance: moving })),
+          modelLabels: { "claude-opus-4-8": "Opus 4.8" },
+        },
+      ],
+      async (resolver) => {
+        const read = async (): Promise<string> => {
+          const resolved = await Effect.runPromise(resolver.resolve("alpha"));
+          return JSON.stringify({
+            listed: resolver.instances[0]?.instance.models,
+            listedNotice: resolver.instances[0]?.instance.notice ?? null,
+            resolved: resolved.instance.models,
+            harness: resolved.harness.instance.models,
+          });
+        };
+        expect(await read()).toBe(
+          JSON.stringify({
+            listed: [{ id: "claude-haiku-4-5" }],
+            listedNotice: "bit's own list",
+            resolved: [{ id: "claude-haiku-4-5" }],
+            harness: [{ id: "claude-haiku-4-5" }],
+          }),
+        );
+        models = ["claude-haiku-4-5", "claude-opus-4-8"];
+        notice = undefined;
+        const moved = [
+          { id: "claude-haiku-4-5" },
+          { id: "claude-opus-4-8", label: "Opus 4.8" },
+        ];
+        expect(await read()).toBe(
+          JSON.stringify({
+            listed: moved,
+            listedNotice: null,
+            resolved: moved,
+            harness: moved,
+          }),
+        );
+      },
+    );
+  });
 });

@@ -365,14 +365,29 @@ const nothingReady = (listings: readonly HarnessListing[]): string =>
  * for instance — so this module never knows what a driver depends on, only that building
  * it may fail with a {@link HarnessProcessError}.
  */
-/** An instance with the instance file's model labels applied (goal port D1). */
+/**
+ * An instance with the instance file's model labels applied (goal port D1).
+ *
+ * **Read through, never copied** (fuo, N-L1): a Claude Code instance's `models` and `notice`
+ * are getters, which a session's own CLI moves after the start (fun fix 1, L2). A spread
+ * read them once, so an instance with labels kept its start's list for good; these getters
+ * ask the driver's instance on every read and label what it says now.
+ */
 const labelled = (
   instance: HarnessInstance,
   labels: Readonly<Record<string, string>> | undefined,
 ): HarnessInstance =>
   labels === undefined
     ? instance
-    : { ...instance, models: withModelLabels(instance.models, labels) };
+    : {
+        ...instance,
+        get models() {
+          return withModelLabels(instance.models, labels);
+        },
+        get notice() {
+          return instance.notice;
+        },
+      };
 
 export interface HarnessCandidate {
   readonly driver: DriverKind;

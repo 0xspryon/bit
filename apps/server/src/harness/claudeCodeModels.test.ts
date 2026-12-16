@@ -13,7 +13,7 @@ import { join } from "node:path";
 
 import type { ModelInfo, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { HarnessModelView, ModelOptionDescriptor } from "@bit/contracts";
-import { Effect, Logger } from "effect";
+import { Effect, Layer, Logger } from "effect";
 
 import { AgentHarness } from "./agentHarness";
 import {
@@ -30,6 +30,9 @@ import {
   type ClaudeCodeModelLister,
   type ClaudeCodeSdk,
 } from "./claudeCodeClient";
+import { CLAUDE_CODE_DRIVER } from "./identity";
+import { HarnessResolver, harnessResolverLayer } from "./resolver";
+import { STUB_INSTANCE } from "./stubHarness";
 import {
   resolveSessionModelOptions,
   resolveThinkingOptions,
@@ -742,6 +745,64 @@ describe("the latest answer replaces the earlier one where it speaks, and every 
     expect(seen.turn).toBeLessThan(400);
     expect(seen.atIdle).not.toContain("claude-opus-4-6");
     expect(seen.after).toContain("claude-opus-4-6");
+  });
+
+  test("an instance with model labels takes a session's refresh too (N-L1)", async () => {
+    const { sdk } = sessionSdk(STOCK_ROWS);
+    const labelled = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const resolver = yield* HarnessResolver;
+          const ids = () =>
+            (resolver.instances[0]?.instance.models ?? []).map(
+              (model) =>
+                `${model.id}${model.label === undefined ? "" : ` (${model.label})`}`,
+            );
+          const before = ids();
+          const { harness } = yield* resolver.resolve(undefined);
+          const sessionId = newClaudeCodeSessionId();
+          yield* harness.createSession({
+            title: "bit: t",
+            model: "claude-sonnet-5",
+            directory: "/tmp/ws",
+            sessionId,
+          });
+          yield* harness.prompt(sessionId, "go");
+          yield* harness.waitForIdle(sessionId);
+          yield* Effect.promise(
+            () => new Promise((resolve) => setTimeout(resolve, 20)),
+          );
+          return {
+            before,
+            after: ids(),
+            picked: harness.instance.models.length,
+          };
+        }).pipe(
+          Effect.provide(
+            Layer.fresh(
+              harnessResolverLayer([
+                {
+                  driver: CLAUDE_CODE_DRIVER,
+                  displayName: "Claude Code",
+                  layer: claudeCodeHarness({
+                    controlTimeout: "2 seconds",
+                    sdk,
+                    modelLister: listing(() => Promise.resolve(FRESH)),
+                  }),
+                  setup: "",
+                  placeholder: STUB_INSTANCE,
+                  modelLabels: { "claude-opus-4-6": "Opus 4.6" },
+                },
+              ]),
+            ),
+          ),
+          Effect.orDie,
+        ),
+      ),
+    );
+    expect(labelled.before).not.toContain("claude-opus-4-6 (Opus 4.6)");
+    expect(labelled.after).toContain("claude-opus-4-6 (Opus 4.6)");
+    expect(labelled.picked).toBe(labelled.after.length);
   });
 });
 
