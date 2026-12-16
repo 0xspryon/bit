@@ -43,6 +43,7 @@
     type ScopeEntryView,
     type ScopeKind,
     type ScopeState,
+    questionsSummary,
   } from "@bit/contracts";
   import { flushSync } from "svelte";
   import { withReason } from "../goalFormat";
@@ -126,12 +127,10 @@
         member.on === "operation" && member.assetIds.includes(asset.assetId),
     );
 
-  /** "2 questions · 1 observation", or "nothing recorded on it" for neither. */
+  /** "3 questions (1 open) · 1 observation", or "nothing recorded on it" for neither. */
   const memberCounts = (member: AssetMemberView): string =>
     [
-      member.questions === 0
-        ? ""
-        : `${String(member.questions)} ${member.questions === 1 ? "question" : "questions"}`,
+      questionsSummary(member.questions, member.openQuestions),
       member.observations === 0
         ? ""
         : `${String(member.observations)} ${member.observations === 1 ? "observation" : "observations"}`,

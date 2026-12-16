@@ -451,6 +451,8 @@ export const SurfaceStructureNode = Schema.Struct({
    * a `used` entry has no observation on it and may still have questions.
    */
   questions: Schema.Int,
+  /** Of {@link questions}, those not yet answered with evidence (fun fix 1, n2). */
+  openQuestions: Schema.Int,
   /** The goal's intents that name this node and are not finished. */
   intents: Schema.Int,
   /**

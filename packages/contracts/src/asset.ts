@@ -868,5 +868,21 @@ export const AssetMemberView = Schema.Struct({
   observations: Schema.Int,
   /** Untested dimensions — open questions or answered — that are about it. */
   questions: Schema.Int,
+  /**
+   * Of {@link questions}, those no later observation has answered with evidence (fun fix
+   * 1, n2): what the briefing calls a question still open.
+   */
+  openQuestions: Schema.Int,
 });
 export type AssetMemberView = typeof AssetMemberView.Type;
+
+/**
+ * A node's questions as a screen or the structure says them (fun fix 1, n2): "1 open
+ * question", "3 questions (1 open)", "2 questions (none open)"; `""` for none.
+ */
+export const questionsSummary = (questions: number, open: number): string => {
+  if (questions === 0) return "";
+  if (open === questions)
+    return `${String(open)} open question${open === 1 ? "" : "s"}`;
+  return `${String(questions)} question${questions === 1 ? "" : "s"} (${open === 0 ? "none" : String(open)} open)`;
+};

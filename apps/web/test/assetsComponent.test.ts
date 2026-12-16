@@ -984,6 +984,7 @@ describe("members on the Estate tab (fun, R1-L7)", () => {
               assetIds: [],
               observations: 1,
               questions: 2,
+              openQuestions: 1,
             },
             {
               path: "GET app.acme.test:443/api/me query: ref",
@@ -993,6 +994,7 @@ describe("members on the Estate tab (fun, R1-L7)", () => {
               assetIds: ["a_me"],
               observations: 0,
               questions: 0,
+              openQuestions: 0,
             },
             {
               path: "other.test:80 cookie: other",
@@ -1002,6 +1004,7 @@ describe("members on the Estate tab (fun, R1-L7)", () => {
               assetIds: [],
               observations: 1,
               questions: 0,
+              openQuestions: 0,
             },
           ],
         });
@@ -1014,7 +1017,7 @@ describe("members on the Estate tab (fun, R1-L7)", () => {
     const orders = html.indexOf(">GET /api/orders<");
     expect([header < session, session < firstRow].join()).toBe("true,true");
     expect([me < ref, ref < orders].join()).toBe("true,true");
-    expect(html).toContain("2 questions · 1 observation");
+    expect(html).toContain("2 questions (1 open) · 1 observation");
     expect(html).toContain("nothing recorded on it");
     expect(html).toContain('title="GET app.acme.test:443/api/me query: ref"');
     // A member of a host with no row here is not drawn under another host's group.

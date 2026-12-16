@@ -135,6 +135,13 @@ const dbFailure =
             cause: error,
           });
 
+/** A node's questions, all and open ({@link SurfaceStructureNode.openQuestions}). */
+const NodeQuestionsRow = Schema.Struct({
+  node_id: Schema.String,
+  questions: Schema.Int,
+  open_questions: Schema.Int,
+});
+
 const NodeRow = Schema.Struct({
   id: Schema.String,
   target_id: Schema.String,
@@ -556,12 +563,21 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
            WHERE i.goal_id IN ${sql.in(goalIds)} AND n.relation = 'tested'`,
   });
 
-  /** How many untested dimensions of some goals' observations are about each node. */
+  /**
+   * How many untested dimensions of some goals' observations are about each node, and how
+   * many of them are open: no observation has addressed one with evidence (fun fix 1, n2;
+   * the briefing's `addressedWithEvidence`).
+   */
   const selectGoalNodeQuestions = SqlSchema.findAll({
     Request: Schema.Array(Schema.String),
-    Result: Schema.Struct({ node_id: Schema.String, questions: Schema.Int }),
+    Result: NodeQuestionsRow,
     execute: (goalIds) =>
-      sql`SELECT d.node_id AS node_id, COUNT(*) AS questions
+      sql`SELECT d.node_id AS node_id, COUNT(*) AS questions,
+                 SUM(CASE WHEN EXISTS (
+                   SELECT 1 FROM observation_dimension_links l
+                     JOIN counted_observations a ON a.id = l.observation_id
+                    WHERE l.dimension_id = d.id AND a.outcome <> 'inconclusive')
+                 THEN 0 ELSE 1 END) AS open_questions
             FROM observation_dimensions d
             JOIN counted_observations o ON o.id = d.observation_id
             JOIN intents i ON i.id = o.intent_id
@@ -1723,12 +1739,17 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     return yield* viewsOf(targetId, tree);
   });
 
-  /** How many untested dimensions are about each member node of a target. */
+  /** How many untested dimensions are about each member node of a target, and how many are open. */
   const selectMemberQuestions = SqlSchema.findAll({
     Request: Schema.String,
-    Result: Schema.Struct({ node_id: Schema.String, questions: Schema.Int }),
+    Result: NodeQuestionsRow,
     execute: (targetId) =>
-      sql`SELECT d.node_id AS node_id, COUNT(*) AS questions
+      sql`SELECT d.node_id AS node_id, COUNT(*) AS questions,
+                 SUM(CASE WHEN EXISTS (
+                   SELECT 1 FROM observation_dimension_links l
+                     JOIN counted_observations a ON a.id = l.observation_id
+                    WHERE l.dimension_id = d.id AND a.outcome <> 'inconclusive')
+                 THEN 0 ELSE 1 END) AS open_questions
             FROM observation_dimensions d
             JOIN counted_observations o ON o.id = d.observation_id
             JOIN surface_nodes n ON n.id = d.node_id
@@ -1749,7 +1770,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     const questions = new Map(
       (yield* query(selectMemberQuestions(targetId))).map((row) => [
         row.node_id,
-        row.questions,
+        row,
       ]),
     );
     return views.flatMap((view): readonly AssetMemberView[] => {
@@ -1770,7 +1791,8 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
                 .filter((asset) => asset.nodeId === parent.id)
                 .map((asset) => asset.assetId),
           observations: view.observations,
-          questions: questions.get(view.nodeId) ?? 0,
+          questions: questions.get(view.nodeId)?.questions ?? 0,
+          openQuestions: questions.get(view.nodeId)?.open_questions ?? 0,
         },
       ];
     });
@@ -2045,7 +2067,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     const questionsOn = new Map(
       (yield* query(selectGoalNodeQuestions(readable))).map((row) => [
         row.node_id,
-        row.questions,
+        row,
       ]),
     );
     const intentsOn = new Map<string, Set<string>>();
@@ -2083,7 +2105,8 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
         observations: own.size,
         observationsBelow: 0,
         observationsUnder: 0,
-        questions: questionsOn.get(node.id) ?? 0,
+        questions: questionsOn.get(node.id)?.questions ?? 0,
+        openQuestions: questionsOn.get(node.id)?.open_questions ?? 0,
         intents: naming.size,
         intentsBelow: 0,
       });

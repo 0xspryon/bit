@@ -24,7 +24,11 @@ const node = (
   counts: Partial<
     Pick<
       SurfaceStructureNode,
-      "observations" | "observationsBelow" | "questions" | "intents"
+      | "observations"
+      | "observationsBelow"
+      | "questions"
+      | "openQuestions"
+      | "intents"
     >
   > = {},
 ): SurfaceStructureNode => ({
@@ -35,6 +39,7 @@ const node = (
   observationsBelow: counts.observationsBelow ?? counts.observations ?? 0,
   observationsUnder: 0,
   questions: counts.questions ?? 0,
+  openQuestions: counts.openQuestions ?? counts.questions ?? 0,
   intents: counts.intents ?? 0,
   intentsBelow: counts.intents ?? 0,
 });
@@ -111,12 +116,17 @@ describe("the API structure's lines (surface tree ST2)", () => {
         node(`${HOST} cookie: session`, 1, { questions: 2 }),
         node(`${HOST} cookie: theme`, 1, { observations: 1, questions: 1 }),
         node(`${HOST} header: x-trace`, 1),
+        // Open and answered apart (fun fix 1, n2).
+        node(`${HOST} header: x-csrf`, 1, { questions: 3, openQuestions: 1 }),
+        node(`${HOST} header: x-flag`, 1, { questions: 2, openQuestions: 0 }),
       ]),
     );
     expect(lines.slice(1)).toEqual([
-      `- ${HOST} cookie: session · 2 questions`,
-      `- ${HOST} cookie: theme · 1 observation · 1 question`,
+      `- ${HOST} cookie: session · 2 open questions`,
+      `- ${HOST} cookie: theme · 1 observation · 1 open question`,
       `- ${HOST} header: x-trace · no observations`,
+      `- ${HOST} header: x-csrf · 3 questions (1 open)`,
+      `- ${HOST} header: x-flag · 2 questions (none open)`,
     ]);
   });
 

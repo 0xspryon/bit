@@ -441,6 +441,7 @@ describe("the goal briefing by attack surface (goal port G2)", () => {
       observationsBelow: 2,
       observationsUnder: 0,
       questions: 0,
+      openQuestions: 0,
       intents: 0,
       intentsBelow: 0,
     });

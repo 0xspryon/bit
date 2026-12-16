@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  dimensionAddress,
   isIdSegment,
   isMemberRefusal,
   isOperationRefusal,
@@ -4014,6 +4015,56 @@ describe("a member with only questions on it (fun, R1-n1)", () => {
       observations: 0,
       observationsBelow: 0,
       questions: 1,
+      openQuestions: 1,
     });
+  });
+
+  test("a question a later observation answered with evidence is counted, and no longer open, in the structure and on Assets (fun fix 1, n2)", async () => {
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        const raiser = yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: "obs-n2-raiser",
+            assets: [
+              {
+                url: `${BASE}/api/me`,
+                method: "GET",
+                relation: "tested",
+                members: ["cookie: session"],
+              },
+            ],
+            untestedDimensions: [
+              { question: "Is session signed?", about: "cookie: session" },
+              { question: "Does session expire?", about: "cookie: session" },
+            ],
+          }),
+        );
+        yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: "obs-n2-answer",
+            addressesDimensions: [dimensionAddress(raiser.observationId, 0)],
+          }),
+        );
+        // Inconclusive leaves it open.
+        yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: "obs-n2-inconclusive",
+            outcome: "inconclusive",
+            addressesDimensions: [dimensionAddress(raiser.observationId, 1)],
+          }),
+        );
+        const node = (yield* store.surfaceStructure("goal-1")).find(
+          (each) => each.path === `${HOST} cookie: session`,
+        );
+        const member = (yield* store.assetMembers(TARGET)).find(
+          (each) => each.key === "cookie: session",
+        );
+        return `${String(node?.questions)}/${String(node?.openQuestions)} ${String(member?.questions)}/${String(member?.openQuestions)}`;
+      }),
+    );
+    expect(read).toBe("2/1 2/1");
   });
 });

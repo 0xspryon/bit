@@ -66,6 +66,7 @@ import {
   type OpenQuestion,
   type RunningAttemptBrief,
   type SurfaceStructureNode,
+  questionsSummary,
 } from "@bit/contracts";
 import { literalDefault } from "@bit/env";
 import { Effect, Option, Schema } from "effect";
@@ -1417,9 +1418,7 @@ const structureLineOf = (node: SurfaceStructureNode): string => {
         ]),
   ];
   if (node.questions > 0)
-    parts.push(
-      `${String(node.questions)} question${node.questions === 1 ? "" : "s"}`,
-    );
+    parts.push(questionsSummary(node.questions, node.openQuestions));
   if (node.intents > 0)
     parts.push(
       `${String(node.intents)} intent${node.intents === 1 ? "" : "s"}`,
