@@ -68,9 +68,9 @@ When the observation is about something a request carried besides its URL and me
 cookie, a header, a query, body, path or fragment parameter — list it in that entry's
 members, by kind and name: { url, method, relation, members: ["cookie: session"] }; a nested
 JSON field is body: user.id. What the response returned is response body: avatar or
-response header: x-request-id; a cookie it set is cookie: session. Each is a node of the target's surface tree (a cookie or header
-under the host, the rest under the request's operation), and every sighting of it is linked
-there. An untested dimension about one is { question, about: "cookie: session" }.`;
+response header: x-request-id; a cookie it set is cookie: session. Each is a node of the
+target's surface tree (a cookie or header under the host, the rest under the request's
+operation), and every sighting of it is linked there. An untested dimension about one is { question, about: "cookie: session" }.`;
 
 /**
  * What a worker does with something worth a look that its intent is not about (encv): it
