@@ -91,7 +91,7 @@ import {
 } from "effect";
 
 import { agentNamed } from "../agent/promptTexts";
-import { thinkingOptions } from "../harness/modelOptions";
+import { resolveThinkingOptions } from "../harness/modelOptions";
 import { HarnessResolver } from "../harness/resolver";
 import { roleDirectory } from "../harness/roleDirectory";
 import { McpCredentials } from "../mcp/credentials";
@@ -614,7 +614,14 @@ export const reportReviewLayer = (options?: {
             );
           const harness = chosen.success.harness;
           const model = pill.model ?? harness.instance.defaultModel;
-          const thinking = thinkingOptions(harness, model, pill.thinking);
+          const thinking = {
+            options: yield* resolveThinkingOptions(
+              harness,
+              model,
+              pill.thinking,
+              "a report review",
+            ),
+          };
           const provenance = harness.modelProvenance(model);
           const ranOn = `'${harness.instance.instanceId}' on model '${model}'`;
           // No proxy read tool, no triager (Follow-ups E, item 3b): it would have nothing

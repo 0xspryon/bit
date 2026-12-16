@@ -111,6 +111,7 @@ import { resolveRoot } from "./http/folders";
 import {
   CLAUDE_CODE_DEFAULT_MODEL,
   claudeCodeHarness,
+  liveClaudeCodeModelLister,
 } from "./harness/claudeCodeClient";
 import {
   CLAUDE_CODE_DRIVER,
@@ -159,7 +160,7 @@ import { ScopeImportProgress } from "./import/progress";
 import { ScopeImporter } from "./import/scopeImporter";
 import { McpCredentials } from "./mcp/credentials";
 import { GoalBriefingCeiling, GoalPlanning } from "./mcp/goalTools";
-import { PlannerHarnesses, plannerHarnessesOf } from "./mcp/plannerTools";
+import { PlannerHarnesses } from "./mcp/plannerTools";
 import { GoalConversations } from "./plan/goalConversation";
 import { GoalCriticalActions } from "./plan/criticalActions";
 import { PlanSupervisor } from "./plan/planSupervisor";
@@ -631,6 +632,8 @@ const claudeCodeCandidate = (
           HUNT_ROOT,
           config.instanceId,
         ),
+        // The only place the real CLI is asked for its models (fun fix 1, H1).
+        modelLister: liveClaudeCodeModelLister,
         // Contained like Pi's (bug-forge B fix 2): a scope per CLI, ended with this
         // server, and a record the next boot ends it by.
         ...claudeCodeContainment({
@@ -1086,8 +1089,8 @@ const endpoint = Layer.unwrap(
         // resolver over instead would put a `HarnessResolver` requirement inside the
         // router's own memo map, and that memo map builds what it is given — a second set
         // of built harnesses.
-        harnesses: PlannerHarnesses.listing(
-          plannerHarnessesOf(Context.get(shared, HarnessResolver).instances),
+        harnesses: PlannerHarnesses.ofListings(
+          Context.get(shared, HarnessResolver).instances,
         ),
         /**
          * The two planning operations the goal agent's tools reach, as built functions.

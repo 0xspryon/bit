@@ -159,7 +159,7 @@ import {
 } from "../harness/liveAgentSessions";
 import {
   resolveSessionModelOptions,
-  thinkingOptions,
+  resolveThinkingOptions,
 } from "../harness/modelOptions";
 import {
   checkModelSwitch,
@@ -1937,8 +1937,12 @@ const make = Effect.fnUntraced(function* () {
           pinned?.model ?? pillHere?.model ?? harness.instance.defaultModel;
         const options =
           pinned === undefined
-            ? thinkingOptions(harness, model, pillHere?.thinking ?? null)
-                .options
+            ? yield* resolveThinkingOptions(
+                harness,
+                model,
+                pillHere?.thinking ?? null,
+                "a goal conversation",
+              )
             : yield* resolveSessionModelOptions(
                 harness,
                 model,

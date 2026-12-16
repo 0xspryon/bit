@@ -140,6 +140,7 @@ import {
   type SDKUserMessage,
   type SessionMessage,
   type SDKSessionInfo,
+  type SpawnedProcess,
   type SpawnOptions,
 } from "@anthropic-ai/claude-agent-sdk";
 import {
@@ -219,6 +220,7 @@ import {
   scopeUnitFor,
   type ScopeAvailability,
   type ScopeHandle,
+  type UserScopes,
 } from "./userScopes";
 import { workerHistorySdk } from "./claudeHistory";
 import { wholeSessionMessages } from "./claudeWholeSession";
@@ -413,6 +415,151 @@ const effortOfRow = (row: ModelInfo): ModelOptionDescriptor | undefined => {
 };
 
 /**
+ * The models a stock instance offers once its CLI has answered (fun fix 1, L4): **the CLI's
+ * rows decide**, in its order, each under the id bit's written list gives it when a row names
+ * one (by value, by the id it resolves to, or dated: {@link claudeCodeEffortDescriptor}), and
+ * otherwise under the id it resolves to — `fable` is `claude-fable-5-1` — or its own value.
+ * The `default` row is the CLI's pick, not a model, and is left out; a model two rows name is
+ * offered once. A written entry keeps what it says (a label, when one is written), so the
+ * written list stays the source of names; a model only the CLI names is shown by its id, as
+ * every written one without a label is.
+ *
+ * Only a stock instance's: one with a catalogue of its own (an aliasing provider's
+ * `opus`/`sonnet`) keeps it, and takes only the levels from the rows.
+ */
+export const claudeCodeOfferedModels = (
+  written: readonly HarnessModelView[],
+  rows: readonly ModelInfo[],
+): readonly HarnessModelView[] => {
+  const offered: HarnessModelView[] = [];
+  for (const row of rows) {
+    if (row.value === "default") continue;
+    const known = written.find(
+      (entry) => claudeCodeEffortDescriptor(entry.id, [row]) !== undefined,
+    );
+    const id = known?.id ?? row.resolvedModel ?? row.value;
+    if (offered.some((model) => model.id === id)) continue;
+    offered.push(known ?? { id });
+  }
+  return offered;
+};
+
+/**
+ * One run of a model lister, contained as a session's CLI is (fun fix 1, M1): its CLI in a
+ * systemd user scope of its own, watched against the server's pid, under an owned-process
+ * record, and **stopped at the end whatever happened** — answered, failed or timed out —
+ * with everything it started: the query aborted, then the scope or tracked tree ended within
+ * the same bounds as a session's, then the record and scope let go. A probe that hangs (the
+ * reviewer's hook sleeping 45 s, before hooks were turned off) therefore leaves nothing
+ * running once the start has given up on it.
+ */
+const listModelsContained = (
+  lister: ClaudeCodeModelLister,
+  input: {
+    readonly env: Record<string, string | undefined> | undefined;
+    readonly instanceId: string;
+    readonly scopes: UserScopes | undefined;
+    readonly memoryMax: string | undefined;
+    readonly serverPid: number;
+    readonly recordDirectory: string | undefined;
+    readonly stopBounds: StopBounds;
+    readonly timeout: Duration.Input;
+  },
+): Effect.Effect<readonly ModelInfo[], unknown> =>
+  Effect.suspend(() => {
+    const abortController = new AbortController();
+    const started: {
+      child: ChildProcess;
+      tree: ProcessTree;
+      scope: ScopeHandle | undefined;
+      record: string | undefined;
+    }[] = [];
+    const spawn = (spawnOptions: SpawnOptions): SpawnedProcess => {
+      const unit =
+        input.scopes === undefined
+          ? undefined
+          : scopeUnitFor(input.scopes, `models-${input.instanceId}`);
+      const launched =
+        unit === undefined
+          ? { file: spawnOptions.command, args: spawnOptions.args }
+          : scopedCommand(unit, {
+              description: `bit Claude Code model list of ${input.instanceId}`,
+              memoryMax: input.memoryMax,
+              watchedPid: input.serverPid,
+              file: spawnOptions.command,
+              args: spawnOptions.args,
+            });
+      const child = spawnChild(launched.file, launched.args, {
+        ...(spawnOptions.cwd === undefined ? {} : { cwd: spawnOptions.cwd }),
+        env: agentEnvironment(spawnOptions.env),
+        stdio: ["pipe", "pipe", "pipe"],
+        detached: true,
+        windowsHide: true,
+      });
+      // Read and dropped: an unread pipe fills and stalls the CLI.
+      child.stderr.resume();
+      child.stderr.on("error", () => undefined);
+      const pid = child.pid;
+      if (pid !== undefined) {
+        const scope =
+          unit === undefined || input.scopes === undefined
+            ? undefined
+            : scopeHandle(input.scopes, unit);
+        started.push({
+          child,
+          tree: scope ?? trackProcessTree(pid, leadsOwnGroup(pid)),
+          scope,
+          record:
+            input.recordDirectory === undefined
+              ? undefined
+              : recordOwnedProcess(input.recordDirectory, {
+                  pid,
+                  command: `Claude Code model list of ${input.instanceId}${unit === undefined ? "" : ` (${unit})`}`,
+                }),
+        });
+      }
+      return child;
+    };
+    const stopAll = Effect.suspend(() => {
+      abortController.abort();
+      return Effect.forEach(
+        started,
+        (each) =>
+          Effect.gen(function* () {
+            const outcome = yield* stopOwnedChild(
+              {
+                pid: each.child.pid,
+                tree: each.tree,
+                exited: () =>
+                  each.child.exitCode !== null ||
+                  each.child.signalCode !== null,
+                kill: (signal) => {
+                  each.child.kill(signal);
+                },
+              },
+              input.stopBounds,
+            );
+            if (outcome === "survived") {
+              // Kept on record, for the next boot's reaper.
+              yield* Effect.logError(
+                "the CLI that listed Claude Code's models survived SIGKILL; it may still be running",
+                { instanceId: input.instanceId, pid: each.child.pid },
+              );
+              return;
+            }
+            if (each.record !== undefined) forgetOwnedProcess(each.record);
+            if (each.scope !== undefined) yield* each.scope.release;
+          }),
+        { concurrency: "unbounded", discard: true },
+      );
+    });
+    return Effect.tryPromise({
+      try: () => lister({ env: input.env, spawn, abortController }),
+      catch: (cause) => cause,
+    }).pipe(Effect.timeout(input.timeout), Effect.ensuring(stopAll));
+  });
+
+/**
  * The provider every Claude Code model runs on.
  *
  * One constant rather than a split, which is the whole of difference (3) in the file
@@ -527,6 +674,12 @@ export interface HarnessQuery extends AsyncIterable<SDKMessage> {
   applyFlagSettings(settings: {
     readonly effortLevel: EffortLevel | null;
   }): Promise<void>;
+  /**
+   * The models this session's CLI knows (fun fix 1, L2). The SDK answers it from the CLI's
+   * initialisation, so asked once the session has started it costs no request, no token and
+   * no process. Optional: a test's query without it is never asked.
+   */
+  supportedModels?(): Promise<readonly ModelInfo[]>;
   close(): void;
 }
 
@@ -625,26 +778,56 @@ export interface ClaudeCodeSdk {
   readonly sessionDirectory?: (
     sessionId: string,
   ) => Promise<TranscriptDirectory>;
-  /**
-   * The models the CLI knows, with which take an effort level and which levels (fun, R1-L6):
-   * `supportedModels()` of a session that is started and never sent a message, so no model
-   * is called. Read once per instance, at its start ({@link claudeCodeEffortDescriptor}).
-   * Absent (a test's own SDK): bit's written list ({@link CLAUDE_CODE_MODELS}) says.
-   */
-  readonly supportedModels?: (
-    env: Record<string, string | undefined> | undefined,
-  ) => Promise<readonly ModelInfo[]>;
 }
 
 /**
- * `supportedModels()` of a CLI started with a prompt stream that never yields: it answers
- * the control request and is closed, and no message, so no model call, is ever sent. With
- * the user's settings only (an instance's model mapping lives there), and bit's own settings
- * out of its environment, as a session's.
+ * What a model lister is given: the instance's environment, the spawn it must start its CLI
+ * with ({@link ClaudeCodeSdk}'s `spawnClaudeCodeProcess`), and a signal that aborts it.
  */
-const sdkSupportedModels = async (
-  env: Record<string, string | undefined> | undefined,
-): Promise<readonly ModelInfo[]> => {
+export interface ClaudeCodeModelListRequest {
+  readonly env: Record<string, string | undefined> | undefined;
+  readonly spawn: (options: SpawnOptions) => SpawnedProcess;
+  readonly abortController: AbortController;
+}
+
+/**
+ * Asks a CLI which models it knows, with which take an effort level and which levels (fun,
+ * R1-L6). **Its own dependency, not part of {@link ClaudeCodeSdk}** (fun fix 1, H1): a test
+ * builds its SDK by spreading {@link liveClaudeCodeSdk}, and when the probe hung off that, a
+ * spread inherited it and every such test started the real CLI, with the operator's hooks,
+ * once per layer. A harness given no lister never asks; only the server passes
+ * {@link liveClaudeCodeModelLister} (`main.ts`).
+ */
+export type ClaudeCodeModelLister = (
+  request: ClaudeCodeModelListRequest,
+) => Promise<readonly ModelInfo[]>;
+
+/**
+ * Settings that turn every hook off for the probe, as a `--settings` flag: the user's own
+ * settings still load (an instance's model mapping lives there), and a hook that sleeps or
+ * starts something never runs (fun fix 1, M1). `CLAUDE_CODE_SIMPLE`'s bare mode would skip
+ * hooks too, but it changes the list: the stock folder answered five rows in it instead of
+ * sixteen (bit_evidence/fun/fix1/probe).
+ */
+const MODEL_PROBE_SETTINGS = JSON.stringify({ disableAllHooks: true });
+
+/**
+ * `supportedModels()` of a CLI started with a prompt stream that never yields: it answers
+ * the control request and is closed, and no message, so no model call, is ever sent.
+ *
+ * With the user's settings only (an instance's model mapping lives there) and bit's own
+ * settings out of its environment, as a session's — but with no hook, no plugin and no MCP
+ * server, and no transcript kept. Measured on 2.1.346 (bit_evidence/fun/fix1/probe): the
+ * same sixteen rows and levels on the stock folder and the same `glm-5.3` mapping on z.ai as
+ * a probe with everything on, one process while it answers, none after. It still writes
+ * `.claude.json` (and a backup of it) into a folder that had none, which is the CLI's own
+ * first-run state and not something the SDK lets a caller turn off.
+ */
+export const liveClaudeCodeModelLister: ClaudeCodeModelLister = async ({
+  env,
+  spawn,
+  abortController,
+}) => {
   let release: () => void = () => undefined;
   const held = new Promise<void>((resolve) => {
     release = resolve;
@@ -659,6 +842,13 @@ const sdkSupportedModels = async (
     options: {
       env: agentEnvironment(env ?? process.env),
       settingSources: ["user"],
+      extraArgs: { settings: MODEL_PROBE_SETTINGS },
+      persistSession: false,
+      plugins: [],
+      strictMcpConfig: true,
+      mcpServers: {},
+      abortController,
+      spawnClaudeCodeProcess: spawn,
     },
   });
   try {
@@ -688,7 +878,6 @@ export const liveClaudeCodeSdk: ClaudeCodeSdk = {
     sdkListSubagents(sessionId, dir === undefined ? {} : { dir }),
   sessionDirectory: (sessionId) =>
     Promise.resolve(transcriptDirectory(defaultClaudeConfigDir(), sessionId)),
-  supportedModels: sdkSupportedModels,
 };
 
 /** The main thread's block being streamed. See {@link SessionRecord.streamed}. */
@@ -1330,6 +1519,20 @@ export interface ClaudeCodeHarnessOptions {
   readonly defaultModel?: string;
   /** Swapped out by tests. Defaults to {@link liveClaudeCodeSdk}. */
   readonly sdk?: ClaudeCodeSdk;
+  /**
+   * Asks the instance's CLI which models it knows and the levels each takes, once at the
+   * start and again, at no cost, from every session's own CLI
+   * ({@link claudeCodeEffortDescriptor}, {@link claudeCodeOfferedModels}). **Absent: never
+   * asked**, and bit's written list ({@link CLAUDE_CODE_MODELS}) says — there is no default,
+   * so a test can never start a real CLI by leaving this out (fun fix 1, H1). The server
+   * passes {@link liveClaudeCodeModelLister}.
+   */
+  readonly modelLister?: ClaudeCodeModelLister;
+  /**
+   * How long the start waits for {@link modelLister}; the CLI it started is stopped at the
+   * end either way. Defaults to {@link SUPPORTED_MODELS_TIMEOUT}; tests shorten it.
+   */
+  readonly modelListTimeout?: Duration.Input;
   /**
    * How long a control request to a live session may take.
    *
@@ -4082,30 +4285,53 @@ export const claudeCodeHarness = (
       const version = yield* sdkClaudeCodeVersion;
 
       /*
-       * Which models take an effort level, and which levels, as this instance's CLI says
-       * (fun, R1-L6): read once here, with no model call. A model the CLI says takes none
-       * gets no descriptor, so the settings refuse a level for it where the operator sets
-       * one. A model it does not name — a stock id a new config folder does not list yet —
-       * keeps bit's written answer. When the CLI cannot be asked, bit's written list stands
-       * and the instance says so on the picker.
+       * Which models this instance offers, and which levels each takes, as its CLI says (fun,
+       * R1-L6 and fix 1, L4): read once here, with no model call, from a CLI that runs no
+       * hook and is contained as a session's is and stopped at the end, answer or not (fix 1,
+       * M1); then again from each session's own CLI, for free (fix 1, L2: see the pump). A
+       * model the CLI says takes no level gets no descriptor, so the settings refuse a level
+       * for it. When the CLI cannot be asked, bit's written list stands and the instance says
+       * so on the picker. No lister (a test): never asked, the written list, no notice.
        */
-      const askModels = sdk.supportedModels;
-      const probed =
-        askModels === undefined
-          ? undefined
-          : yield* Effect.tryPromise(() => askModels(instanceEnvironment)).pipe(
-              Effect.timeout(SUPPORTED_MODELS_TIMEOUT),
-              Effect.tapCause((cause) =>
-                Effect.logWarning(
-                  "Claude Code did not list its models; the thinking levels offered are bit's written list",
-                  { instanceId: options.instanceId, cause },
-                ),
-              ),
-              Effect.option,
-            );
+      const lister = options.modelLister;
+      let cliRows: readonly ModelInfo[] | undefined;
+      let listFailed = false;
+      if (lister !== undefined) {
+        const answered = yield* listModelsContained(lister, {
+          env: instanceEnvironment,
+          instanceId: options.instanceId ?? "claude-code",
+          scopes,
+          memoryMax: options.memoryMax,
+          serverPid,
+          recordDirectory: options.recordDirectory,
+          stopBounds: cliStopBounds,
+          timeout: options.modelListTimeout ?? SUPPORTED_MODELS_TIMEOUT,
+        }).pipe(
+          Effect.tapCause((cause) =>
+            Effect.logWarning(
+              "Claude Code did not list its models; the models and thinking levels offered are bit's written list",
+              { instanceId: options.instanceId, cause },
+            ),
+          ),
+          Effect.option,
+        );
+        if (Option.isSome(answered)) cliRows = answered.value;
+        else listFailed = true;
+      }
+      /**
+       * What a session's own CLI said (fix 1, L2), taken when it names more models than what
+       * is held: a CLI's list is fixed at its start, and a folder's first sessions fetch the
+       * rest of it, so a later answer only ever adds to an earlier one. Never shrinks the list
+       * an operator already sees.
+       */
+      const sessionListed = (rows: readonly ModelInfo[]): void => {
+        if (cliRows !== undefined && rows.length <= cliRows.length) return;
+        cliRows = rows;
+        listFailed = false;
+      };
       const efforted = (model: HarnessModelView): HarnessModelView => {
-        if (probed === undefined || Option.isNone(probed)) return model;
-        const said = claudeCodeEffortDescriptor(model.id, probed.value);
+        if (cliRows === undefined) return model;
+        const said = claudeCodeEffortDescriptor(model.id, cliRows);
         // A model the CLI did not name keeps the written answer; one it named takes its.
         if (said === undefined) return model;
         const { optionDescriptors: written, ...rest } = model;
@@ -4114,16 +4340,21 @@ export const claudeCodeHarness = (
           ? rest
           : { ...rest, optionDescriptors: [said.descriptor] };
       };
-      const levelsNotice =
-        probed !== undefined && Option.isNone(probed)
-          ? "Claude Code did not say which of its models take a thinking level, so the levels offered are bit's own list, which may be out of date."
-          : undefined;
-      const listed: readonly HarnessModelView[] = [
-        catalogue.find((model) => model.id === defaultModel) ?? {
-          id: defaultModel,
-        },
-        ...catalogue.filter((model) => model.id !== defaultModel),
-      ].map(efforted);
+      const listed = (): readonly HarnessModelView[] => {
+        // Its own catalogue (an aliasing provider's) is the instance's; a stock one is
+        // the CLI's, once it answered.
+        const offered =
+          options.models === undefined && cliRows !== undefined
+            ? claudeCodeOfferedModels(catalogue, cliRows)
+            : catalogue;
+        return [
+          offered.find((model) => model.id === defaultModel) ??
+            catalogue.find((model) => model.id === defaultModel) ?? {
+              id: defaultModel,
+            },
+          ...offered.filter((model) => model.id !== defaultModel),
+        ].map(efforted);
+      };
       const instance: HarnessInstance = {
         instanceId:
           options.instanceId ?? defaultInstanceIdForDriver(CLAUDE_CODE_DRIVER),
@@ -4135,14 +4366,18 @@ export const claudeCodeHarness = (
         // mean starting one per process just to ask.
         auth: "unknown",
         defaultModel,
-        ...(levelsNotice === undefined ? {} : { notice: levelsNotice }),
+        get notice(): string | undefined {
+          return listFailed
+            ? "Claude Code did not say which models it offers or which of them take a thinking level, so the list is bit's own, which may be out of date."
+            : undefined;
+        },
         // The default first and never twice, so a caller that configured its own default
         // gets a pickable list rather than one that omits the model it will actually use.
         // A getter, so a provider's name a session has since reported is on each read: an
         // aliasing instance that declared none still shows `glm-5.3-flash`, not `sonnet`,
         // once a session has said it (follow-ups A).
         get models(): readonly HarnessModelView[] {
-          return listed.map((model) => {
+          return listed().map((model) => {
             if (model.reportedAs !== undefined) return model;
             const reported = spellings.providerName(model.id);
             return reported === undefined
@@ -4636,14 +4871,45 @@ export const claudeCodeHarness = (
         Queue.offerUnsafe(record.narration, exitNarration(exit));
       };
 
+      /**
+       * Refreshes the instance's model list from a session's own CLI, once, at its `init`
+       * (fun fix 1, L2): a folder no session had run in answered the start's probe with its
+       * five aliases, and only a CLI started after one has run there knows the rest. Only
+       * when the instance asks at all ({@link ClaudeCodeHarnessOptions.modelLister}); not
+       * awaited, so the session's stream never waits on it, and a failure is logged and
+       * changes nothing.
+       */
+      const askSessionModels = (live: HarnessQuery): void => {
+        if (lister === undefined) return;
+        const ask = live.supportedModels?.bind(live);
+        if (ask === undefined) return;
+        ask().then(sessionListed, (cause: unknown) => {
+          void Effect.runPromise(
+            Effect.logDebug(
+              "a Claude Code session did not list its models; the instance's list is unchanged",
+              { instanceId: options.instanceId, cause },
+            ),
+          ).catch(() => undefined);
+        });
+      };
+
       const pump = (record: SessionRecord): Effect.Effect<void> =>
         Effect.gen(function* () {
           const live = record.query;
           if (live === undefined) return;
+          let modelsAsked = false;
           const drained = yield* Effect.result(
             Effect.tryPromise({
               try: async () => {
                 for await (const message of live) {
+                  if (
+                    !modelsAsked &&
+                    message.type === "system" &&
+                    message.subtype === "init"
+                  ) {
+                    modelsAsked = true;
+                    askSessionModels(live);
+                  }
                   // Read before the frame is narrated: the steer that cut it is still untaken.
                   const cut = cutBySendNow(record, message);
                   const outcome = outcomeOf(

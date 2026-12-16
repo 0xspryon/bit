@@ -336,10 +336,6 @@ export const workerHistorySdk = (
     decodeValue(request, decode, await runWorker(request, options, signal));
   return {
     query: base.query,
-    // A CLI started and asked, as a session's would be (fun, R1-L6).
-    ...(base.supportedModels === undefined
-      ? {}
-      : { supportedModels: base.supportedModels }),
     // A file read, in this process: the instance's folder is known here, so no child is
     // needed to find its transcript (`claudeTranscriptFile.ts`).
     sessionDirectory: (sessionId) =>

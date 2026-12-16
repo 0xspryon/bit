@@ -81,6 +81,8 @@ import {
   IntentKind,
   isDeclinedProposal,
   isSideQuest,
+  modelOptionDescriptors,
+  type ModelOptionDescriptor,
 } from "@bit/contracts";
 import { ReadIntent, goalReadIntent } from "./intentRead";
 import { Context, Effect, Layer, Option, Schema } from "effect";
@@ -358,7 +360,19 @@ export type PlannerHarnessWire = typeof PlannerHarnessWire.Type;
  */
 export class PlannerHarnesses extends Context.Service<
   PlannerHarnesses,
-  { readonly listed: Effect.Effect<readonly PlannerHarnessWire[]> }
+  {
+    readonly listed: Effect.Effect<readonly PlannerHarnessWire[]>;
+    /**
+     * The options a suggestion's model takes (fun fix 1, L5): the instance it names, or
+     * the default one, and the model it names, or that instance's default. `undefined`
+     * when either is not one this server has — the dispatch falls back visibly then — or
+     * when the service was built from a wire list that carries none.
+     */
+    readonly optionsOf?: (
+      instanceId: string | undefined,
+      model: string | undefined,
+    ) => SuggestedModel | undefined;
+  }
 >()("bit/mcp/PlannerHarnesses") {
   /**
    * A server with no agent harness configured.
@@ -386,7 +400,72 @@ export class PlannerHarnesses extends Context.Service<
       PlannerHarnesses,
       PlannerHarnesses.of({ listed: Effect.succeed(listings) }),
     );
+
+  /**
+   * The resolver's own listings, read on every ask rather than once at boot: an instance's
+   * models move when a session's CLI lists more of them (fun fix 1, L2), and the options a
+   * suggestion is checked against are the same ones.
+   */
+  static readonly ofListings = (
+    listings: readonly HarnessListing[],
+  ): Layer.Layer<PlannerHarnesses> =>
+    Layer.succeed(
+      PlannerHarnesses,
+      PlannerHarnesses.of({
+        listed: Effect.sync(() => plannerHarnessesOf(listings)),
+        optionsOf: (instanceId, model) => {
+          const listing =
+            instanceId === undefined
+              ? listings.find((each) => each.isDefault)
+              : listings.find(
+                  (each) => each.instance.instanceId === instanceId,
+                );
+          if (listing === undefined) return undefined;
+          const id = model ?? listing.instance.defaultModel;
+          const entry = listing.instance.models.find((each) => each.id === id);
+          if (entry === undefined) return undefined;
+          return {
+            instanceId: listing.instance.instanceId,
+            model: id,
+            descriptors: modelOptionDescriptors(entry),
+          };
+        },
+      }),
+    );
 }
+
+/** The model a suggestion lands on, and the options it takes. */
+export interface SuggestedModel {
+  readonly instanceId: string;
+  readonly model: string;
+  readonly descriptors: readonly ModelOptionDescriptor[];
+}
+
+/**
+ * Why a planner's `suggested_model_options` cannot run as written on the model it lands on
+ * (fun fix 1, L5), naming what that model offers; `undefined` when every value is one it
+ * offers. Before this, an unoffered level was stored and dropped to the model's default at
+ * dispatch with no word to the planner.
+ */
+export const suggestedOptionsProblem = (
+  on: SuggestedModel,
+  selections: readonly ModelOptionSelection[],
+): string | undefined => {
+  const where = `${on.model} on ${on.instanceId}`;
+  for (const selection of selections) {
+    const descriptor = on.descriptors.find((each) => each.id === selection.id);
+    if (descriptor === undefined) {
+      const takes = on.descriptors.map((each) => each.id);
+      return `suggested_model_options sets ${selection.id}, which ${where} does not take; ${takes.length === 0 ? "it takes no options, so leave suggested_model_options out" : `it takes ${takes.join(", ")}`}.`;
+    }
+    const value = selection.value.trim();
+    if (descriptor.type !== "select" || descriptor.options.length === 0)
+      continue;
+    if (descriptor.options.some((choice) => choice.id === value)) continue;
+    return `suggested_model_options sets ${selection.id} to "${value}", which ${where} does not offer; it offers ${descriptor.options.map((choice) => choice.id).join(", ")}.`;
+  }
+  return undefined;
+};
 
 /**
  * The resolver's listings, reduced to what a planner may see.
@@ -400,8 +479,9 @@ export class PlannerHarnesses extends Context.Service<
  * The three things deliberately dropped: `instance.auth` (a three-valued statement about
  * provider reachability, not a secret, but nothing a planner acts on), `instance.installed`
  * (always true for a built instance, so it would say nothing), and each model's
- * `optionDescriptors` (a picker's concern; the planner names a model, and
- * `suggested_model_options` is forwarded unvalidated to be resolved at dispatch).
+ * `optionDescriptors` (a picker's concern; the planner names a model, and a
+ * `suggested_model_options` value the model does not offer is refused by name, from
+ * {@link PlannerHarnesses}' `optionsOf`, not from this list).
  *
  * `isReady` is imported as the pure predicate it is. That is a module dependency and not a
  * *service* one: {@link PlannerHarnesses} still carries a plain list, so the MCP
@@ -2863,6 +2943,21 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
               "worker_definition",
               `${problem} list_harnesses lists the worker definitions you may name; nothing was created.`,
             );
+        }
+        // A level the suggested model does not offer is refused with the ones it does (fun
+        // fix 1, L5), rather than stored and dropped to the default at dispatch.
+        const suggestedOptions = input.suggestedModelOptions ?? [];
+        if (suggestedOptions.length > 0) {
+          const on = harnesses.optionsOf?.(
+            input.suggestedInstanceId,
+            input.suggestedModel,
+          );
+          const problem =
+            on === undefined
+              ? undefined
+              : suggestedOptionsProblem(on, suggestedOptions);
+          if (problem !== undefined)
+            return yield* refused("invalid", `${problem} Nothing was created.`);
         }
         // Not a list of names (F3 review 1, L3): refused with the names it may be.
         const workerSkills = chosenSkills(input.workerSkills);

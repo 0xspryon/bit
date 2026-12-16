@@ -38,11 +38,23 @@ export const resolveSessionModelOptions = (
   what: string,
 ): Effect.Effect<readonly ModelOptionSelection[] | undefined> =>
   Effect.gen(function* () {
-    const { options, dropped } = modelOptionsFor(harness, model, requested);
+    const { options, dropped, fellBack } = modelOptionsFor(
+      harness,
+      model,
+      requested,
+    );
     if (dropped.length > 0) {
       yield* Effect.logWarning(
         `${what} named model options this model does not offer; they were dropped rather than forwarded`,
         { model, dropped: dropped.join(", ") },
+      );
+    }
+    // A stored level the model no longer offers (fun fix 1, L5): what runs, and what the
+    // attempt records, is the model's default, and the log says so rather than nothing.
+    if (fellBack.length > 0) {
+      yield* Effect.logWarning(
+        `${what} named a value its model does not offer; it runs at the model's default`,
+        { model, fellBack: fellBack.join(", ") },
       );
     }
     return options;
@@ -63,22 +75,38 @@ export const modelOptionsFor = (
 ): {
   readonly options: readonly ModelOptionSelection[] | undefined;
   readonly dropped: readonly string[];
+  /**
+   * Selections whose option the model has but whose value it does not offer, as
+   * `id:value`: resolved to the option's default, which is what runs (fun fix 1, L5).
+   */
+  readonly fellBack: readonly string[];
 } => {
   const descriptors = modelOptionDescriptors(
     harness.instance.models.find((entry) => entry.id === model),
   );
   const selections = requested ?? [];
+  const options = explicitModelOptionSelections(descriptors, selections);
+  const fellBack = selections.flatMap((selection) => {
+    const raw = selection.value.trim();
+    if (raw === "") return [];
+    const resolved = options?.find((option) => option.id === selection.id);
+    return resolved === undefined || resolved.value === raw
+      ? []
+      : [`${selection.id}:${raw}`];
+  });
   return {
-    options: explicitModelOptionSelections(descriptors, selections),
+    options,
     dropped: droppedModelOptionIds(descriptors, selections),
+    fellBack,
   };
 };
 
 /**
  * The thinking level a model pill names (`harness › model › thinking`), as the model's first
  * option descriptor — Claude Code's `effort`, Pi's `thinkingLevel` — or nothing when the pill
- * names none. A level the model does not offer is dropped and named in `dropped`, for the
- * caller to log (goal-loop slice 4a).
+ * names none. A level the model does not offer is named in `dropped` as `thinking:<level>`,
+ * for the caller to log (goal-loop slice 4a): the model takes no level at all, or the level
+ * fell back to the model's default (fun fix 1, L5), which is then what the options carry.
  */
 export const thinkingOptions = (
   harness: AgentHarness["Service"],
@@ -94,7 +122,33 @@ export const thinkingOptions = (
   )[0];
   if (descriptor === undefined)
     return { options: undefined, dropped: [`thinking:${thinking}`] };
-  return modelOptionsFor(harness, model, [
+  const { options, fellBack } = modelOptionsFor(harness, model, [
     { id: descriptor.id, value: thinking },
   ]);
+  return {
+    options,
+    dropped: fellBack.length === 0 ? [] : [`thinking:${thinking}`],
+  };
 };
+
+/**
+ * {@link thinkingOptions} for a session about to start, with a level it could not take
+ * logged (fun fix 1, L5): a pill's level the model does not offer used to fall back to the
+ * default without a word.
+ */
+export const resolveThinkingOptions = (
+  harness: AgentHarness["Service"],
+  model: string,
+  thinking: string | null,
+  what: string,
+): Effect.Effect<readonly ModelOptionSelection[] | undefined> =>
+  Effect.gen(function* () {
+    const { options, dropped } = thinkingOptions(harness, model, thinking);
+    if (dropped.length > 0) {
+      yield* Effect.logWarning(
+        `${what}'s thinking level is not one its model offers; it runs at the model's default`,
+        { model, dropped: dropped.join(", ") },
+      );
+    }
+    return options;
+  });
