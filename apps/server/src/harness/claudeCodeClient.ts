@@ -151,7 +151,6 @@ import {
   Deferred,
   Effect,
   Layer,
-  Option,
   Queue,
   Redacted,
   Semaphore,
@@ -4294,13 +4293,6 @@ export const claudeCodeHarness = (
 
       /** The layer's own scope, so the pump below outlives the fiber that started it. */
       const harnessScope = yield* Effect.scope;
-      /**
-       * What the layer was built with, the server's logger included, for a line logged from
-       * a callback outside any fiber of it: `Effect.runPromise` there logs through a default
-       * runtime instead, and the server's logger never sees it (fuo, N-n1).
-       */
-      const builtWith = yield* Effect.context<never>();
-
       /*
        * The CLI build the SDK carries and spawns — we never set `pathToClaudeCodeExecutable`
        * — read as a diagnostic, `"unknown"` when it cannot be. V2(chat): it was a floor until
