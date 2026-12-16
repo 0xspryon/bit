@@ -316,6 +316,15 @@ describe("a stock instance offers the models its CLI lists (fun fix 1, L4)", () 
     );
   });
 
+  test("the CLI's default row is its pick, not a model: a model only it resolves to is not offered", () => {
+    expect(
+      claudeCodeOfferedModels(CLAUDE_CODE_MODELS, [
+        row("default", FIVE, "claude-opus-5-5[1m]"),
+        row("opus", FIVE, "claude-opus-5-5"),
+      ]).map((model) => model.id),
+    ).toEqual(["claude-opus-5-5"]);
+  });
+
   test("a written label stays the model's name; one only the CLI lists is named by its id", () => {
     expect(
       claudeCodeOfferedModels(
