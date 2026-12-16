@@ -118,7 +118,8 @@
     color: var(--text-muted);
   }
   .placeholder {
-    color: var(--text-faint);
+    /* Prose: the faint grey is for zero dots only (G8 K2 §5); muted clears 4.5:1. */
+    color: var(--text-muted);
     font-family: var(--font-sans);
     pointer-events: none;
     text-overflow: ellipsis;

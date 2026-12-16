@@ -7,6 +7,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 
 import {
+  GoalNotFound,
   INCONCLUSIVE_REASON_MEANINGS,
   TargetUnavailable,
   type ConstraintView,
@@ -503,8 +504,24 @@ describe("the whole target", () => {
       "Assets",
       "Obs",
     ]);
-    expect(cells("n_order")).toEqual(["1 · 1 below", "4 · 1 below"]);
+    // A collapsed row shows the tree's on-or-below totals as they are: "in all".
+    expect(cells("n_order")).toEqual(["1 · 2 in all", "4 · 5 in all"]);
     expect(cells("n_host")).toEqual(["1", "·"]);
+    click(rowOf("n_host").querySelector(".chevron button")!);
+    await settle();
+    expect(cells("n_host")).toEqual(["1 · 6 in all", "6 in all"]);
+  });
+
+  test("the legend says what each view's roll-up is: below for one goal, in all for the whole target", async () => {
+    await show();
+    expect(text(".legend .legend-text")).toBe(
+      "Q open questions Obs observations on the node · below, on collapsed rows Int unfinished intents",
+    );
+    await pickGoal("Whole target");
+    expect(text(".legend .legend-text")).toBe(
+      "Assets hosts and endpoints recorded on the node · in all, on or below it, on collapsed rows Obs observations on the node · in all, on or below it, on collapsed rows",
+    );
+    expect(text(".legend")).not.toContain("below,");
   });
 
   test("only the Has observations and Untouched chips show", async () => {
@@ -526,6 +543,201 @@ describe("the whole target", () => {
     expect(text(".no-match")).toBe(
       "No node matches this filter. Questions and intents are kept per goal. Pick a goal to filter on them. Clear filters Esc",
     );
+  });
+});
+
+describe("switching goal (SGP fix 1, M1)", () => {
+  /** Every figure the order's row and the sheet show, as one string. */
+  const orderCells = () => cells("n_order").join(" | ");
+
+  test("while the new goal's tree loads, its name is up and its cells show loading, not the last view's figures", async () => {
+    const { fake } = await show();
+    expect(orderCells()).toBe("1 | 2 · 1 below | 1");
+    const release = fake.hold("goalSurface");
+    await pickGoal("Session handling");
+    expect(text(".picker .trigger-goal")).toBe("Session handling");
+    expect(text(".head .goal-chip")).toBe("Session handling");
+    // No figure at all: neither IDOR's nor the whole target's (4 on the order).
+    expect(rowOf("n_order").querySelectorAll(".cell.num.pending").length).toBe(
+      3,
+    );
+    expect(cells("n_order")).toEqual(["", "", ""]);
+    expect(rowOf("n_order").querySelector(".own, .below, .zero")).toBeNull();
+    expect(rowOf("n_admin").querySelector(".own, .below, .zero")).toBeNull();
+    release();
+    await settle();
+    await settle();
+    expect(rowOf("n_order").querySelector(".cell.pending")).toBeNull();
+    expect(orderCells()).toBe("· | 7 · 1 below | 1");
+  });
+
+  test("a switch that fails keeps the last view under its own name and says the switch failed", async () => {
+    const { app, fake } = await show((each) => {
+      const read = each.onGoalSurface;
+      each.onGoalSurface = (...args) =>
+        args[2] === "goal_old"
+          ? refused(
+              new GoalNotFound({
+                targetId: "acme-corp",
+                goalId: "goal_old",
+                detail: "The goal is gone.",
+              }),
+            )
+          : read(...args);
+    });
+    const release = fake.hold("goalSurface");
+    await pickGoal("Session handling");
+    expect(text(".picker .trigger-goal")).toBe("Session handling");
+    release();
+    await settle();
+    await settle();
+    expect(app.surfaceGraph.goal).toBe("goal_1");
+    expect(text(".picker .trigger-goal")).toBe("IDOR across customers");
+    expect(text(".head .goal-chip")).toBe("IDOR across customers");
+    expect(orderCells()).toBe("1 | 2 · 1 below | 1");
+    expect(text(".switch-bar")).toBe(
+      "Switching to Session handling didn't work: bit's server answered 404. The goal is gone. The numbers below are still for IDOR across customers. Copy error details",
+    );
+    expect(text("body")).not.toContain("from the last read");
+    // The next switch that works clears the bar.
+    await pickGoal("Whole target");
+    expect(document.querySelector(".switch-bar")).toBeNull();
+  });
+
+  test("with the sheet open, the records wait for the new goal, and come back as they were when the switch fails", async () => {
+    let fail = false;
+    const { fake } = await show((each) => {
+      const read = each.onGoalSurface;
+      each.onGoalSurface = (...args) =>
+        fail && args[2] === "goal_old"
+          ? refused(
+              new TargetUnavailable({
+                reason: "schema_unavailable",
+                targetId: "acme-corp",
+                detail: "Busy.",
+              }),
+            )
+          : read(...args);
+    });
+    click(rowOf("n_order"));
+    await settle();
+    await settle();
+    const idorSheet = all("aside .section-head").join(" | ");
+    expect(idorSheet).toBe(
+      "Questions 1 | Intents 1 | Observations 3 | Constraints 2",
+    );
+    // Held: IDOR's records are not shown under Session handling's name.
+    let release = fake.hold("goalSurface");
+    await pickGoal("Session handling");
+    expect(text("aside")).not.toContain("A request without a session");
+    expect(all("aside .section-head")).toEqual([
+      "Questions",
+      "Intents",
+      "Observations",
+      "Constraints 2",
+    ]);
+    expect(all("aside .empty").slice(0, 3)).toEqual([
+      "Reading…",
+      "Reading…",
+      "Reading…",
+    ]);
+    release();
+    await settle();
+    await settle();
+    await settle();
+    // Session handling's own records on the order: none.
+    expect(all("aside .section-head").join(" | ")).toBe(
+      "Questions 0 | Intents 0 | Observations 0 | Constraints 2",
+    );
+    // Back to IDOR, then a switch that fails: IDOR's records stay, under IDOR's name.
+    await pickGoal("IDOR across customers");
+    await settle();
+    await settle();
+    expect(all("aside .section-head").join(" | ")).toBe(idorSheet);
+    fail = true;
+    release = fake.hold("goalSurface");
+    await pickGoal("Session handling");
+    expect(text("aside")).not.toContain("A request without a session");
+    release();
+    await settle();
+    await settle();
+    await settle();
+    expect(text(".picker .trigger-goal")).toBe("IDOR across customers");
+    expect(all("aside .section-head").join(" | ")).toBe(idorSheet);
+    expect(text("aside")).toContain("A request without a session");
+  });
+});
+
+describe("the sheet's Questions (SGP fix 1, L1)", () => {
+  test("its count is the row's Q: the server lists the open questions only, each marked open", async () => {
+    await show();
+    expect(cells("n_order")[0]).toBe("1");
+    click(rowOf("n_order"));
+    await settle();
+    await settle();
+    expect(all("aside .section-head")[0]).toBe(
+      `Questions ${cells("n_order")[0] ?? ""}`,
+    );
+    expect(all("aside section[aria-label='Questions'] .pill")).toEqual([
+      "?open",
+    ]);
+  });
+});
+
+describe("the treegrid with only the rows on screen drawn (SGP fix 1, L2)", () => {
+  const many = (count: number): SurfaceNodeView[] =>
+    Array.from({ length: count }, (_, index) =>
+      node(`h${String(index)}`, null, {
+        path: `h${String(index).padStart(3, "0")}.test:80`,
+        level: "host",
+        assets: 1,
+        assetsBelow: 1,
+      }),
+    );
+
+  test("the focused row stays drawn when it scrolls out of the window, and ↑ ↓ go on from it", async () => {
+    const { app } = await show((fake) => {
+      fake.surfaceTree = { nodes: many(120) };
+      fake.goalSurfaces.set("goal_1", { goalId: "goal_1", nodes: [] });
+    });
+    rowOf("h0").focus();
+    expect(document.activeElement?.getAttribute("data-node")).toBe("h0");
+    const scroller = document.querySelector<HTMLElement>(".scroller")!;
+    scroller.scrollTop = 100 * 32;
+    scroller.dispatchEvent(new Event("scroll"));
+    await settle();
+    // The window is far below, and the focused row is still in the DOM, still focused.
+    expect(document.querySelector('.row[data-node="h1"]')).toBeNull();
+    expect(rowOf("h0").className).toContain("away");
+    expect(rowOf("h0").getAttribute("aria-rowindex")).toBe("2");
+    expect(document.activeElement?.getAttribute("data-node")).toBe("h0");
+    press("ArrowDown");
+    await settle();
+    expect(document.activeElement?.getAttribute("data-node")).toBe("h1");
+    expect(app.surfaceGraph.selected).toBe("");
+  });
+
+  test("rows carry their place among their siblings; the header row is row 1; the legend is outside the grid", async () => {
+    await show();
+    expect(
+      document
+        .querySelector("[role='treegrid'] .head")
+        ?.getAttribute("aria-rowindex"),
+    ).toBe("1");
+    const place = (id: string) =>
+      [
+        rowOf(id).getAttribute("aria-level"),
+        rowOf(id).getAttribute("aria-posinset"),
+        rowOf(id).getAttribute("aria-setsize"),
+      ].join(" ");
+    // Two hosts; the shop host holds the order and the GraphQL transport.
+    expect(place("n_host")).toBe("1 1 2");
+    expect(place("n_order")).toBe("2 1 2");
+    expect(place("n_gql")).toBe("2 2 2");
+    expect(place("n_admin")).toBe("1 2 2");
+    expect(document.querySelector("[role='treegrid'] footer")).toBeNull();
+    expect(document.querySelector("[role='treegrid'] .legend")).toBeNull();
+    expect(document.querySelector(".table > footer.legend")).not.toBeNull();
   });
 });
 
@@ -676,7 +888,10 @@ describe("the sheet", () => {
     await pickGoal("Whole target");
     click(rowOf("n_order"));
     await settle();
-    expect(all("aside .tile")).toEqual(["Assets 1 1 below", "Obs 4 1 below"]);
+    expect(all("aside .tile")).toEqual([
+      "Assets 1 · 2 in all",
+      "Obs 4 · 5 in all",
+    ]);
     expect(all("aside .section-head")).toEqual(["Constraints 2"]);
     expect(text("aside .per-goal")).toBe(
       "Questions, intents and observations are kept per goal. Pick a goal to see them here. Pick a goal",
@@ -770,7 +985,7 @@ describe("the page's place", () => {
     expect(app.surfaceGraph.goal).toBe("whole");
     expect(app.surfaceGraph.query).toBe("has:observation");
     expect(text("aside h2")).toBe("/api/orders/{id}");
-    expect(all("aside .tile")[1]).toBe("Obs 4 1 below");
+    expect(all("aside .tile")[1]).toBe("Obs 4 · 5 in all");
   });
 });
 

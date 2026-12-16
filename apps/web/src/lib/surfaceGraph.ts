@@ -6,9 +6,9 @@
  * server's two trees — the whole target's (`SurfaceNodeView`: assets and observations, on
  * the node and below it) and one goal's (`SurfaceStructureNode`: its observations on the
  * node and strictly under it, open questions, unfinished intents). The one roll-up shown
- * is "below" on a collapsed row, for observations (and, for the whole target, assets). The
- * only arithmetic is the whole target's "below", which is `…Below − own` because that tree
- * carries the node-and-below total; see {@link countCell}.
+ * is on a collapsed row, for observations (and, for the whole target, assets), and it is a
+ * field the tree carries, never worked out here: one goal's "below" is `observationsUnder`,
+ * the whole target's "in all" is `observationsBelow` / `assetsBelow`; see {@link countCell}.
  *
  * **REST namespaces are folded.** The tree has one node per path segment (`/api`,
  * `/api/orders`, `/api/orders/{id}`), and the design draws an operation under its host
@@ -317,11 +317,22 @@ export const initialExpanded = (graph: Graph): Set<string> =>
 
 /* ── Counts ─────────────────────────────────────────────────────────────── */
 
-/** One count cell: the node's own number and, on a collapsed row, what is below it. */
+/**
+ * One count cell: the node's own number and, on a collapsed row, one roll-up the tree
+ * carries — never both roll-ups, and never one the page works out.
+ */
 export interface CountCell {
   readonly own: number;
-  /** Shown only on a collapsed row with something below; else undefined. */
+  /**
+   * One goal, on a collapsed row with something strictly below: the store's
+   * `observationsUnder`, as read ("N below").
+   */
   readonly below?: number | undefined;
+  /**
+   * The whole target, on a collapsed row with anything on or below it: the tree's
+   * on-or-below total (`assetsBelow`, `observationsBelow`), as read ("N in all").
+   */
+  readonly inAll?: number | undefined;
 }
 
 export type Column = "q" | "obs" | "int" | "assets";
@@ -331,15 +342,17 @@ export const columnsOf = (goal: string): readonly Column[] =>
   goal === WHOLE_TARGET ? ["assets", "obs"] : ["q", "obs", "int"];
 
 /**
- * The number a cell shows. Every count is the node's own; only a collapsed row adds what
- * is below it, and only for observations (and the whole target's assets). Questions and
+ * The number a cell shows. Every count is the node's own; only a collapsed row adds a
+ * roll-up, and only for observations (and the whole target's assets). Questions and
  * intents are never rolled up.
  *
- * Below, for one goal, is the server's `observationsUnder` (each observation strictly
- * below, once). For the whole target the tree carries only on-or-below totals, so below is
- * `observationsBelow − observations` and `assetsBelow − assets`: exact for assets, which
- * hang on one node each; for observations it undercounts one recorded both on the node and
- * under it, which is the only case the two differ.
+ * **Each roll-up is a field the server's tree carries, shown as it is.**
+ * - One goal: "below" is `observationsUnder`, each observation strictly below the node
+ *   counted once.
+ * - The whole target: that tree carries only on-or-below totals, so the cell shows the
+ *   total itself, labelled "in all": `observationsBelow`, `assetsBelow`. It is not turned
+ *   into a "below" by subtracting the node's own: an observation recorded on the node
+ *   *and* on one of its members counts once in the total, so `total − own` would drop it.
  */
 export const countCell = (
   node: GraphNode,
@@ -347,19 +360,13 @@ export const countCell = (
   goal: GoalCounts | undefined,
   collapsed: boolean,
 ): CountCell => {
-  const withBelow = (own: number, below: number): CountCell =>
-    collapsed && below > 0 ? { own, below } : { own };
   if (goal === undefined) {
+    const inAll = (own: number, total: number): CountCell =>
+      collapsed && total > 0 ? { own, inAll: total } : { own };
     if (column === "assets")
-      return withBelow(
-        node.whole.assets,
-        node.whole.assetsBelow - node.whole.assets,
-      );
+      return inAll(node.whole.assets, node.whole.assetsBelow);
     if (column === "obs")
-      return withBelow(
-        node.whole.observations,
-        node.whole.observationsBelow - node.whole.observations,
-      );
+      return inAll(node.whole.observations, node.whole.observationsBelow);
     return { own: 0 };
   }
   const line = goal.get(node.path);
@@ -370,7 +377,9 @@ export const countCell = (
     case "int":
       return { own: line.intents };
     case "obs":
-      return withBelow(line.observations, line.observationsUnder);
+      return collapsed && line.observationsUnder > 0
+        ? { own: line.observations, below: line.observationsUnder }
+        : { own: line.observations };
     case "assets":
       return { own: 0 };
   }

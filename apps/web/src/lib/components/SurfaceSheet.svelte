@@ -6,11 +6,14 @@
    * **One goal:** the breadcrumb, the node, its canonical path, then its Questions,
    * Intents, Observations and Constraints, each with its count. Every list is the node's
    * own — nothing is gathered from below it — and every record is shown as the server
-   * returned it: there is no action on any of them.
+   * returned it: there is no action on any of them. Each count is its list's length, and
+   * the Questions list holds the open questions only, so its count is the row's Q. Only
+   * the observation list scrolls (S4); the sections around it stay put.
    *
    * **The whole target:** bit keeps questions, intents and observations per goal, so this
-   * view shows only the row's two numbers as tiles, the node's constraints (which belong to
-   * the target), and a line pointing at the goal picker.
+   * view shows only the row's two numbers as tiles — the node's own and the tree's
+   * on-or-below total, "N in all", as the row reads them — the node's constraints (which
+   * belong to the target), and a line pointing at the goal picker.
    */
   import {
     INCONCLUSIVE_REASON_LABELS,
@@ -81,11 +84,6 @@
   /** A crumb says an operation with its method, as its path does: `GET /api/orders/{id}`. */
   const crumbOf = (each: GraphNode): string =>
     each.badgeKind === "method" ? `${each.badge} ${each.name}` : each.name;
-
-  let below = (total: number, own: number): string => {
-    const under = total - own;
-    return under > 0 ? `${String(under)} below` : "nothing below";
-  };
 </script>
 
 {#snippet sectionHead(title: string, count: number | undefined)}
@@ -144,22 +142,26 @@
     </div>
 
     {#if wholeTarget}
+      <!-- The row's two figures as the tree carries them: the node's own, and the
+           on-or-below total ("in all"), never a difference of the two. -->
       <div class="tiles">
         <div class="tile">
           <span class="tile-label">Assets</span>
-          <span class="tile-number">{node.whole.assets}</span>
-          <span class="tile-below"
-            >{below(node.whole.assetsBelow, node.whole.assets)}</span
+          <span class="tile-figures"
+            ><span class="tile-number">{node.whole.assets}</span>{" "}<span
+              class="sep"
+              aria-hidden="true">·</span
+            >{" "}<span class="tile-below">{node.whole.assetsBelow} in all</span
+            ></span
           >
         </div>
         <div class="tile">
           <span class="tile-label">Obs</span>
-          <span class="tile-number">{node.whole.observations}</span>
-          <span class="tile-below"
-            >{below(
-              node.whole.observationsBelow,
-              node.whole.observations,
-            )}</span
+          <span class="tile-figures"
+            ><span class="tile-number">{node.whole.observations}</span
+            >{" "}<span class="sep" aria-hidden="true">·</span>{" "}<span
+              class="tile-below">{node.whole.observationsBelow} in all</span
+            ></span
           >
         </div>
       </div>
@@ -233,7 +235,7 @@
         {/if}
       </section>
 
-      <section aria-label="Observations">
+      <section class="observations" aria-label="Observations">
         {@render sectionHead(
           "Observations",
           records === undefined ? undefined : observations.length,
@@ -243,7 +245,7 @@
         {:else if observations.length === 0}
           <p class="empty">Nothing recorded on this node yet.</p>
         {:else}
-          <ul class="cards">
+          <ul class="cards scroll-list">
             {#each observations as observation (observation.observationId)}
               <li class="card">
                 <div class="lead">
@@ -335,9 +337,11 @@
     right: 0;
     bottom: 0;
     z-index: 5;
+    display: flex;
+    flex-direction: column;
     width: 480px;
     max-width: 100%;
-    overflow-y: auto;
+    overflow: hidden;
     background: var(--bg-base);
     box-shadow: var(--shadow-sheet);
     animation: slide-in var(--dur-panel) var(--ease-panel);
@@ -352,11 +356,31 @@
       transform: translateX(100%);
     }
   }
+  /*
+   * S4: the sheet does not scroll as a whole. The observation list takes what height is
+   * left and scrolls inside itself; everything around it stays put. Only when the sections
+   * around it leave it no room does the sheet's body scroll, so nothing is ever cut off.
+   */
   .inner {
     display: flex;
+    flex: 1;
     flex-direction: column;
     gap: 16px;
+    min-height: 0;
     padding: 16px 18px;
+    overflow-y: auto;
+  }
+  .inner > :global(*) {
+    flex: none;
+  }
+  .inner > section.observations {
+    flex: 0 1 auto;
+    min-height: 0;
+  }
+  .scroll-list {
+    min-height: 56px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
   .crumbs {
     position: relative;
@@ -599,6 +623,14 @@
     font: 600 10px/14px var(--font-sans);
     letter-spacing: 0.06em;
     text-transform: uppercase;
+  }
+  .tile-figures {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+  }
+  .tile-figures .sep {
+    color: var(--text-faint);
   }
   .tile-number {
     color: var(--text-base);

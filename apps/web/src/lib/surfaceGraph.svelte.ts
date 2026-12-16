@@ -94,6 +94,17 @@ export class SurfaceGraphState {
   failure = $state<SurfaceFailure | undefined>(undefined);
   /** Why a Refresh failed while a tree was on screen. */
   refreshFailure = $state<SurfaceFailure | undefined>(undefined);
+  /**
+   * Why the last goal switch failed: the goal it was for, and the read's failure. The page
+   * is back on the goal it showed before, under that goal's own name.
+   */
+  switchFailure = $state<
+    { readonly goalTitle: string; readonly failure: SurfaceFailure } | undefined
+  >(undefined);
+  /** The goal whose numbers are on screen; {@link goal} differs while a switch reads. */
+  #settledGoal = "";
+  /** Bumped by each switch, so only the last one asked for lands. */
+  #switchTicket = 0;
   /** A Refresh in flight. */
   refreshing = $state(false);
   records = $state<SurfaceNodeRecordsView | undefined>(undefined);
@@ -107,6 +118,16 @@ export class SurfaceGraphState {
       this.goalTree?.goalId === this.goal
       ? goalCountsOf(this.goalTree.nodes)
       : undefined,
+  );
+
+  /**
+   * One goal is chosen but its tree has not landed: its count cells show the loading
+   * state, never another view's figures (the whole target's, or the last goal's).
+   */
+  readonly countsPending: boolean = $derived(
+    this.goal !== "" &&
+      this.goal !== WHOLE_TARGET &&
+      this.goalCounts === undefined,
   );
 
   readonly graph: Graph = $derived(
@@ -155,6 +176,9 @@ export class SurfaceGraphState {
     this.readState = "idle";
     this.failure = undefined;
     this.refreshFailure = undefined;
+    this.switchFailure = undefined;
+    this.#settledGoal = "";
+    this.#switchTicket += 1;
     this.refreshing = false;
     this.records = undefined;
     this.recordsState = "idle";
@@ -272,6 +296,7 @@ export class SurfaceGraphState {
         return;
       }
     }
+    this.#settledGoal = this.goal;
     this.expanded = initialExpanded(this.graph);
     this.readState = "ready";
     if (this.selected !== "") {
@@ -280,7 +305,11 @@ export class SurfaceGraphState {
     }
   }
 
-  /** Reads one goal's tree into {@link goalTree}; the failure when it could not. */
+  /**
+   * Reads one goal's tree into {@link goalTree}; the failure when it could not. A tree that
+   * lands after the page has moved to another goal is dropped, so {@link goalTree} only
+   * ever holds the chosen goal's tree or the one still on screen.
+   */
   async #readGoalTree(goalId: string): Promise<SurfaceFailure | undefined> {
     const targetId = this.targetId;
     const call = await this.#host.client.goalSurface(
@@ -293,18 +322,41 @@ export class SurfaceGraphState {
       call,
       `GET /targets/${targetId}/goals/${goalId}/surface`,
     );
-    if (call._tag === "Ok") this.goalTree = call.value;
+    if (call._tag === "Ok" && this.goal === goalId) this.goalTree = call.value;
     return failed;
   }
 
-  /** Switches whose numbers the page reads; the open node and the query stay. */
+  /**
+   * Switches whose numbers the page reads; the open node and the query stay.
+   *
+   * **A row never shows one goal's numbers under another's name.** While the new goal's
+   * tree is read, its name is in the header and its count cells (and the sheet's records)
+   * show the loading state ({@link countsPending}). If the read fails, the page goes back to
+   * the goal it showed before, under that goal's own name, and says the switch failed
+   * ({@link switchFailure}).
+   */
   async chooseGoal(goal: string): Promise<void> {
+    const ticket = (this.#switchTicket += 1);
+    const before = this.#settledGoal;
+    const targetId = this.targetId;
     this.goal = goal;
-    this.records = undefined;
-    if (goal !== WHOLE_TARGET && this.goalTree?.goalId !== goal) {
-      const failed = await this.#readGoalTree(goal);
-      if (failed !== undefined) this.refreshFailure = failed;
+    this.switchFailure = undefined;
+    if (goal === WHOLE_TARGET || this.goalTree?.goalId === goal) {
+      this.#settledGoal = goal;
+      if (this.selected !== "") void this.loadRecords();
+      return;
     }
+    if (this.selected !== "") this.recordsState = "loading";
+    const failed = await this.#readGoalTree(goal);
+    if (ticket !== this.#switchTicket || this.targetId !== targetId) return;
+    if (failed !== undefined) {
+      this.goal = before;
+      this.switchFailure = {
+        goalTitle:
+          this.goals.find((each) => each.goalId === goal)?.title ?? goal,
+        failure: failed,
+      };
+    } else this.#settledGoal = goal;
     if (this.selected !== "") void this.loadRecords();
   }
 
@@ -384,6 +436,7 @@ export class SurfaceGraphState {
       if (scope._tag === "Ok") this.scope = scope.value;
       if (constraints._tag === "Ok") this.constraints = constraints.value;
       this.refreshFailure = undefined;
+      this.switchFailure = undefined;
       if (this.selected !== "") await this.loadRecords();
     } finally {
       this.refreshing = false;

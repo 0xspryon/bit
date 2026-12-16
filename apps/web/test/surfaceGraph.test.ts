@@ -116,15 +116,88 @@ describe("a count cell", () => {
     expect(countCell(host, "int", goal, true)).toEqual({ own: 1 });
   });
 
-  test("the whole target: below is the on-or-below total less the node's own", () => {
+  test("one goal's below is the store's observationsUnder, as read", () => {
+    // observationsBelow (4) − observations (1) would be 3 as well here; the next case
+    // pulls them apart, so the figure can only be the field.
+    const apart = goalCountsOf([
+      {
+        path: "h:80",
+        depth: 0,
+        level: "host",
+        observations: 1,
+        observationsBelow: 1,
+        observationsUnder: 1,
+        questions: 0,
+        openQuestions: 0,
+        intents: 0,
+        intentsBelow: 0,
+      } satisfies SurfaceStructureNode,
+    ]);
+    expect(countCell(host, "obs", apart, true)).toEqual({ own: 1, below: 1 });
+  });
+
+  test("the whole target: the tree's on-or-below total itself, in all — never total less own", () => {
     expect(countCell(host, "assets", undefined, true)).toEqual({
       own: 1,
-      below: 3,
+      inAll: 4,
     });
     expect(countCell(host, "obs", undefined, true)).toEqual({
       own: 2,
-      below: 3,
+      inAll: 5,
     });
+    expect(countCell(host, "obs", undefined, false)).toEqual({ own: 2 });
+  });
+
+  test("an observation on an operation and on its member: the whole target shows 1 · 1 in all, one goal 1 · 1 below", () => {
+    // The store counts the observation once in the operation's on-or-below total, so a
+    // subtraction would say nothing is below it; each view shows its own field instead.
+    const cart = buildGraph([
+      node("h", null, { path: "h:80", level: "host" }),
+      node("op", "h", {
+        path: "GET h:80/api/cart",
+        key: "GET",
+        level: "operation",
+        protocol: "rest",
+        observations: 1,
+        observationsBelow: 1,
+      }),
+      node("m", "op", {
+        path: "GET h:80/api/cart query: ref",
+        key: "query: ref",
+        level: "member",
+        observations: 1,
+        observationsBelow: 1,
+      }),
+    ]).byId.get("op")!;
+    expect(countCell(cart, "obs", undefined, true)).toEqual({
+      own: 1,
+      inAll: 1,
+    });
+    const goalCart = goalCountsOf([
+      {
+        path: "GET h:80/api/cart",
+        depth: 1,
+        level: "operation",
+        observations: 1,
+        observationsBelow: 1,
+        observationsUnder: 1,
+        questions: 0,
+        openQuestions: 0,
+        intents: 0,
+        intentsBelow: 0,
+      } satisfies SurfaceStructureNode,
+    ]);
+    expect(countCell(cart, "obs", goalCart, true)).toEqual({
+      own: 1,
+      below: 1,
+    });
+  });
+
+  test("a collapsed row with nothing on or below it shows no roll-up", () => {
+    const bare = buildGraph([node("e", null, { path: "e:80", level: "host" })])
+      .nodes[0]!;
+    expect(countCell(bare, "obs", undefined, true)).toEqual({ own: 0 });
+    expect(countCell(bare, "assets", undefined, true)).toEqual({ own: 0 });
   });
 });
 
