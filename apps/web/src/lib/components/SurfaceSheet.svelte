@@ -64,14 +64,9 @@
     return Date.now();
   });
 
-  /** Open questions first; then as the server listed them. */
-  let questions = $derived<SurfaceNodeQuestion[]>(
-    records === undefined
-      ? []
-      : [
-          ...records.questions.filter((each) => each.open),
-          ...records.questions.filter((each) => !each.open),
-        ],
+  /** The node's open questions, as the server listed them (it lists no answered one). */
+  let questions = $derived<readonly SurfaceNodeQuestion[]>(
+    records?.questions ?? [],
   );
   /** Newest first. */
   let observations = $derived<SurfaceNodeObservation[]>(
@@ -183,13 +178,9 @@
             {#each questions as question (question.address)}
               <li class="card">
                 <div class="lead">
-                  {#if question.open}
-                    <span class="pill warning"
-                      ><span class="glyph" aria-hidden="true">?</span>open</span
-                    >
-                  {:else}
-                    <span class="pill">answered</span>
-                  {/if}
+                  <span class="pill warning"
+                    ><span class="glyph" aria-hidden="true">?</span>open</span
+                  >
                   <span class="text">{question.text}</span>
                 </div>
                 <div class="meta">

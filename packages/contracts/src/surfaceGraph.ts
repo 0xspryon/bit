@@ -7,8 +7,9 @@
  *   rows `read_surface` and a planner's API structure are made of. Its counts take the goals
  *   the goal reads (surface tree ST4) and leave dismissed observations out, as they do there.
  * - **One node's records for one goal** ({@link SurfaceNodeRecordsView}): the observations
- *   `read_node_observations` reads on that node, the questions the briefing's own derivation
- *   (`openQuestionsOf`) finds about it, and the goal's unfinished intents that name it.
+ *   `read_node_observations` reads on that node, the open questions the briefing's own
+ *   derivation (`openQuestionsOf`) finds about it, and the goal's unfinished intents that
+ *   name it.
  *
  * There is no whole-target list of records: bit lists a node's questions, intents and
  * observations one goal at a time.
@@ -52,13 +53,14 @@ export const SurfaceNodeObservation = Schema.Struct({
 });
 export type SurfaceNodeObservation = typeof SurfaceNodeObservation.Type;
 
-/** One question (untested dimension) about the node. */
+/**
+ * One open question (untested dimension, not yet answered with evidence) about the node:
+ * what the tree's Q counts. An answered one is not listed.
+ */
 export const SurfaceNodeQuestion = Schema.Struct({
   /** `obs_000023#u2`: the address an agent names it by. */
   address: Schema.String,
   text: Schema.String,
-  /** Not yet answered with evidence: what the tree's Q counts. */
-  open: Schema.Boolean,
   ...RecordGoal,
 });
 export type SurfaceNodeQuestion = typeof SurfaceNodeQuestion.Type;
@@ -81,7 +83,7 @@ export const SurfaceNodeRecordsView = Schema.Struct({
   path: Schema.String,
   /** Oldest first, as the store reads them. */
   observations: Schema.Array(SurfaceNodeObservation),
-  /** Graph order: the newest raising observation first. */
+  /** The open ones only, in graph order: the newest raising observation first. */
   questions: Schema.Array(SurfaceNodeQuestion),
   /** In the goal's intent order. */
   intents: Schema.Array(SurfaceNodeIntent),

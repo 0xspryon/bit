@@ -8,8 +8,10 @@
  *   dismissed observation is not — each filled in from its goal's own `observationsForGoal`;
  * - **questions** are the briefing's own derivation, `openQuestionsOf`, over each readable
  *   goal's four reads (what `list_open_questions` and `read_observation` run), kept where
- *   the question is about this node: `open` is "not answered with evidence", which is the
- *   tree's open-question count's rule;
+ *   the question is about this node and still open — "not answered with evidence", which
+ *   is the tree's open-question count's rule, so the sheet lists what the row's Q counts.
+ *   An answered question is left out here, as a finished intent is: a filter over an
+ *   existing read, not a new count;
  * - **intents** are the goal's own (`intentsForGoal`) that name the node
  *   (`intentNodesForGoal`) and are not finished — the tree's intent count's rule.
  */
@@ -85,10 +87,10 @@ export const surfaceNodeRecords = (
         read.schedules,
       )) {
         if (question.about !== nodePath) continue;
+        if (question.status === "addressedWithEvidence") continue;
         questions.push({
           address: question.address,
           text: question.dimension,
-          open: question.status !== "addressedWithEvidence",
           goalId: each,
           goalTitle: titleOf(each),
         });

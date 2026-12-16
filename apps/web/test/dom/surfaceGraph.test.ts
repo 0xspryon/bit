@@ -383,7 +383,6 @@ const fakeWith = (setup: (fake: FakeServer) => void = () => {}) => {
       {
         address: "obs_1#u1",
         text: "Does the id belong to the session's customer?",
-        open: true,
         goalId: "goal_1",
         goalTitle: "IDOR across customers",
       },
