@@ -406,14 +406,31 @@ export const claudeCodeOfferedModels = (
  * (`spawnOwnedCli`) and the start's model list's ({@link listModelsContained}) alike (fuo,
  * N-n3: one implementation, not two).
  */
-interface ContainedCli {
+interface ContainedCli extends Containment {
   readonly child: ChildProcess;
+}
+
+/** What holds one contained CLI beyond the child itself (fup, O-n2: declared once). */
+interface Containment {
   /** Whether the kernel confirmed at spawn that the child leads its own group. */
   readonly ownsGroup: boolean;
-  /** The scope when there is one, which holds everything the CLI starts; else a tracker. */
+  /**
+   * The CLI and everything it started, followed by pid and start time, which is what is
+   * signalled to stop it: Claude Code starts each Bash tool in a session of its own, out of
+   * the CLI's group (A6 F5's third review). The scope when there is one, which holds
+   * everything the CLI ever starts; else a tracker (`trackProcessTree`).
+   */
   readonly tree: ProcessTree;
+  /**
+   * The systemd user scope the CLI runs in, when the server can give one
+   * ({@link ClaudeCodeHarnessOptions.containment}): its watcher ends it when the server dies
+   * (`userScopes.ts`, bug-forge B fix 2).
+   */
   readonly scope: ScopeHandle | undefined;
-  /** The owned-process record, so the next boot ends a CLI this server left running. */
+  /**
+   * The owned-process record of the CLI (`ownedProcesses.ts`), so the next boot ends a CLI
+   * this server left running; dropped once the CLI and its tree are gone.
+   */
   readonly record: string | undefined;
 }
 
@@ -440,7 +457,7 @@ const spawnContainedCli = (
   },
 ): {
   readonly child: ChildProcessWithoutNullStreams;
-  readonly contained: ContainedCli | undefined;
+  readonly contained: Containment | undefined;
 } => {
   const unit =
     where.scopes === undefined
@@ -474,7 +491,6 @@ const spawnContainedCli = (
   return {
     child,
     contained: {
-      child,
       ownsGroup,
       tree: scope ?? trackProcessTree(pid, ownsGroup),
       scope,
@@ -494,7 +510,7 @@ const spawnContainedCli = (
  * its owned-process record (the next boot has nothing of it to end), and its scope, cleared
  * from the user manager if it ended `failed`. Never fails.
  */
-const releaseContained = (cli: ContainedCli): Effect.Effect<void> =>
+const releaseContained = (cli: Containment): Effect.Effect<void> =>
   Effect.suspend(() => {
     if (cli.record !== undefined) forgetOwnedProcess(cli.record);
     return cli.scope === undefined ? Effect.void : cli.scope.release;
@@ -538,7 +554,7 @@ const listModelsContained = (
       // Read and dropped: an unread pipe fills and stalls the CLI.
       child.stderr.resume();
       child.stderr.on("error", () => undefined);
-      if (contained !== undefined) started.push(contained);
+      if (contained !== undefined) started.push({ child, ...contained });
       return child;
     };
     const stopAll = Effect.suspend(() => {
@@ -1438,33 +1454,14 @@ interface SessionRecord {
  * The CLI process one session runs in, spawned by this harness in a process group of its
  * own, so the tool processes it starts can be stopped with it.
  */
-interface OwnedCli {
-  readonly child: ChildProcess;
-  /** Whether the kernel confirmed at spawn that the child leads its own group. */
-  readonly ownsGroup: boolean;
-  /**
-   * The CLI and everything it started, followed by pid and start time, which is what is
-   * signalled to stop it: Claude Code starts each Bash tool in a session of its own, out of
-   * the CLI's group (A6 F5's third review). See `trackProcessTree`.
-   *
-   * **Kept current while the CLI lives**, re-read every `cliTreeRefresh`, not only when a
-   * stop starts (A6 F5's fourth review): a tool the CLI starts in a session of its own is
-   * reparented the moment the CLI dies, and a tree read only after that — a crash, an OOM
-   * kill — could no longer find it. What the last read saw is stopped at the exit.
+interface OwnedCli extends ContainedCli {
+  /*
+   * Its `tree` is **kept current while the CLI lives**, re-read every `cliTreeRefresh`, not
+   * only when a stop starts (A6 F5's fourth review): a tool the CLI starts in a session of
+   * its own is reparented the moment the CLI dies, and a tree read only after that — a
+   * crash, an OOM kill — could no longer find it. What the last read saw is stopped at the
+   * exit.
    */
-  readonly tree: ProcessTree;
-  /**
-   * The systemd user scope the CLI runs in, when the server can give one
-   * ({@link ClaudeCodeHarnessOptions.containment}): then {@link tree} is this scope, which
-   * holds everything the CLI ever starts, and its watcher ends it when the server dies
-   * (`userScopes.ts`, bug-forge B fix 2).
-   */
-  readonly scope: ScopeHandle | undefined;
-  /**
-   * The owned-process record of the CLI (`ownedProcesses.ts`), so the next boot ends a CLI
-   * this server left running; dropped once the CLI and its tree are gone.
-   */
-  readonly record: string | undefined;
   /**
    * The stop under way, if one is. A second asker — `endSession` arriving while the exit
    * handler stops what a dead CLI left — waits for it rather than starting another, so
@@ -4645,7 +4642,7 @@ export const claudeCodeHarness = (
           const cli: OwnedCli | undefined =
             contained === undefined
               ? undefined
-              : { ...contained, stopping: undefined };
+              : { child, ...contained, stopping: undefined };
           record.cli = cli;
           // See `OwnedCli.tree`. Unref'd: a CLI's watch must not keep the server alive.
           const watch =
