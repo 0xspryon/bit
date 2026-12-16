@@ -349,7 +349,35 @@ export const questionSubjectOf = (
  * How many attempts' shown calls `record_observation` remembers at once (fun, R1-n3): far
  * more than run at a time, so only an attempt long ended is forgotten.
  */
-const SHOWN_QUESTIONS_ATTEMPTS = 256;
+export const SHOWN_QUESTIONS_ATTEMPTS = 256;
+
+/**
+ * The calls already shown the known questions, by attempt, then operation_id: the same call
+ * sent again is taken as it is. Bounded (fun, R1-n3): past `limit` attempts the one shown a
+ * list longest ago goes. Its own value so the bound is tested (fun fix 1, L1: Q4).
+ */
+export const shownCallsMemory = (limit: number = SHOWN_QUESTIONS_ATTEMPTS) => {
+  const shown = new Map<string, Set<string>>();
+  return {
+    has: (attemptId: string, operationId: string): boolean =>
+      shown.get(attemptId)?.has(operationId) === true,
+    remember: (attemptId: string, operationId: string): void => {
+      const calls = shown.get(attemptId) ?? new Set<string>();
+      calls.add(operationId);
+      // Re-inserted, so the map's order is the order attempts were last shown a list.
+      shown.delete(attemptId);
+      shown.set(attemptId, calls);
+      while (shown.size > limit) {
+        const oldest = shown.keys().next().value;
+        if (oldest === undefined) break;
+        shown.delete(oldest);
+      }
+    },
+    forget: (attemptId: string): void => {
+      shown.delete(attemptId);
+    },
+  };
+};
 
 /** How many known questions the once-per-call answer lists. */
 const KNOWN_QUESTIONS_SHOWN = 10;
@@ -992,19 +1020,7 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
      * without the call (stopped, recovered) is forgotten that way. Forgetting costs at most
      * one more showing of a list, never a refusal that cannot be passed.
      */
-    const shownQuestions = new Map<string, Set<string>>();
-    const rememberShown = (attemptId: string, operationId: string): void => {
-      const calls = shownQuestions.get(attemptId) ?? new Set<string>();
-      calls.add(operationId);
-      // Re-inserted, so the map's order is the order attempts were last shown a list.
-      shownQuestions.delete(attemptId);
-      shownQuestions.set(attemptId, calls);
-      while (shownQuestions.size > SHOWN_QUESTIONS_ATTEMPTS) {
-        const oldest = shownQuestions.keys().next().value;
-        if (oldest === undefined) break;
-        shownQuestions.delete(oldest);
-      }
-    };
+    const shownQuestions = shownCallsMemory();
     /**
      * What `record_observation` says, once per call, to dimensions about a node that other
      * work already asked about ({@link knownQuestionsDetail}), or undefined: the open
@@ -1038,9 +1054,7 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
           return about === undefined ? [] : [questionSubjectOf(about)];
         });
         if (subjects.length === 0) return undefined;
-        if (
-          shownQuestions.get(caller.attemptId)?.has(input.operationId) === true
-        )
+        if (shownQuestions.has(caller.attemptId, input.operationId))
           return undefined;
         const found = yield* withTargetStore(stores, caller.targetId, (store) =>
           Effect.gen(function* () {
@@ -1085,7 +1099,7 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
           }),
         ).pipe(Effect.orElseSucceed(() => []));
         if (found.length === 0) return undefined;
-        rememberShown(caller.attemptId, input.operationId);
+        shownQuestions.remember(caller.attemptId, input.operationId);
         return knownQuestionsDetail(found);
       });
     /**
@@ -1648,7 +1662,7 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
           // end a Claude Code sub-agent made — whose frames the narration never carries — is
           // seen too. A replay committed nothing new: its first call already said so.
           // Its calls shown known questions are forgotten with it (fun, R1-n3).
-          shownQuestions.delete(result.attemptId);
+          shownQuestions.forget(result.attemptId);
           if (!result.replayed && Option.isSome(ends))
             yield* PubSub.publish(ends.value.published, {
               targetId: caller.targetId,

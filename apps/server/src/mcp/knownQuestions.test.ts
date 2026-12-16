@@ -27,6 +27,8 @@ import {
   knownQuestionsDetail,
   questionSubjectOf,
   RECORD_OBSERVATION_DESCRIPTION,
+  SHOWN_QUESTIONS_ATTEMPTS,
+  shownCallsMemory,
 } from "./tools";
 
 const directory = mkdtempSync(join(tmpdir(), "bit-known-questions-"));
@@ -59,6 +61,26 @@ const THIRD = {
   harnessSessionId: "ses_third",
   workerId: "worker-3",
 } as const;
+
+/** A second attempt on the first attempt's intent (fun fix 1, L1: Q2). */
+const FOURTH = {
+  ...BINDING,
+  attemptId: "attempt-4",
+  harnessSessionId: "ses_fourth",
+  workerId: "worker-4",
+} as const;
+
+class FourthCredential extends Context.Service<
+  FourthCredential,
+  IssuedCredential
+>()("test/KnownQuestionsFourthCredential") {
+  static readonly layer = Layer.effect(
+    FourthCredential,
+    Effect.flatMap(McpCredentials, (credentials) =>
+      credentials.issue({ ...FOURTH, attemptFence: 0 }),
+    ),
+  );
+}
 
 class ThirdCredential extends Context.Service<
   ThirdCredential,
@@ -108,6 +130,7 @@ const testLayer = Layer.unwrap(
       TestCredential.layer,
       OtherCredential.layer,
       ThirdCredential.layer,
+      FourthCredential.layer,
     ),
   ),
 ).pipe(
@@ -128,6 +151,7 @@ let url = "";
 let token = "";
 let otherToken = "";
 let thirdToken = "";
+let fourthToken = "";
 
 beforeAll(async () => {
   await runtime.runPromise(
@@ -149,6 +173,7 @@ beforeAll(async () => {
       token = Redacted.value((yield* TestCredential).token);
       otherToken = Redacted.value((yield* OtherCredential).token);
       thirdToken = Redacted.value((yield* ThirdCredential).token);
+      fourthToken = Redacted.value((yield* FourthCredential).token);
     }),
   );
 });
@@ -170,7 +195,7 @@ interface Answer {
 }
 
 const call = async (
-  name: "record_observation",
+  name: "record_observation" | "end_attempt",
   args: Record<string, unknown>,
   bearer = token,
 ): Promise<Answer> => {
@@ -497,5 +522,94 @@ describe("what a worker noticed on the way is asked for once, in its protocol (f
       expect(text).not.toContain(needle);
       expect(ASSET_MEMBERS_DESCRIPTION).not.toContain(needle);
     }
+  });
+});
+
+describe("what the known questions leave out, and how long a showing is remembered (fun fix 1, L1: Q2-Q4)", () => {
+  test("a question the call itself addresses is not shown to it, from an attempt whose intent addresses nothing (Q2)", async () => {
+    // Another attempt on the first attempt's intent: an intent may answer its own questions.
+    await runtime.runPromise(
+      Effect.flatMap(ObservationStore, (store) =>
+        store.seedAttempt({
+          ...FOURTH,
+          goalId: "goal-1",
+          goal: "Carts are private.",
+          question: `Question of ${FOURTH.intentId}.`,
+          harnessInstanceId: "claude-code",
+          providerId: "anthropic",
+          modelId: "claude-haiku-4-5",
+          modelOptions: null,
+        }),
+      ),
+    );
+    const raised = await call(
+      "record_observation",
+      observation(
+        "obs-lang",
+        ["cookie: lang"],
+        [{ question: "Is lang reflected unescaped?", about: "cookie: lang" }],
+      ),
+    );
+    expect(raised.isError ? raised.text : "recorded").toBe("recorded");
+    const address = `${String(raised.data["observation_id"])}#u0`;
+    const answering = await call(
+      "record_observation",
+      {
+        ...observation(
+          "obs-lang-answer",
+          ["cookie: lang"],
+          [{ question: "Is lang stored per account?", about: "cookie: lang" }],
+        ),
+        addresses_dimensions: [address],
+      },
+      fourthToken,
+    );
+    expect(answering.isError ? answering.text : "recorded").toBe("recorded");
+  });
+
+  test("an attempt's end forgets the calls it was shown a list for, so the same call is shown it again (Q3)", async () => {
+    const asked = observation(
+      "obs-csrf-rotated",
+      ["cookie: csrf"],
+      [{ question: "Is csrf rotated per request?", about: "cookie: csrf" }],
+    );
+    const first = await call("record_observation", asked, otherToken);
+    expect(first.data["reason"]).toBe("known_questions");
+    const ended = await call(
+      "end_attempt",
+      {
+        operation_id: "end-q3",
+        verdict: "negative",
+        reason: "Both writes were refused 409.",
+        handoff_summary: "Tried two writes: 409 both times.",
+      },
+      otherToken,
+    );
+    expect(ended.isError ? ended.text : "ended").toBe("ended");
+    const again = await call("record_observation", asked, otherToken);
+    expect(again.data["reason"]).toBe("known_questions");
+  });
+
+  test("past the cap, the attempt shown a list longest ago is forgotten; a newer showing keeps an attempt (Q4)", () => {
+    const memory = shownCallsMemory();
+    memory.remember("a-0", "op");
+    memory.remember("a-1", "op");
+    for (let index = 2; index < SHOWN_QUESTIONS_ATTEMPTS; index += 1)
+      memory.remember(`a-${String(index)}`, "op");
+    // Shown again: now the newest.
+    memory.remember("a-0", "op-2");
+    expect([memory.has("a-0", "op"), memory.has("a-1", "op")].join()).toBe(
+      "true,true",
+    );
+    memory.remember("a-new", "op");
+    expect(
+      [
+        memory.has("a-0", "op"),
+        memory.has("a-1", "op"),
+        memory.has("a-new", "op"),
+      ].join(),
+    ).toBe("true,false,true");
+    memory.forget("a-new");
+    expect(memory.has("a-new", "op")).toBe(false);
   });
 });
