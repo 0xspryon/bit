@@ -196,9 +196,14 @@
     element?.focus();
   }
 
+  /**
+   * Opens the sheet on a row, and puts the keyboard focus on that row: ↑ ↓ then go on from
+   * the row the operator pressed, whatever moved the pointer (a mouse focuses it anyway; a
+   * touch or an assistive click may not).
+   */
   function openSheet(row: Row): void {
-    cursor = row.node.nodeId;
     graph.select(row.node.path);
+    void focusRow(row.node.nodeId);
   }
 
   function closeSheet(): void {

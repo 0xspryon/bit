@@ -711,6 +711,16 @@ describe("the sheet", () => {
     expect(document.activeElement?.getAttribute("data-node")).toBe("n_order");
   });
 
+  test("a pressed row takes the focus, so ↓ goes on from it", async () => {
+    const { app } = await show();
+    click(rowOf("n_host"));
+    await settle();
+    expect(document.activeElement?.getAttribute("data-node")).toBe("n_host");
+    press("ArrowDown");
+    await settle();
+    expect(app.surfaceGraph.selected).toBe(ORDER);
+  });
+
   test("→ and ← open and close a node", async () => {
     await show();
     rowOf("n_order").focus();
