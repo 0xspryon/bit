@@ -368,8 +368,8 @@ const nothingReady = (listings: readonly HarnessListing[]): string =>
 /**
  * An instance with the instance file's model labels applied (goal port D1).
  *
- * **Read through, never copied** (fuo, N-L1): a Claude Code instance's `models` and `notice`
- * are getters, which a session's own CLI moves after the start (fun fix 1, L2). A spread
+ * **Read through, never copied** (fuo, N-L1): an instance's `models`, `notice` and
+ * `catalogueRead` are getters, which every ask of the harness moves (fup, item 1). A spread
  * read them once, so an instance with labels kept its start's list for good; these getters
  * ask the driver's instance on every read and label what it says now.
  */
@@ -387,7 +387,26 @@ const labelled = (
         get notice() {
           return instance.notice;
         },
+        get catalogueRead() {
+          return instance.catalogueRead;
+        },
       };
+
+/**
+ * Asks every ready instance for its models now (fup, item 1), together, so that what is
+ * read off {@link HarnessInstance.models} next is each harness's answer of the last few
+ * seconds and not one kept from the start. Never fails: an instance that cannot be asked
+ * says so in its notice. Where bit needs the list — the picker's and the settings' reads, a
+ * settings save — this runs first.
+ */
+export const askHarnessModels = (
+  resolver: HarnessResolver["Service"],
+): Effect.Effect<void> =>
+  Effect.forEach(
+    resolver.instances.filter(isReady),
+    (listing) => listing.instance.refreshModels ?? Effect.void,
+    { concurrency: "unbounded", discard: true },
+  );
 
 export interface HarnessCandidate {
   readonly driver: DriverKind;

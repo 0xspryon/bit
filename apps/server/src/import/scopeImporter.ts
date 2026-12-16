@@ -130,6 +130,7 @@ import {
   type ImporterConversationView,
   type ImporterTurnAccepted,
   type ImportModelDraft,
+  listedModelOf,
   type ModelOptionSelection,
   type QuestionAnswers,
   type QuestionSettled,
@@ -174,7 +175,7 @@ import type {
   LiveAgentSession,
   LiveSessionCloseReason,
 } from "../harness/liveAgentSessions";
-import { resolveSessionModelOptions } from "../harness/modelOptions";
+import { askModels, resolveSessionModelOptions } from "../harness/modelOptions";
 import { HarnessResolver } from "../harness/resolver";
 import { turnStopped } from "../harness/turnStop";
 import { McpCredentials } from "../mcp/credentials";
@@ -1176,6 +1177,8 @@ export class ScopeImporter extends Context.Service<
         }
 
         const harness = resolved.success.harness;
+        // The harness's list as it says it now (fup, item 1).
+        yield* askModels(harness);
         /*
          * **A model the operator named is one its harness's catalogue lists** (U8 review 5),
          * the check a switch makes (`harness/modelSwitch.ts`, `model_unavailable`) and before
@@ -1193,7 +1196,7 @@ export class ScopeImporter extends Context.Service<
           request.predecessor === undefined &&
           pickedModel !== undefined &&
           pickedModel !== "" &&
-          !harness.instance.models.some((entry) => entry.id === choice.model)
+          listedModelOf(harness.instance.models, choice.model) === undefined
         ) {
           return {
             _tag: "refused",

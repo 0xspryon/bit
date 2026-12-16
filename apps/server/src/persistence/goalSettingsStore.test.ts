@@ -1003,6 +1003,70 @@ describe("the check while a harness is down", () => {
     ]);
   });
 
+  test("a ready harness whose list could not be asked keeps any choice, with a warning that it could not be checked (fup, item 1)", () => {
+    const unasked: SettingsCatalogue = {
+      definitions: BUILT_IN_GOAL_AGENT_DEFINITIONS,
+      instances: [{ ...ready, catalogueKnown: false }, down],
+    };
+    const found = goalSettingsCheck(
+      withChallengerPill({
+        harness: "claude-code",
+        model: "claude-opus-5",
+        thinking: "xhigh",
+      }),
+      unasked,
+    );
+    expect(found.problems).toEqual([]);
+    expect(found.warnings).toEqual([
+      {
+        path: "plannerChain.0.pill",
+        message:
+          "Claude Code could not be asked which models it offers, so this choice could not be checked; it is kept, and runs as stored.",
+      },
+    ]);
+  });
+
+  test("a model is found in the harness's list by its id or a dated spelling of it, and a level it does not take is refused at save (fup, item 1)", () => {
+    const dated: SettingsCatalogue = {
+      definitions: BUILT_IN_GOAL_AGENT_DEFINITIONS,
+      instances: [
+        {
+          ...ready,
+          models: [
+            { id: "claude-sonnet-5" },
+            { id: "claude-haiku-4-5-20251001" },
+            {
+              id: "claude-opus-4-6",
+              optionDescriptors: [
+                {
+                  options: [
+                    { id: "default" },
+                    { id: "low" },
+                    { id: "high" },
+                    { id: "max" },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const problems = (model: string, thinking: string | null) =>
+      goalSettingsProblems(
+        withChallengerPill({ harness: "claude-code", model, thinking }),
+        dated,
+      ).map((problem) => problem.message);
+    expect(problems("claude-haiku-4-5", null)).toEqual([]);
+    expect(problems("claude-opus-4-6", "max")).toEqual([]);
+    expect(problems("claude-opus-4-6", "xhigh")).toEqual([
+      "Challenger 1 sets the thinking level 'xhigh', which 'claude-opus-4-6' does not offer (it offers default, low, high, max).",
+    ]);
+    expect(problems("claude-sonnet-4-5", null)).toEqual([
+      "Challenger 1 names the model 'claude-sonnet-4-5', which Claude Code does not list.",
+    ]);
+  });
+
   test("a harness this server does not configure is refused, down or not", () => {
     expect(
       goalSettingsProblems(

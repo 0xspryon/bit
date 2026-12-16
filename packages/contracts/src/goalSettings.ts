@@ -26,7 +26,7 @@
  */
 import { Effect, Schema } from "effect";
 
-import { MODEL_OPTION_DEFAULT_CHOICE } from "./modelOption";
+import { listedModelOf, MODEL_OPTION_DEFAULT_CHOICE } from "./modelOption";
 
 /** Epoch milliseconds. `Schema.Finite` so NaN and Infinity are refused, not shipped. */
 const EpochMillis = Schema.Finite.annotate({
@@ -500,14 +500,19 @@ const pillProblems = (
       ? [
           {
             path,
-            message: `${instance.displayName ?? instance.instanceId} is not available right now; this choice is kept and checked again when it is.`,
+            message:
+              instance.ready === false
+                ? `${instance.displayName ?? instance.instanceId} is not available right now; this choice is kept and checked again when it is.`
+                : // Ready, but its list could not be asked for (fup, item 1): nothing to
+                  // check against, so the choice is kept and runs as stored.
+                  `${instance.displayName ?? instance.instanceId} could not be asked which models it offers, so this choice could not be checked; it is kept, and runs as stored.`,
             warning: true,
           },
         ]
       : [];
   }
   const modelId = pill.model ?? instance.defaultModel;
-  const model = instance.models.find((each) => each.id === modelId);
+  const model = listedModelOf(instance.models, modelId);
   if (pill.model !== null && model === undefined) {
     return [
       {

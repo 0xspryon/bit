@@ -99,7 +99,11 @@ import {
 
 import { agentNamed } from "../agent/promptTexts";
 import { resolveThinkingOptions } from "../harness/modelOptions";
-import { HarnessResolver, isReady } from "../harness/resolver";
+import {
+  askHarnessModels,
+  HarnessResolver,
+  isReady,
+} from "../harness/resolver";
 import { roleDirectory } from "../harness/roleDirectory";
 import { McpCredentials } from "../mcp/credentials";
 import { FleetStore } from "../persistence/fleet";
@@ -300,6 +304,8 @@ export const triageLayer = (options?: {
             agentNamed(store, targetId, choice.definitionId, "triager"),
           );
           if (agent._tag === "Failure") return failed(agent.failure.message);
+          // The harnesses' models as they say them now (fup, item 1).
+          yield* askHarnessModels(resolver);
           const pill = triagerPillFor(choice.pill, triagerCatalogue(resolver));
           const chosen = yield* Effect.result(
             resolver.resolve(pill.harness ?? undefined),

@@ -11,6 +11,8 @@
 import {
   droppedModelOptionIds,
   explicitModelOptionSelections,
+  listedModelOf,
+  MODEL_OPTION_DEFAULT_CHOICE,
   modelOptionDescriptors,
   type ModelOptionSelection,
 } from "@bit/contracts";
@@ -38,6 +40,8 @@ export const resolveSessionModelOptions = (
   what: string,
 ): Effect.Effect<readonly ModelOptionSelection[] | undefined> =>
   Effect.gen(function* () {
+    // Against what the harness says now (fup, item 1), not a list kept from the start.
+    yield* askModels(harness);
     const { options, dropped, fellBack } = modelOptionsFor(
       harness,
       model,
@@ -81,10 +85,25 @@ export const modelOptionsFor = (
    */
   readonly fellBack: readonly string[];
 } => {
-  const descriptors = modelOptionDescriptors(
-    harness.instance.models.find((entry) => entry.id === model),
-  );
   const selections = requested ?? [];
+  // Nothing to resolve against (fup, item 1): the harness could not be asked, so a stored
+  // choice runs as stored and the harness decides. Nothing is dropped and nothing falls back.
+  if (harness.instance.catalogueRead === false) {
+    const kept = selections.flatMap((selection) => {
+      const value = selection.value.trim();
+      return value === "" || value === MODEL_OPTION_DEFAULT_CHOICE
+        ? []
+        : [{ id: selection.id, value }];
+    });
+    return {
+      options: kept.length === 0 ? undefined : kept,
+      dropped: [],
+      fellBack: [],
+    };
+  }
+  const descriptors = modelOptionDescriptors(
+    listedModelOf(harness.instance.models, model),
+  );
   const options = explicitModelOptionSelections(descriptors, selections);
   const fellBack = selections.flatMap((selection) => {
     const raw = selection.value.trim();
@@ -117,8 +136,16 @@ export const thinkingOptions = (
   readonly dropped: readonly string[];
 } => {
   if (thinking === null) return { options: undefined, dropped: [] };
+  // Unread (fup, item 1): sent as stored, under the harness's own option id.
+  const unread = harness.instance.thinkingOption;
+  if (harness.instance.catalogueRead === false && unread !== undefined) {
+    const { options } = modelOptionsFor(harness, model, [
+      { id: unread, value: thinking },
+    ]);
+    return { options, dropped: [] };
+  }
   const descriptor = modelOptionDescriptors(
-    harness.instance.models.find((entry) => entry.id === model),
+    listedModelOf(harness.instance.models, model),
   )[0];
   if (descriptor === undefined)
     return { options: undefined, dropped: [`thinking:${thinking}`] };
@@ -143,6 +170,7 @@ export const resolveThinkingOptions = (
   what: string,
 ): Effect.Effect<readonly ModelOptionSelection[] | undefined> =>
   Effect.gen(function* () {
+    yield* askModels(harness);
     const { options, dropped } = thinkingOptions(harness, model, thinking);
     if (dropped.length > 0) {
       yield* Effect.logWarning(
@@ -152,3 +180,12 @@ export const resolveThinkingOptions = (
     }
     return options;
   });
+
+/**
+ * Asks `harness` for its models now (fup, item 1; `HarnessInstance.refreshModels`), so the
+ * descriptors a session's options resolve against are the harness's answer of the last few
+ * seconds. Never fails; a harness without the ask keeps its startup list.
+ */
+export const askModels = (
+  harness: AgentHarness["Service"],
+): Effect.Effect<void> => harness.instance.refreshModels ?? Effect.void;

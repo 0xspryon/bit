@@ -216,6 +216,26 @@ export const HarnessModelView = Schema.Struct({
 export type HarnessModelView = typeof HarnessModelView.Type;
 
 /**
+ * The entry a stored or picked model id names in a harness's list, for what it offers and
+ * whether it is listed at all (fup, item 1): by its id, or by the same model in another
+ * spelling of the release date — a goal saved as `claude-haiku-4-5` against a list the
+ * harness now gives as `claude-haiku-4-5-20251001` ({@link modelKey}). Narrower than
+ * {@link catalogueEntryOf}, which also reads provider names and provider prefixes for a
+ * screen: what a run is checked and resolved against is the id, or that id dated.
+ */
+export const listedModelOf = <M extends { readonly id: string }>(
+  models: readonly M[] | undefined,
+  model: string,
+): M | undefined => {
+  if (models === undefined) return undefined;
+  const exact = models.find((entry) => entry.id === model);
+  if (exact !== undefined) return exact;
+  const key = modelKey(model);
+  const same = models.filter((entry) => modelKey(entry.id) === key);
+  return same.length === 1 ? same[0] : undefined;
+};
+
+/**
  * The catalogue entry a model name stands for: by its id, or — for a name in a frame's
  * spelling (a dated `claude-haiku-4-5-20251001`, a z.ai `glm-5.3-flash`) — by {@link
  * modelKey} against each entry's id, then its {@link HarnessModelView.reportedAs}.

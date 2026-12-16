@@ -274,6 +274,7 @@ import {
 import { piMcpFile, readOperatorMcpServers } from "./operatorMcp";
 import {
   isPiThinkingLevel,
+  PI_THINKING_OPTION,
   piThinkingDescriptor,
   piThinkingLevels,
   piThinkingOf,
@@ -391,6 +392,8 @@ export interface PiHarnessOptions {
    * credentials for, read once at startup.
    */
   readonly models?: readonly PiModelConfig[] | undefined;
+  /** How long one answer of Pi's catalogue is reused. Defaults to {@link PI_MODELS_REUSE}. */
+  readonly modelListReuse?: Duration.Input | undefined;
   readonly defaultModel?: string | undefined;
   /** The owned-process record directory (`ownedProcesses.ts`); none when absent. */
   readonly recordDirectory?: string | undefined;
@@ -588,7 +591,7 @@ const lineReader = (onRecord: (record: Record<string, unknown>) => void) => {
 };
 
 // ---------------------------------------------------------------------------------------
-// The catalogue, read once at startup
+// The catalogue, read at startup and again whenever bit needs it
 // ---------------------------------------------------------------------------------------
 
 /** One model as Pi's `get_available_models` lists it, as far as this reads it. */
@@ -617,6 +620,12 @@ const listedModel = (value: unknown): ListedModel | undefined => {
     levels: piThinkingLevels(model),
   };
 };
+
+/**
+ * How long one answer of Pi's catalogue is reused (fup, item 1): the picker, the settings
+ * and a save that arrive together share one probe, and nothing older is served.
+ */
+export const PI_MODELS_REUSE = Duration.seconds(5);
 
 /** A program and its arguments, as `spawn` takes them. */
 interface Command {
@@ -996,7 +1005,13 @@ export const piHarness = (
         undefined,
         probeScope("catalogue-probe"),
       );
-      const listed = new Map(probe.models.map((model) => [model.id, model]));
+      /**
+       * Pi's catalogue as it last answered (fup, item 1: asked again whenever bit needs the
+       * list, by {@link askModels}); empty while it could not be asked.
+       */
+      let listed = new Map(probe.models.map((model) => [model.id, model]));
+      /** Whether the last ask was answered: an unread catalogue offers no list. */
+      let read = true;
       const view = (
         id: string,
         label: string | undefined,
@@ -1015,10 +1030,11 @@ export const piHarness = (
           ...(compaction === undefined ? {} : { compactionAt: compaction }),
         };
       };
-      const catalogue: readonly HarnessModelView[] =
+      const catalogueOf = (): readonly HarnessModelView[] =>
         options.models === undefined
-          ? probe.models.map((model) => view(model.id, undefined))
+          ? [...listed.keys()].map((id) => view(id, undefined))
           : options.models.map((model) => view(model.id, model.label));
+      const catalogue = catalogueOf();
       const unlisted = (options.models ?? []).filter(
         (model) => !listed.has(model.id),
       );
@@ -1045,9 +1061,49 @@ export const piHarness = (
           ),
         );
       }
+      /**
+       * Asks Pi for its catalogue again (fup, item 1), as the startup read did: asks that
+       * arrive together share one probe, and an answer is reused for
+       * {@link PI_MODELS_REUSE}. A failed ask leaves the catalogue unread, never the last
+       * answer standing in for it.
+       */
+      const askModels: Effect.Effect<void> = Effect.asVoid(
+        yield* Effect.cachedWithTTL(
+          probePi(
+            binary,
+            environment(),
+            "30 seconds",
+            undefined,
+            probeScope("catalogue-probe"),
+          ).pipe(
+            Effect.match({
+              onSuccess: (answer) => {
+                listed = new Map(
+                  answer.models.map((model) => [model.id, model]),
+                );
+                read = true;
+              },
+              onFailure: (failure) => {
+                listed = new Map();
+                read = false;
+                return failure;
+              },
+            }),
+            Effect.flatMap((failure) =>
+              failure === undefined
+                ? Effect.void
+                : Effect.logWarning(
+                    "Pi did not list its models; no models or thinking levels are offered until it does",
+                    { instanceId: options.instanceId, detail: failure.detail },
+                  ),
+            ),
+          ),
+          options.modelListReuse ?? PI_MODELS_REUSE,
+        ),
+      );
       const windowOf = (model: string): number | undefined =>
         listed.get(model)?.contextWindow;
-      /** The levels `model` offers, as Pi's catalogue said at startup. */
+      /** The levels `model` offers, as Pi's catalogue last said. */
       const levelsOf = (model: string): readonly PiThinkingLevel[] =>
         listed.get(model)?.levels ?? [];
 
@@ -1061,12 +1117,35 @@ export const piHarness = (
         // it believes it can run; whether the provider accepts the key is a prompt away.
         auth: "unknown",
         defaultModel,
-        models: [
-          catalogue.find((model) => model.id === defaultModel) ??
-            view(defaultModel, undefined),
-          ...catalogue.filter((model) => model.id !== defaultModel),
-        ],
-        ...(notice === undefined ? {} : { notice }),
+        // The default first and never twice. Unread: the operator's catalogue, or the
+        // default alone, with nothing known of either (no invented list).
+        get models(): readonly HarnessModelView[] {
+          const current = catalogueOf();
+          if (!read)
+            return options.models === undefined
+              ? [view(defaultModel, undefined)]
+              : current;
+          return [
+            current.find((model) => model.id === defaultModel) ??
+              view(defaultModel, undefined),
+            ...current.filter((model) => model.id !== defaultModel),
+          ];
+        },
+        get notice(): string | undefined {
+          const unread = read
+            ? undefined
+            : "Pi could not be asked which models it offers or which thinking levels they take, so none are offered; a stored choice runs as stored.";
+          return unread === undefined
+            ? notice
+            : notice === undefined
+              ? unread
+              : `${unread} ${notice}`;
+        },
+        get catalogueRead(): boolean {
+          return read;
+        },
+        thinkingOption: PI_THINKING_OPTION,
+        refreshModels: askModels,
       };
 
       const sessions = new Map<string, SessionRecord>();
@@ -2186,8 +2265,9 @@ export const piHarness = (
         // Resolved against `model`'s descriptor by the caller; a level it does not offer
         // cannot arrive, but one for a model Pi did not list is not sent either.
         const chosen = piThinkingOf(options);
+        // While the catalogue is unread, a stored level is sent as stored (fup, item 1).
         const thinking =
-          chosen !== undefined && levelsOf(model).includes(chosen)
+          chosen !== undefined && (!read || levelsOf(model).includes(chosen))
             ? chosen
             : undefined;
         return yield* Semaphore.withPermit(record.switching)(
