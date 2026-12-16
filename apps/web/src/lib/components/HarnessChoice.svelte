@@ -712,6 +712,27 @@
     .choice.popover {
       flex-direction: column;
     }
+    /*
+      Stacked, the rail's rows and an instance's notice can take all of the 340px, and the
+      list that scrolled on its own was left 4px of it (fun fix 1, L3). Here the column
+      scrolls as a whole instead — the notice scrolls away with the rows — and the filter
+      stays in view at its top.
+    */
+    .choice.popover .models {
+      overflow-y: auto;
+    }
+    .choice.popover .model-list {
+      flex: none;
+      overflow-y: visible;
+    }
+    .choice.popover .search-wrap {
+      position: sticky;
+      z-index: 1;
+      top: -8px;
+      margin: -8px -8px 0;
+      padding: 8px 8px 0;
+      background: var(--bg-layer-01);
+    }
     .choice.popover .rail {
       flex: 0 0 auto;
       flex-flow: row wrap;
