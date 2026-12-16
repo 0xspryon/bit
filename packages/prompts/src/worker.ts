@@ -152,7 +152,10 @@ export const WORKER_END_PROTOCOL = `ENDING YOUR ATTEMPT
 
 End your attempt yourself, once, with end_attempt — it is the last thing you do:
 - verdict: "positive" when your observations confirm the intent's claim, "negative" when
-  they rule it out, "inconclusive" when you cannot get further either way. A positive
+  they rule it out, "inconclusive" when you cannot get further either way. The claim is
+  the intent's, as the intent states it — what a yes to its question asserts — and the
+  verdict says whether it held, never whether you found a weakness: a claim refuted by
+  what you found is "negative", whatever that finding means. A positive
   verdict needs at least one positive observation you recorded in this attempt, or bit
   refuses it. A finding intent is the exception: there a positive verdict needs a report
   of the intent that bit's reviewer accepted (submit_report, then await_report_verdict;

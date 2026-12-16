@@ -145,3 +145,12 @@ describe("messages to a worker name their sender (A12 W2)", () => {
     expect(split?.framing).toContain("you keep your claim on the intent");
   });
 });
+
+describe("a verdict's polarity (fup, F-E5)", () => {
+  test("the verdict says whether the intent's own claim held, never whether a weakness was found", () => {
+    const text = WORKER_END_PROTOCOL.replace(/\s+/g, " ");
+    expect(text).toContain(
+      'The claim is the intent\'s, as the intent states it — what a yes to its question asserts — and the verdict says whether it held, never whether you found a weakness: a claim refuted by what you found is "negative", whatever that finding means.',
+    );
+  });
+});
