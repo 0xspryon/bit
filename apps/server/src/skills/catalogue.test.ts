@@ -66,13 +66,14 @@ describe("decode-encoded-value (encv D6)", () => {
   );
   const body = (skill?.body ?? "").replace(/\s+/g, " ");
 
-  test("an opaque value ends in no structure found, after three samples at most, with no generator attack", () => {
+  test("an opaque value is recorded with the result line no structure found, after three samples at most, with no generator attack (fup, F-N5)", () => {
     for (const needle of [
-      'Say "no structure found" after the steps above and stop',
+      "Stop after the steps above: that is a result, not a failure.",
       "Three samples are enough",
       "Do not try to recover a random generator's state or brute-force a seed or a clock",
       "Never invent a structure.",
-      'Record it as **one** observation that lists what you sampled and checked and ends "no structure found", not one per check.',
+      'Record it as **one** observation, not one per check, whose `result_line` is the words "no structure found" and nothing else.',
+      "What you sampled and checked goes in its interpretation, not in that line.",
     ])
       expect(body).toContain(needle);
   });
