@@ -1696,7 +1696,7 @@ const program = Effect.gen(function* () {
   )) {
     const which =
       models.length === 0
-        ? "lists no models, so it runs the stock catalogue with no reportedAs"
+        ? "lists no models, so it runs the models its CLI lists, with no reportedAs"
         : `has no reportedAs for ${models.join(", ")}`;
     const them = models.length === 1 ? "it" : "them";
     console.log(

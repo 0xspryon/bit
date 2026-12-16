@@ -389,7 +389,7 @@ export interface PiHarnessOptions {
   readonly agentDir?: string | undefined;
   /**
    * The picker's catalogue. Absent: every model Pi lists for the providers it holds
-   * credentials for, read once at startup.
+   * credentials for, asked when bit needs the list (fup, item 1).
    */
   readonly models?: readonly PiModelConfig[] | undefined;
   /** How long one answer of Pi's catalogue is reused. Defaults to {@link PI_MODELS_REUSE}. */
