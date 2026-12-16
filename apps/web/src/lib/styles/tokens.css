@@ -122,6 +122,9 @@
   --running-fg: var(--state-fg-success);
   --running-bg: var(--state-bg-success);
   --running-border: var(--state-border-success);
+
+  /* A side sheet over the page (SGP's node detail): a hairline and a long shadow left. */
+  --shadow-sheet: 0 0 0 1px #ffffff1a, -24px 0 48px #00000080;
 }
 
 /* ── Light ── */
@@ -178,6 +181,8 @@
   --running-fg: var(--state-fg-success);
   --running-bg: var(--state-bg-success);
   --running-border: var(--state-border-success);
+
+  --shadow-sheet: 0 0 0 1px #0000001a, -24px 0 48px #00000026;
 }
 
 /* ── Base ── */

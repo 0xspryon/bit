@@ -36,6 +36,7 @@
   import Finding from "./Finding.svelte";
   import Findings from "./Findings.svelte";
   import Constraints from "./Constraints.svelte";
+  import SurfaceGraph from "./SurfaceGraph.svelte";
   import Goals from "./Goals.svelte";
   import PageFrame from "../components/PageFrame.svelte";
   import Sidebar from "../components/Sidebar.svelte";
@@ -87,6 +88,8 @@
       {:else}
         <Assets {app} />
       {/if}
+    {:else if app.navItem === "surface"}
+      <SurfaceGraph {app} />
     {:else if app.navItem === "facts"}
       <Facts {app} />
     {:else if app.navItem === "constraints"}

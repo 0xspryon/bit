@@ -204,6 +204,20 @@ export type Place =
       readonly brief?: string | undefined;
     }
   | EstatePlace
+  /**
+   * The Surface graph page (SGP): `/t/<id>/surface`, with the goal it reads (a goal id, or
+   * `whole` for the whole target), the filter query and the open node in the query string,
+   * so a copied link and a reload restore all three. None of them is a resource that can be
+   * missing: a goal the target does not hold reads as its default goal, a node the tree does
+   * not hold opens nothing.
+   */
+  | {
+      readonly kind: "surface";
+      readonly targetId: string;
+      readonly goal?: string | undefined;
+      readonly query?: string | undefined;
+      readonly node?: string | undefined;
+    }
   | { readonly kind: "scope"; readonly targetId: string }
   /** The Auto-load page on one of the importer's sessions: the AI asset chat. */
   | {
@@ -271,6 +285,11 @@ const OBSERVATION_PARAM = "observation";
 const ATTEMPT_PARAM = "attempt";
 /** The Chat tab's open goal-agent session (goal-loop slice 6a). */
 const SESSION_PARAM = "session";
+/** The Surface graph's segment and its three parameters (SGP). */
+const SURFACE = "surface";
+const SURFACE_GOAL_PARAM = "goal";
+const SURFACE_QUERY_PARAM = "q";
+const SURFACE_NODE_PARAM = "node";
 
 const ESTATE_FILTERS: readonly EstateFilter[] = [
   "all",
@@ -414,6 +433,18 @@ export const placeOf = (app: App): Place => {
     };
   }
 
+  // The Surface graph (SGP): its goal, query and open node.
+  if (app.navItem === SURFACE) {
+    const graph = app.surfaceGraph;
+    return {
+      kind: "surface",
+      targetId,
+      ...(graph.goal === "" ? {} : { goal: graph.goal }),
+      ...(graph.query.trim() === "" ? {} : { query: graph.query }),
+      ...(graph.selected === "" ? {} : { node: graph.selected }),
+    };
+  }
+
   if (app.navItem === "workers" && app.transcriptAttemptId !== "") {
     return { kind: "attempt", targetId, attemptId: app.transcriptAttemptId };
   }
@@ -499,6 +530,17 @@ export const pathOf = (place: Place): string => {
       return place.filter === DEFAULT_FILTER
         ? `${target}/assets/estate`
         : `${target}/assets/estate?${FILTER_PARAM}=${place.filter}`;
+    case "surface": {
+      const params = new URLSearchParams();
+      if (place.goal !== undefined && place.goal !== "")
+        params.set(SURFACE_GOAL_PARAM, place.goal);
+      if (place.query !== undefined && place.query !== "")
+        params.set(SURFACE_QUERY_PARAM, place.query);
+      if (place.node !== undefined && place.node !== "")
+        params.set(SURFACE_NODE_PARAM, place.node);
+      const search = params.toString();
+      return `${target}/${SURFACE}${search === "" ? "" : `?${search}`}`;
+    }
     case "scope":
       return `${target}/assets/scope`;
     case "chat":
@@ -638,6 +680,20 @@ export const parsePath = (path: string): Place => {
       targetId,
       findingId: third,
       ...(revision === undefined ? {} : { revision }),
+    };
+  }
+
+  if (second === SURFACE) {
+    const params = new URLSearchParams(query);
+    const goal = params.get(SURFACE_GOAL_PARAM) ?? "";
+    const asked = params.get(SURFACE_QUERY_PARAM) ?? "";
+    const node = params.get(SURFACE_NODE_PARAM) ?? "";
+    return {
+      kind: "surface",
+      targetId,
+      ...(goal === "" ? {} : { goal }),
+      ...(asked === "" ? {} : { query: asked }),
+      ...(node === "" ? {} : { node }),
     };
   }
 
@@ -800,6 +856,14 @@ export const applyPlace = (app: App, place: Place): Promise<void> => {
       // assign it too. `openTarget` resets it; arriving from another place on the same
       // target does not, so a place that means "the whole estate" has to say so.
       app.estateFilter = place.filter;
+      return SETTLED;
+    case "surface":
+      if (app.navItem !== SURFACE) app.toSection(SURFACE);
+      app.surfaceGraph.arrive(targetId, {
+        goal: place.goal,
+        query: place.query,
+        node: place.node,
+      });
       return SETTLED;
     case "scope":
       app.toSection("assets");

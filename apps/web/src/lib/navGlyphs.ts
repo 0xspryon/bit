@@ -15,11 +15,13 @@ import {
   IconRobot,
   IconSearch,
   IconShield,
+  IconSurface,
   IconUser,
 } from "./icons";
 
 export const navGlyphs: Record<string, typeof IconGoal> = {
   goals: IconGoal,
+  surface: IconSurface,
   facts: IconFacts,
   constraints: IconShield,
   findings: IconSearch,
