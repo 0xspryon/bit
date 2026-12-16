@@ -50,6 +50,7 @@
     type Row,
   } from "../surfaceGraph";
   import type { App } from "../app.svelte";
+  import type { SurfaceFailure } from "../surfaceGraph.svelte";
 
   let { app }: { app: App } = $props();
 
@@ -155,6 +156,12 @@
       ? ""
       : `${graph.refreshFailure.route}\nstatus: ${graph.refreshFailure.status}${graph.refreshFailure.tag === "" ? "" : ` (${graph.refreshFailure.tag})`}\n${graph.refreshFailure.detail}`,
   );
+
+  /** "bit's server answered 409", or that it did not answer at all. */
+  const answeredText = (failure: SurfaceFailure | undefined): string =>
+    failure === undefined || failure.status === "no answer"
+      ? "bit's server did not answer"
+      : `bit's server answered ${failure.status}`;
 
   const pickGoal = (id: string): void => {
     void graph.chooseGoal(id);
@@ -302,10 +309,12 @@
 <svelte:window onkeydown={onWindowKey} />
 
 {#snippet goalChip()}
-  <span class="goal-chip">
-    <IconGoal width="10" height="10" aria-hidden="true" />
-    {graph.wholeTarget ? "whole target" : goalName}
-  </span>
+  {#if goalName !== ""}
+    <span class="goal-chip">
+      <IconGoal width="10" height="10" aria-hidden="true" />
+      {graph.wholeTarget ? "whole target" : goalName}
+    </span>
+  {/if}
 {/snippet}
 
 {#snippet countCellView(row: Row, column: Column)}
@@ -391,7 +400,11 @@
         />Refresh
       </button>
       <span class="link"
-        ><CopyButton text={pageLink} label="Copy link to this view" /></span
+        ><CopyButton
+          text={pageLink}
+          label="Copy link to this view"
+          glyph="link"
+        /></span
       >
     </div>
   </header>
@@ -442,9 +455,8 @@
       <div class="refresh-bar" role="alert">
         <IconWarning width="13" height="13" aria-hidden="true" />
         <span
-          >Refresh didn't work: bit's server answered {graph.refreshFailure
-            .status}. {graph.refreshFailure.detail} The tree below is from the last
-          read.</span
+          >Refresh didn't work: {answeredText(graph.refreshFailure)}. {graph
+            .refreshFailure.detail} The tree below is from the last read.</span
         >
         <CopyButton
           text={refreshErrorText}
@@ -463,9 +475,9 @@
             graph didn't load
           </h2>
           <p>
-            bit's server answered {graph.failure?.status ?? "an error"} while reading
-            the graph for {graph.targetName}. Agents keep running; their records
-            are saved and will show once the page loads.
+            {answeredText(graph.failure)} while reading the graph for {graph.targetName}.
+            Agents keep running; their records are saved and will show once the
+            page loads.
           </p>
           {#if graph.failure !== undefined && graph.failure.detail !== ""}
             <p class="detail">{graph.failure.detail}</p>
@@ -671,32 +683,34 @@
         </footer>
       </div>
     {/if}
-
-    {#if graph.selectedNode !== undefined && graph.readState === "ready"}
-      {@const node = graph.selectedNode}
-      <SurfaceSheet
-        {node}
-        ancestors={ancestorsOf(graph.graph, node.nodeId)}
-        wholeTarget={graph.wholeTarget}
-        records={graph.records?.path === node.path ? graph.records : undefined}
-        recordsState={graph.recordsState}
-        recordsDetail={graph.recordsDetail}
-        constraints={constraintsOn(graph.constraints, node.path)}
-        link={nodeLink}
-        onselect={(path) => {
-          graph.select(path);
-          const target = graph.graph.byPath.get(path);
-          if (target !== undefined) cursor = target.nodeId;
-        }}
-        onclose={closeSheet}
-        onpickgoal={openPicker}
-      />
-    {/if}
   </div>
+
+  <!-- The sheet lies over the whole page, header included (S1), and reflows nothing. -->
+  {#if graph.selectedNode !== undefined && graph.readState === "ready"}
+    {@const node = graph.selectedNode}
+    <SurfaceSheet
+      {node}
+      ancestors={ancestorsOf(graph.graph, node.nodeId)}
+      wholeTarget={graph.wholeTarget}
+      records={graph.records?.path === node.path ? graph.records : undefined}
+      recordsState={graph.recordsState}
+      recordsDetail={graph.recordsDetail}
+      constraints={constraintsOn(graph.constraints, node.path)}
+      link={nodeLink}
+      onselect={(path) => {
+        graph.select(path);
+        const target = graph.graph.byPath.get(path);
+        if (target !== undefined) cursor = target.nodeId;
+      }}
+      onclose={closeSheet}
+      onpickgoal={openPicker}
+    />
+  {/if}
 </div>
 
 <style>
   .page {
+    position: relative;
     display: flex;
     flex: 1;
     flex-direction: column;
@@ -886,7 +900,6 @@
     font: 400 12px/16px var(--font-sans);
   }
   .main {
-    position: relative;
     display: flex;
     flex: 1;
     flex-direction: column;

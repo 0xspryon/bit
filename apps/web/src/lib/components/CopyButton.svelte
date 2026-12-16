@@ -8,12 +8,13 @@
    * does the same). What happened is said in the button's title and in a polite status
    * beside it, for a reader who cannot see the glyph change.
    */
-  import { IconCheck, IconCopy } from "../icons";
+  import { IconCheck, IconCopy, IconLink } from "../icons";
 
   let {
     text,
     label,
     words,
+    glyph = "copy",
   }: {
     text: string;
     label: string;
@@ -22,6 +23,8 @@
      * It then says what happened in its own words: "Copied", "Copy failed".
      */
     words?: string | undefined;
+    /** The glyph: a copy of text, or a link (SGP's "Copy link to this node"). */
+    glyph?: "copy" | "link";
   } = $props();
 
   /** How long the button says what happened before it is a copy button again. */
@@ -61,7 +64,11 @@
   {#if said === "Copied"}
     <IconCheck width="13" height="13" aria-hidden="true" />
   {:else}
-    <IconCopy width="13" height="13" aria-hidden="true" />
+    {#if glyph === "link"}
+      <IconLink width="13" height="13" aria-hidden="true" />
+    {:else}
+      <IconCopy width="13" height="13" aria-hidden="true" />
+    {/if}
   {/if}
   {#if words !== undefined}<span>{said === "" ? words : said}</span>{/if}
 </button>

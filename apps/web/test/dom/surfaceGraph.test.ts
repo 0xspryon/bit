@@ -604,7 +604,7 @@ describe("the sheet", () => {
     click(rowOf("n_order"));
     await settle();
     await settle();
-    expect(text("aside .crumbs")).toBe(`${HOST} / /api/orders/{id}`);
+    expect(text("aside .crumbs")).toBe(`${HOST} / GET /api/orders/{id}`);
     expect(text("aside h2")).toBe("/api/orders/{id}");
     expect(text("aside .path code")).toBe(ORDER);
     expect(all("aside .section-head")).toEqual([
@@ -812,7 +812,7 @@ describe("states", () => {
     });
     expect(text(".failed h2")).toBe("The surface graph didn't load");
     expect(text(".failed p")).toBe(
-      "bit's server answered 503 while reading the graph for acme-corp. Agents keep running; their records are saved and will show once the page loads.",
+      "bit's server answered 409 while reading the graph for acme-corp. Agents keep running; their records are saved and will show once the page loads.",
     );
     expect(text(".size")).toBe("acme-corp");
     fail = false;
@@ -845,7 +845,7 @@ describe("states", () => {
     await settle();
     await settle();
     expect(text(".refresh-bar")).toContain(
-      "Refresh didn't work: bit's server answered 503.",
+      "Refresh didn't work: bit's server answered 409.",
     );
     expect(rowNames()[0]).toBe(HOST);
   });

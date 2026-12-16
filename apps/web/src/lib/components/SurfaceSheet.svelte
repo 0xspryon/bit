@@ -83,6 +83,10 @@
   );
   let intents = $derived(records?.intents ?? []);
 
+  /** A crumb says an operation with its method, as its path does: `GET /api/orders/{id}`. */
+  const crumbOf = (each: GraphNode): string =>
+    each.badgeKind === "method" ? `${each.badge} ${each.name}` : each.name;
+
   let below = (total: number, own: number): string => {
     const under = total - own;
     return under > 0 ? `${String(under)} below` : "nothing below";
@@ -113,12 +117,12 @@
             <button
               type="button"
               class="crumb"
-              onclick={() => onselect(each.path)}>{each.name}</button
+              onclick={() => onselect(each.path)}>{crumbOf(each)}</button
             >{" "}<span class="sep" aria-hidden="true">/</span>
           </li>
         {/each}
         <li>
-          <span class="crumb current" aria-current="page">{node.name}</span>
+          <span class="crumb current" aria-current="page">{crumbOf(node)}</span>
         </li>
       </ol>
     </nav>
@@ -127,7 +131,7 @@
       <SurfaceBadge {node} />
       <h2>{node.name}</h2>
       <span class="grow"></span>
-      <CopyButton text={link} label="Copy link to this node" />
+      <CopyButton text={link} label="Copy link to this node" glyph="link" />
       <button
         type="button"
         class="close"

@@ -51,7 +51,7 @@ export interface SurfaceFailure {
 
 /** The status a refusal's tag carries over HTTP, as the contract declares it. */
 const STATUS_OF: Readonly<Record<string, string>> = {
-  TargetUnavailable: "503",
+  TargetUnavailable: "409",
   TargetNotFound: "404",
   GoalNotFound: "404",
   SurfacePathUnknown: "404",
