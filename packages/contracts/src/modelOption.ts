@@ -216,6 +216,41 @@ export const HarnessModelView = Schema.Struct({
 export type HarnessModelView = typeof HarnessModelView.Type;
 
 /**
+ * The entry a stored or picked model id names in a harness's list, for what it offers and
+ * whether it is listed at all (fup, item 1):
+ *
+ * 1. by its id;
+ * 2. by the same model in another spelling of the release date — a goal saved as
+ *    `claude-haiku-4-5` against a list the harness now gives as `claude-haiku-4-5-20251001`
+ *    ({@link modelKey});
+ * 3. by the model an alias resolves to — a goal saved as `claude-opus-5-5` against a list
+ *    that names it only as `opus` (`reportedAs: claude-opus-5-5`), the way Claude Code
+ *    lists its aliases.
+ *
+ * Each step only when exactly one entry matches: two aliases for one model (z.ai's
+ * `sonnet` and `haiku`, both `glm-5.3-flash`) leave the id unlisted rather than guessed.
+ * Narrower than {@link catalogueEntryOf}, which also reads provider prefixes for a screen.
+ */
+export const listedModelOf = <
+  M extends { readonly id: string; readonly reportedAs?: string | undefined },
+>(
+  models: readonly M[] | undefined,
+  model: string,
+): M | undefined => {
+  if (models === undefined) return undefined;
+  const exact = models.find((entry) => entry.id === model);
+  if (exact !== undefined) return exact;
+  const key = modelKey(model);
+  const same = models.filter((entry) => modelKey(entry.id) === key);
+  if (same.length > 0) return same.length === 1 ? same[0] : undefined;
+  const resolved = models.filter(
+    (entry) =>
+      entry.reportedAs !== undefined && modelKey(entry.reportedAs) === key,
+  );
+  return resolved.length === 1 ? resolved[0] : undefined;
+};
+
+/**
  * The catalogue entry a model name stands for: by its id, or — for a name in a frame's
  * spelling (a dated `claude-haiku-4-5-20251001`, a z.ai `glm-5.3-flash`) — by {@link
  * modelKey} against each entry's id, then its {@link HarnessModelView.reportedAs}.

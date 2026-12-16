@@ -12,13 +12,14 @@ import {
   ConversationModelRefused,
   type ConversationModelApplied,
   type ConversationModelSwitched,
+  listedModelOf,
   type ModelOptionSelection,
 } from "@bit/contracts";
 import { Effect } from "effect";
 
 import type { AgentHarness } from "./agentHarness";
 import type { ModelSwitchFailure } from "./liveAgentSessions";
-import { modelOptionsFor } from "./modelOptions";
+import { askModels, modelOptionsFor } from "./modelOptions";
 import type { HarnessResolver } from "./resolver";
 
 /** What a switch request has been checked into: a model the pinned harness lists. */
@@ -64,13 +65,19 @@ export const checkModelSwitch = (input: {
       ),
     );
     const harness = resolved.harness;
-    const listed = harness.instance.models.map((entry) => entry.id);
-    if (!listed.includes(input.model)) {
+    // The harness's list as it says it now (fup, item 1). A switch is a new choice, so it
+    // is still refused while the list cannot be asked: the id may not be one the harness
+    // can even decode.
+    yield* askModels(harness);
+    if (listedModelOf(harness.instance.models, input.model) === undefined) {
       return yield* new ConversationModelRefused({
         reason: "model_unavailable",
         // The refused model and the catalogue it is not in, never the catalogue itself: an
         // Pi catalogue is dozens of ids, and the picker that sent this lists them.
-        detail: `'${input.model}' is not in the catalogue of ${harness.instance.displayName} (harness instance '${input.instanceId}'), the harness ${input.what} is pinned to. Pick one of its models in the model picker; a model of another harness is a new session.`,
+        detail:
+          harness.instance.catalogueRead === false
+            ? `${harness.instance.displayName} (harness instance '${input.instanceId}'), the harness ${input.what} is pinned to, could not be asked which models it offers, so '${input.model}' cannot be checked; try again once it answers.`
+            : `'${input.model}' is not in the catalogue of ${harness.instance.displayName} (harness instance '${input.instanceId}'), the harness ${input.what} is pinned to. Pick one of its models in the model picker; a model of another harness is a new session.`,
       });
     }
     const { options, dropped } = modelOptionsFor(

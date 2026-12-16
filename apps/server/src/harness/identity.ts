@@ -48,7 +48,7 @@
  * driver would have turned that into a confident answer about a harness nobody can ask.
  */
 import type { HarnessModelView } from "@bit/contracts";
-import { Schema } from "effect";
+import { type Effect, Schema } from "effect";
 
 /**
  * The shape both identities share: a short, trimmed, filename-safe slug.
@@ -159,12 +159,13 @@ export interface HarnessInstance {
    * member on it would be a round trip per repaint for a fact that only changes when the
    * harness's own configuration does.
    *
-   * What that costs, stated rather than hidden: a model added to the harness's catalogue
-   * while this process is running is not in this list until a restart. For Pi that means
-   * logging into a new provider needs a restart before its models can be picked; for
-   * Claude Code the list is the SDK's own (or the instance file's) and does not move at all.
+   * **Asked again whenever bit needs it** (fup, item 1): {@link refreshModels} asks the
+   * harness, and this is its latest answer. So a model added to the harness's catalogue
+   * while this process runs — a Pi provider logged into, a Claude Code folder's first
+   * session fetching the rest of its list — shows on the next ask, not after a restart.
    *
-   * Never empty: an instance that could not be asked reports `[defaultModel]`, because
+   * Never empty: an instance that could not be asked reports `[defaultModel]` (or its
+   * operator-configured catalogue) with {@link catalogueRead} `false`, because
    * "we could not read the catalogue" must not become "this instance can run nothing".
    * An operator may still name a model that is not here — the harness refuses it, and that
    * refusal is the harness's to give rather than ours to guess at.
@@ -187,7 +188,21 @@ export interface HarnessInstance {
    * could not be read (Pi's model list failed: the list is the default model alone). Absent means read. A settings check uses it to tell "this model is not listed"
    * from "nothing is known about this harness's models right now".
    */
-  readonly catalogueRead?: boolean;
+  readonly catalogueRead?: boolean | undefined;
+  /**
+   * The option id a thinking level travels under on this harness (Claude Code's `effort`,
+   * Pi's `thinkingLevel`), so a stored level can still be sent as stored while
+   * {@link catalogueRead} is `false` and no model's descriptor says it (fup, item 1).
+   */
+  readonly thinkingOption?: string;
+  /**
+   * Asks the harness for its models now (fup, item 1: the list comes from the harness at
+   * request time, verbatim), after which {@link models}, {@link notice} and
+   * {@link catalogueRead} are its answer. Asks that arrive together share one, and an answer
+   * is reused for a few seconds. Never fails: a harness that cannot be asked leaves the
+   * catalogue unread and says so in the notice. Absent: the list is fixed at startup.
+   */
+  readonly refreshModels?: Effect.Effect<void>;
 }
 
 /**

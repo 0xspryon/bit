@@ -54,7 +54,9 @@
  *   settings map. `label` is what a screen shows; `reportedAs` is the spelling the CLI's
  *   frames name the model by (`glm-5.3-flash`), so a frame can be matched back to the
  *   entry before any session has said it (see `claudeCodeClient.ts`'s model spellings).
- *   Absent: the driver's own written-down list.
+ *   It is the operator's choice, not a list of bit's: the thinking levels each entry
+ *   offers are still the CLI's, asked when bit needs them (fup, item 1). Absent: the
+ *   models the CLI lists for the folder, asked the same way; bit writes none down.
  * - `defaultModel`: one of `models` when both are given; the first model when only
  *   `models` is.
  * - `maxRetries` (Claude Code): handed to the CLI as `CLAUDE_CODE_MAX_RETRIES`. A provider
@@ -68,13 +70,13 @@
  *   operator registered any MCP server before it starts a triager (`operatorMcp.ts`).
  * - `binary` (Pi): the `pi` command to run; `pi` on the server's `PATH` when absent.
  * - `models` (Pi): `provider/model` ids as Pi names them (`zai/glm-5.3-flash`), with
- *   labels. Absent: every model Pi lists for the providers it holds credentials for, read
- *   once at startup (`piClient.ts`). Pi's frames name a model the way it was asked for, so
+ *   labels. Absent: every model Pi lists for the providers it holds credentials for, asked
+ *   when bit needs the list (`piClient.ts`, fup item 1). Pi's frames name a model the way it was asked for, so
  *   there is no `reportedAs`.
  * - `modelLabels` (either driver): `{ "<model id>": "<label>" }`, what a screen shows for a
- *   model of the instance's catalogue whichever way that catalogue came — Claude Code's
- *   written-down list (`{ "claude-haiku-4-5": "Claude Haiku 4.5" }`), Pi's discovered one,
- *   or `models`. It beats a name the driver reports (Pi names every model it lists), but a
+ *   model of the instance's catalogue whichever way that catalogue came — the models the
+ *   Claude Code CLI lists (`{ "claude-haiku-4-5": "Claude Haiku 4.5" }`), Pi's, or
+ *   `models`. It beats a name the driver reports (Pi names every model it lists), but a
  *   `models` entry's own `label` wins. It only labels: a model it names that the catalogue
  *   lacks is not added. Nothing in code labels a model by name.
  * - `memoryMax` (either driver): a cap on each session's systemd scope — the Pi process or
@@ -112,7 +114,7 @@ export type ConfiguredModel = typeof ConfiguredModel.Type;
 
 /**
  * Labels for models by id, over whatever catalogue the instance has (goal port D1): the
- * driver's own written-down list, Pi's discovered one, or `models`. Labels only; it never
+ * models the harness lists, or `models`. Labels only; it never
  * adds a model or takes one away.
  */
 const ModelLabels = Schema.Record(Trimmed, Trimmed);
@@ -226,7 +228,7 @@ export const modelsWithoutSpelling = (
     if (entry.driver !== "claude-code" || entry.configDir === undefined)
       return [];
     const names = learned(entry.id);
-    // No `models` at all: the stock catalogue, which declares no spellings either. Said as
+    // No `models` at all: the models the CLI lists, which declare no spellings either. Said as
     // an empty list, for the caller to word — unless a session has already reported names.
     if (entry.models === undefined)
       return names.size > 0 ? [] : [{ id: entry.id, models: [] }];

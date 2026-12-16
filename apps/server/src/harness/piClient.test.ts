@@ -15,6 +15,7 @@ import {
 } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   linkSync,
   mkdirSync,
@@ -337,6 +338,58 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
             ?.optionDescriptors,
         ).toBeUndefined();
       }
+    } finally {
+      await close(f);
+    }
+  });
+
+  test("the catalogue is asked again when bit needs it: a model Pi adds shows on the next ask, and a Pi that cannot answer leaves it unread, with no list of bit's (fup, item 1)", async () => {
+    const own = join(root, "agent-ask");
+    mkdirSync(own, { recursive: true });
+    writeFileSync(join(own, "models.json"), fakeModelsJson(model.url));
+    // Pi itself until the flag exists, then a Pi that exits before it lists anything.
+    const flag = join(own, "broken");
+    const wrapper = join(own, "pi-or-not");
+    writeFileSync(
+      wrapper,
+      `#!/bin/sh\n[ -e '${flag}' ] && exit 3\nexec pi "$@"\n`,
+    );
+    chmodSync(wrapper, 0o755);
+    const f = await fixture({
+      agentDir: own,
+      binary: wrapper,
+      modelListReuse: "100 millis",
+    });
+    try {
+      const ids = () => f.harness.instance.models.map((entry) => entry.id);
+      const ask = () =>
+        Effect.runPromise(f.harness.instance.refreshModels ?? Effect.void);
+      expect(ids()).toEqual(["fake/fake-1", "fake/fake-2", "fake/fake-think"]);
+      const grown = JSON.parse(fakeModelsJson(model.url)) as {
+        providers: { fake: { models: Record<string, unknown>[] } };
+      };
+      const first = grown.providers.fake.models[0] ?? {};
+      grown.providers.fake.models.push({
+        ...first,
+        id: "fake-3",
+        name: "Fake Three",
+      });
+      writeFileSync(join(own, "models.json"), JSON.stringify(grown));
+      await Bun.sleep(150);
+      await ask();
+      expect(ids()).toContain("fake/fake-3");
+      expect(f.harness.instance.catalogueRead).toBe(true);
+      expect(f.harness.instance.notice).toBeUndefined();
+
+      writeFileSync(flag, "");
+      await Bun.sleep(150);
+      await ask();
+      expect(ids()).toEqual(["fake/fake-1"]);
+      expect(f.harness.instance.models[0]?.label).toBeUndefined();
+      expect(f.harness.instance.catalogueRead).toBe(false);
+      expect(f.harness.instance.notice ?? "").toContain(
+        "Pi could not be asked which models it offers",
+      );
     } finally {
       await close(f);
     }
@@ -1354,6 +1407,14 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
         ),
       );
       await Effect.runPromise(second.harness.waitForIdle(sessionId));
+      // Idle is the harness's; the listener is a fiber of its own that drains the session's
+      // queue when it is next scheduled, and under a full suite's load that can be after
+      // this line (fup, O-L2: reproduced with a listener 150 ms behind, which fails here
+      // with `[]` exactly as the two logged flakes did).
+      await until(
+        () => details(seen, "reply").length > 0,
+        "the second reply to reach the listener",
+      );
       expect(details(seen, "reply").map((reply) => reply.text)).toEqual([
         "second reply",
       ]);

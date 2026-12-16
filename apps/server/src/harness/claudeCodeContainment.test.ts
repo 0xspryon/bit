@@ -423,7 +423,54 @@ describe.skipIf(skipScopes)("a Claude Code CLI in a scope of its own", () => {
   }, 20_000);
 });
 
+/** The process group `pid` is in, from `/proc/<pid>/stat`; `undefined` once it is gone. */
+const groupOf = (pid: number): number | undefined => {
+  try {
+    const stat = readFileSync(`/proc/${String(pid)}/stat`, "utf8");
+    // After the command's closing parenthesis: state, ppid, pgrp.
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    return Number(fields[2]);
+  } catch {
+    return undefined;
+  }
+};
+
 describe("a Claude Code CLI without a scope", () => {
+  test("leads a process group of its own, so a tool in its group ends with it when it dies on its own (fup, O-L1)", async () => {
+    const groupFile = join(root, `group-${String(counter + 1)}`);
+    const each = await running({}, `${TOOL} & echo $! > '${groupFile}'; `);
+    const groupTool = await until(() => {
+      try {
+        const pid = Number(readFileSync(groupFile, "utf8").trim());
+        return pid > 0 ? pid : undefined;
+      } catch {
+        return undefined;
+      }
+    }, "the tool in the CLI's group");
+    try {
+      // `detached: true`: the kernel made the CLI a group leader, and its tool is in it.
+      expect(groupOf(each.cli)).toBe(each.cli);
+      expect(groupOf(groupTool)).toBe(each.cli);
+      // The CLI dies on its own; what it started in its group must not outlive it.
+      process.kill(each.cli, "SIGKILL");
+      await until(
+        () => !alive(groupTool),
+        "the CLI's group to be stopped",
+        5_000,
+      );
+      expect(alive(groupTool)).toBe(false);
+    } finally {
+      for (const pid of [groupTool, each.tool]) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          // Gone already.
+        }
+      }
+      await close(each);
+    }
+  }, 20_000);
+
   test("is recorded, so the next boot's reaper ends a CLI a killed server left, and its group", async () => {
     // The tool here shares the CLI's group: without a scope, a tool in a session of its
     // own is beyond the record's reach (the documented limit; the scope is the fix).

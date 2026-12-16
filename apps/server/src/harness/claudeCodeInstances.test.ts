@@ -214,7 +214,7 @@ describe("a configured instance", () => {
     ]);
   });
 
-  test("a configured model the stock list knows keeps its reasoning descriptor", async () => {
+  test("a configured model takes no level bit wrote down: only the CLI's answer gives one (fup, item 1)", async () => {
     const { sdk } = scriptedSdk();
     const instance = await withHarness(
       { sdk, models: [{ id: "claude-sonnet-5", label: "Sonnet" }] },
@@ -222,7 +222,9 @@ describe("a configured instance", () => {
     );
     expect(instance.defaultModel).toBe("claude-sonnet-5");
     expect(instance.models[0]?.label).toBe("Sonnet");
-    expect(instance.models[0]?.optionDescriptors?.[0]?.id).toBe("effort");
+    expect(instance.models[0]?.optionDescriptors).toBeUndefined();
+    // Never asked (no lister): unread, so a stored level runs as stored.
+    expect(instance.catalogueRead).toBe(false);
   });
 
   test("provenance records the instance's provider, and the model as asked", async () => {

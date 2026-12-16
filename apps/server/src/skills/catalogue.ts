@@ -189,9 +189,10 @@ your duplicate and send again as the answer says.
    what a client sees. Do not try to recover a random generator's state or brute-force a
    seed or a clock: that is not this skill.
 6. **Opaque.** Random-looking, different on every issue, no structure after decoding, no
-   hash of a known input. Say "no structure found" after the steps above and stop: that is
-   a result, not a failure. Never invent a structure. Record it as **one** observation that
-   lists what you sampled and checked and ends "no structure found", not one per check.
+   hash of a known input. Stop after the steps above: that is a result, not a failure.
+   Never invent a structure. Record it as **one** observation, not one per check, whose
+   \`result_line\` is the words "no structure found" and nothing else. What you sampled
+   and checked goes in its interpretation, not in that line.
 
 ## What to record
 

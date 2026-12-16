@@ -151,7 +151,6 @@ import {
   Deferred,
   Effect,
   Layer,
-  Option,
   Queue,
   Redacted,
   Semaphore,
@@ -275,32 +274,17 @@ export const CLAUDE_CODE_DEFAULT_MODEL = "claude-sonnet-5";
 export const CLAUDE_CODE_EFFORT_OPTION = "effort";
 
 /**
- * The reasoning levels this harness offers, and the one caveat worth stating.
- *
- * The five are the SDK's own `EffortLevel` union verbatim, so the ladder moves when the
- * dependency does. **Which models accept one is written down rather than observed**, for
- * the same reason the model list itself is: the SDK reports `supportsEffort` and
- * `supportedEffortLevels` on a *live query*'s model descriptor, so reading it at
- * layer-build time would mean starting a CLI session and prompting nothing to ask. The
- * honest consequence is recorded instead of hidden — the Claude 5 models carry this
- * descriptor and the 4-5 models carry none, and an operator who needs effort on a model
- * not listed with it can still get it from the harness's own configuration rather than
- * from a control this server offered on a guess.
+ * What a screen calls each effort level the CLI names. **Display only, and not a list of
+ * what exists**: which levels a model takes is the CLI's answer alone (`supportedModels()`,
+ * {@link claudeCodeEffortDescriptor}); a level it names that is not here is shown as the CLI
+ * spells it.
  */
-const CLAUDE_CODE_EFFORT: ModelOptionDescriptor = {
-  id: CLAUDE_CODE_EFFORT_OPTION,
-  label: "Thinking",
-  type: "select",
-  options: [
-    // Absence is how the SDK is told "your default", so this choice is dropped at the
-    // edge rather than sent — see {@link claudeCodeEffortOf}.
-    { id: MODEL_OPTION_DEFAULT_CHOICE, label: "Default", isDefault: true },
-    { id: "low", label: "Low" },
-    { id: "medium", label: "Medium" },
-    { id: "high", label: "High" },
-    { id: "xhigh", label: "Extra high" },
-    { id: "max", label: "Maximum" },
-  ],
+const EFFORT_LABELS: Readonly<Record<string, string>> = {
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra high",
+  max: "Maximum",
 };
 
 /**
@@ -317,72 +301,34 @@ const claudeCodeEffortOf = (
   const value = options?.find(
     (option) => option.id === CLAUDE_CODE_EFFORT_OPTION,
   )?.value;
+  // Already resolved against the model's own levels, as the CLI named them (or kept as
+  // stored when the CLI could not be asked): sent as it is, and the CLI's to refuse.
   if (value === undefined || value === MODEL_OPTION_DEFAULT_CHOICE)
     return undefined;
-  return CLAUDE_CODE_EFFORT.options.some((choice) => choice.id === value)
-    ? (value as EffortLevel)
-    : undefined;
+  return value as EffortLevel;
 };
 
-/**
- * The models this harness offers the picker.
- *
- * **Written down, and that is the honest shape here.** The SDK's own listing —
- * `supportedModels()` — hangs off a *live query* object, exactly like `accountInfo()`
- * does, so reading it at layer-build time would mean spawning a CLI session and prompting
- * nothing just to ask what models exist. `identity.ts` already refuses to probe `auth` for
- * that reason and this is the same obstacle, so it gets the same answer: state what is
- * known, do not invent a probe.
- *
- * Every id here appears in the installed `@anthropic-ai/claude-agent-sdk` build, so the
- * list moves when the dependency does rather than when somebody remembers to edit it.
- *
- * **Ids rather than the `sonnet`/`opus`/`haiku` aliases the SDK also accepts.** An alias
- * resolves inside the harness, so an attempt row that recorded one would say which family
- * ran and not which build — and `model_id` is provenance. An operator who wants an alias
- * can still name one: the list is what the picker offers, never what the harness accepts.
- *
- * **No `contextLimit` on any entry, and that is the same refusal.** `ModelInfo` carries no
- * context-window field at all, so there is nothing here to read one from; the only figure
- * this driver states is `getContextUsage().maxTokens`, which belongs to a *session* and to
- * the account that opened it (DECISIONS.md §24.4 saw 1 000 000 for `claude-sonnet-5` on
- * this account). Writing that into this list would turn one observation into a constant
- * every future deployment would inherit, so the limit rides the session instead and the
- * picker says nothing about a window it cannot know.
- */
-export const CLAUDE_CODE_MODELS: readonly HarnessModelView[] = [
-  { id: CLAUDE_CODE_DEFAULT_MODEL, optionDescriptors: [CLAUDE_CODE_EFFORT] },
-  { id: "claude-opus-5", optionDescriptors: [CLAUDE_CODE_EFFORT] },
-  // The 5.5 models take the same five levels. Without an entry here an instance that
-  // lists one keeps no descriptor, and a pill's thinking is dropped before the SDK.
-  { id: "claude-opus-5-5", optionDescriptors: [CLAUDE_CODE_EFFORT] },
-  { id: "claude-sonnet-5-5", optionDescriptors: [CLAUDE_CODE_EFFORT] },
-  { id: "claude-haiku-5-5", optionDescriptors: [CLAUDE_CODE_EFFORT] },
-  // No descriptor on the 4-5 models: see {@link CLAUDE_CODE_EFFORT} on why that is a
-  // written-down answer rather than an observed one.
-  { id: "claude-sonnet-4-5" },
-  { id: "claude-haiku-4-5" },
-];
-
-/** How long an instance's start waits for the CLI's model list. */
+/** How long one ask of the CLI's model list may take. */
 const SUPPORTED_MODELS_TIMEOUT = Duration.seconds(20);
 
-const EFFORT_LABELS: Readonly<Record<string, string>> = Object.fromEntries(
-  CLAUDE_CODE_EFFORT.options.map((choice) => [choice.id, choice.label]),
-);
+/**
+ * How long one answer of the CLI's model list is reused (fup, item 1): the picker, the
+ * settings and a save that arrive together share one probe, and nothing older is served.
+ */
+export const CLAUDE_CODE_MODELS_REUSE = Duration.seconds(5);
 
 /**
  * What the CLI itself said (`supportedModels()`, fun R1-L6) about the effort one model id
  * takes: the levels of the row that names it — by its value, the id it resolves to (`opus` →
  * `claude-opus-5-5`), or a dated spelling of it (`claude-haiku-4-5-20251001`) — or none,
- * when that row takes no effort. A level this build does not know is left out, since it
- * could not be sent.
+ * when that row takes no effort. The levels are the row's, in its order and as it spells
+ * them.
  *
  * `undefined` when no row names the model: the CLI said nothing about it, which is not the
- * same as "no effort". Measured on 2.1.346 (bit_evidence/fun/effort): a config folder no
- * session has run in yet lists only its aliases (`default`, `opus`, `sonnet`, `haiku`,
- * `fable`), and `claude-sonnet-5` and the rest appear only once a session there has fetched
- * them — so a stock id missing from the answer keeps what bit's written list says.
+ * same as "no effort" — and bit has nothing else to say about it (fup, item 1: no written
+ * list). Measured on 2.1.346 (bit_evidence/fun/effort): a config folder no session has run
+ * in yet lists only its aliases (`default`, `opus`, `sonnet`, `haiku`, `fable`), and
+ * `claude-sonnet-5` and the rest appear only once a session there has fetched them.
  */
 export const claudeCodeEffortDescriptor = (
   id: string,
@@ -400,16 +346,16 @@ export const claudeCodeEffortDescriptor = (
 
 const effortOfRow = (row: ModelInfo): ModelOptionDescriptor | undefined => {
   if (row.supportsEffort !== true) return undefined;
-  const levels = (row.supportedEffortLevels ?? []).filter(
-    (level) => EFFORT_LABELS[level] !== undefined,
-  );
+  const levels = row.supportedEffortLevels ?? [];
   if (levels.length === 0) return undefined;
   return {
-    ...CLAUDE_CODE_EFFORT,
+    id: CLAUDE_CODE_EFFORT_OPTION,
+    label: "Thinking",
+    type: "select",
     options: [
-      ...CLAUDE_CODE_EFFORT.options.filter(
-        (choice) => choice.id === MODEL_OPTION_DEFAULT_CHOICE,
-      ),
+      // Absence is how the SDK is told "your default", so this choice is dropped at the
+      // edge rather than sent — see {@link claudeCodeEffortOf}.
+      { id: MODEL_OPTION_DEFAULT_CHOICE, label: "Default", isDefault: true },
       ...levels.map((level) => ({
         id: level,
         label: EFFORT_LABELS[level] ?? level,
@@ -419,75 +365,74 @@ const effortOfRow = (row: ModelInfo): ModelOptionDescriptor | undefined => {
 };
 
 /**
- * The models a stock instance offers once its CLI has answered (fun fix 1, L4; fuo, N-L2):
- * **the CLI is authoritative where it speaks, and bit's written list fills the gaps.**
+ * The models a stock instance offers: **the CLI's answer, as it gave it** (fup, item 1 —
+ * the operator, 2026-12-16: "bit doesn't even have an internal list of models").
  *
- * - The CLI's rows come first, in its order, each under the id bit's written list gives it
- *   when a row names one (by value, by the id it resolves to, or dated:
- *   {@link claudeCodeEffortDescriptor}), and otherwise under the id it resolves to — `fable`
- *   is `claude-fable-5-1` — or its own value. The `default` row is the CLI's pick, not a
- *   model, and is left out; a model two rows name is offered once.
- * - Then every written model no row names, in the written order. A folder Claude Code has
- *   barely used lists only its aliases, and a saved `claude-opus-5 @ high` must still be
- *   offered, and sent, as high there (N-L2); the levels it takes are the written ones
- *   ({@link claudeCodeEffortDescriptor} says nothing of a model no row names).
+ * - The CLI's rows, in its order, each under its own value — `opus`, `claude-fable-5-2`,
+ *   what a run passes back to the CLI. The `default` row is the CLI's pick, not a model,
+ *   and is left out; a value two rows give is offered once.
+ * - An alias carries the model it resolves to as `reportedAs` (`opus` is
+ *   `claude-opus-5-5`, which the CLI's frames name), so a goal saved under that full id on
+ *   an earlier picker still finds the row and its levels ({@link listedModelOf}).
+ * - Named as the CLI names it (`displayName`), with the levels its row gives
+ *   ({@link claudeCodeEffortDescriptor}).
  *
- * A written entry keeps what it says (a label, when one is written), so the written list
- * stays the source of names; a model only the CLI names is shown by its id, as every written
- * one without a label is. Only a stock instance's: one with a catalogue of its own (an
- * aliasing provider's `opus`/`sonnet`) keeps it, and takes only the levels from the rows.
+ * A folder Claude Code has barely used lists only its aliases (F-N1), and a model it lists
+ * that the account cannot run (F-N2, `claude-sonnet-4-5`) is offered too: both are the
+ * CLI's to change. An instance with a catalogue of its own (an aliasing provider's
+ * `opus`/`sonnet`) keeps it, and takes only the levels from the rows.
  */
 export const claudeCodeOfferedModels = (
-  written: readonly HarnessModelView[],
   rows: readonly ModelInfo[],
 ): readonly HarnessModelView[] => {
   const offered: HarnessModelView[] = [];
   for (const row of rows) {
     if (row.value === "default") continue;
-    const known = written.find(
-      (entry) => claudeCodeEffortDescriptor(entry.id, [row]) !== undefined,
-    );
-    const id = known?.id ?? row.resolvedModel ?? row.value;
+    const id = row.value;
     if (offered.some((model) => model.id === id)) continue;
-    offered.push(known ?? { id });
-  }
-  for (const entry of written) {
-    if (!offered.some((model) => model.id === entry.id)) offered.push(entry);
+    const descriptor = effortOfRow(row);
+    const label = row.displayName.trim();
+    const resolved = row.resolvedModel?.trim() ?? "";
+    offered.push({
+      id,
+      ...(label === "" || label === id ? {} : { label }),
+      ...(resolved === "" || resolved === id ? {} : { reportedAs: resolved }),
+      ...(descriptor === undefined ? {} : { optionDescriptors: [descriptor] }),
+    });
   }
   return offered;
 };
-
-/**
- * What an instance holds after a CLI answered again (fuo, N-n2): **the latest answer
- * decides every model it names**, its rows first and in its order; a model only an earlier
- * answer named keeps that answer's row. So a later list never shrinks what an earlier one
- * offered — a session whose CLI started before the folder knew the rest answers with the
- * aliases only, and may answer after one that knew more — and a list of the same length
- * that names a new model is taken, which the longer-wins rule it replaces did not do.
- */
-export const claudeCodeLatestRows = (
-  earlier: readonly ModelInfo[] | undefined,
-  latest: readonly ModelInfo[],
-): readonly ModelInfo[] => [
-  ...latest,
-  ...(earlier ?? []).filter(
-    (each) => !latest.some((row) => row.value === each.value),
-  ),
-];
 
 /**
  * A Claude Code CLI the SDK asked for, started by this harness and contained: a session's
  * (`spawnOwnedCli`) and the start's model list's ({@link listModelsContained}) alike (fuo,
  * N-n3: one implementation, not two).
  */
-interface ContainedCli {
+interface ContainedCli extends Containment {
   readonly child: ChildProcess;
+}
+
+/** What holds one contained CLI beyond the child itself (fup, O-n2: declared once). */
+interface Containment {
   /** Whether the kernel confirmed at spawn that the child leads its own group. */
   readonly ownsGroup: boolean;
-  /** The scope when there is one, which holds everything the CLI starts; else a tracker. */
+  /**
+   * The CLI and everything it started, followed by pid and start time, which is what is
+   * signalled to stop it: Claude Code starts each Bash tool in a session of its own, out of
+   * the CLI's group (A6 F5's third review). The scope when there is one, which holds
+   * everything the CLI ever starts; else a tracker (`trackProcessTree`).
+   */
   readonly tree: ProcessTree;
+  /**
+   * The systemd user scope the CLI runs in, when the server can give one
+   * ({@link ClaudeCodeHarnessOptions.containment}): its watcher ends it when the server dies
+   * (`userScopes.ts`, bug-forge B fix 2).
+   */
   readonly scope: ScopeHandle | undefined;
-  /** The owned-process record, so the next boot ends a CLI this server left running. */
+  /**
+   * The owned-process record of the CLI (`ownedProcesses.ts`), so the next boot ends a CLI
+   * this server left running; dropped once the CLI and its tree are gone.
+   */
   readonly record: string | undefined;
 }
 
@@ -514,7 +459,7 @@ const spawnContainedCli = (
   },
 ): {
   readonly child: ChildProcessWithoutNullStreams;
-  readonly contained: ContainedCli | undefined;
+  readonly contained: Containment | undefined;
 } => {
   const unit =
     where.scopes === undefined
@@ -548,7 +493,6 @@ const spawnContainedCli = (
   return {
     child,
     contained: {
-      child,
       ownsGroup,
       tree: scope ?? trackProcessTree(pid, ownsGroup),
       scope,
@@ -568,7 +512,7 @@ const spawnContainedCli = (
  * its owned-process record (the next boot has nothing of it to end), and its scope, cleared
  * from the user manager if it ended `failed`. Never fails.
  */
-const releaseContained = (cli: ContainedCli): Effect.Effect<void> =>
+const releaseContained = (cli: Containment): Effect.Effect<void> =>
   Effect.suspend(() => {
     if (cli.record !== undefined) forgetOwnedProcess(cli.record);
     return cli.scope === undefined ? Effect.void : cli.scope.release;
@@ -612,7 +556,7 @@ const listModelsContained = (
       // Read and dropped: an unread pipe fills and stalls the CLI.
       child.stderr.resume();
       child.stderr.on("error", () => undefined);
-      if (contained !== undefined) started.push(contained);
+      if (contained !== undefined) started.push({ child, ...contained });
       return child;
     };
     const stopAll = Effect.suspend(() => {
@@ -726,8 +670,8 @@ export interface HarnessQuery extends AsyncIterable<SDKMessage> {
    * What this session's model takes, as a control request.
    *
    * **The only honest source of a Claude Code context limit, and it is session-time.**
-   * `supportedModels()` carries no window at all and `CLAUDE_CODE_MODELS` is a written-down
-   * list, so there is nothing to read a limit from before a session exists; this answers
+   * `supportedModels()` carries no window at all, so there is nothing to read a limit from
+   * before a session exists; this answers
    * from `system/init` onward, before any model response (DECISIONS.md §24.4). The figure
    * is this account's, for the model as this session resolved it — which is exactly why it
    * must not be copied into a constant.
@@ -768,12 +712,6 @@ export interface HarnessQuery extends AsyncIterable<SDKMessage> {
   applyFlagSettings(settings: {
     readonly effortLevel: EffortLevel | null;
   }): Promise<void>;
-  /**
-   * The models this session's CLI knows (fun fix 1, L2). The SDK answers it from the CLI's
-   * initialisation, so asked once the session has started it costs no request, no token and
-   * no process. Optional: a test's query without it is never asked.
-   */
-  supportedModels?(): Promise<readonly ModelInfo[]>;
   close(): void;
 }
 
@@ -1518,33 +1456,14 @@ interface SessionRecord {
  * The CLI process one session runs in, spawned by this harness in a process group of its
  * own, so the tool processes it starts can be stopped with it.
  */
-interface OwnedCli {
-  readonly child: ChildProcess;
-  /** Whether the kernel confirmed at spawn that the child leads its own group. */
-  readonly ownsGroup: boolean;
-  /**
-   * The CLI and everything it started, followed by pid and start time, which is what is
-   * signalled to stop it: Claude Code starts each Bash tool in a session of its own, out of
-   * the CLI's group (A6 F5's third review). See `trackProcessTree`.
-   *
-   * **Kept current while the CLI lives**, re-read every `cliTreeRefresh`, not only when a
-   * stop starts (A6 F5's fourth review): a tool the CLI starts in a session of its own is
-   * reparented the moment the CLI dies, and a tree read only after that — a crash, an OOM
-   * kill — could no longer find it. What the last read saw is stopped at the exit.
+interface OwnedCli extends ContainedCli {
+  /*
+   * Its `tree` is **kept current while the CLI lives**, re-read every `cliTreeRefresh`, not
+   * only when a stop starts (A6 F5's fourth review): a tool the CLI starts in a session of
+   * its own is reparented the moment the CLI dies, and a tree read only after that — a
+   * crash, an OOM kill — could no longer find it. What the last read saw is stopped at the
+   * exit.
    */
-  readonly tree: ProcessTree;
-  /**
-   * The systemd user scope the CLI runs in, when the server can give one
-   * ({@link ClaudeCodeHarnessOptions.containment}): then {@link tree} is this scope, which
-   * holds everything the CLI ever starts, and its watcher ends it when the server dies
-   * (`userScopes.ts`, bug-forge B fix 2).
-   */
-  readonly scope: ScopeHandle | undefined;
-  /**
-   * The owned-process record of the CLI (`ownedProcesses.ts`), so the next boot ends a CLI
-   * this server left running; dropped once the CLI and its tree are gone.
-   */
-  readonly record: string | undefined;
   /**
    * The stop under way, if one is. A second asker — `endSession` arriving while the exit
    * handler stops what a dead CLI left — waits for it rather than starting another, so
@@ -1597,9 +1516,9 @@ export interface ClaudeCodeHarnessOptions {
    */
   readonly configDir?: string;
   /**
-   * The catalogue, when the instance has its own (an aliasing provider's `opus`/`sonnet`).
-   * Absent: {@link CLAUDE_CODE_MODELS}. An entry whose id is in that list keeps its
-   * reasoning descriptor.
+   * The catalogue, when the instance has its own (an aliasing provider's `opus`/`sonnet`):
+   * the operator's, offered with the levels the CLI gives each. Absent: the models are the
+   * CLI's answer ({@link claudeCodeOfferedModels}).
    */
   readonly models?: readonly ClaudeCodeModelConfig[];
   /** The label provenance records as the provider. Defaults to `anthropic`. */
@@ -1621,19 +1540,23 @@ export interface ClaudeCodeHarnessOptions {
   /** Swapped out by tests. Defaults to {@link liveClaudeCodeSdk}. */
   readonly sdk?: ClaudeCodeSdk;
   /**
-   * Asks the instance's CLI which models it knows and the levels each takes, once at the
-   * start and again, at no cost, from every session's own CLI
-   * ({@link claudeCodeEffortDescriptor}, {@link claudeCodeOfferedModels}). **Absent: never
-   * asked**, and bit's written list ({@link CLAUDE_CODE_MODELS}) says — there is no default,
-   * so a test can never start a real CLI by leaving this out (fun fix 1, H1). The server
-   * passes {@link liveClaudeCodeModelLister}.
+   * Asks the instance's CLI which models it knows and the levels each takes, whenever bit
+   * needs the list (fup, item 1: {@link claudeCodeEffortDescriptor},
+   * {@link claudeCodeOfferedModels}). **Absent: never asked**, and the catalogue is unread
+   * — there is no default, so a test can never start a real CLI by leaving this out (fun
+   * fix 1, H1). The server passes {@link liveClaudeCodeModelLister}.
    */
   readonly modelLister?: ClaudeCodeModelLister;
   /**
-   * How long the start waits for {@link modelLister}; the CLI it started is stopped at the
+   * How long one ask of {@link modelLister} may take; the CLI it started is stopped at the
    * end either way. Defaults to {@link SUPPORTED_MODELS_TIMEOUT}; tests shorten it.
    */
   readonly modelListTimeout?: Duration.Input;
+  /**
+   * How long one answer of {@link modelLister} is reused. Defaults to
+   * {@link CLAUDE_CODE_MODELS_REUSE}; tests shorten it.
+   */
+  readonly modelListReuse?: Duration.Input;
   /**
    * How long a control request to a live session may take.
    *
@@ -4295,27 +4218,23 @@ export const claudeCodeHarness = (
                 options.controlTimeout ?? DEFAULT_CONTROL_TIMEOUT,
               ),
             }));
-      const catalogue: readonly HarnessModelView[] =
-        options.models === undefined
-          ? CLAUDE_CODE_MODELS
-          : options.models.map((model) => {
-              const known = CLAUDE_CODE_MODELS.find(
-                (entry) => entry.id === model.id,
-              );
-              return {
-                ...(known ?? {}),
-                id: model.id,
-                ...(model.label === undefined ? {} : { label: model.label }),
-                ...(model.reportedAs === undefined
-                  ? {}
-                  : { reportedAs: model.reportedAs }),
-              };
-            });
+      /**
+       * The instance's own catalogue, when its configuration names one (an aliasing
+       * provider's `opus`/`sonnet`): the operator's, not bit's. Absent on a stock instance,
+       * whose models are the CLI's answer alone ({@link claudeCodeOfferedModels}).
+       */
+      const configured: readonly HarnessModelView[] | undefined =
+        options.models?.map((model) => ({
+          id: model.id,
+          ...(model.label === undefined ? {} : { label: model.label }),
+          ...(model.reportedAs === undefined
+            ? {}
+            : { reportedAs: model.reportedAs }),
+        }));
       const defaultModel =
         options.defaultModel ??
-        (options.models === undefined
-          ? CLAUDE_CODE_DEFAULT_MODEL
-          : (catalogue[0]?.id ?? CLAUDE_CODE_DEFAULT_MODEL));
+        configured?.[0]?.id ??
+        CLAUDE_CODE_DEFAULT_MODEL;
       /**
        * Frame spellings back to catalogue ids; see `modelSpellings.ts`. What earlier runs
        * learned live is read back first, and what this one learns is kept for the next
@@ -4323,7 +4242,7 @@ export const claudeCodeHarness = (
        */
       const keptNames = options.learnedModelNamesFile;
       const spellings = modelSpellings(
-        options.models ?? catalogue,
+        options.models ?? [],
         keptNames === undefined
           ? undefined
           : {
@@ -4374,13 +4293,6 @@ export const claudeCodeHarness = (
 
       /** The layer's own scope, so the pump below outlives the fiber that started it. */
       const harnessScope = yield* Effect.scope;
-      /**
-       * What the layer was built with, the server's logger included, for a line logged from
-       * a callback outside any fiber of it: `Effect.runPromise` there logs through a default
-       * runtime instead, and the server's logger never sees it (fuo, N-n1).
-       */
-      const builtWith = yield* Effect.context<never>();
-
       /*
        * The CLI build the SDK carries and spawns — we never set `pathToClaudeCodeExecutable`
        * — read as a diagnostic, `"unknown"` when it cannot be. V2(chat): it was a floor until
@@ -4392,77 +4304,91 @@ export const claudeCodeHarness = (
       const version = yield* sdkClaudeCodeVersion;
 
       /*
-       * Which models this instance offers, and which levels each takes, as its CLI says (fun,
-       * R1-L6 and fix 1, L4): read once here, with no model call, from a CLI that runs no
-       * hook and is contained as a session's is and stopped at the end, answer or not (fix 1,
-       * M1); then again from each session's own CLI, for free (fix 1, L2: see the pump). A
-       * model the CLI says takes no level gets no descriptor, so the settings refuse a level
-       * for it. When the CLI cannot be asked, bit's written list stands and the instance says
-       * so on the picker. No lister (a test): never asked, the written list, no notice.
+       * Which models this instance offers, and which levels each takes: **the CLI's answer,
+       * asked when bit needs it** (fup, item 1) — the picker, the settings, a save, a
+       * session's start — from a CLI that runs no hook and is contained as a session's is
+       * and stopped at the end, answer or not (fun fix 1, M1). Asks that arrive together
+       * share one probe, and an answer is reused for {@link CLAUDE_CODE_MODELS_REUSE} and
+       * no longer. A CLI started anew reads its folder's model cache afresh, so a folder's
+       * first session fetching the rest of the list (F-N1) shows on the next ask, and no
+       * session's own CLI needs asking (fun fix 1's L2 refresh is gone with it).
+       *
+       * When the CLI cannot be asked, bit says so and offers no list of its own: the
+       * instance's catalogue is unread, so a stored choice keeps running as stored and the
+       * settings warn rather than refuse. No lister (a test): never asked, and unread too.
        */
       const lister = options.modelLister;
-      let cliRows: readonly ModelInfo[] | undefined;
-      let listFailed = false;
-      if (lister !== undefined) {
-        const answered = yield* listModelsContained(lister, {
-          env: instanceEnvironment,
-          instanceId: options.instanceId ?? "claude-code",
-          scopes,
-          memoryMax: options.memoryMax,
-          serverPid,
-          recordDirectory: options.recordDirectory,
-          stopBounds: cliStopBounds,
-          timeout: options.modelListTimeout ?? SUPPORTED_MODELS_TIMEOUT,
-        }).pipe(
-          Effect.tapCause((cause) =>
-            Effect.logWarning(
-              "Claude Code did not list its models; the models and thinking levels offered are bit's written list",
-              { instanceId: options.instanceId, cause },
-            ),
-          ),
-          Effect.option,
-        );
-        if (Option.isSome(answered)) cliRows = answered.value;
-        else listFailed = true;
+      interface ModelAnswer {
+        /** What the CLI answered; `undefined` when it could not be asked, or was not. */
+        readonly rows: readonly ModelInfo[] | undefined;
       }
-      /**
-       * What a session's own CLI said (fix 1, L2; fuo, N-n2): a CLI's list is fixed at its
-       * start, and a folder's first sessions fetch the rest of it, so a session's answer can
-       * know more than the start's. It decides every model it names, and a model only an
-       * earlier answer named stays ({@link claudeCodeLatestRows}); the written list fills
-       * what neither names ({@link claudeCodeOfferedModels}). A start that failed or listed
-       * only the aliases therefore never shrinks the list, and its notice goes once a session
-       * has answered.
-       */
-      const sessionListed = (rows: readonly ModelInfo[]): void => {
-        cliRows = claudeCodeLatestRows(cliRows, rows);
-        listFailed = false;
-      };
-      const efforted = (model: HarnessModelView): HarnessModelView => {
-        if (cliRows === undefined) return model;
-        const said = claudeCodeEffortDescriptor(model.id, cliRows);
-        // A model the CLI did not name keeps the written answer; one it named takes its.
-        if (said === undefined) return model;
-        const { optionDescriptors: written, ...rest } = model;
-        void written;
-        return said.descriptor === undefined
-          ? rest
-          : { ...rest, optionDescriptors: [said.descriptor] };
+      let modelAnswer: ModelAnswer = { rows: undefined };
+      const askCli: Effect.Effect<ModelAnswer> =
+        lister === undefined
+          ? Effect.succeed({ rows: undefined })
+          : listModelsContained(lister, {
+              env: instanceEnvironment,
+              instanceId: options.instanceId ?? "claude-code",
+              scopes,
+              memoryMax: options.memoryMax,
+              serverPid,
+              recordDirectory: options.recordDirectory,
+              stopBounds: cliStopBounds,
+              timeout: options.modelListTimeout ?? SUPPORTED_MODELS_TIMEOUT,
+            }).pipe(
+              Effect.map((rows): ModelAnswer => ({ rows })),
+              Effect.catchCause((cause) =>
+                Effect.as(
+                  Effect.logWarning(
+                    "Claude Code did not list its models; no models or thinking levels are offered until it does",
+                    { instanceId: options.instanceId, cause },
+                  ),
+                  { rows: undefined },
+                ),
+              ),
+            );
+      const askModels: Effect.Effect<void> = Effect.asVoid(
+        Effect.tap(
+          yield* Effect.cachedWithTTL(
+            askCli,
+            options.modelListReuse ?? CLAUDE_CODE_MODELS_REUSE,
+          ),
+          (latest) =>
+            Effect.sync(() => {
+              modelAnswer = latest;
+            }),
+        ),
+      );
+      yield* askModels;
+      const efforted = (
+        model: HarnessModelView,
+        rows: readonly ModelInfo[],
+      ): HarnessModelView => {
+        const said = claudeCodeEffortDescriptor(model.id, rows);
+        // A model the CLI did not name: nothing is known of its levels.
+        if (said?.descriptor === undefined) return model;
+        return { ...model, optionDescriptors: [said.descriptor] };
       };
       const listed = (): readonly HarnessModelView[] => {
-        // Its own catalogue (an aliasing provider's) is the instance's; a stock one is
-        // the CLI's, once it answered.
+        const rows = modelAnswer.rows;
+        // Its own catalogue (an aliasing provider's) is the instance's, with the CLI's
+        // levels; a stock one is the CLI's answer. Unread: the operator's own catalogue, or
+        // the default alone, with no levels (no invented list).
         const offered =
-          options.models === undefined && cliRows !== undefined
-            ? claudeCodeOfferedModels(catalogue, cliRows)
-            : catalogue;
+          rows === undefined
+            ? (configured ?? [])
+            : configured !== undefined
+              ? configured.map((model) => efforted(model, rows))
+              : claudeCodeOfferedModels(rows);
+        // The default first and never twice. One the CLI does not list is still what a
+        // run naming none gets, so it is shown, with nothing known of its levels.
         return [
           offered.find((model) => model.id === defaultModel) ??
-            catalogue.find((model) => model.id === defaultModel) ?? {
-              id: defaultModel,
-            },
+            (rows === undefined
+              ? { id: defaultModel }
+              : efforted({ id: defaultModel }, rows)),
           ...offered.filter((model) => model.id !== defaultModel),
-        ].map(efforted);
+        ];
       };
       const instance: HarnessInstance = {
         instanceId:
@@ -4476,10 +4402,15 @@ export const claudeCodeHarness = (
         auth: "unknown",
         defaultModel,
         get notice(): string | undefined {
-          return listFailed
-            ? "Claude Code did not say which models it offers or which of them take a thinking level, so the list is bit's own, which may be out of date."
+          return lister !== undefined && modelAnswer.rows === undefined
+            ? "Claude Code could not be asked which models it offers or which thinking levels they take, so none are offered; a stored choice runs as stored."
             : undefined;
         },
+        get catalogueRead(): boolean {
+          return modelAnswer.rows !== undefined;
+        },
+        thinkingOption: CLAUDE_CODE_EFFORT_OPTION,
+        refreshModels: askModels,
         // The default first and never twice, so a caller that configured its own default
         // gets a pickable list rather than one that omits the model it will actually use.
         // A getter, so a provider's name a session has since reported is on each read: an
@@ -4706,7 +4637,7 @@ export const claudeCodeHarness = (
           const cli: OwnedCli | undefined =
             contained === undefined
               ? undefined
-              : { ...contained, stopping: undefined };
+              : { child, ...contained, stopping: undefined };
           record.cli = cli;
           // See `OwnedCli.tree`. Unref'd: a CLI's watch must not keep the server alive.
           const watch =
@@ -4937,46 +4868,14 @@ export const claudeCodeHarness = (
         Queue.offerUnsafe(record.narration, exitNarration(exit));
       };
 
-      /**
-       * Refreshes the instance's model list from a session's own CLI, once, at its `init`
-       * (fun fix 1, L2): a folder no session had run in answered the start's probe with its
-       * five aliases, and only a CLI started after one has run there knows the rest. Only
-       * when the instance asks at all ({@link ClaudeCodeHarnessOptions.modelLister}); not
-       * awaited, so the session's stream never waits on it, and a failure is logged as a
-       * warning and changes nothing.
-       */
-      const askSessionModels = (live: HarnessQuery): void => {
-        if (lister === undefined) return;
-        const ask = live.supportedModels?.bind(live);
-        if (ask === undefined) return;
-        ask().then(sessionListed, (cause: unknown) => {
-          // A warning, so it shows at the server's default level (fuo, N-n1).
-          Effect.runForkWith(builtWith)(
-            Effect.logWarning(
-              "a Claude Code session did not list its models; the instance's list is unchanged",
-              { instanceId: options.instanceId, cause },
-            ),
-          );
-        });
-      };
-
       const pump = (record: SessionRecord): Effect.Effect<void> =>
         Effect.gen(function* () {
           const live = record.query;
           if (live === undefined) return;
-          let modelsAsked = false;
           const drained = yield* Effect.result(
             Effect.tryPromise({
               try: async () => {
                 for await (const message of live) {
-                  if (
-                    !modelsAsked &&
-                    message.type === "system" &&
-                    message.subtype === "init"
-                  ) {
-                    modelsAsked = true;
-                    askSessionModels(live);
-                  }
                   // Read before the frame is narrated: the steer that cut it is still untaken.
                   const cut = cutBySendNow(record, message);
                   const outcome = outcomeOf(

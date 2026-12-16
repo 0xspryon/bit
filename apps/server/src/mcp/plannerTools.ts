@@ -81,6 +81,7 @@ import {
   IntentKind,
   isDeclinedProposal,
   isSideQuest,
+  listedModelOf,
   modelOptionDescriptors,
   type ModelOptionDescriptor,
 } from "@bit/contracts";
@@ -402,9 +403,9 @@ export class PlannerHarnesses extends Context.Service<
     );
 
   /**
-   * The resolver's own listings, read on every ask rather than once at boot: an instance's
-   * models move when a session's CLI lists more of them (fun fix 1, L2), and the options a
-   * suggestion is checked against are the same ones.
+   * The resolver's own listings, read on every ask rather than once at boot: each ready
+   * harness is asked for its models first (fup, item 1), and the options a suggestion is
+   * checked against are that same answer.
    */
   static readonly ofListings = (
     listings: readonly HarnessListing[],
@@ -412,7 +413,14 @@ export class PlannerHarnesses extends Context.Service<
     Layer.succeed(
       PlannerHarnesses,
       PlannerHarnesses.of({
-        listed: Effect.sync(() => plannerHarnessesOf(listings)),
+        listed: Effect.andThen(
+          Effect.forEach(
+            listings.filter(isReady),
+            (listing) => listing.instance.refreshModels ?? Effect.void,
+            { concurrency: "unbounded", discard: true },
+          ),
+          Effect.sync(() => plannerHarnessesOf(listings)),
+        ),
         optionsOf: (instanceId, model) => {
           const listing =
             instanceId === undefined
@@ -422,7 +430,7 @@ export class PlannerHarnesses extends Context.Service<
                 );
           if (listing === undefined) return undefined;
           const id = model ?? listing.instance.defaultModel;
-          const entry = listing.instance.models.find((each) => each.id === id);
+          const entry = listedModelOf(listing.instance.models, id);
           if (entry === undefined) return undefined;
           return {
             instanceId: listing.instance.instanceId,

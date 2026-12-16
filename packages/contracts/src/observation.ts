@@ -49,7 +49,10 @@ import {
 } from "./triage";
 
 /**
- * Outcome relative to the recorded `testedClaim` only.
+ * Outcome relative to the recorded `testedClaim` only: whether that claim held, never
+ * whether a weakness was found (fup, F-E5). An observation that answers its intent records
+ * the intent's own claim, in the intent's direction, so a property the test refuted is a
+ * `negative` of that property, not a `positive` of the weakness that refuted it.
  *
  * - `positive` — the observation supports that narrow claim under the recorded cases.
  * - `negative` — the test did not support it under those cases. Never an unbounded
@@ -61,7 +64,10 @@ export const ObservationOutcome = Schema.Literals([
   "positive",
   "negative",
   "inconclusive",
-]).annotate({ description: "Relative to tested_claim only." });
+]).annotate({
+  description:
+    "Whether tested_claim held under your cases: positive it held, negative it did not, inconclusive the test could not decide. Never whether you found a weakness.",
+});
 export type ObservationOutcome = typeof ObservationOutcome.Type;
 
 /** Epoch milliseconds. `Schema.Finite` so NaN and Infinity are rejected, not stored. */
@@ -493,7 +499,9 @@ const recordObservationInputFields = {
     "Stable ID for this record operation. An exact retry returns the original result; reusing it with different content is rejected.",
   ),
   /** The single narrow claim this observation speaks to. */
-  testedClaim: required("The single narrow claim this observation speaks to."),
+  testedClaim: required(
+    "The single narrow claim this observation speaks to. When it answers your intent: the intent's own claim as the intent states it, in its direction (what a yes to its question asserts), never its opposite or the weakness you found.",
+  ),
   outcome: ObservationOutcome,
   /**
    * Why the outcome is inconclusive (findings loop F1): required with an `inconclusive`

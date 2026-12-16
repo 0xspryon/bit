@@ -202,7 +202,11 @@ import {
   renderWhatChanged,
 } from "@bit/prompts";
 import { isWithin } from "../harness/roleDirectory";
-import { HarnessResolver, isReady } from "../harness/resolver";
+import {
+  askHarnessModels,
+  HarnessResolver,
+  isReady,
+} from "../harness/resolver";
 import {
   DEFAULT_AGENT_ID,
   agentById,
@@ -1725,6 +1729,9 @@ const fleetHandlers = HttpApiBuilder.group(
         agentDefinitionsFor(store, targetId),
       ).pipe(
         Effect.orDie,
+        // The harnesses' models as they say them now (fup, item 1): every settings read
+        // and every save is checked against an answer of the last few seconds.
+        Effect.tap(() => askHarnessModels(harnesses)),
         Effect.map((definitions) => ({
           definitions,
           instances: harnessViews(),
@@ -3040,7 +3047,10 @@ const fleetHandlers = HttpApiBuilder.group(
             config.goalBriefingMaxChars ?? DEFAULT_GOAL_BRIEFING_MAX_CHARS,
         }),
 
-      harnesses: () => Effect.succeed(harnessViews()),
+      // The picker's list: each harness asked now (fup, item 1), never a list kept from the
+      // start.
+      harnesses: () =>
+        Effect.map(askHarnessModels(harnesses), () => harnessViews()),
 
       /**
        * One attempt's conversation as chat items (bug-forge C1), for the attempt transcript
