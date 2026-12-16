@@ -917,41 +917,48 @@ const MODEL_PROBE_SETTINGS = JSON.stringify({ disableAllHooks: true });
  * `.claude.json` (and a backup of it) into a folder that had none, which is the CLI's own
  * first-run state and not something the SDK lets a caller turn off.
  */
-export const liveClaudeCodeModelLister: ClaudeCodeModelLister = async ({
-  env,
-  spawn,
-  abortController,
-}) => {
-  let release: () => void = () => undefined;
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const silent: AsyncIterable<SDKUserMessage> = {
-    [Symbol.asyncIterator]: () => ({
-      next: () => held.then(() => ({ done: true as const, value: undefined })),
-    }),
+export const claudeCodeModelListerOf =
+  (query: typeof sdkQuery): ClaudeCodeModelLister =>
+  async ({ env, spawn, abortController }) => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const silent: AsyncIterable<SDKUserMessage> = {
+      [Symbol.asyncIterator]: () => ({
+        next: () =>
+          held.then(() => ({ done: true as const, value: undefined })),
+      }),
+    };
+    const probe = query({
+      prompt: silent,
+      options: {
+        env: agentEnvironment(env ?? process.env),
+        settingSources: ["user"],
+        extraArgs: { settings: MODEL_PROBE_SETTINGS },
+        persistSession: false,
+        plugins: [],
+        strictMcpConfig: true,
+        mcpServers: {},
+        abortController,
+        spawnClaudeCodeProcess: spawn,
+      },
+    });
+    try {
+      return await probe.supportedModels();
+    } finally {
+      release();
+      probe.close();
+    }
   };
-  const probe = sdkQuery({
-    prompt: silent,
-    options: {
-      env: agentEnvironment(env ?? process.env),
-      settingSources: ["user"],
-      extraArgs: { settings: MODEL_PROBE_SETTINGS },
-      persistSession: false,
-      plugins: [],
-      strictMcpConfig: true,
-      mcpServers: {},
-      abortController,
-      spawnClaudeCodeProcess: spawn,
-    },
-  });
-  try {
-    return await probe.supportedModels();
-  } finally {
-    release();
-    probe.close();
-  }
-};
+
+/**
+ * The lister the server passes (`main.ts`): {@link claudeCodeModelListerOf} over the real
+ * SDK's `query`. A test passes its own `query` to the factory instead, so the probe's
+ * options are pinned without starting a CLI (fuo, N-L3: R1, R2).
+ */
+export const liveClaudeCodeModelLister: ClaudeCodeModelLister =
+  claudeCodeModelListerOf(sdkQuery);
 
 /** The real SDK. The default, and the only thing the server passes. */
 export const liveClaudeCodeSdk: ClaudeCodeSdk = {

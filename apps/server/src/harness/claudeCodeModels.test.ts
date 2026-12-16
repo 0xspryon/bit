@@ -20,6 +20,7 @@ import {
   CLAUDE_CODE_MODELS,
   claudeCodeEffortDescriptor,
   claudeCodeHarness,
+  claudeCodeModelListerOf,
   claudeCodeOfferedModels,
   liveClaudeCodeModelLister,
   liveClaudeCodeSdk,
@@ -464,6 +465,81 @@ describe("the start's model list runs contained and leaves nothing behind (fun f
   });
 });
 
+describe("the real lister's probe (fuo, N-L3: R1, R2)", () => {
+  test("runs the folder's user settings with every hook, plugin and MCP server off and no transcript, spawns through bit's containment, sends nothing and is closed", async () => {
+    const seen: {
+      options?: Record<string, unknown>;
+      pendingWhileAsked?: boolean;
+      closed: boolean;
+    } = { closed: false };
+    let first: Promise<IteratorResult<unknown>> | undefined;
+    const query = (({
+      prompt,
+      options,
+    }: {
+      prompt: AsyncIterable<unknown>;
+      options: Record<string, unknown>;
+    }) => {
+      seen.options = options;
+      return {
+        supportedModels: async () => {
+          // The prompt stream yields no message while the CLI is asked: no model call.
+          let settled = false;
+          first = prompt[Symbol.asyncIterator]().next();
+          void first.then(() => {
+            settled = true;
+          });
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          seen.pendingWhileAsked = !settled;
+          return STOCK_ROWS;
+        },
+        close: () => {
+          seen.closed = true;
+        },
+      };
+    }) as unknown as Parameters<typeof claudeCodeModelListerOf>[0];
+    const spawn = (() => {
+      throw new Error("not started in this test");
+    }) as ClaudeCodeModelListRequest["spawn"];
+    const abortController = new AbortController();
+    const rows = await claudeCodeModelListerOf(query)({
+      env: { CLAUDE_CONFIG_DIR: "/cc/young", PATH: "/usr/bin" },
+      spawn,
+      abortController,
+    });
+    expect(rows).toBe(STOCK_ROWS);
+    const options = seen.options ?? {};
+    // R2: bit's own spawn, so the CLI runs in its scope and under its record.
+    expect(options["spawnClaudeCodeProcess"]).toBe(spawn);
+    expect(options["abortController"]).toBe(abortController);
+    // R1: hooks off; the user settings (the model mapping) still read.
+    expect(options["extraArgs"]).toEqual({
+      settings: JSON.stringify({ disableAllHooks: true }),
+    });
+    expect(options["settingSources"]).toEqual(["user"]);
+    expect({
+      plugins: options["plugins"],
+      strictMcpConfig: options["strictMcpConfig"],
+      mcpServers: options["mcpServers"],
+      persistSession: options["persistSession"],
+    }).toEqual({
+      plugins: [],
+      strictMcpConfig: true,
+      mcpServers: {},
+      persistSession: false,
+    });
+    expect(
+      (options["env"] as Record<string, string | undefined>)[
+        "CLAUDE_CONFIG_DIR"
+      ],
+    ).toBe("/cc/young");
+    expect(seen.pendingWhileAsked).toBe(true);
+    expect(seen.closed).toBe(true);
+    // Released once answered: the stream ends without having yielded.
+    expect(await first).toEqual({ done: true, value: undefined });
+  });
+});
+
 /**
  * The guard H1 asked for (fun fix 1): a test builds its SDK by spreading the real one, and
  * when the model probe hung off it, every such test started the real CLI with the
@@ -478,25 +554,41 @@ describe("a spread of the real SDK never starts a CLI (fun fix 1, H1)", () => {
         (value) => value === liveClaudeCodeModelLister,
       ),
     ).toBe(false);
-    // A CLI started with this folder writes `.claude.json` into it on its first run.
-    const folder = mkdtempSync(join(tmpdir(), "bit-cc-spread-"));
-    await Effect.runPromise(
-      Effect.scoped(
-        Effect.map(
-          AgentHarness,
-          (harness) => harness.instance.models.length,
-        ).pipe(
-          Effect.provide(
-            claudeCodeHarness({
-              sdk: { ...liveClaudeCodeSdk },
-              configDir: folder,
-            }),
+    // A CLI started with this folder writes `.claude.json` into it on its first run. Every
+    // way a test hands the layer an SDK — a spread of the real one, the real one itself, or
+    // none, so the layer picks its own — and with or without a catalogue of its own (fuo,
+    // N-L3: R6, where the guard covered the spread alone).
+    const ways: readonly (readonly [string, ClaudeCodeHarnessOptions])[] = [
+      ["a spread", { sdk: { ...liveClaudeCodeSdk } }],
+      ["the real SDK", { sdk: liveClaudeCodeSdk }],
+      ["no SDK", {}],
+      ["no SDK, its own catalogue", { models: [{ id: "opus" }] }],
+    ];
+    const folders = ways.map(([way]) => ({
+      way,
+      folder: mkdtempSync(join(tmpdir(), "bit-cc-spread-")),
+    }));
+    for (const [index, [, options]] of ways.entries()) {
+      const folder = folders[index]?.folder ?? "";
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.map(
+            AgentHarness,
+            (harness) => harness.instance.models.length,
+          ).pipe(
+            Effect.provide(
+              claudeCodeHarness({ ...options, configDir: folder }),
+            ),
           ),
         ),
-      ),
-    );
+      );
+    }
     await new Promise((resolve) => setTimeout(resolve, 1_500));
-    expect(readdirSync(folder)).toEqual([]);
+    expect(
+      folders.map(
+        ({ way, folder }) => `${way}: ${readdirSync(folder).join(",")}`,
+      ),
+    ).toEqual(ways.map(([way]) => `${way}: `));
   });
 
   test("only the server passes the real lister", () => {
