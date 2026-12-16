@@ -4532,15 +4532,17 @@ const fleetHandlers = HttpApiBuilder.group(
           }),
         ).pipe(
           // A read changes nothing, so the one refusal it has is the unknown path.
-          Effect.catchTag("SurfaceRefused", (refused) => {
-            const refusal = surfaceRefusal(refused);
-            return refusal._tag === "SurfacePathUnknown"
-              ? Effect.fail(refusal)
-              : Effect.die(refused);
+          Effect.catchTags({
+            SurfaceRefused: (refused) => {
+              const refusal = surfaceRefusal(refused);
+              return refusal._tag === "SurfacePathUnknown"
+                ? Effect.fail(refusal)
+                : Effect.die(refused);
+            },
+            FleetError: Effect.die,
+            DatabaseError: Effect.die,
+            StoredRowError: Effect.die,
           }),
-          Effect.catchTag("FleetError", Effect.die),
-          Effect.catchTag("DatabaseError", Effect.die),
-          Effect.catchTag("StoredRowError", Effect.die),
         );
         if (view === undefined) {
           return yield* new GoalNotFound({
