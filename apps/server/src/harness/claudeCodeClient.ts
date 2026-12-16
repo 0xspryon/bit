@@ -104,7 +104,11 @@
  *   instead (`subagentFrame`: its tool lines and its last words, which a finished card
  *   quotes), and they are what a V2 view of its own thread would read (`SubagentState`).
  */
-import { spawn as spawnChild, type ChildProcess } from "node:child_process";
+import {
+  spawn as spawnChild,
+  type ChildProcess,
+  type ChildProcessWithoutNullStreams,
+} from "node:child_process";
 import { readFileSync } from "node:fs";
 
 import {
@@ -445,6 +449,105 @@ export const claudeCodeOfferedModels = (
 };
 
 /**
+ * A Claude Code CLI the SDK asked for, started by this harness and contained: a session's
+ * (`spawnOwnedCli`) and the start's model list's ({@link listModelsContained}) alike (fuo,
+ * N-n3: one implementation, not two).
+ */
+interface ContainedCli {
+  readonly child: ChildProcess;
+  /** Whether the kernel confirmed at spawn that the child leads its own group. */
+  readonly ownsGroup: boolean;
+  /** The scope when there is one, which holds everything the CLI starts; else a tracker. */
+  readonly tree: ProcessTree;
+  readonly scope: ScopeHandle | undefined;
+  /** The owned-process record, so the next boot ends a CLI this server left running. */
+  readonly record: string | undefined;
+}
+
+/**
+ * Starts the CLI the SDK was going to start, with bit's own settings out of its environment
+ * ({@link agentEnvironment}), `detached` so that it leads a process group of its own, in a
+ * systemd user scope of its own when the server can give one (watched against the server's
+ * pid), and under an owned-process record. What each caller does with the child's stderr,
+ * and how it stops it, stays the caller's. `contained` is `undefined` when the spawn gave no
+ * pid: there is nothing to track or record then.
+ */
+const spawnContainedCli = (
+  spawnOptions: SpawnOptions,
+  where: {
+    readonly scopes: UserScopes | undefined;
+    /** The scope unit's own part of its name (`scopeUnitFor`). */
+    readonly unitName: string;
+    readonly description: string;
+    readonly memoryMax: string | undefined;
+    readonly serverPid: number;
+    readonly recordDirectory: string | undefined;
+    /** What the record says the process is; never the CLI's argv, which carries its MCP. */
+    readonly recordCommand: string;
+  },
+): {
+  readonly child: ChildProcessWithoutNullStreams;
+  readonly contained: ContainedCli | undefined;
+} => {
+  const unit =
+    where.scopes === undefined
+      ? undefined
+      : scopeUnitFor(where.scopes, where.unitName);
+  const launched =
+    unit === undefined
+      ? { file: spawnOptions.command, args: spawnOptions.args }
+      : scopedCommand(unit, {
+          description: where.description,
+          memoryMax: where.memoryMax,
+          watchedPid: where.serverPid,
+          file: spawnOptions.command,
+          args: spawnOptions.args,
+        });
+  const child = spawnChild(launched.file, launched.args, {
+    ...(spawnOptions.cwd === undefined ? {} : { cwd: spawnOptions.cwd }),
+    // bit's own settings are not the agent's, nor its shells' and MCP servers'.
+    env: agentEnvironment(spawnOptions.env),
+    stdio: ["pipe", "pipe", "pipe"],
+    detached: true,
+    windowsHide: true,
+  });
+  const pid = child.pid;
+  if (pid === undefined) return { child, contained: undefined };
+  const ownsGroup = leadsOwnGroup(pid);
+  const scope =
+    unit === undefined || where.scopes === undefined
+      ? undefined
+      : scopeHandle(where.scopes, unit);
+  return {
+    child,
+    contained: {
+      child,
+      ownsGroup,
+      tree: scope ?? trackProcessTree(pid, ownsGroup),
+      scope,
+      record:
+        where.recordDirectory === undefined
+          ? undefined
+          : recordOwnedProcess(where.recordDirectory, {
+              pid,
+              command: `${where.recordCommand}${unit === undefined ? "" : ` (${unit})`}`,
+            }),
+    },
+  };
+};
+
+/**
+ * What a CLI held outside this process, let go once it and everything it started are gone:
+ * its owned-process record (the next boot has nothing of it to end), and its scope, cleared
+ * from the user manager if it ended `failed`. Never fails.
+ */
+const releaseContained = (cli: ContainedCli): Effect.Effect<void> =>
+  Effect.suspend(() => {
+    if (cli.record !== undefined) forgetOwnedProcess(cli.record);
+    return cli.scope === undefined ? Effect.void : cli.scope.release;
+  });
+
+/**
  * One run of a model lister, contained as a session's CLI is (fun fix 1, M1): its CLI in a
  * systemd user scope of its own, watched against the server's pid, under an owned-process
  * record, and **stopped at the end whatever happened** — answered, failed or timed out —
@@ -468,56 +571,21 @@ const listModelsContained = (
 ): Effect.Effect<readonly ModelInfo[], unknown> =>
   Effect.suspend(() => {
     const abortController = new AbortController();
-    const started: {
-      child: ChildProcess;
-      tree: ProcessTree;
-      scope: ScopeHandle | undefined;
-      record: string | undefined;
-    }[] = [];
+    const started: ContainedCli[] = [];
     const spawn = (spawnOptions: SpawnOptions): SpawnedProcess => {
-      const unit =
-        input.scopes === undefined
-          ? undefined
-          : scopeUnitFor(input.scopes, `models-${input.instanceId}`);
-      const launched =
-        unit === undefined
-          ? { file: spawnOptions.command, args: spawnOptions.args }
-          : scopedCommand(unit, {
-              description: `bit Claude Code model list of ${input.instanceId}`,
-              memoryMax: input.memoryMax,
-              watchedPid: input.serverPid,
-              file: spawnOptions.command,
-              args: spawnOptions.args,
-            });
-      const child = spawnChild(launched.file, launched.args, {
-        ...(spawnOptions.cwd === undefined ? {} : { cwd: spawnOptions.cwd }),
-        env: agentEnvironment(spawnOptions.env),
-        stdio: ["pipe", "pipe", "pipe"],
-        detached: true,
-        windowsHide: true,
+      const { child, contained } = spawnContainedCli(spawnOptions, {
+        scopes: input.scopes,
+        unitName: `models-${input.instanceId}`,
+        description: `bit Claude Code model list of ${input.instanceId}`,
+        memoryMax: input.memoryMax,
+        serverPid: input.serverPid,
+        recordDirectory: input.recordDirectory,
+        recordCommand: `Claude Code model list of ${input.instanceId}`,
       });
       // Read and dropped: an unread pipe fills and stalls the CLI.
       child.stderr.resume();
       child.stderr.on("error", () => undefined);
-      const pid = child.pid;
-      if (pid !== undefined) {
-        const scope =
-          unit === undefined || input.scopes === undefined
-            ? undefined
-            : scopeHandle(input.scopes, unit);
-        started.push({
-          child,
-          tree: scope ?? trackProcessTree(pid, leadsOwnGroup(pid)),
-          scope,
-          record:
-            input.recordDirectory === undefined
-              ? undefined
-              : recordOwnedProcess(input.recordDirectory, {
-                  pid,
-                  command: `Claude Code model list of ${input.instanceId}${unit === undefined ? "" : ` (${unit})`}`,
-                }),
-        });
-      }
+      if (contained !== undefined) started.push(contained);
       return child;
     };
     const stopAll = Effect.suspend(() => {
@@ -547,8 +615,7 @@ const listModelsContained = (
               );
               return;
             }
-            if (each.record !== undefined) forgetOwnedProcess(each.record);
-            if (each.scope !== undefined) yield* each.scope.release;
+            yield* releaseContained(each);
           }),
         { concurrency: "unbounded", discard: true },
       );
@@ -4510,7 +4577,7 @@ export const claudeCodeHarness = (
           // and so is its owned-process record, for the next boot.
           if (outcome !== "survived") {
             if (record.cli === cli) record.cli = undefined;
-            yield* released(cli);
+            yield* releaseContained(cli);
           }
           forgetIfFinished(record);
           if (outcome === "survived") {
@@ -4524,17 +4591,6 @@ export const claudeCodeHarness = (
               { sessionId: record.sessionId, pid: child.pid },
             );
           }
-        });
-
-      /**
-       * What a CLI held outside this process, let go once it and everything it started are
-       * gone: its owned-process record (the next boot has nothing of it to end), and its
-       * scope, cleared from the user manager if it ended `failed`. Never fails.
-       */
-      const released = (cli: OwnedCli): Effect.Effect<void> =>
-        Effect.suspend(() => {
-          if (cli.record !== undefined) forgetOwnedProcess(cli.record);
-          return cli.scope === undefined ? Effect.void : cli.scope.release;
         });
 
       /**
@@ -4595,54 +4651,20 @@ export const claudeCodeHarness = (
        */
       const spawnOwnedCli =
         (record: SessionRecord) => (spawnOptions: SpawnOptions) => {
-          const unit =
-            scopes === undefined
-              ? undefined
-              : scopeUnitFor(scopes, record.sessionId);
-          const launched =
-            unit === undefined
-              ? { file: spawnOptions.command, args: spawnOptions.args }
-              : scopedCommand(unit, {
-                  description: `bit Claude Code session ${record.sessionId}`,
-                  memoryMax: options.memoryMax,
-                  watchedPid: serverPid,
-                  file: spawnOptions.command,
-                  args: spawnOptions.args,
-                });
-          const child = spawnChild(launched.file, launched.args, {
-            ...(spawnOptions.cwd === undefined
-              ? {}
-              : { cwd: spawnOptions.cwd }),
-            // bit's own settings are not the agent's, nor its shells' and MCP servers'.
-            env: agentEnvironment(spawnOptions.env),
-            stdio: ["pipe", "pipe", "pipe"],
-            detached: true,
-            windowsHide: true,
+          const { child, contained } = spawnContainedCli(spawnOptions, {
+            scopes,
+            unitName: record.sessionId,
+            description: `bit Claude Code session ${record.sessionId}`,
+            memoryMax: options.memoryMax,
+            serverPid,
+            recordDirectory: options.recordDirectory,
+            recordCommand: `Claude Code CLI of session ${record.sessionId}`,
           });
           const pid = child.pid;
-          const ownsGroup = pid !== undefined && leadsOwnGroup(pid);
-          const scope =
-            unit === undefined || scopes === undefined || pid === undefined
-              ? undefined
-              : scopeHandle(scopes, unit);
           const cli: OwnedCli | undefined =
-            pid === undefined
+            contained === undefined
               ? undefined
-              : {
-                  child,
-                  ownsGroup,
-                  // The scope holds everything the CLI starts; the tracker is the fallback.
-                  tree: scope ?? trackProcessTree(pid, ownsGroup),
-                  scope,
-                  record:
-                    options.recordDirectory === undefined
-                      ? undefined
-                      : recordOwnedProcess(options.recordDirectory, {
-                          pid,
-                          command: `Claude Code CLI of session ${record.sessionId}${unit === undefined ? "" : ` (${unit})`}`,
-                        }),
-                  stopping: undefined,
-                };
+              : { ...contained, stopping: undefined };
           record.cli = cli;
           // See `OwnedCli.tree`. Unref'd: a CLI's watch must not keep the server alive.
           const watch =
@@ -4695,7 +4717,9 @@ export const claudeCodeHarness = (
                 if (!cli.tree.alive()) {
                   record.cli = undefined;
                   forgetIfFinished(record);
-                  void Effect.runPromise(released(cli)).catch(() => undefined);
+                  void Effect.runPromise(releaseContained(cli)).catch(
+                    () => undefined,
+                  );
                 } else if (cli.stopping === undefined) {
                   void Effect.runPromise(
                     Effect.andThen(
@@ -4733,7 +4757,7 @@ export const claudeCodeHarness = (
               ).catch(() => undefined);
             }
           });
-          if (pid !== undefined && !ownsGroup && scope === undefined) {
+          if (cli !== undefined && !cli.ownsGroup && cli.scope === undefined) {
             void Effect.runPromise(
               Effect.logWarning(
                 "could not verify a Claude Code CLI leads its own process group; ending its session stops the CLI only, not the tools it started",
@@ -6916,7 +6940,7 @@ export const claudeCodeHarness = (
           if (outcome === "survived") return "survived" as const;
           if (record.cli === cli) record.cli = undefined;
           // Here as well as in the exit handler, which skips a CLI no longer `record.cli`.
-          yield* released(cli);
+          yield* releaseContained(cli);
           forgetIfFinished(record);
           return "gone" as const;
         });
