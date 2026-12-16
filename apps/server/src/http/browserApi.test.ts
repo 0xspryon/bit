@@ -5227,7 +5227,19 @@ describe("a goal's intents", () => {
           },
           multiCaseInput({
             operationId: "obs-1",
-            untestedDimensions: ["no window rollover was measured"],
+            assets: [
+              {
+                url: "https://shop.test/api/search?q=1",
+                method: "GET",
+                relation: "tested",
+                members: ["query: q"],
+              },
+            ],
+            untestedDimensions: [
+              "no window rollover was measured",
+              // A question about a node carries it to the page (fun, R1-L7).
+              { question: "Is q reflected?", about: "query: q" },
+            ],
           }),
         );
         return recorded.observationId;
@@ -5249,9 +5261,23 @@ describe("a goal's intents", () => {
             address: `${observationId}#u0`,
             text: "no window rollover was measured",
           },
+          {
+            address: `${observationId}#u1`,
+            text: "Is q reflected?",
+            about: "GET shop.test:443/api/search query: q",
+          },
         ],
       },
     ]);
+    expect(
+      Object.keys(
+        (
+          digest.body["observations"] as {
+            untestedDimensions: Record<string, unknown>[];
+          }[]
+        )[0]?.untestedDimensions[0] ?? {},
+      ),
+    ).toEqual(["address", "text"]);
 
     const created = await read(
       await addIntent(
@@ -5260,6 +5286,8 @@ describe("a goal's intents", () => {
         draft({
           anchorObservationIds: [observationId],
           addressesDimension: `${observationId}#u0`,
+          // The observation put the host in the tree, so the intent names a node.
+          nodes: ["shop.test:443"],
         }),
       ),
     );
@@ -8125,7 +8153,7 @@ describe("a target's assets", () => {
     // "Nothing found yet" is a fact, and it is a different fact from "could not read".
     // Nothing was seeded here, so a resolver handing back `acme-corp`'s entry would show
     // three rows.
-    expect(response.body).toEqual({ assets: [] });
+    expect(response.body).toEqual({ assets: [], members: [] });
   });
 
   test("an unknown target is refused rather than answered empty", async () => {

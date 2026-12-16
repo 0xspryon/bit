@@ -317,6 +317,7 @@
       observation.untestedDimensions.map((dimension) => ({
         address: dimension.address,
         text: dimension.text,
+        about: dimension.about,
         claim: observation.testedClaim,
       })),
     ),
@@ -339,6 +340,10 @@
   const dimensionWords = (address: string): string =>
     dimensionChoices.find((choice) => choice.address === address)?.text ??
     dimensionShort(address);
+
+  /** The node a dimension is about (fun, R1-L7), or `undefined` for a plain sentence. */
+  const dimensionAbout = (address: string): string | undefined =>
+    dimensionChoices.find((choice) => choice.address === address)?.about;
   $effect(() => {
     const goalId = app.openGoalId;
     if (goalId === "" || app.goalObservationsState !== "idle") return;
@@ -500,7 +505,11 @@
           >
             <option value="">None in particular</option>
             {#each dimensionChoices as choice (choice.address)}
-              <option value={choice.address}>{choice.text}</option>
+              <option value={choice.address}
+                >{choice.about === undefined
+                  ? choice.text
+                  : `${choice.text} — about ${choice.about}`}</option
+              >
             {/each}
           </select>
         </div>
@@ -643,11 +652,17 @@
                             >{[
                               ...new Set(intent.anchoredTo.map(anchorShort)),
                             ].join(", ")}</span
-                          >{/if}{#if intent.addressesDimension !== null}{" · "}<span
+                          >{/if}{#if intent.addressesDimension !== null}{@const about =
+                            dimensionAbout(
+                              intent.addressesDimension,
+                            )}{" · "}<span
                             class="dimension"
                             title={intent.addressesDimension}
                             >{dimensionWords(intent.addressesDimension)}</span
-                          >{/if}</span
+                          >{#if about !== undefined}{" · about "}<span
+                              class="dimension-about mono"
+                              title={about}>{about}</span
+                            >{/if}{/if}</span
                       >{#if intent.nodes.length > 0}<span
                           class="anchor-node mono"
                           data-intent-nodes

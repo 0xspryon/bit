@@ -61,7 +61,7 @@ import {
 } from "../persistence/store";
 import { TargetStores } from "../persistence/targetStores";
 import { McpCredentials } from "./credentials";
-import { PlannerHarnesses } from "./plannerTools";
+import { PlannerHarnesses, type PlannerHarnessWire } from "./plannerTools";
 import { CONSTRAINT_PROPOSED_GOAL_ENDED_NOTE } from "./constraintTools";
 import { STRUCTURE_MAX_LINES } from "../briefing/goalBriefing";
 import { NODE_READ_MAX } from "./surfaceReads";
@@ -122,7 +122,7 @@ const ATTEMPT: AttemptCaller = {
  * is listed with its reason rather than hidden — and because an all-ready list could not
  * show that.
  */
-const HARNESSES = PlannerHarnesses.listing([
+const HARNESS_WIRES: readonly PlannerHarnessWire[] = [
   {
     instance_id: "pi",
     driver: "pi",
@@ -143,7 +143,35 @@ const HARNESSES = PlannerHarnesses.listing([
     default_model: "claude-sonnet-5",
     models: ["claude-sonnet-5"],
   },
-]);
+];
+
+/** Pi's default model takes three thinking levels; nothing else is known (fun fix 1, L5). */
+const HARNESSES = Layer.succeed(
+  PlannerHarnesses,
+  PlannerHarnesses.of({
+    listed: Effect.succeed(HARNESS_WIRES),
+    optionsOf: (instanceId, model) =>
+      (instanceId ?? "pi") === "pi" &&
+      (model ?? "gpt-5.6-sol") === "gpt-5.6-sol"
+        ? {
+            instanceId: "pi",
+            model: "gpt-5.6-sol",
+            descriptors: [
+              {
+                id: "thinkingLevel",
+                label: "Thinking",
+                type: "select",
+                options: [
+                  { id: "off", label: "Off" },
+                  { id: "low", label: "Low" },
+                  { id: "high", label: "High" },
+                ],
+              },
+            ],
+          }
+        : undefined,
+  }),
+);
 
 /**
  * Everything this suite needs in the target's file, plus both round credentials.
@@ -1454,6 +1482,32 @@ describe("create_exploration_intent", () => {
     expect(stored?.status).toBe("open");
     expect(stored?.anchoredTo).toEqual([anchor]);
     expect(stored?.suggestion.instanceId).toBe("pi");
+  });
+
+  test("a suggested thinking level the model does not offer is refused, naming the ones it does (fun fix 1, L5)", async () => {
+    const outcome = await callPlanner("create_exploration_intent", {
+      operation_id: "op-unoffered-level",
+      question: "Does the limiter count requests per user or per token?",
+      anchor_observation_ids: [],
+      suggested_instance_id: "pi",
+      suggested_model: "gpt-5.6-sol",
+      suggested_model_options: [{ id: "thinkingLevel", value: "xhigh" }],
+    });
+    expect(outcome.isError).toBe(true);
+    expect(outcome.data["reason"]).toBe("invalid");
+    expect(String(outcome.data["detail"])).toBe(
+      'suggested_model_options sets thinkingLevel to "xhigh", which gpt-5.6-sol on pi does not offer; it offers off, low, high. Nothing was created.',
+    );
+    // An option the model does not take at all is refused the same way.
+    const unknown = await callPlanner("create_exploration_intent", {
+      operation_id: "op-unoffered-option",
+      question: "Does the limiter count requests per user or per token?",
+      anchor_observation_ids: [],
+      suggested_model_options: [{ id: "effort", value: "high" }],
+    });
+    expect(String(unknown.data["detail"])).toBe(
+      "suggested_model_options sets effort, which gpt-5.6-sol on pi does not take; it takes thinkingLevel. Nothing was created.",
+    );
   });
 
   test("the same operation_id replays and does not spend the budget twice", async () => {

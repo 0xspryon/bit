@@ -66,6 +66,7 @@ import {
   type OpenQuestion,
   type RunningAttemptBrief,
   type SurfaceStructureNode,
+  questionsSummary,
 } from "@bit/contracts";
 import { literalDefault } from "@bit/env";
 import { Effect, Option, Schema } from "effect";
@@ -1403,14 +1404,21 @@ export interface StructurePage extends StructureListing {
 const structureLineOf = (node: SurfaceStructureNode): string => {
   const parts = [
     node.path,
-    node.observationsBelow === 0
-      ? "no observations"
-      : node.observationsBelow === node.observations
-        ? observationsWord(node.observations)
-        : node.observations === 0
-          ? `no observations here, ${String(node.observationsBelow)} below`
-          : `${observationsWord(node.observations)} here, ${String(node.observationsBelow)} with those below`,
+    // A node with questions and nothing observed says the questions (fun, R1-n1).
+    ...(node.observationsBelow === 0 && node.questions > 0
+      ? []
+      : [
+          node.observationsBelow === 0
+            ? "no observations"
+            : node.observationsBelow === node.observations
+              ? observationsWord(node.observations)
+              : node.observations === 0
+                ? `no observations here, ${String(node.observationsBelow)} below`
+                : `${observationsWord(node.observations)} here, ${String(node.observationsBelow)} with those below`,
+        ]),
   ];
+  if (node.questions > 0)
+    parts.push(questionsSummary(node.questions, node.openQuestions));
   if (node.intents > 0)
     parts.push(
       `${String(node.intents)} intent${node.intents === 1 ? "" : "s"}`,

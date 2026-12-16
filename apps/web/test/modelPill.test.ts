@@ -167,6 +167,16 @@ describe("a settings pill read through this server's instances", () => {
         ),
       ),
     ).toBe("Pi · z.ai › Unlisted");
+    // A level the model does not offer says so (fun, R1-L6): its runs go without one.
+    expect(
+      pillText(
+        resolvePill(
+          { harness: "pi-zai", model: "zai/glm-unlisted", thinking: "high" },
+          INSTANCES,
+          "challenger",
+        ),
+      ),
+    ).toBe("Pi · z.ai › Unlisted › high (not offered by this model)");
   });
 
   test("the server's default is the first configured instance, even when it is not ready (D4)", () => {

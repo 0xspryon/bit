@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  dimensionAddress,
   isIdSegment,
   isMemberRefusal,
   isOperationRefusal,
@@ -3820,5 +3821,250 @@ describe("members: what a request carried, as nodes (encv)", () => {
     );
     expect(read.about.detail).toContain("query: ref");
     expect(read).toMatchObject({ observations: 0, nodes: 0 });
+  });
+});
+
+describe("a member a question is about is never pruned (fun, R1-L1)", () => {
+  test("a member left holding only a question after a merge and a split stays when a constraint on it is retired, and the retire succeeds", async () => {
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: "obs-split-ref-m10",
+            assets: [
+              {
+                url: `${BASE}/users/alice/cart?ref=abc`,
+                method: "GET",
+                relation: "tested",
+                members: ["query: ref"],
+              },
+            ],
+            untestedDimensions: [
+              { question: "Is ref an encoded id?", about: "query: ref" },
+            ],
+          }),
+        );
+        yield* endpoint(store, "GET", "/users/bob/cart");
+        yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/users/alice`, `${HOST}/users/bob`],
+          name: "user",
+        });
+        yield* store.splitSurfaceTemplate(TARGET, {
+          path: `${HOST}/users/{user}`,
+          segments: ["alice"],
+        });
+        const rule = yield* store.writeConstraint(TARGET, {
+          nodePath: `GET ${HOST}/users/{user}/cart query: ref`,
+          kind: "policy",
+          rule: "Do not fuzz ref.",
+          why: null,
+        });
+        const retired = yield* Effect.result(
+          store.retireConstraint(TARGET, rule.id),
+        );
+        return {
+          retired: retired._tag,
+          tree: (yield* treeLines(store)).filter((line) =>
+            line.includes("query: ref"),
+          ),
+          about: (yield* store.dimensionsForGoal("goal-1")).map(
+            (each) => each.about,
+          ),
+        };
+      }),
+    );
+    expect(read.retired).toBe("Success");
+    expect(read.tree).toEqual([
+      "GET shop.test:8080/users/alice/cart query: ref [member] 0/1",
+      "GET shop.test:8080/users/{user}/cart query: ref [member] 0/0",
+    ]);
+    expect(read.about).toEqual([
+      "GET shop.test:8080/users/{user}/cart query: ref",
+    ]);
+  });
+});
+
+describe("a member the response returned is not one the request carried (fun, R1-L5)", () => {
+  test("response body and response header are kinds of their own, spelled loosely, a response header under the host and a response body under the operation, beside a request body of the same name", async () => {
+    expect(memberKeyOf("Response-Body: avatar")).toEqual({
+      kind: "response body",
+      name: "avatar",
+      key: "response body: avatar",
+    });
+    expect(memberKeyOf("response_header: X-Request-Id")).toMatchObject({
+      key: "response header: x-request-id",
+    });
+    const refusal = memberKeyOf("reply: avatar");
+    expect(isMemberRefusal(refusal) ? refusal.detail : "").toContain(
+      "response body: avatar",
+    );
+    const lines = await withSeeded((store) =>
+      Effect.gen(function* () {
+        yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: "obs-response-members",
+            assets: [
+              {
+                url: `${BASE}/api/me`,
+                method: "GET",
+                relation: "tested",
+                members: [
+                  "response body: avatar",
+                  "body: avatar",
+                  "response header: X-Request-Id",
+                ],
+              },
+              {
+                url: BASE,
+                relation: "used",
+                members: ["response header: x-request-id"],
+              },
+            ],
+          }),
+        );
+        return (yield* treeLines(store)).filter((line) =>
+          line.includes("[member]"),
+        );
+      }),
+    );
+    expect(lines).toEqual([
+      "shop.test:8080 response header: x-request-id [member] 0/1",
+      "GET shop.test:8080/api/me body: avatar [member] 0/1",
+      "GET shop.test:8080/api/me response body: avatar [member] 0/1",
+    ]);
+  });
+});
+
+describe("the Assets screen's members (fun, R1-L7)", () => {
+  test("each member under its host or its operation's assets, with its observations and the questions about it", async () => {
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: "obs-asset-members",
+            assets: [
+              {
+                url: `${BASE}/api/me?ref=abc`,
+                method: "GET",
+                relation: "tested",
+                members: ["query: ref", "cookie: session"],
+              },
+            ],
+            untestedDimensions: [
+              { question: "Is ref an encoded id?", about: "query: ref" },
+              {
+                question: "Does session carry a role?",
+                about: "cookie: session",
+              },
+              "Is there a rate limit?",
+            ],
+          }),
+        );
+        const assets = yield* store.assetsWithScope(TARGET);
+        return {
+          members: yield* store.assetMembers(TARGET),
+          endpoint: assets.find((entry) => entry.asset.method === "GET")?.asset
+            .id,
+        };
+      }),
+    );
+    expect(
+      read.members.map(
+        (member) =>
+          `${member.on} ${member.hostKey} ${member.key} [${member.assetIds.join(",")}] ${String(member.observations)}/${String(member.questions)} ${member.path}`,
+      ),
+    ).toEqual([
+      "host shop.test:8080 cookie: session [] 1/1 shop.test:8080 cookie: session",
+      `operation shop.test:8080 query: ref [${read.endpoint ?? "?"}] 1/1 GET shop.test:8080/api/me query: ref`,
+    ]);
+  });
+});
+
+describe("a member with only questions on it (fun, R1-n1)", () => {
+  test("a member noticed on a used entry has its question counted in the goal's structure, with no observation on it", async () => {
+    const line = await withSeeded((store) =>
+      Effect.gen(function* () {
+        yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: "obs-used-member-question",
+            assets: [
+              { url: `${BASE}/api/me`, method: "GET", relation: "tested" },
+              {
+                url: `${BASE}/login`,
+                method: "POST",
+                relation: "used",
+                members: ["cookie: session"],
+              },
+            ],
+            untestedDimensions: [
+              { question: "Is session signed?", about: "cookie: session" },
+            ],
+          }),
+        );
+        return (yield* store.surfaceStructure("goal-1")).find(
+          (node) => node.path === `${HOST} cookie: session`,
+        );
+      }),
+    );
+    expect(line).toMatchObject({
+      level: "member",
+      observations: 0,
+      observationsBelow: 0,
+      questions: 1,
+      openQuestions: 1,
+    });
+  });
+
+  test("a question a later observation answered with evidence is counted, and no longer open, in the structure and on Assets (fun fix 1, n2)", async () => {
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        const raiser = yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: "obs-n2-raiser",
+            assets: [
+              {
+                url: `${BASE}/api/me`,
+                method: "GET",
+                relation: "tested",
+                members: ["cookie: session"],
+              },
+            ],
+            untestedDimensions: [
+              { question: "Is session signed?", about: "cookie: session" },
+              { question: "Does session expire?", about: "cookie: session" },
+            ],
+          }),
+        );
+        yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: "obs-n2-answer",
+            addressesDimensions: [dimensionAddress(raiser.observationId, 0)],
+          }),
+        );
+        // Inconclusive leaves it open.
+        yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: "obs-n2-inconclusive",
+            outcome: "inconclusive",
+            addressesDimensions: [dimensionAddress(raiser.observationId, 1)],
+          }),
+        );
+        const node = (yield* store.surfaceStructure("goal-1")).find(
+          (each) => each.path === `${HOST} cookie: session`,
+        );
+        const member = (yield* store.assetMembers(TARGET)).find(
+          (each) => each.key === "cookie: session",
+        );
+        return `${String(node?.questions)}/${String(node?.openQuestions)} ${String(member?.questions)}/${String(member?.openQuestions)}`;
+      }),
+    );
+    expect(read).toBe("2/1 2/1");
   });
 });

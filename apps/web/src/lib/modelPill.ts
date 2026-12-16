@@ -131,7 +131,16 @@ export const resolvePill = (
     modelName: model === "" ? "" : modelDisplayName(instance?.models, model),
     descriptors,
     thinking: shown?.value ?? pill.thinking ?? undefined,
-    thinkingLabel: shown?.label ?? pill.thinking ?? undefined,
+    // A level the model does not offer says so (fun, R1-L6): its runs go without one.
+    // Only when the catalogue is known: a down instance's model offers nothing yet.
+    thinkingLabel:
+      pill.thinking !== null &&
+      instance !== undefined &&
+      instance.ready &&
+      instance.catalogueKnown !== false &&
+      (shown === undefined || !shown.known)
+        ? `${pill.thinking} (not offered by this model)`
+        : (shown?.label ?? pill.thinking ?? undefined),
     fullAccess: isFullAccess(instance, role),
   };
 };

@@ -329,6 +329,24 @@
     .panel.framed {
       width: 470px;
     }
+    /*
+     * Stacked, the rail's rows sit above the columns and take their height out of the same
+     * bound, so each bound grows by about a rail of three rows (fun fix 1, L3): at 768px
+     * the list had 4px left under an instance's notice. `100%` still keeps it inside a
+     * short window, where the model column scrolls as a whole.
+     */
+    .panel {
+      max-height: min(100%, 540px);
+    }
+    .panel.with-footer {
+      max-height: min(100%, 600px);
+    }
+    .panel.framed {
+      max-height: min(100%, 588px);
+    }
+    .panel.framed.with-footer {
+      max-height: min(100%, 648px);
+    }
   }
   @keyframes fade {
     from {

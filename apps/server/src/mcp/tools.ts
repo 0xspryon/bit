@@ -69,6 +69,7 @@ import {
   ambiguousIdentityActorRefusal,
   ambiguousIdentityActors,
   identityGaps,
+  markedAccount,
   noIdentityRequestRefusal,
   triageDismissedDetail,
   unknownIdentityActorRefusal,
@@ -76,7 +77,7 @@ import {
   RecordAssetResultWire,
   RecordObservationInputWire,
   RecordObservationResultWire,
-  MEMBER_KINDS,
+  MEMBER_KIND_PATTERN,
   dimensionAbout,
   isMemberRefusal,
   memberKeyOf,
@@ -164,8 +165,8 @@ export const RECORD_OBSERVATION_DESCRIPTION = [
   "an addressable open question with its own address, which later work can claim.",
   "A dimension about one thing the request carried is { question, about }: about names",
   "a member your assets entry lists (cookie: session) or a node's path, and the planner",
-  "sees the question with that node. When other work already asked about that node, or",
-  "about a member of the same name elsewhere on the target, the call is refused once",
+  "sees the question with that node. When other work in this goal already asked about",
+  "that node, or about a member of the same name elsewhere, the call is refused once",
   "with 'known_questions', listing those questions: leave out each of yours that asks",
   "the same thing, keep the new ones, and send the call again under the same",
   "operation_id \u2014 it is then recorded as sent.",
@@ -190,13 +191,11 @@ export const RECORD_OBSERVATION_DESCRIPTION = [
   "about a host or service as a whole \u2014 link the host: its url, no method.",
   "When the observation is about something the request carried besides its url and",
   "method, list it in that entry's members by kind and name: cookie: session,",
-  "header: x-tenant, query: state, body: user.id, path: id, fragment: access_token.",
+  "header: x-tenant, query: state, body: user.id, path: id, fragment: access_token;",
+  "what its response returned is response body: avatar or response header: x-request-id",
+  "(a cookie the response set is cookie: \u2026).",
   "Each becomes a node of the target's surface tree (a cookie or header under the",
   "host, the rest under the request's operation) that every sighting is linked to.",
-  "Do the same for what you noticed on the way that your intent is not about \u2014 a",
-  "value a request or response carried that looks encoded, hashed or signed, a header",
-  "or parameter that changes what the app does \u2014 and put the question it leaves in",
-  "untested_dimensions as { question, about } naming that member.",
   "",
   "List in requests the stored proxy requests this observation rests on, by the id the",
   "proxy's MCP tools returned: { caido_id, kind: 'sent' } for a request you sent in this",
@@ -282,9 +281,7 @@ export const identityProblem = (input: {
           {
             caidoId: request.caidoId,
             actorId: request.identifies,
-            account:
-              actors.find((actor) => actor.id === request.identifies)
-                ?.account ?? null,
+            account: markedAccount(actors, request.identifies),
           },
         ],
   );
@@ -340,14 +337,46 @@ export const questionSubjectOf = (
 ): { readonly member?: string; readonly path: string } => {
   const spelled = memberKeyOf(about);
   if (!isMemberRefusal(spelled)) return { member: spelled.key, path: about };
-  const tail = new RegExp(` (${MEMBER_KINDS.join("|")}): (.+)$`, "iu").exec(
-    about,
-  );
+  const tail = new RegExp(` (${MEMBER_KIND_PATTERN}): (.+)$`, "iu").exec(about);
   if (tail !== null) {
     const member = memberKeyOf(`${tail[1] ?? ""}: ${tail[2] ?? ""}`);
     if (!isMemberRefusal(member)) return { member: member.key, path: about };
   }
   return { path: about };
+};
+
+/**
+ * How many attempts' shown calls `record_observation` remembers at once (fun, R1-n3): far
+ * more than run at a time, so only an attempt long ended is forgotten.
+ */
+export const SHOWN_QUESTIONS_ATTEMPTS = 256;
+
+/**
+ * The calls already shown the known questions, by attempt, then operation_id: the same call
+ * sent again is taken as it is. Bounded (fun, R1-n3): past `limit` attempts the one shown a
+ * list longest ago goes. Its own value so the bound is tested (fun fix 1, L1: Q4).
+ */
+export const shownCallsMemory = (limit: number = SHOWN_QUESTIONS_ATTEMPTS) => {
+  const shown = new Map<string, Set<string>>();
+  return {
+    has: (attemptId: string, operationId: string): boolean =>
+      shown.get(attemptId)?.has(operationId) === true,
+    remember: (attemptId: string, operationId: string): void => {
+      const calls = shown.get(attemptId) ?? new Set<string>();
+      calls.add(operationId);
+      // Re-inserted, so the map's order is the order attempts were last shown a list.
+      shown.delete(attemptId);
+      shown.set(attemptId, calls);
+      while (shown.size > limit) {
+        const oldest = shown.keys().next().value;
+        if (oldest === undefined) break;
+        shown.delete(oldest);
+      }
+    },
+    forget: (attemptId: string): void => {
+      shown.delete(attemptId);
+    },
+  };
 };
 
 /** How many known questions the once-per-call answer lists. */
@@ -361,7 +390,7 @@ export const knownQuestionsDetail = (
   questions: readonly OpenQuestion[],
 ): string =>
   [
-    "Nothing was recorded yet: your untested dimensions are about a node that other work already asked about — that node, or a member of the same name elsewhere on this target. Its open questions:",
+    "Nothing was recorded yet: your untested dimensions are about a node that other work already asked about — that node, or a member of the same name elsewhere in this goal. Its open questions:",
     ...questions
       .slice(0, KNOWN_QUESTIONS_SHOWN)
       .map(
@@ -985,15 +1014,21 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
       });
     /**
      * The calls already shown the questions on what their dimensions are about (encv), by
-     * `<attempt> <operation_id>`: the same call sent again is taken as it is.
+     * attempt, then operation_id: the same call sent again is taken as it is. Bounded
+     * (fun, R1-n3): an attempt's entry goes when its `end_attempt` commits, and past
+     * {@link SHOWN_QUESTIONS_ATTEMPTS} attempts the oldest goes too — one that ended
+     * without the call (stopped, recovered) is forgotten that way. Forgetting costs at most
+     * one more showing of a list, never a refusal that cannot be passed.
      */
-    const shownQuestions = new Set<string>();
+    const shownQuestions = shownCallsMemory();
     /**
      * What `record_observation` says, once per call, to dimensions about a node that other
      * work already asked about ({@link knownQuestionsDetail}), or undefined: the open
      * questions of the worker's goal about that node — or, for a member, about any member
-     * of the same name in the target (`query: state` on two redirects) — raised by
-     * another attempt, when the call addresses none of them. A store that cannot be read
+     * of the same name in the goal (`query: state` on two redirects) — raised by
+     * another attempt. A question the call addresses, or the one the worker's own intent
+     * was made to address, is not other work and is never listed (fun, R1-M1): the list
+     * fires only on a question that duplicates someone else's. A store that cannot be read
      * shows nothing: the check is a nudge, never a gate.
      */
     const knownQuestions = (
@@ -1008,6 +1043,7 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
       input: {
         readonly operationId: string;
         readonly untestedDimensions: readonly UntestedDimensionInput[];
+        readonly addressesDimensions: readonly string[];
       },
     ): Effect.Effect<string | undefined> =>
       Effect.gen(function* () {
@@ -1018,8 +1054,8 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
           return about === undefined ? [] : [questionSubjectOf(about)];
         });
         if (subjects.length === 0) return undefined;
-        const asked = `${caller.attemptId} ${input.operationId}`;
-        if (shownQuestions.has(asked)) return undefined;
+        if (shownQuestions.has(caller.attemptId, input.operationId))
+          return undefined;
         const found = yield* withTargetStore(stores, caller.targetId, (store) =>
           Effect.gen(function* () {
             const own = yield* store.intent(caller.intentId);
@@ -1037,6 +1073,13 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
                 )
                 .map((each) => each.observationId),
             );
+            // What this call and its intent take on is the worker's own work.
+            const addressed = new Set([
+              ...input.addressesDimensions,
+              ...(own.addressesDimension === null
+                ? []
+                : [own.addressesDimension]),
+            ]);
             return openQuestionsOf(
               read.observations,
               read.dimensions,
@@ -1045,6 +1088,7 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
             ).filter(
               (question) =>
                 !ownAttempt.has(question.raisedBy.observationId) &&
+                !addressed.has(question.address) &&
                 question.about !== undefined &&
                 subjects.some((subject) =>
                   subject.member === undefined
@@ -1055,7 +1099,7 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
           }),
         ).pipe(Effect.orElseSucceed(() => []));
         if (found.length === 0) return undefined;
-        shownQuestions.add(asked);
+        shownQuestions.remember(caller.attemptId, input.operationId);
         return knownQuestionsDetail(found);
       });
     /**
@@ -1617,6 +1661,8 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
           // grace (bug-forge C3 fix 2, M1). From here, not from the worker's narration, so an
           // end a Claude Code sub-agent made — whose frames the narration never carries — is
           // seen too. A replay committed nothing new: its first call already said so.
+          // Its calls shown known questions are forgotten with it (fun, R1-n3).
+          shownQuestions.forget(result.attemptId);
           if (!result.replayed && Option.isSome(ends))
             yield* PubSub.publish(ends.value.published, {
               targetId: caller.targetId,

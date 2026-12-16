@@ -72,7 +72,25 @@ describe("decode-encoded-value (encv D6)", () => {
       "Three samples are enough",
       "Do not try to recover a random generator's state or brute-force a seed or a clock",
       "Never invent a structure.",
+      'Record it as **one** observation that lists what you sampled and checked and ends "no structure found", not one per check.',
     ])
       expect(body).toContain(needle);
+  });
+
+  test("a JWT's HMAC secret is tried offline against a small list by default; guessing against the target needs a fact (fun, R1-L3)", () => {
+    for (const needle of [
+      "a few hundred entries at most, never a generated or brute-forced space",
+      "This is allowed unless an operator fact forbids it, because it sends nothing to the target.",
+      "Sending guesses to the target is not: that needs a fact that allows it.",
+      "Guess or brute-force anything against the target unless a fact allows it",
+    ])
+      expect(body).toContain(needle);
+    expect(body).not.toContain("only if the facts allow guessing");
+  });
+
+  test("a cookie a script stored counts too, read whole, not through a comment filter (fun, F-N4)", () => {
+    expect(body).toContain(
+      "A cookie a script stored for you counts too: read the jar whole or the response's `Set-Cookie` headers, because a jar file marks an HttpOnly cookie with a leading `#` that a comment filter hides.",
+    );
   });
 });

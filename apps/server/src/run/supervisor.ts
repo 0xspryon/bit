@@ -144,7 +144,7 @@ import {
 import { WindDownWindow, windowMinutes } from "./windDownWindow";
 import {
   resolveSessionModelOptions,
-  thinkingOptions,
+  resolveThinkingOptions,
 } from "../harness/modelOptions";
 import {
   HarnessResolver,
@@ -4677,11 +4677,12 @@ const make = Effect.fnUntraced(function* (options?: {
           (input.modelOptions === undefined &&
           pillApplies &&
           worker.pill.thinking !== null
-            ? thinkingOptions(
+            ? yield* resolveThinkingOptions(
                 choice.resolved.harness,
                 choice.model ?? choice.resolved.harness.instance.defaultModel,
                 worker.pill.thinking,
-              ).options
+                "a worker",
+              )
             : undefined);
         if (choice.fallback !== null) {
           yield* Effect.logWarning(

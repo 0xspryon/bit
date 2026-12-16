@@ -98,7 +98,7 @@ import {
 } from "effect";
 
 import { agentNamed } from "../agent/promptTexts";
-import { thinkingOptions } from "../harness/modelOptions";
+import { resolveThinkingOptions } from "../harness/modelOptions";
 import { HarnessResolver, isReady } from "../harness/resolver";
 import { roleDirectory } from "../harness/roleDirectory";
 import { McpCredentials } from "../mcp/credentials";
@@ -311,7 +311,14 @@ export const triageLayer = (options?: {
             );
           const harness = chosen.success.harness;
           const model = pill.model ?? harness.instance.defaultModel;
-          const thinking = thinkingOptions(harness, model, pill.thinking);
+          const thinking = {
+            options: yield* resolveThinkingOptions(
+              harness,
+              model,
+              pill.thinking,
+              "a triager",
+            ),
+          };
           const provenance = harness.modelProvenance(model);
           const ranOn = `'${harness.instance.instanceId}' on model '${model}'`;
           /*

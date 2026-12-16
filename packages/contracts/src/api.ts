@@ -113,7 +113,7 @@ import {
   ReportOperatorDecision,
 } from "./reports";
 import { CONVERSATION_MESSAGE_MAX_CHARS } from "./conversation";
-import { AssetView } from "./asset";
+import { AssetMemberView, AssetView } from "./asset";
 import {
   SurfaceChangeRefused,
   SurfaceChangeView,
@@ -2267,7 +2267,11 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
      */
     HttpApiEndpoint.get("assets", "/targets/:targetId/assets", {
       params: { targetId: Schema.String },
-      success: Schema.Struct({ assets: Schema.Array(AssetView) }),
+      success: Schema.Struct({
+        assets: Schema.Array(AssetView),
+        /** The member nodes (fun, R1-L7), each under its host or its operation. */
+        members: Schema.Array(AssetMemberView),
+      }),
       error: [TargetNotFound, TargetUnavailable],
     }),
     /**

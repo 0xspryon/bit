@@ -117,7 +117,9 @@ A value looks encoded, hashed or signed: a long base64 or base64url string, thre
 dot-separated base64url parts (a JWT), a 32-, 40- or 64-character hex string, a value that
 differs between accounts or between logins. Such a value often holds something the
 application trusts — a user id, a role, an email, an expiry — and when it can be read and
-forged, it is a way to act as someone else.
+forged, it is a way to act as someone else. A cookie a script stored for you counts too:
+read the jar whole or the response's \`Set-Cookie\` headers, because a jar file marks an
+HttpOnly cookie with a leading \`#\` that a comment filter hides.
 
 - **Your intent is about something else:** take only the short look below, then return to
   your intent.
@@ -135,19 +137,20 @@ At most three tool calls on the value, all local: you send nothing to the target
    and compare.
 3. Put what you saw in the observation you record for your intent: name the value's
    member in the assets entry of the request that carried it (\`cookie: session\`,
-   \`query: ref\`, \`body: user.id\`; add that request with relation \`used\` if your
-   observation does not list it), and add an untested dimension about it that says what you
-   saw: \`{ question: "session is base64 JSON holding uid 7 for alice: is it trusted
-   unsigned?", about: "cookie: session" }\`. Quote the value in full: engagement credentials
-   are made for the audit, and bit keeps them as sent.
+   \`query: ref\`, \`body: user.id\`, or \`response body: avatar\` for one its response
+   returned; add that request with relation \`used\` if your observation does not list
+   it), and add an untested dimension about it that says what you saw: \`{ question:
+   "session is base64 JSON holding uid 7 for alice: is it trusted unsigned?", about:
+   "cookie: session" }\`. Quote the value in full: engagement credentials are made for the
+   audit, and bit keeps them as sent.
 
 Then return to your intent. If bit answers \`known_questions\`, someone already asked: drop
 your duplicate and send again as the answer says.
 
 ## Before you start (the full procedure)
 
-- From the target's facts: the accounts you may use, the in-scope host, any rate limit, and
-  whether guessing secrets offline is allowed. Never use an account the facts do not list.
+- From the target's facts: the accounts you may use, the in-scope host, any rate limit,
+  and anything they say about guessing secrets. Never use an account the facts do not list.
 - Read the observations your intent is anchored on and the question it addresses: they
   name the member, where it was seen and what the short look found.
 - Collect samples: the value for each account you hold, and for one account twice (a new
@@ -167,10 +170,12 @@ your duplicate and send again as the answer says.
    - Send it once with the signature removed and once with \`alg: none\`. Accepted means it
      is not verified.
    - \`kid\` that looks like a path or a key name: note it, try nothing against files.
-   - For an HMAC \`alg\` (HS256/384/512), and only if the facts allow guessing secrets,
-     try a small wordlist **offline** against the token you hold: \`secret\`, \`changeme\`,
-     \`password\`, the application's name, an empty string, any secret the target's files or
-     responses expose. Never guess against the target.
+   - For an HMAC \`alg\` (HS256/384/512), try a small wordlist **offline** against the
+     token you hold: the common weak secrets (\`secret\`, \`changeme\`, \`password\`,
+     \`123456\`, the application's name, an empty string, any secret the target's files or
+     responses expose), a few hundred entries at most, never a generated or brute-forced
+     space. This is allowed unless an operator fact forbids it, because it sends nothing
+     to the target. Sending guesses to the target is not: that needs a fact that allows it.
    - With a verified-signature bypass or the secret: swap the identifying claim for another
      account you hold, send one request, compare.
 4. **Hash.** Match its length to MD5, SHA-1 or SHA-256. Hash the inputs you hold — id,
@@ -185,13 +190,14 @@ your duplicate and send again as the answer says.
    seed or a clock: that is not this skill.
 6. **Opaque.** Random-looking, different on every issue, no structure after decoding, no
    hash of a known input. Say "no structure found" after the steps above and stop: that is
-   a result, not a failure. Never invent a structure.
+   a result, not a failure. Never invent a structure. Record it as **one** observation that
+   lists what you sampled and checked and ends "no structure found", not one per check.
 
 ## What to record
 
 One observation per thing you established, citing the requests that show it: what the
-value encodes (or "no structure found"), how it is made where you know, and whether you
-could forge, swap or predict it — with the request sent with the altered value and the
+value encodes, how it is made where you know, and whether you could forge, swap or
+predict it — with the request sent with the altered value and the
 response that shows whose data came back. A value you could forge or swap to act as
 another account you hold is a positive: report it as your intent's end asks, and the
 planner follows it up with a finding intent.
@@ -199,7 +205,8 @@ planner follows it up with a finding intent.
 ## Do not
 
 - Act as an account the operator does not hold, or try credentials against a login.
-- Guess or brute-force anything against the target: guessing is offline, on what you hold.
+- Guess or brute-force anything against the target unless a fact allows it: guessing is
+  offline, on what you hold, from a small list.
 - Send more than a few altered requests: one per hypothesis is the claim.
 `,
 };

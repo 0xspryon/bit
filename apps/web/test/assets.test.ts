@@ -148,7 +148,7 @@ describe("the estate", () => {
      */
     const { app, fake } = open();
     fake.onAssets = () =>
-      ok({ assets: [assetView({ host: "stale.acme.test" })] });
+      ok({ members: [], assets: [assetView({ host: "stale.acme.test" })] });
     await signIn(app);
     app.openTarget("acme-corp");
     await settle();
@@ -166,6 +166,7 @@ describe("the estate", () => {
     const [app] = await onAssets((fake) => {
       fake.onAssets = () =>
         ok({
+          members: [],
           assets: [
             assetView({
               assetId: "a1",
@@ -203,6 +204,7 @@ describe("the estate", () => {
     const [app] = await onAssets((fake) => {
       fake.onAssets = () =>
         ok({
+          members: [],
           assets: [
             assetView({
               assetId: "a1",
@@ -252,6 +254,7 @@ describe("the estate", () => {
     const [app] = await onAssets((fake) => {
       fake.onAssets = () =>
         ok({
+          members: [],
           assets: [
             assetView({
               assetId: "in1",
@@ -318,6 +321,7 @@ describe("the estate", () => {
     const [app] = await onAssets((fake) => {
       fake.onAssets = () =>
         ok({
+          members: [],
           assets: [
             assetView({ assetId: "a1", host: "app.acme.test" }),
             assetView({
@@ -341,6 +345,7 @@ describe("the estate", () => {
     const [app] = await onAssets((fake) => {
       fake.onAssets = () =>
         ok({
+          members: [],
           assets: [
             assetView({
               assetId: "a1",
@@ -748,7 +753,7 @@ describe("the scope", () => {
 
   test("leaving the target leaves its estate and its scope behind", async () => {
     const [app] = await onAssets((fake) => {
-      fake.onAssets = () => ok({ assets: [assetView()] });
+      fake.onAssets = () => ok({ members: [], assets: [assetView()] });
       fake.onScope = () => ok(emptyScope({ promptBlock: "something" }));
     });
     expect(app.estateRows).toHaveLength(1);

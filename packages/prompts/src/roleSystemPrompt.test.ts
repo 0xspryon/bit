@@ -57,16 +57,28 @@ describe("roleSystemPrompt", () => {
     const text = WORKER_NOTICED_PROTOCOL.replace(/\s+/g, " ");
     for (const needle of [
       "Your intent comes first.",
-      "at most three local tool calls",
+      "as far as a skill for that kind of thing calls its short look",
       "Never send a modified or forged request your own intent does not need.",
       "Put it in the observation you record for your intent",
       'add that request with relation "used"',
       '{ question, about: "cookie: session" }',
       "Return to your intent.",
+      // Restored after the fun measurement (F-N4): Opus 5.5 medium missed an HttpOnly session
+      // cookie its own script had stored, 0 of 2, without it.
       "Before each record_observation, look back over what the responses you got set or returned",
-      "even those a script of yours handled for you",
+      "Set-Cookie headers",
+      "including what a script of yours handled for you",
+      // Fix 1, M2: a run that read its client's store filtered an HttpOnly cookie out.
+      "Read it from the responses' own headers and bodies, not from a client's",
+      "stored copy, which can filter some out.",
     ])
       expect(text).toContain(needle);
+    // Said once, here: the record_observation description does not repeat it.
+    expect(text.split("look back over").length).toBe(2);
+    // Generic (fun, R1-n5): the skill says which skill and how many calls; nothing names a
+    // tool's file format.
+    for (const needle of ["decode-encoded-value", "three", "#HttpOnly", "jar"])
+      expect(text).not.toContain(needle);
   });
 
   test("a planner stage: the body, the stage's opening, the task protocol, the pointer", () => {

@@ -6444,7 +6444,7 @@ const makeStore = Effect.fnUntraced(function* () {
           if (identity.kind === "host" && !memberHangsOnHost(member.kind))
             return yield* new MutationError({
               reason: "invalid",
-              detail: `assets[${String(index)}].members: '${member.key}' is carried by one request, and this entry is a host (no method): a host carries only cookies and headers. Name it on the entry of the endpoint that carried it, with its method. Nothing was recorded`,
+              detail: `assets[${String(index)}].members: '${member.key}' is carried by one request, and this entry is a host (no method): a host carries only cookies and headers, sent or returned. Name it on the entry of the endpoint that carried or returned it, with its method. Nothing was recorded`,
             });
           members.push(member);
         }
@@ -15238,6 +15238,7 @@ const makeStore = Effect.fnUntraced(function* () {
     ...constraintOperations,
     surfaceNodeOrder: surfaceOperations.surfaceNodeOrder,
     surfaceTree: surfaceOperations.surfaceTree,
+    assetMembers: surfaceOperations.assetMembers,
     resolveSurfacePath: surfaceOperations.resolveSurfacePath,
     surfaceLinksForGoal: surfaceOperations.surfaceLinksForGoal,
     resolveSurfaceNodes: surfaceOperations.resolveSurfaceNodes,

@@ -426,6 +426,23 @@ describe("on Pi, proxy_unreachable needs the proxy to have failed, or to be abse
         PI,
       ),
     ).toBe(true);
+    // Any other answered call is no search (fun, R1-L8, R7): a lazy triager that only read
+    // its task, or called bit's own tools, never looked for the proxy.
+    for (const other of [
+      "read",
+      "bit-triager_read_task",
+      "mcp__bit-triager__submit_verdict",
+    ])
+      expect(
+        `${other}: ${String(
+          looked(
+            [offering(bare), ...answered(other, '{"path":"task.md"}')],
+            unreachable,
+            CITED,
+            PI,
+          ),
+        )}`,
+      ).toBe(`${other}: false`);
     // A search that failed searched nothing.
     expect(
       looked(

@@ -100,6 +100,7 @@ describe("the Estate tab", () => {
     const html = await bodyOf((fake) => {
       fake.onAssets = () =>
         ok({
+          members: [],
           assets: [
             assetView({
               assetId: "a_in",
@@ -152,6 +153,7 @@ describe("the Estate tab", () => {
     const html = await bodyOf((fake) => {
       fake.onAssets = () =>
         ok({
+          members: [],
           assets: [
             assetView({
               assetId: "a_none",
@@ -171,6 +173,7 @@ describe("the Estate tab", () => {
     const html = await bodyOf((fake) => {
       fake.onAssets = () =>
         ok({
+          members: [],
           assets: [
             assetView({
               assetId: "a_in",
@@ -197,6 +200,7 @@ describe("the Estate tab", () => {
     const html = await bodyOf((fake) => {
       fake.onAssets = () =>
         ok({
+          members: [],
           assets: [
             assetView({
               assetId: "a_in",
@@ -241,6 +245,7 @@ describe("the Estate tab", () => {
     const html = await bodyOf((fake) => {
       fake.onAssets = () =>
         ok({
+          members: [],
           assets: [
             assetView({
               assetId: "a_in",
@@ -259,6 +264,7 @@ describe("the Estate tab", () => {
     const html = await bodyOf((fake) => {
       fake.onAssets = () =>
         ok({
+          members: [],
           assets: [
             assetView({
               assetId: "a_metrics",
@@ -331,6 +337,7 @@ describe("the Estate tab", () => {
     const fake = new FakeServer();
     fake.onAssets = () =>
       ok({
+        members: [],
         assets: [
           assetView({
             assetId: "a_none",
@@ -690,6 +697,7 @@ describe("an imported asset reads as provenance, not as an absence", () => {
     const html = await bodyOf((fake) => {
       fake.onAssets = () =>
         ok({
+          members: [],
           assets: [
             assetView({
               assetId: "asset_imported",
@@ -720,6 +728,7 @@ describe("an imported asset reads as provenance, not as an absence", () => {
     const html = await bodyOf((fake) => {
       fake.onAssets = () =>
         ok({
+          members: [],
           assets: [
             assetView({
               assetId: "asset_both",
@@ -747,6 +756,7 @@ describe("an imported asset reads as provenance, not as an absence", () => {
     const html = await bodyOf((fake) => {
       fake.onAssets = () =>
         ok({
+          members: [],
           assets: [
             assetView({
               assetId: "asset_imported_labelled",
@@ -789,6 +799,7 @@ describe("an imported asset reads as provenance, not as an absence", () => {
     const html = await bodyOf((fake) => {
       fake.onAssets = () =>
         ok({
+          members: [],
           assets: [
             assetView({
               discoveries: 0,
@@ -829,6 +840,7 @@ describe("an asset's observations (goal port G1)", () => {
     const html = await bodyOf((fake) => {
       fake.onAssets = () =>
         ok({
+          members: [],
           assets: [
             assetView({
               assetId: "a_coupon",
@@ -861,6 +873,7 @@ describe("an asset's observations (goal port G1)", () => {
     const html = await bodyOf((fake) => {
       fake.onAssets = () =>
         ok({
+          members: [],
           assets: [
             assetView({
               assetId: "a_login",
@@ -878,6 +891,7 @@ describe("an asset's observations (goal port G1)", () => {
     const html = await bodyOf((fake) => {
       fake.onAssets = () =>
         ok({
+          members: [],
           assets: [
             assetView({
               assetId: "a_coupon",
@@ -907,6 +921,7 @@ describe("an asset's observations (goal port G1)", () => {
     const html = await bodyOf((fake) => {
       fake.onAssets = () =>
         ok({
+          members: [],
           assets: [
             assetView({
               assetId: "a_coupon",
@@ -933,5 +948,79 @@ describe("an asset's observations (goal port G1)", () => {
       /<span class="outcome negative[^"]*">negative<\/span>/,
     );
     expect(html.split("Rate-limited").length - 1).toBe(1);
+  });
+});
+
+describe("members on the Estate tab (fun, R1-L7)", () => {
+  test("a member on the host lists under its group's header, one on an operation under the endpoint it carries, each with what is recorded on it", async () => {
+    const html = await bodyOf((fake) => {
+      fake.onAssets = () =>
+        ok({
+          assets: [
+            assetView({ assetId: "a_host" }),
+            assetView({
+              assetId: "a_me",
+              kind: "endpoint",
+              identity: "https://app.acme.test:443/api/me",
+              scheme: "https",
+              method: "GET",
+              path: "/api/me",
+            }),
+            assetView({
+              assetId: "a_orders",
+              kind: "endpoint",
+              identity: "https://app.acme.test:443/api/orders",
+              scheme: "https",
+              method: "GET",
+              path: "/api/orders",
+            }),
+          ],
+          members: [
+            {
+              path: "app.acme.test:443 cookie: session",
+              key: "cookie: session",
+              on: "host",
+              hostKey: "app.acme.test:443",
+              assetIds: [],
+              observations: 1,
+              questions: 2,
+              openQuestions: 1,
+            },
+            {
+              path: "GET app.acme.test:443/api/me query: ref",
+              key: "query: ref",
+              on: "operation",
+              hostKey: "app.acme.test:443",
+              assetIds: ["a_me"],
+              observations: 0,
+              questions: 0,
+              openQuestions: 0,
+            },
+            {
+              path: "other.test:80 cookie: other",
+              key: "cookie: other",
+              on: "host",
+              hostKey: "other.test:80",
+              assetIds: [],
+              observations: 1,
+              questions: 0,
+              openQuestions: 0,
+            },
+          ],
+        });
+    });
+    const header = html.indexOf('class="host-name mono">app.acme.test<');
+    const session = html.indexOf(">cookie: session<");
+    const firstRow = html.indexOf('<li class="row');
+    const me = html.indexOf(">GET /api/me<");
+    const ref = html.indexOf(">query: ref<");
+    const orders = html.indexOf(">GET /api/orders<");
+    expect([header < session, session < firstRow].join()).toBe("true,true");
+    expect([me < ref, ref < orders].join()).toBe("true,true");
+    expect(html).toContain("2 questions (1 open) · 1 observation");
+    expect(html).toContain("nothing recorded on it");
+    expect(html).toContain('title="GET app.acme.test:443/api/me query: ref"');
+    // A member of a host with no row here is not drawn under another host's group.
+    expect(html).not.toContain("cookie: other");
   });
 });
