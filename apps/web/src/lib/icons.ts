@@ -78,6 +78,10 @@ export { default as IconPaperclip } from "line-awesome/svg/paperclip-solid.svg?c
 export { default as IconRobot } from "line-awesome/svg/robot-solid.svg?component";
 export { default as IconBlocked } from "line-awesome/svg/exclamation-circle-solid.svg?component";
 export { default as IconShield } from "line-awesome/svg/shield-alt-solid.svg?component";
+/** The Surface graph rail item (SGP): nodes joined by lines. */
+export { default as IconSurface } from "line-awesome/svg/share-alt-solid.svg?component";
+/** Refresh on the Surface graph page. */
+export { default as IconRefresh } from "line-awesome/svg/sync-alt-solid.svg?component";
 export { default as IconHourglass } from "line-awesome/svg/hourglass-half-solid.svg?component";
 export { default as IconBell } from "line-awesome/svg/bell-solid.svg?component";
 export { default as IconScroll } from "line-awesome/svg/scroll-solid.svg?component";

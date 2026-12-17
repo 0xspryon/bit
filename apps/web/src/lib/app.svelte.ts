@@ -114,6 +114,7 @@ import { BriefFolderState } from "./briefFolder.svelte";
 import { FactsState } from "./facts.svelte";
 import { FindingsState } from "./findings.svelte";
 import { ConstraintsState } from "./constraints.svelte";
+import { SurfaceGraphState } from "./surfaceGraph.svelte";
 import { TriageState } from "./triage.svelte";
 import { ReportDecisions } from "./reports.svelte";
 import {
@@ -944,6 +945,32 @@ export class App {
       }
     | undefined
   >(undefined);
+  /**
+   * The Surface graph page (SGP): the target's surface tree for one goal or the whole
+   * target, read on arrival and on Refresh, never by a live frame.
+   */
+  readonly surfaceGraph = new SurfaceGraphState(
+    ((app: App) => ({
+      get client() {
+        return app.client;
+      },
+      get serverUrl() {
+        return app.serverUrl;
+      },
+      get viewTargetId() {
+        return app.viewTargetId;
+      },
+      get targetName() {
+        return (
+          app.targets.find((each) => each.id === app.viewTargetId)?.name ??
+          app.viewTargetId
+        );
+      },
+      signOut(reason: "expired") {
+        app.signOut(reason);
+      },
+    }))(this),
+  );
   /** The target's findings (A13, A14, findings loop F6a), as the server last said. */
   readonly findings = new FindingsState(
     ((app: App) => ({
@@ -2845,6 +2872,16 @@ export class App {
       this.findings.close();
       void this.findings.load(this.viewTargetId);
     }
+    // The Surface graph (SGP): read on arrival; a visit to a tree already read re-reads its
+    // counts, as Refresh does — the page itself never updates on its own.
+    if (id === "surface" && this.viewTargetId !== "") {
+      if (
+        this.surfaceGraph.targetId === this.viewTargetId &&
+        this.surfaceGraph.readState === "ready"
+      )
+        void this.surfaceGraph.refresh();
+      else this.surfaceGraph.arrive(this.viewTargetId, {});
+    }
     // Read on every visit: workers propose constraints while the operator is elsewhere.
     if (id === "constraints" && this.viewTargetId !== "") {
       void this.constraints.load(this.viewTargetId);
@@ -2915,6 +2952,7 @@ export class App {
     this.facts.clear();
     this.findings.clear();
     this.constraints.clear();
+    this.surfaceGraph.clear();
     this.goalSettings.clear();
     this.goalSettingsFrom = "defaults";
     this.goalPinning = [];

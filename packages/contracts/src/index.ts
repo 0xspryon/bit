@@ -15,6 +15,7 @@ export * from "./observation";
 export * from "./briefing";
 export * from "./asset";
 export * from "./surface";
+export * from "./surfaceGraph";
 export * from "./scope";
 export * from "./scopeImport";
 export * from "./agentSessions";

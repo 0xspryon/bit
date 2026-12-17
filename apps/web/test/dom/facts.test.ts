@@ -152,14 +152,14 @@ const callsTo = (fake: FakeServer, method: string) =>
     .map((call) => JSON.stringify(call.args.slice(1)));
 
 describe("the Facts rail item", () => {
-  test("it sits right after Goals and carries no count: only the operator writes a fact, so nothing waits there (surface tree ST3b-2)", async () => {
+  test("it sits right after Goals and the Surface graph (SGP) and carries no count: only the operator writes a fact, so nothing waits there (surface tree ST3b-2)", async () => {
     const { app } = await open(
       pageOf({ approved: [byWorker("a", "A."), fact("b")] }),
     );
     mounted = mountInto(Sidebar, { app });
     await settle();
     const items = all("nav .item .item-label");
-    expect(items.slice(0, 2)).toEqual(["Goals", "Facts"]);
+    expect(items.slice(0, 3)).toEqual(["Goals", "Surface graph", "Facts"]);
     expect(items).not.toContain("Frontier");
     expect(document.querySelector('[data-item="facts"] .count')).toBeNull();
     app.toSection("facts");

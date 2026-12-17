@@ -1,0 +1,478 @@
+/**
+ * The Surface graph page's state (SGP): the target's surface tree and the chosen goal's
+ * counts, as the server last said, plus where the operator is looking — the goal, the
+ * query, the open node, which branches are open.
+ *
+ * **It never updates by itself.** Everything is read when the page is opened and when the
+ * operator presses Refresh, which re-reads the tree's counts and the open node's records.
+ * No live frame touches it.
+ *
+ * The goal, the query and the open node are the page's place (`place.ts`): a link and a
+ * reload restore them. Which branches are open is not — it is how the operator arranged
+ * the look, and it starts as the design says (G0, G6) on every arrival.
+ */
+import type {
+  ConstraintsView,
+  GoalSurfaceView,
+  GoalView,
+  ScopeView,
+  SurfaceNodeRecordsView,
+  SurfaceTreeView,
+} from "@bit/contracts";
+
+import type { Call } from "./client";
+import type { AgentFolderHost } from "./agentFolder.svelte";
+import {
+  WHOLE_TARGET,
+  ancestorsOf,
+  buildGraph,
+  constrainedPaths,
+  defaultGoalOf,
+  goalCountsOf,
+  initialExpanded,
+  matchesOf,
+  rowsOf,
+  type GoalCounts,
+  type Graph,
+} from "./surfaceGraph";
+
+export type SurfaceReadState = "idle" | "loading" | "ready" | "failed";
+
+/** What a failed read says: the status bit answered and its sentence. */
+export interface SurfaceFailure {
+  /** `503`, or `no answer` when no server answered. */
+  readonly status: string;
+  /** What was being read, as a route. */
+  readonly route: string;
+  readonly detail: string;
+  /** The error's tag, when the server named one. */
+  readonly tag: string;
+}
+
+/** The status a refusal's tag carries over HTTP, as the contract declares it. */
+const STATUS_OF: Readonly<Record<string, string>> = {
+  TargetUnavailable: "409",
+  TargetNotFound: "404",
+  GoalNotFound: "404",
+  SurfacePathUnknown: "404",
+  Unauthenticated: "401",
+};
+
+type AnyCall<A> = Call<A, object & { readonly _tag: string }>;
+
+/** What the page needs of the app. */
+export interface SurfaceGraphHost extends AgentFolderHost {
+  /** The open target's name, for the failure's sentence. */
+  readonly targetName: string;
+}
+
+export class SurfaceGraphState {
+  readonly #host: SurfaceGraphHost;
+
+  constructor(host: SurfaceGraphHost) {
+    this.#host = host;
+  }
+
+  targetId = $state("");
+  tree = $state<SurfaceTreeView | undefined>(undefined);
+  scope = $state<ScopeView | undefined>(undefined);
+  constraints = $state<ConstraintsView | undefined>(undefined);
+  goals = $state<readonly GoalView[]>([]);
+  /** The chosen goal's tree, once read. */
+  goalTree = $state<GoalSurfaceView | undefined>(undefined);
+  /** `""` until the goals are read, then a goal id or {@link WHOLE_TARGET}. */
+  goal = $state("");
+  /** The goal a link asked for, kept until the goals are read. */
+  #askedGoal = "";
+  query = $state("");
+  /** The open node's path, or "". */
+  selected = $state("");
+  /** The node ids whose children are drawn. */
+  expanded = $state<ReadonlySet<string>>(new Set());
+  readState = $state<SurfaceReadState>("idle");
+  /** Why the first read failed; undefined when it did not. */
+  failure = $state<SurfaceFailure | undefined>(undefined);
+  /** Why a Refresh failed while a tree was on screen. */
+  refreshFailure = $state<SurfaceFailure | undefined>(undefined);
+  /**
+   * Why the last goal switch failed: the goal it was for, and the read's failure. The page
+   * is back on the goal it showed before, under that goal's own name.
+   */
+  switchFailure = $state<
+    { readonly goalTitle: string; readonly failure: SurfaceFailure } | undefined
+  >(undefined);
+  /** The goal whose numbers are on screen; {@link goal} differs while a switch reads. */
+  #settledGoal = "";
+  /** Bumped by each switch, so only the last one asked for lands. */
+  #switchTicket = 0;
+  /** A Refresh in flight. */
+  refreshing = $state(false);
+  records = $state<SurfaceNodeRecordsView | undefined>(undefined);
+  recordsState = $state<SurfaceReadState>("idle");
+  recordsDetail = $state("");
+
+  /** The chosen goal's counts by path; undefined for the whole target (or not yet read). */
+  readonly goalCounts: GoalCounts | undefined = $derived(
+    this.goal !== "" &&
+      this.goal !== WHOLE_TARGET &&
+      this.goalTree?.goalId === this.goal
+      ? goalCountsOf(this.goalTree.nodes)
+      : undefined,
+  );
+
+  /**
+   * One goal is chosen but its tree has not landed: its count cells show the loading
+   * state, never another view's figures (the whole target's, or the last goal's).
+   */
+  readonly countsPending: boolean = $derived(
+    this.goal !== "" &&
+      this.goal !== WHOLE_TARGET &&
+      this.goalCounts === undefined,
+  );
+
+  readonly graph: Graph = $derived(
+    buildGraph(this.tree?.nodes ?? [], {
+      goal: this.goalCounts,
+      scope: this.scope,
+      constraintPaths: constrainedPaths(this.constraints),
+    }),
+  );
+
+  readonly wholeTarget: boolean = $derived(this.goal === WHOLE_TARGET);
+
+  readonly matches: ReadonlySet<string> | undefined = $derived(
+    matchesOf(this.graph, this.query, this.goalCounts),
+  );
+
+  readonly rows = $derived(rowsOf(this.graph, this.expanded, this.matches));
+
+  /** The open node, when the tree has it. */
+  readonly selectedNode = $derived(
+    this.selected === "" ? undefined : this.graph.byPath.get(this.selected),
+  );
+
+  /** The chosen goal, when it is one. */
+  readonly goalView = $derived(
+    this.goals.find((each) => each.goalId === this.goal),
+  );
+
+  /** The open target's name, for the failure's sentence and the header. */
+  get targetName(): string {
+    return this.#host.targetName;
+  }
+
+  clear(): void {
+    this.targetId = "";
+    this.tree = undefined;
+    this.scope = undefined;
+    this.constraints = undefined;
+    this.goals = [];
+    this.goalTree = undefined;
+    this.goal = "";
+    this.#askedGoal = "";
+    this.query = "";
+    this.selected = "";
+    this.expanded = new Set();
+    this.readState = "idle";
+    this.failure = undefined;
+    this.refreshFailure = undefined;
+    this.switchFailure = undefined;
+    this.#settledGoal = "";
+    this.#switchTicket += 1;
+    this.refreshing = false;
+    this.records = undefined;
+    this.recordsState = "idle";
+    this.recordsDetail = "";
+  }
+
+  /** A call's failure as the page says it; undefined when it answered. */
+  #failureOf<A>(call: AnyCall<A>, route: string): SurfaceFailure | undefined {
+    if (call._tag === "Ok") return undefined;
+    if (call._tag === "Unreachable")
+      return {
+        status: "no answer",
+        route,
+        detail: "No server answered at this address.",
+        tag: "",
+      };
+    if (call.error._tag === "Unauthenticated") this.#host.signOut("expired");
+    const detail =
+      "detail" in call.error && typeof call.error.detail === "string"
+        ? call.error.detail
+        : "The server refused the read.";
+    return {
+      status: STATUS_OF[call.error._tag] ?? "an error",
+      route,
+      detail,
+      tag: call.error._tag,
+    };
+  }
+
+  /**
+   * Arrives at the page with what a link (or the page itself) asks for. Reads everything
+   * the first time for a target; after that only what the asked-for goal and node need.
+   */
+  arrive(
+    targetId: string,
+    asked: {
+      readonly goal?: string | undefined;
+      readonly query?: string | undefined;
+      readonly node?: string | undefined;
+    },
+  ): void {
+    if (this.#host.viewTargetId !== targetId) return;
+    const fresh = this.targetId !== targetId || this.readState === "failed";
+    if (this.targetId !== targetId) {
+      this.clear();
+      this.targetId = targetId;
+    }
+    this.query = asked.query ?? "";
+    this.selected = asked.node ?? "";
+    // Already reading: the read takes what was asked when it lands.
+    if (!fresh && this.readState === "loading") {
+      if (asked.goal !== undefined) this.#askedGoal = asked.goal;
+      return;
+    }
+    if (fresh) {
+      this.#askedGoal = asked.goal ?? "";
+      void this.load();
+      return;
+    }
+    const goal = this.#resolveGoal(asked.goal ?? "");
+    if (goal !== this.goal) void this.chooseGoal(goal);
+    else if (this.selected !== "") {
+      this.#openTo(this.selected);
+      void this.loadRecords();
+    }
+  }
+
+  /** A goal id the target holds, the whole target, or the default for anything else. */
+  #resolveGoal(asked: string): string {
+    if (asked === WHOLE_TARGET) return WHOLE_TARGET;
+    if (asked !== "" && this.goals.some((each) => each.goalId === asked))
+      return asked;
+    return this.goal !== "" && asked === ""
+      ? this.goal
+      : defaultGoalOf(this.goals);
+  }
+
+  /** The first read: tree, goals, scope and constraints, then the goal's tree. */
+  async load(): Promise<void> {
+    const targetId = this.targetId;
+    if (targetId === "" || this.#host.viewTargetId !== targetId) return;
+    this.readState = "loading";
+    this.failure = undefined;
+    const client = this.#host.client;
+    const url = this.#host.serverUrl;
+    const [tree, goals, scope, constraints] = await Promise.all([
+      client.surface(url, targetId),
+      client.goals(url, targetId),
+      client.scope(url, targetId),
+      client.constraints(url, targetId),
+    ]);
+    if (this.targetId !== targetId || this.#host.viewTargetId !== targetId)
+      return;
+    const failed =
+      this.#failureOf(tree, `GET /targets/${targetId}/surface`) ??
+      this.#failureOf(goals, `GET /targets/${targetId}/goals`);
+    if (failed !== undefined || tree._tag !== "Ok" || goals._tag !== "Ok") {
+      this.failure = failed;
+      this.readState = "failed";
+      return;
+    }
+    this.tree = tree.value;
+    this.goals = goals.value.goals;
+    // The scope and the constraints only mark rows: without them the tree still reads.
+    this.scope = scope._tag === "Ok" ? scope.value : undefined;
+    this.constraints =
+      constraints._tag === "Ok" ? constraints.value : undefined;
+    this.goal = this.#resolveGoal(this.#askedGoal);
+    if (this.goal !== WHOLE_TARGET) {
+      const read = await this.#readGoalTree(this.goal);
+      if (this.targetId !== targetId) return;
+      if (read !== undefined) {
+        this.failure = read;
+        this.readState = "failed";
+        return;
+      }
+    }
+    this.#settledGoal = this.goal;
+    this.expanded = initialExpanded(this.graph);
+    this.readState = "ready";
+    if (this.selected !== "") {
+      this.#openTo(this.selected);
+      void this.loadRecords();
+    }
+  }
+
+  /**
+   * Reads one goal's tree into {@link goalTree}; the failure when it could not. A tree that
+   * lands after the page has moved to another goal is dropped, so {@link goalTree} only
+   * ever holds the chosen goal's tree or the one still on screen.
+   */
+  async #readGoalTree(goalId: string): Promise<SurfaceFailure | undefined> {
+    const targetId = this.targetId;
+    const call = await this.#host.client.goalSurface(
+      this.#host.serverUrl,
+      targetId,
+      goalId,
+    );
+    if (this.targetId !== targetId) return undefined;
+    const failed = this.#failureOf(
+      call,
+      `GET /targets/${targetId}/goals/${goalId}/surface`,
+    );
+    if (call._tag === "Ok" && this.goal === goalId) this.goalTree = call.value;
+    return failed;
+  }
+
+  /**
+   * Switches whose numbers the page reads; the open node and the query stay.
+   *
+   * **A row never shows one goal's numbers under another's name.** While the new goal's
+   * tree is read, its name is in the header and its count cells (and the sheet's records)
+   * show the loading state ({@link countsPending}). If the read fails, the page goes back to
+   * the goal it showed before, under that goal's own name, and says the switch failed
+   * ({@link switchFailure}).
+   */
+  async chooseGoal(goal: string): Promise<void> {
+    const ticket = (this.#switchTicket += 1);
+    const before = this.#settledGoal;
+    const targetId = this.targetId;
+    this.goal = goal;
+    this.switchFailure = undefined;
+    if (goal === WHOLE_TARGET || this.goalTree?.goalId === goal) {
+      this.#settledGoal = goal;
+      if (this.selected !== "") void this.loadRecords();
+      return;
+    }
+    if (this.selected !== "") this.recordsState = "loading";
+    const failed = await this.#readGoalTree(goal);
+    if (ticket !== this.#switchTicket || this.targetId !== targetId) return;
+    if (failed !== undefined) {
+      this.goal = before;
+      this.switchFailure = {
+        goalTitle:
+          this.goals.find((each) => each.goalId === goal)?.title ?? goal,
+        failure: failed,
+      };
+    } else this.#settledGoal = goal;
+    if (this.selected !== "") void this.loadRecords();
+  }
+
+  /** Reads the open node's records for the chosen goal. */
+  async loadRecords(): Promise<void> {
+    const path = this.selected;
+    const goal = this.goal;
+    const targetId = this.targetId;
+    if (path === "" || goal === "" || goal === WHOLE_TARGET) {
+      this.records = undefined;
+      this.recordsState = "idle";
+      return;
+    }
+    if (this.records?.path !== path || this.records.goalId !== goal)
+      this.recordsState = "loading";
+    const call = await this.#host.client.goalSurfaceNode(
+      this.#host.serverUrl,
+      targetId,
+      goal,
+      path,
+    );
+    if (
+      this.selected !== path ||
+      this.goal !== goal ||
+      this.targetId !== targetId
+    )
+      return;
+    if (call._tag === "Ok") {
+      this.records = call.value;
+      this.recordsState = "ready";
+      this.recordsDetail = "";
+      return;
+    }
+    this.recordsDetail =
+      this.#failureOf(call, "")?.detail ?? "These records could not be read.";
+    this.recordsState = "failed";
+  }
+
+  /**
+   * Refresh: the tree's counts and the open node's records, read again. A failure keeps
+   * what is on screen and says so above it.
+   */
+  async refresh(): Promise<void> {
+    const targetId = this.targetId;
+    if (targetId === "" || this.refreshing) return;
+    if (this.tree === undefined) {
+      await this.load();
+      return;
+    }
+    this.refreshing = true;
+    try {
+      const client = this.#host.client;
+      const url = this.#host.serverUrl;
+      const [tree, goals, scope, constraints] = await Promise.all([
+        client.surface(url, targetId),
+        client.goals(url, targetId),
+        client.scope(url, targetId),
+        client.constraints(url, targetId),
+      ]);
+      if (this.targetId !== targetId) return;
+      const failed = this.#failureOf(tree, `GET /targets/${targetId}/surface`);
+      if (failed !== undefined || tree._tag !== "Ok") {
+        this.refreshFailure = failed;
+        return;
+      }
+      const goalFailed =
+        this.goal === WHOLE_TARGET
+          ? undefined
+          : await this.#readGoalTree(this.goal);
+      if (this.targetId !== targetId) return;
+      if (goalFailed !== undefined) {
+        this.refreshFailure = goalFailed;
+        return;
+      }
+      this.tree = tree.value;
+      if (goals._tag === "Ok") this.goals = goals.value.goals;
+      if (scope._tag === "Ok") this.scope = scope.value;
+      if (constraints._tag === "Ok") this.constraints = constraints.value;
+      this.refreshFailure = undefined;
+      this.switchFailure = undefined;
+      if (this.selected !== "") await this.loadRecords();
+    } finally {
+      this.refreshing = false;
+    }
+  }
+
+  /** Opens every drawn ancestor of a node, so its row is on screen. */
+  #openTo(path: string): void {
+    const node = this.graph.byPath.get(path);
+    if (node === undefined) return;
+    const next = new Set(this.expanded);
+    for (const each of ancestorsOf(this.graph, node.nodeId))
+      next.add(each.nodeId);
+    this.expanded = next;
+  }
+
+  /** Opens a node in the sheet (or swaps the sheet's node). */
+  select(path: string): void {
+    if (path === this.selected) return;
+    this.selected = path;
+    this.records = undefined;
+    this.#openTo(path);
+    void this.loadRecords();
+  }
+
+  closeSheet(): void {
+    this.selected = "";
+    this.records = undefined;
+    this.recordsState = "idle";
+  }
+
+  setExpanded(nodeId: string, open: boolean): void {
+    if (this.expanded.has(nodeId) === open) return;
+    const next = new Set(this.expanded);
+    if (open) next.add(nodeId);
+    else next.delete(nodeId);
+    this.expanded = next;
+  }
+}

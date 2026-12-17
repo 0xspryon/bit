@@ -260,8 +260,9 @@ describe("the Constraints rail item", () => {
     const { app } = await open(APPROVED);
     mounted = mountInto(Sidebar, { app });
     await settle();
-    expect(all("nav .item .item-label").slice(0, 3)).toEqual([
+    expect(all("nav .item .item-label").slice(0, 4)).toEqual([
       "Goals",
+      "Surface graph",
       "Facts",
       "Constraints",
     ]);

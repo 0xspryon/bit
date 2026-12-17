@@ -1,0 +1,1378 @@
+<script lang="ts">
+  /**
+   * The Surface graph page (SGP, design G0–G8): the target's surface tree as a table, with
+   * the counts bit already keeps for one goal (or the whole target), a filter, and a sheet
+   * that lists one node's records.
+   *
+   * **It shows only what bit already records and reads.** Every number in a row is the
+   * node's own as the server's tree says it; a collapsed row adds one roll-up the tree
+   * carries, for observations (and, for the whole target, assets) and nothing else: one
+   * goal's "N below" (`observationsUnder`), the whole target's "N in all" (`…Below`).
+   * Nothing here updates by itself: Refresh re-reads.
+   *
+   * **The rows are windowed.** A row is 32 px, always, so the table draws only the rows
+   * in view (and a margin) between two spacers. 80 hosts and some 5,000 nodes open and
+   * scroll at the cost of the ~60 rows on screen. The row holding the keyboard focus is
+   * always drawn, at its own place, even when it is scrolled out of the window: the focus
+   * stays on it, and ↑ ↓ go on from it.
+   *
+   * **Keys** (G8): ↑ ↓ move between rows (and swap the sheet's node while it is open),
+   * → ← open and close a node or step into and out of it, Enter opens the sheet, `/`
+   * focuses the filter, Esc closes the sheet — or, with no sheet, clears the filter.
+   */
+  import { tick } from "svelte";
+
+  import Button from "../components/Button.svelte";
+  import CopyButton from "../components/CopyButton.svelte";
+  import MenuButton, { type MenuItem } from "../components/MenuButton.svelte";
+  import SurfaceBadge from "../components/SurfaceBadge.svelte";
+  import SurfaceQuery from "../components/SurfaceQuery.svelte";
+  import SurfaceSheet from "../components/SurfaceSheet.svelte";
+  import {
+    IconAngleDown,
+    IconAngleRight,
+    IconGoal,
+    IconRefresh,
+    IconWarning,
+  } from "../icons";
+  import { statusLabel } from "../goalFormat";
+  import { pathOf, placeOf } from "../place";
+  import {
+    CHIPS,
+    WHOLE_TARGET,
+    ancestorsOf,
+    asksPerGoal,
+    columnsOf,
+    constraintsOn,
+    countCell,
+    hasToken,
+    parseQuery,
+    sizeText,
+    toggleHas,
+    type Column,
+    type Row,
+  } from "../surfaceGraph";
+  import type { App } from "../app.svelte";
+  import type { SurfaceFailure } from "../surfaceGraph.svelte";
+
+  let { app }: { app: App } = $props();
+
+  const graph = $derived(app.surfaceGraph);
+
+  /** Every row is this tall; the window counts on it. */
+  const ROW = 32;
+  /** Rows drawn beyond each edge of the view. */
+  const OVERSCAN = 12;
+  /** The view's height before it is measured (and in a DOM without layout). */
+  const UNMEASURED = 960;
+
+  const COLUMN_LABELS: Readonly<Record<Column, string>> = {
+    q: "Q",
+    obs: "Obs",
+    int: "Int",
+    assets: "Assets",
+  };
+  const COLUMN_TITLES: Readonly<Record<Column, string>> = {
+    q: "Open questions on the node",
+    obs: "Observations on the node",
+    int: "Unfinished intents on the node",
+    assets: "Hosts and endpoints recorded on the node",
+  };
+
+  let columns = $derived(columnsOf(graph.goal));
+  let chips = $derived(
+    CHIPS.filter((chip) => !graph.wholeTarget || !chip.goalOnly),
+  );
+  let tokens = $derived(parseQuery(graph.query));
+  let filtering = $derived(graph.matches !== undefined);
+
+  let scroller = $state<HTMLElement | undefined>(undefined);
+  let queryInput = $state<HTMLInputElement | undefined>(undefined);
+  let pickerHost = $state<HTMLElement | undefined>(undefined);
+  let scrollTop = $state(0);
+  let viewport = $state(0);
+  /** The row that holds the keyboard focus (its node id); "" for the first row. */
+  let cursor = $state("");
+
+  let rows = $derived(graph.rows);
+  let first = $derived(Math.max(0, Math.floor(scrollTop / ROW) - OVERSCAN));
+  let last = $derived(
+    Math.min(
+      rows.length,
+      Math.ceil((scrollTop + (viewport > 0 ? viewport : UNMEASURED)) / ROW) +
+        OVERSCAN,
+    ),
+  );
+  let focusId = $derived(
+    cursor !== "" && rows.some((row) => row.node.nodeId === cursor)
+      ? cursor
+      : (rows[0]?.node.nodeId ?? ""),
+  );
+  let focusIndex = $derived(
+    rows.findIndex((row) => row.node.nodeId === focusId),
+  );
+  /**
+   * The rows drawn: the window, plus the focused row when it is outside it, in tree order.
+   * Each carries its index in {@link rows}; one outside the window is laid at its own place.
+   */
+  let shown = $derived.by((): { row: Row; index: number; out: boolean }[] => {
+    const window = rows
+      .slice(first, last)
+      .map((row, offset) => ({ row, index: first + offset, out: false }));
+    const focused = rows[focusIndex];
+    if (focused === undefined || (focusIndex >= first && focusIndex < last))
+      return window;
+    const extra = { row: focused, index: focusIndex, out: true };
+    return focusIndex < first ? [extra, ...window] : [...window, extra];
+  });
+  /**
+   * Each drawn row's place among its drawn siblings (`aria-posinset`, `aria-setsize`), so a
+   * screen reader need not count them from the few rows in the DOM.
+   */
+  let siblings = $derived.by(() => {
+    const sizes = new Map<string | null, number>();
+    const places = new Map<string, number>();
+    for (const row of rows) {
+      const size = (sizes.get(row.node.parentId) ?? 0) + 1;
+      sizes.set(row.node.parentId, size);
+      places.set(row.node.nodeId, size);
+    }
+    return { sizes, places };
+  });
+
+  /** The goal's name in the table's header and the picker's trigger. */
+  let goalName = $derived(
+    graph.wholeTarget ? "Whole target" : (graph.goalView?.title ?? ""),
+  );
+
+  let pickerItems = $derived.by((): MenuItem[] => {
+    const goals = [...graph.goals].sort((a, b) => b.createdAt - a.createdAt);
+    return [
+      ...goals.map((goal, index) => ({
+        id: goal.goalId,
+        label: goal.title,
+        hint: `${statusLabel(goal.status)} · Q, Obs and Int for this goal`,
+        current: graph.goal === goal.goalId,
+        separator: index === goals.length - 1,
+      })),
+      {
+        id: WHOLE_TARGET,
+        label: "Whole target",
+        hint: "All goals · Assets and Obs only",
+        current: graph.wholeTarget,
+      },
+    ];
+  });
+
+  const origin = (): string =>
+    typeof location === "undefined" ? "" : location.origin;
+  let pageLink = $derived(`${origin()}${pathOf(placeOf(app))}`);
+  let nodeLink = $derived(
+    graph.selected === ""
+      ? ""
+      : `${origin()}${pathOf({
+          kind: "surface",
+          targetId: graph.targetId,
+          goal: graph.goal === "" ? undefined : graph.goal,
+          query: graph.query.trim() === "" ? undefined : graph.query,
+          node: graph.selected,
+        })}`,
+  );
+
+  let errorText = $derived(
+    graph.failure === undefined
+      ? ""
+      : `${graph.failure.route}\nstatus: ${graph.failure.status}${graph.failure.tag === "" ? "" : ` (${graph.failure.tag})`}\n${graph.failure.detail}`,
+  );
+  /** A failure's details, as Copy error details copies them. */
+  const detailsOf = (failure: SurfaceFailure | undefined): string =>
+    failure === undefined
+      ? ""
+      : `${failure.route}\nstatus: ${failure.status}${failure.tag === "" ? "" : ` (${failure.tag})`}\n${failure.detail}`;
+  let refreshErrorText = $derived(detailsOf(graph.refreshFailure));
+  let switchErrorText = $derived(detailsOf(graph.switchFailure?.failure));
+
+  /** "bit's server answered 409", or that it did not answer at all. */
+  const answeredText = (failure: SurfaceFailure | undefined): string =>
+    failure === undefined || failure.status === "no answer"
+      ? "bit's server did not answer"
+      : `bit's server answered ${failure.status}`;
+
+  const pickGoal = (id: string): void => {
+    void graph.chooseGoal(id);
+  };
+
+  /** Opens the goal picker (F3c's Pick a goal), as a press on its trigger would. */
+  const openPicker = (): void => {
+    pickerHost
+      ?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')
+      ?.click();
+  };
+
+  const rowIndex = (nodeId: string): number =>
+    rows.findIndex((row) => row.node.nodeId === nodeId);
+
+  /** Scrolls a row into the window and puts the focus on it. */
+  async function focusRow(nodeId: string): Promise<void> {
+    cursor = nodeId;
+    const index = rowIndex(nodeId);
+    if (index === -1) return;
+    if (scroller !== undefined) {
+      const height = viewport > 0 ? viewport : UNMEASURED;
+      if (index * ROW < scroller.scrollTop) scroller.scrollTop = index * ROW;
+      else if ((index + 1) * ROW > scroller.scrollTop + height)
+        scroller.scrollTop = (index + 1) * ROW - height;
+      scrollTop = scroller.scrollTop;
+    }
+    await tick();
+    const element = [
+      ...(scroller?.querySelectorAll<HTMLElement>("[data-node]") ?? []),
+    ].find((each) => each.dataset["node"] === nodeId);
+    element?.focus();
+  }
+
+  /**
+   * Opens the sheet on a row, and puts the keyboard focus on that row: ↑ ↓ then go on from
+   * the row the operator pressed, whatever moved the pointer (a mouse focuses it anyway; a
+   * touch or an assistive click may not).
+   */
+  function openSheet(row: Row): void {
+    graph.select(row.node.path);
+    void focusRow(row.node.nodeId);
+  }
+
+  function closeSheet(): void {
+    const node = graph.selectedNode;
+    graph.closeSheet();
+    if (node !== undefined) void focusRow(node.nodeId);
+  }
+
+  function toggle(row: Row): void {
+    if (row.open === undefined || filtering) return;
+    graph.setExpanded(row.node.nodeId, !row.open);
+  }
+
+  function onTableKey(event: KeyboardEvent): void {
+    if (event.target instanceof HTMLInputElement) return;
+    const index = rowIndex(focusId);
+    const row = rows[index];
+    if (row === undefined) return;
+    const move = (to: number): void => {
+      event.preventDefault();
+      const next = rows[Math.max(0, Math.min(rows.length - 1, to))];
+      if (next === undefined) return;
+      void focusRow(next.node.nodeId);
+      if (graph.selected !== "") graph.select(next.node.path);
+    };
+    switch (event.key) {
+      case "ArrowDown":
+        move(index + 1);
+        return;
+      case "ArrowUp":
+        move(index - 1);
+        return;
+      case "Home":
+        move(0);
+        return;
+      case "End":
+        move(rows.length - 1);
+        return;
+      case "ArrowRight":
+        event.preventDefault();
+        if (row.open === false && !filtering)
+          graph.setExpanded(row.node.nodeId, true);
+        else if (row.open === true) move(index + 1);
+        return;
+      case "ArrowLeft":
+        event.preventDefault();
+        if (row.open === true && !filtering)
+          graph.setExpanded(row.node.nodeId, false);
+        else if (row.node.parentId !== null) {
+          const parent = rowIndex(row.node.parentId);
+          if (parent !== -1) move(parent);
+        }
+        return;
+      case "Enter":
+      case " ":
+        event.preventDefault();
+        openSheet(row);
+        return;
+    }
+  }
+
+  function onWindowKey(event: KeyboardEvent): void {
+    if (event.defaultPrevented) return;
+    const target = event.target;
+    const typing =
+      target instanceof HTMLElement &&
+      (target.tagName === "INPUT" ||
+        target.tagName === "TEXTAREA" ||
+        target.isContentEditable);
+    if (event.key === "/" && !typing) {
+      event.preventDefault();
+      queryInput?.focus();
+      return;
+    }
+    if (event.key !== "Escape") return;
+    // A dialog or a menu above the page owns its own Esc.
+    if (document.querySelector("dialog[open], [role='dialog']") !== null)
+      return;
+    if (graph.selected !== "") {
+      event.preventDefault();
+      closeSheet();
+      return;
+    }
+    if (graph.query !== "" && (!typing || target === queryInput)) {
+      event.preventDefault();
+      graph.query = "";
+    }
+  }
+
+  /** A press on empty space closes the sheet (G1 S3). */
+  function onPagePress(event: MouseEvent): void {
+    if (graph.selected === "") return;
+    if (!(event.target instanceof Element)) return;
+    if (
+      event.target.closest(
+        ".row, .sheet, button, input, a, label, [role='menu']",
+      ) !== null
+    )
+      return;
+    closeSheet();
+  }
+
+  const goToGoals = (): void => {
+    app.toSection("goals");
+  };
+</script>
+
+<svelte:window onkeydown={onWindowKey} />
+
+{#snippet goalChip()}
+  {#if goalName !== ""}
+    <span class="goal-chip">
+      <IconGoal width="10" height="10" aria-hidden="true" />
+      {graph.wholeTarget ? "whole target" : goalName}
+    </span>
+  {/if}
+{/snippet}
+
+{#snippet countCellView(row: Row, column: Column)}
+  {@const cell = countCell(
+    row.node,
+    column,
+    graph.goalCounts,
+    row.open === false,
+  )}
+  {@const rollUp =
+    cell.below !== undefined
+      ? `${String(cell.below)} below`
+      : cell.inAll !== undefined
+        ? `${String(cell.inAll)} in all`
+        : undefined}
+  {#if graph.countsPending}
+    <!-- The chosen goal's tree has not landed: no figure, not even another view's. -->
+    <span
+      class={["cell", "num", column, "pending"]}
+      role="gridcell"
+      aria-busy="true"
+      aria-label="loading"><span class="bone cell-bone"></span></span
+    >
+  {:else}
+    <span class={["cell", "num", column]} role="gridcell">
+      {#if rollUp !== undefined}
+        {#if cell.own > 0}<span class={["own", column === "q" && "warn"]}
+            >{cell.own}</span
+          >{" "}<span class="sep" aria-hidden="true">·</span>{" "}{/if}<span
+          class="below">{rollUp}</span
+        >
+      {:else if cell.own > 0}
+        <span class={["own", column === "q" && "warn"]}>{cell.own}</span>
+      {:else}
+        <span class="zero" aria-label="0">·</span>
+      {/if}
+    </span>
+  {/if}
+{/snippet}
+
+{#snippet tableHead()}
+  <div class="head" role="row" aria-rowindex="1">
+    <span class="cell node" role="columnheader">Node {@render goalChip()}</span>
+    {#each columns as column (column)}
+      <span
+        class={["cell", "num", column]}
+        role="columnheader"
+        title={COLUMN_TITLES[column]}>{COLUMN_LABELS[column]}</span
+      >
+    {/each}
+  </div>
+{/snippet}
+
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+<div class="page" onclick={onPagePress}>
+  <header class="page-head">
+    <div class="titles">
+      <h1>Surface graph</h1>
+      <span class="size">
+        {#if graph.readState === "ready"}
+          {sizeText(graph.graph)}
+        {:else if graph.readState === "failed"}
+          {graph.targetName}
+        {/if}
+      </span>
+    </div>
+    <div class="actions">
+      <span class="picker" bind:this={pickerHost}>
+        <MenuButton
+          items={pickerItems}
+          label="Goal"
+          onpick={pickGoal}
+          triggerClass="goal-trigger"
+          align="end"
+          width={300}
+          heading={graph.goals.length > 0 ? { label: "One goal" } : undefined}
+          disabled={graph.readState !== "ready"}
+        >
+          {#snippet trigger()}
+            <IconGoal width="13" height="13" aria-hidden="true" />
+            <span class="trigger-label">Goal</span>
+            <span class="trigger-goal">{goalName}</span>
+            <IconAngleDown width="12" height="12" aria-hidden="true" />
+          {/snippet}
+        </MenuButton>
+      </span>
+      <button
+        type="button"
+        class="refresh"
+        onclick={() => void graph.refresh()}
+        disabled={graph.refreshing || graph.readState === "loading"}
+        title="Read the tree's counts and the open node's records again"
+      >
+        <IconRefresh
+          class={graph.refreshing ? "spin" : ""}
+          width="12"
+          height="12"
+          aria-hidden="true"
+        />Refresh
+      </button>
+      <span class="link"
+        ><CopyButton
+          text={pageLink}
+          label="Copy link to this view"
+          glyph="link"
+        /></span
+      >
+    </div>
+  </header>
+
+  <div class="query-row">
+    <SurfaceQuery
+      bind:value={graph.query}
+      bind:input={queryInput}
+      onkeydown={(event) => {
+        if (event.key === "Enter") event.preventDefault();
+      }}
+    />
+    <button
+      type="button"
+      class="clear"
+      disabled={graph.query === ""}
+      onclick={() => (graph.query = "")}>Clear</button
+    >
+  </div>
+
+  <div class="chip-row">
+    <div class="chips" role="group" aria-label="Quick filters">
+      {#each chips as chip (chip.has)}
+        {@const on = hasToken(graph.query, chip.has)}
+        <button
+          type="button"
+          class={["chip", on && "on"]}
+          aria-pressed={on}
+          onclick={() => (graph.query = toggleHas(graph.query, chip.has))}
+        >
+          <span class={["mark", chip.has]} aria-hidden="true"
+            >{chip.has === "question" ? "?" : ""}</span
+          >{chip.label}
+        </button>
+      {/each}
+    </div>
+    {#if filtering && graph.readState === "ready" && !graph.countsPending}
+      <span class="summary" role="status"
+        >{graph.matches?.size ?? 0}
+        {graph.matches?.size === 1 ? "node matches" : "nodes match"} · {tokens.length}
+        {tokens.length === 1 ? "filter" : "filters"}</span
+      >
+    {/if}
+  </div>
+
+  <div class="main">
+    {#if graph.refreshFailure !== undefined && graph.readState === "ready"}
+      <div class="refresh-bar" role="alert">
+        <IconWarning width="13" height="13" aria-hidden="true" />
+        <span
+          >Refresh didn't work: {answeredText(graph.refreshFailure)}. {graph
+            .refreshFailure.detail} The tree below is from the last read.</span
+        >
+        <CopyButton
+          text={refreshErrorText}
+          label="Copy error details"
+          words="Copy error details"
+        />
+      </div>
+    {/if}
+
+    {#if graph.switchFailure !== undefined && graph.readState === "ready"}
+      <div class="refresh-bar switch-bar" role="alert">
+        <IconWarning width="13" height="13" aria-hidden="true" />
+        <span
+          >Switching to {graph.switchFailure.goalTitle} didn't work: {answeredText(
+            graph.switchFailure.failure,
+          )}. {graph.switchFailure.failure.detail} The numbers below are still for
+          {goalName}.</span
+        >
+        <CopyButton
+          text={switchErrorText}
+          label="Copy error details"
+          words="Copy error details"
+        />
+      </div>
+    {/if}
+
+    {#if graph.readState === "failed"}
+      <div class="table">
+        {@render tableHead()}
+        <div class="failed" role="alert">
+          <h2>
+            <IconWarning width="16" height="16" aria-hidden="true" />The surface
+            graph didn't load
+          </h2>
+          <p>
+            {answeredText(graph.failure)} while reading the graph for {graph.targetName}.
+            Agents keep running; their records are saved and will show once the
+            page loads.
+          </p>
+          {#if graph.failure !== undefined && graph.failure.detail !== ""}
+            <p class="detail">{graph.failure.detail}</p>
+          {/if}
+          <div class="failed-actions">
+            <Button
+              size="sm"
+              variant="primary"
+              onclick={() => void graph.load()}>Try again</Button
+            >
+            <CopyButton
+              text={errorText}
+              label="Copy error details"
+              words="Copy error details"
+            />
+          </div>
+        </div>
+      </div>
+    {:else if graph.readState !== "ready"}
+      <div class="table" aria-busy="true">
+        <p class="loading" role="status">
+          {graph.tree === undefined
+            ? "Loading hosts"
+            : `Loading ${String(graph.graph.hostIds.length)} hosts`}
+        </p>
+        {@render tableHead()}
+        <div class="skeletons" aria-hidden="true">
+          {#each { length: 8 } as _, index (index)}
+            <div class="skeleton">
+              <span class="bone badge-bone"></span>
+              <span
+                class="bone name-bone"
+                style:width="{140 + ((index * 37) % 90)}px"
+              ></span>
+            </div>
+          {/each}
+        </div>
+      </div>
+    {:else if graph.graph.nodes.length === 0}
+      <div class="table">
+        {@render tableHead()}
+        <div class="empty">
+          <h2>Nothing on {graph.targetName} yet</h2>
+          <p>
+            Nodes appear when agents record what they tested, an endpoint or an
+            observation, or when you import the target's scope. Hosts come
+            first, then their operations and members.
+          </p>
+          <div class="ghosts" aria-hidden="true">
+            <div class="ghost">
+              <span class="ghost-badge">host</span>{" "}<span
+                >your-target:443</span
+              >
+            </div>
+            <div class="ghost" style:padding-left="26px">
+              <span class="ghost-badge">GET</span>{" "}<span>/an/operation</span
+              >
+            </div>
+            <div class="ghost" style:padding-left="44px">
+              <span class="ghost-badge">cookie</span>{" "}<span>a member</span>
+            </div>
+          </div>
+          <Button size="sm" onclick={goToGoals}>Go to Goals</Button>
+        </div>
+      </div>
+    {:else}
+      <div class="table">
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+        <div
+          class="grid"
+          role="treegrid"
+          aria-label="Surface tree"
+          aria-rowcount={rows.length + 1}
+          tabindex="-1"
+          onkeydown={onTableKey}
+        >
+          {@render tableHead()}
+          <div
+            class="scroller"
+            role="rowgroup"
+            bind:this={scroller}
+            bind:clientHeight={viewport}
+            onscroll={() => (scrollTop = scroller?.scrollTop ?? 0)}
+          >
+            {#if rows.length === 0 && graph.countsPending}
+              <p class="no-match" role="status">Reading {goalName}…</p>
+            {:else if rows.length === 0}
+              <div class="no-match">
+                <p>
+                  {tokens.length === 1
+                    ? "No node matches this filter."
+                    : `No node matches these ${String(tokens.length)} filters.`}
+                </p>
+                {#if graph.wholeTarget && asksPerGoal(graph.query)}
+                  <p>
+                    Questions and intents are kept per goal. Pick a goal to
+                    filter on them.
+                  </p>
+                {/if}
+                <button
+                  type="button"
+                  class="clear-filters"
+                  onclick={() => (graph.query = "")}
+                  >Clear filters <kbd>Esc</kbd></button
+                >
+              </div>
+            {:else}
+              <div class="spacer" style:height="{first * ROW}px"></div>
+              {#each shown as drawn (drawn.row.node.nodeId)}
+                {@const row = drawn.row}
+                {@const node = row.node}
+                {@const selected = graph.selected === node.path}
+                <div
+                  class={[
+                    "row",
+                    selected && "selected",
+                    row.role === "match" && "match",
+                    row.role === "context" && "context",
+                    node.outOfScope && "out",
+                    drawn.out && "away",
+                  ]}
+                  style:top={drawn.out
+                    ? `${String(drawn.index * ROW)}px`
+                    : null}
+                  role="row"
+                  aria-level={node.depth + 1}
+                  aria-rowindex={drawn.index + 2}
+                  aria-posinset={siblings.places.get(node.nodeId)}
+                  aria-setsize={siblings.sizes.get(node.parentId)}
+                  aria-expanded={row.open}
+                  aria-selected={selected}
+                  tabindex={focusId === node.nodeId ? 0 : -1}
+                  data-node={node.nodeId}
+                  onclick={() => openSheet(row)}
+                  onfocus={() => (cursor = node.nodeId)}
+                >
+                  <span
+                    class="cell node"
+                    role="gridcell"
+                    style:padding-left="{8 + 18 * node.depth}px"
+                  >
+                    <span class="chevron">
+                      {#if row.open !== undefined}
+                        <button
+                          type="button"
+                          tabindex="-1"
+                          aria-label={row.open ? "Collapse" : "Expand"}
+                          disabled={filtering}
+                          onclick={(event) => {
+                            event.stopPropagation();
+                            toggle(row);
+                          }}
+                        >
+                          {#if row.open}
+                            <IconAngleDown
+                              width="12"
+                              height="12"
+                              aria-hidden="true"
+                            />
+                          {:else}
+                            <IconAngleRight
+                              width="12"
+                              height="12"
+                              aria-hidden="true"
+                            />
+                          {/if}
+                        </button>
+                      {/if}
+                    </span>
+                    <SurfaceBadge {node} {selected} />
+                    <span class={["name", node.level === "host" && "host-name"]}
+                      >{node.name}</span
+                    >
+                    {#if node.carries !== null}<span class="carries"
+                        >{node.carries}</span
+                      >{/if}
+                    {#if node.outOfScope}<span class="out-badge"
+                        >out of scope</span
+                      >{/if}
+                    {#if row.role === "match"}<span
+                        class="match-dot"
+                        aria-label="matches the filter"
+                      ></span>{/if}
+                  </span>
+                  {#each columns as column (column)}
+                    {@render countCellView(row, column)}
+                  {/each}
+                </div>
+              {/each}
+              <div
+                class="spacer"
+                style:height="{(rows.length - last) * ROW}px"
+              ></div>
+            {/if}
+          </div>
+        </div>
+        <footer class="legend">
+          <span class="legend-text">
+            {#if graph.wholeTarget}
+              <b>Assets</b> hosts and endpoints recorded on the node · in all,
+              on or below it, on collapsed rows <span class="gap"></span>
+              <b>Obs</b> observations on the node · in all, on or below it, on collapsed
+              rows
+            {:else}
+              <b>Q</b> open questions <span class="gap"></span>
+              <b>Obs</b> observations on the node · below, on collapsed rows
+              <span class="gap"></span>
+              <b>Int</b> unfinished intents
+            {/if}
+          </span>
+          <span class="keys">
+            <kbd>↑</kbd> <kbd>↓</kbd> move <kbd>→</kbd> <kbd>←</kbd> open/close
+            <kbd>/</kbd> filter
+          </span>
+        </footer>
+      </div>
+    {/if}
+  </div>
+
+  <!-- The sheet lies over the whole page, header included (S1), and reflows nothing. -->
+  {#if graph.selectedNode !== undefined && graph.readState === "ready"}
+    {@const node = graph.selectedNode}
+    <SurfaceSheet
+      {node}
+      ancestors={ancestorsOf(graph.graph, node.nodeId)}
+      wholeTarget={graph.wholeTarget}
+      records={graph.records?.path === node.path &&
+      graph.records.goalId === graph.goal &&
+      !graph.countsPending
+        ? graph.records
+        : undefined}
+      recordsState={graph.recordsState}
+      recordsDetail={graph.recordsDetail}
+      constraints={constraintsOn(graph.constraints, node.path)}
+      link={nodeLink}
+      onselect={(path) => {
+        graph.select(path);
+        const target = graph.graph.byPath.get(path);
+        if (target !== undefined) cursor = target.nodeId;
+      }}
+      onclose={closeSheet}
+      onpickgoal={openPicker}
+    />
+  {/if}
+</div>
+
+<style>
+  .page {
+    position: relative;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
+  .page-head {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 20px 10px;
+  }
+  .titles {
+    display: flex;
+    flex: 1;
+    align-items: baseline;
+    gap: 10px;
+    min-width: 0;
+  }
+  h1 {
+    margin: 0;
+    font: 600 18px/24px var(--font-sans);
+    white-space: nowrap;
+  }
+  .size {
+    overflow: hidden;
+    color: var(--text-muted);
+    font: 400 12px/16px var(--font-mono);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+  }
+  .picker :global(.goal-trigger) {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 340px;
+    height: 30px;
+    padding: 0 10px;
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    background: var(--bg-layer-01);
+    color: var(--text-base);
+    font: 500 12px/16px var(--font-sans);
+    cursor: pointer;
+  }
+  .picker :global(.goal-trigger:hover) {
+    background: var(--overlay-hover);
+  }
+  .trigger-label {
+    color: var(--text-muted);
+  }
+  .trigger-goal {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .refresh {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 10px;
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-base);
+    font: 500 12px/16px var(--font-sans);
+    cursor: pointer;
+  }
+  .refresh:hover:not(:disabled) {
+    background: var(--overlay-hover);
+  }
+  .refresh:disabled {
+    color: var(--text-muted);
+    cursor: default;
+  }
+  .refresh :global(.spin) {
+    animation: spin 900ms linear infinite;
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  .link :global(.copy) {
+    width: 30px;
+    height: 30px;
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+  }
+  .query-row {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    padding: 0 20px;
+  }
+  .clear {
+    flex: none;
+    height: 26px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-muted);
+    font: 500 12px/16px var(--font-sans);
+    cursor: pointer;
+  }
+  .clear:hover:not(:disabled) {
+    background: var(--overlay-hover);
+    color: var(--text-base);
+  }
+  .clear:disabled {
+    color: var(--text-faint);
+    cursor: default;
+  }
+  .chip-row {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    padding: 10px 20px 12px;
+  }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    padding: 0 10px;
+    border: 1px solid var(--border-base);
+    border-radius: 13px;
+    background: transparent;
+    color: var(--text-muted);
+    font: 500 12px/16px var(--font-sans);
+    cursor: pointer;
+  }
+  .chip:hover {
+    background: var(--overlay-hover);
+  }
+  .chip.on {
+    border-color: var(--border-strong);
+    background: var(--bg-layer-02);
+    color: var(--text-base);
+  }
+  .mark {
+    display: inline-block;
+    flex: none;
+  }
+  .mark.question {
+    color: var(--state-fg-warning);
+    font: 600 12px/1 var(--font-mono);
+  }
+  .mark.intent {
+    width: 7px;
+    height: 7px;
+    border: 1.5px solid currentColor;
+    transform: rotate(45deg);
+  }
+  .mark.observation {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  .mark.nothing {
+    width: 7px;
+    height: 7px;
+    border: 1px dashed currentColor;
+    border-radius: 50%;
+  }
+  .summary {
+    margin-left: auto;
+    color: var(--text-muted);
+    font: 400 12px/16px var(--font-sans);
+  }
+  .main {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 8px;
+    min-height: 0;
+    padding: 0 20px 16px;
+  }
+  .refresh-bar {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border: 1px solid var(--state-border-danger);
+    border-radius: 6px;
+    background: var(--state-bg-danger);
+    color: var(--state-fg-danger);
+    font: 400 12px/16px var(--font-sans);
+  }
+  .refresh-bar span {
+    flex: 1;
+  }
+  .table {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+    border: 1px solid var(--border-base);
+    border-radius: 8px;
+    background: var(--bg-base);
+    outline: none;
+  }
+  .head {
+    display: flex;
+    flex: none;
+    align-items: center;
+    height: 32px;
+    padding-right: 12px;
+    border-bottom: 1px solid var(--border-base);
+    background: var(--bg-deep);
+    color: var(--text-muted);
+    font: 600 10px/14px var(--font-sans);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .head .cell.node {
+    gap: 8px;
+    padding-left: 30px;
+  }
+  .goal-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 260px;
+    height: 18px;
+    padding: 0 6px;
+    overflow: hidden;
+    border: 1px solid var(--border-strong);
+    border-radius: 9px;
+    color: var(--text-muted);
+    font: 500 10px/14px var(--font-sans);
+    letter-spacing: 0;
+    text-overflow: ellipsis;
+    text-transform: none;
+    white-space: nowrap;
+  }
+  .grid {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    outline: none;
+  }
+  .scroller {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  /* The focused row, scrolled out of the window: drawn at its own place, out of the flow. */
+  .row.away {
+    position: absolute;
+    right: 0;
+    left: 0;
+  }
+  .cell-bone {
+    display: inline-block;
+    width: 18px;
+    height: 8px;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    height: 32px;
+    padding-right: 12px;
+    border-bottom: 1px solid var(--border-muted);
+    cursor: pointer;
+    outline: none;
+  }
+  .row:hover {
+    background: var(--overlay-hover);
+  }
+  .row.match {
+    background: var(--overlay-hover);
+  }
+  .row.selected {
+    background: var(--bg-layer-02);
+    box-shadow: inset 2px 0 0 var(--text-base);
+  }
+  .row:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--border-focus);
+  }
+  .row.selected:focus-visible {
+    box-shadow:
+      inset 2px 0 0 var(--text-base),
+      inset 0 0 0 2px var(--border-focus);
+  }
+  .row.context {
+    opacity: 0.42;
+  }
+  .row.out {
+    opacity: 0.6;
+  }
+  .cell {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+  }
+  .cell.node {
+    flex: 1;
+    gap: 6px;
+    overflow: hidden;
+  }
+  .cell.num {
+    flex: none;
+    justify-content: flex-end;
+    gap: 4px;
+    white-space: nowrap;
+  }
+  .cell.q,
+  .cell.int {
+    width: 40px;
+  }
+  .cell.obs,
+  .cell.assets {
+    width: 118px;
+  }
+  .chevron {
+    display: inline-flex;
+    flex: none;
+    width: 16px;
+    justify-content: center;
+  }
+  .chevron button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    border: 0;
+    border-radius: 3px;
+    background: transparent;
+    color: var(--icon-muted);
+    cursor: pointer;
+  }
+  .chevron button:disabled {
+    cursor: default;
+  }
+  .chevron button:hover:not(:disabled) {
+    color: var(--icon-base);
+  }
+  .name {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-base);
+    font: 400 13px/18px var(--font-mono);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .host-name {
+    font-weight: 500;
+  }
+  .row.out .name {
+    color: var(--text-muted);
+    text-decoration: line-through;
+  }
+  .carries,
+  .out-badge {
+    flex: none;
+    height: 18px;
+    padding: 0 5px;
+    border: 1px dashed var(--border-strong);
+    border-radius: 4px;
+    color: var(--text-muted);
+    font: 500 11px/16px var(--font-mono);
+    white-space: nowrap;
+  }
+  .match-dot {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--text-base);
+  }
+  .own {
+    color: var(--text-base);
+    font: 600 12px/16px var(--font-mono);
+  }
+  .own.warn {
+    color: var(--state-fg-warning);
+  }
+  .sep,
+  .zero {
+    color: var(--text-faint);
+    font: 500 12px/16px var(--font-sans);
+  }
+  .below {
+    color: var(--text-muted);
+    font: 400 11px/16px var(--font-mono);
+  }
+  .legend {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 16px;
+    min-height: 36px;
+    padding: 6px 14px;
+    border-top: 1px solid var(--border-base);
+    background: var(--bg-deep);
+    color: var(--text-muted);
+    font: 400 11px/16px var(--font-sans);
+  }
+  .legend b {
+    color: var(--text-base);
+    font-weight: 600;
+  }
+  .legend .gap {
+    display: inline-block;
+    width: 12px;
+  }
+  kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 3px;
+    border: 1px solid var(--border-base);
+    border-radius: 3px;
+    color: var(--text-muted);
+    font: 500 10px/1 var(--font-mono);
+  }
+  .no-match {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 40px 20px;
+    color: var(--text-muted);
+    font: 400 13px/20px var(--font-sans);
+    text-align: center;
+  }
+  .no-match p {
+    margin: 0;
+  }
+  .clear-filters {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+    height: 28px;
+    padding: 0 10px;
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-base);
+    font: 500 12px/16px var(--font-sans);
+    cursor: pointer;
+  }
+  .loading {
+    margin: 0;
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--border-muted);
+    color: var(--text-muted);
+    font: 400 12px/16px var(--font-sans);
+  }
+  .skeleton {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 32px;
+    padding-left: 30px;
+    border-bottom: 1px solid var(--border-muted);
+  }
+  .bone {
+    height: 10px;
+    border-radius: 4px;
+    background: var(--bg-layer-02);
+    animation: shimmer 1.6s ease-in-out infinite;
+  }
+  .badge-bone {
+    width: 34px;
+  }
+  @keyframes shimmer {
+    50% {
+      opacity: 0.45;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .bone {
+      animation: none;
+    }
+  }
+  .empty,
+  .failed {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+    max-width: 560px;
+    margin: 32px auto;
+    padding: 0 20px;
+  }
+  .empty h2,
+  .failed h2 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    font: 600 15px/22px var(--font-sans);
+  }
+  .empty p,
+  .failed p {
+    margin: 0;
+    color: var(--text-muted);
+    font: 400 13px/20px var(--font-sans);
+  }
+  .ghosts {
+    display: flex;
+    flex-direction: column;
+    align-self: stretch;
+  }
+  .ghost {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 32px;
+    padding-left: 8px;
+    border: 1px dashed var(--border-base);
+    border-radius: 6px;
+    margin-bottom: 4px;
+    color: var(--text-faint);
+    font: 400 13px/18px var(--font-mono);
+  }
+  .ghost-badge {
+    padding: 0 5px;
+    border: 1px dashed var(--border-base);
+    border-radius: 4px;
+    font: 500 11px/16px var(--font-mono);
+  }
+  .failed {
+    padding: 16px 20px;
+    border: 1px solid var(--state-border-danger);
+    border-radius: 8px;
+    background: var(--state-bg-danger);
+  }
+  .failed h2 {
+    color: var(--state-fg-danger);
+  }
+  .failed p {
+    color: var(--text-base);
+  }
+  .failed .detail {
+    color: var(--text-muted);
+    font: 400 12px/18px var(--font-mono);
+  }
+  .failed-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+</style>

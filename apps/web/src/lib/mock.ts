@@ -195,6 +195,9 @@ export const navGroups: ReadonlyArray<{
       // Goals, Observations and Assets are driven by real rows and render their own
       // pages, so they have no placeholder rows either.
       { id: "goals", label: "Goals", icon: "goals" },
+      // The target's surface tree for one goal or the whole target (SGP): right after Goals,
+      // with no count.
+      { id: "surface", label: "Surface graph", icon: "surface" },
       // What every agent on the target is told (A11, findings loop F2): right after Goals,
       // with no count: only the operator writes one, so nothing waits there.
       { id: "facts", label: "Facts", icon: "facts" },

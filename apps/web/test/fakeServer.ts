@@ -44,6 +44,9 @@ import {
   FindingProofRefused,
   type GoalReadsView,
   type ConstraintsView,
+  type GoalSurfaceView,
+  type SurfaceNodeRecordsView,
+  type SurfaceTreeView,
 } from "@bit/contracts";
 import { BRIEF_MOMENTS, BUILT_IN_AGENTS, briefBodyText } from "@bit/prompts";
 import type {
@@ -2020,6 +2023,31 @@ export class FakeServer implements ServerClient {
   ) => Answer<"unlinkGoalRead"> = (_baseUrl, _targetId, goalId) =>
     ok({ ...this.goalReadsView, goalId });
 
+  /** The Surface graph page's reads (SGP): the whole tree, one goal's, one node's records. */
+  surfaceTree: SurfaceTreeView = { nodes: [] };
+  goalSurfaces = new Map<string, GoalSurfaceView>();
+  /** One node's records, by `<goalId> <path>`; a node with none reads as empty lists. */
+  surfaceRecords = new Map<string, SurfaceNodeRecordsView>();
+  onSurface: (
+    ...args: Parameters<ServerClient["surface"]>
+  ) => Answer<"surface"> = () => ok(this.surfaceTree);
+  onGoalSurface: (
+    ...args: Parameters<ServerClient["goalSurface"]>
+  ) => Answer<"goalSurface"> = (_baseUrl, _targetId, goalId) =>
+    ok(this.goalSurfaces.get(goalId) ?? { goalId, nodes: [] });
+  onGoalSurfaceNode: (
+    ...args: Parameters<ServerClient["goalSurfaceNode"]>
+  ) => Answer<"goalSurfaceNode"> = (_baseUrl, _targetId, goalId, path) =>
+    ok(
+      this.surfaceRecords.get(`${goalId} ${path}`) ?? {
+        goalId,
+        path,
+        observations: [],
+        questions: [],
+        intents: [],
+      },
+    );
+
   /** The target's Constraints view (surface tree ST3b-2): a test replaces it, or a write. */
   constraintsPage: ConstraintsView = {
     targetId: "acme-corp",
@@ -2694,6 +2722,12 @@ export class FakeServer implements ServerClient {
     this.record("linkGoalRead", args, () => this.onLinkGoalRead(...args));
   unlinkGoalRead = (...args: Parameters<ServerClient["unlinkGoalRead"]>) =>
     this.record("unlinkGoalRead", args, () => this.onUnlinkGoalRead(...args));
+  surface = (...args: Parameters<ServerClient["surface"]>) =>
+    this.record("surface", args, () => this.onSurface(...args));
+  goalSurface = (...args: Parameters<ServerClient["goalSurface"]>) =>
+    this.record("goalSurface", args, () => this.onGoalSurface(...args));
+  goalSurfaceNode = (...args: Parameters<ServerClient["goalSurfaceNode"]>) =>
+    this.record("goalSurfaceNode", args, () => this.onGoalSurfaceNode(...args));
   constraints = (...args: Parameters<ServerClient["constraints"]>) =>
     this.record("constraints", args, () => this.onConstraints(...args));
   writeConstraint = (...args: Parameters<ServerClient["writeConstraint"]>) =>

@@ -11955,3 +11955,572 @@ describe("a target's findings (findings loop F6a)", () => {
     ]);
   });
 });
+
+/**
+ * The Surface graph page's two reads (SGP): one goal's tree and one node's records, for the
+ * browser. Each exposes what the store already reads for agents and computes nothing new:
+ * the tree is `surfaceStructure` as it is, and the node's records are what the node read,
+ * the briefing's questions and the goal's unfinished intents say about it.
+ */
+describe("the surface graph page's reads (SGP)", () => {
+  const T = "surface-graph";
+  const HOST = "shop.test:8080";
+  const ORDER = `GET ${HOST}/api/orders/{id}`;
+  let idor = "";
+  let session = "";
+  const hunt = () => join(fleetRoot, "targets", T, HUNT_FILE);
+  const withHunt = <A, E>(
+    use: (store: ObservationStore["Service"]) => Effect.Effect<A, E>,
+  ) =>
+    Effect.runPromise(
+      Effect.scoped(
+        Effect.flatMap(ObservationStore, use).pipe(
+          Effect.provide(ObservationStore.layer(hunt())),
+        ),
+      ),
+    );
+  const caller = (intentId: string, attemptId: string) =>
+    ({
+      _tag: "attempt",
+      callerScope: `${T}/${attemptId}`,
+      targetId: T,
+      intentId,
+      attemptId,
+      harnessSessionId: `ses_${attemptId}`,
+      workerId: `wk_${attemptId}`,
+      attemptFence: 0,
+    }) as const;
+  const surface = (goalId: string) =>
+    signedIn(`/targets/${T}/goals/${goalId}/surface`).then(read);
+  const node = (goalId: string, path: string) =>
+    signedIn(
+      `/targets/${T}/goals/${goalId}/surface/node?path=${encodeURIComponent(path)}`,
+    ).then(read);
+  type Line = {
+    path: string;
+    observations: number;
+    observationsUnder: number;
+    openQuestions: number;
+    intents: number;
+  };
+  const lineOf = (body: Record<string, unknown>, path: string) =>
+    (body["nodes"] as Line[]).find((line) => line.path === path);
+
+  beforeAll(async () => {
+    mkdirSync(join(workspaceRoot, T), { recursive: true });
+    const created = await read(
+      await signedIn("/targets", {
+        method: "POST",
+        body: { workspacePath: join(workspaceRoot, T), name: T, scopeNote: "" },
+      }),
+    );
+    expect(created.status).toBe(200);
+    for (const title of ["IDOR across customers", "Session handling"]) {
+      const goal = await read(
+        await signedIn(`/targets/${T}/goals`, {
+          method: "POST",
+          body: { title },
+        }),
+      );
+      if (title.startsWith("IDOR")) idor = String(goal.body["goalId"]);
+      else session = String(goal.body["goalId"]);
+    }
+    await withHunt((store) =>
+      Effect.gen(function* () {
+        for (const [goalId, intentId, attemptId] of [
+          [idor, "int_idor", "att_idor"],
+          [session, "int_session", "att_session"],
+        ] as const)
+          yield* store.seedAttempt({
+            targetId: T,
+            goalId,
+            goal: "g",
+            intentId,
+            question: "q",
+            attemptId,
+            workerId: `wk_${attemptId}`,
+            harnessInstanceId: "pi",
+            providerId: "openai",
+            modelId: "gpt",
+            modelOptions: null,
+            harnessSessionId: null,
+          });
+        const tested = [
+          {
+            url: `http://${HOST}/api/orders/17`,
+            method: "GET",
+            relation: "tested",
+          },
+        ] as const;
+        yield* store.recordObservation(
+          caller("int_idor", "att_idor"),
+          multiCaseInput({
+            operationId: "sg-1",
+            testedClaim: "An order is returned only to its owner.",
+            outcome: "negative",
+            assets: [...tested],
+            requests: [
+              { caidoId: "344", kind: "sent" },
+              { caidoId: "345", kind: "sent" },
+            ],
+            untestedDimensions: [
+              {
+                question: "Is owner_id checked against the session?",
+                about: ORDER,
+              },
+              "Was the cart ever read across accounts?",
+            ],
+          }),
+        );
+        yield* store.recordObservation(
+          caller("int_idor", "att_idor"),
+          multiCaseInput({
+            operationId: "sg-2",
+            testedClaim: "Repeating the same checkout twice charges once.",
+            outcome: "inconclusive",
+            inconclusiveReason: "rate_limited",
+            assets: [...tested],
+          }),
+        );
+        yield* store.recordObservation(
+          caller("int_session", "att_session"),
+          multiCaseInput({
+            operationId: "sg-3",
+            testedClaim: "The session cookie is bound to the order owner.",
+            outcome: "negative",
+            assets: [...tested],
+          }),
+        );
+      }),
+    );
+    // The operator's intent on the order, under IDOR.
+    const intent = await read(
+      await signedIn(`/targets/${T}/goals/${idor}/intents`, {
+        method: "POST",
+        body: {
+          question: "Re-run the IDOR markers as two customers.",
+          anchorObservationIds: [],
+          addressesDimension: null,
+          nodes: [ORDER],
+        },
+      }),
+    );
+    expect(intent.status).toBe(201);
+  });
+
+  test("one goal's tree is the store's surfaceStructure as it is: that goal's counts, not the target's", async () => {
+    const answer = await surface(idor);
+    expect(answer.status).toBe(200);
+    const stored = await withHunt((store) => store.surfaceStructure(idor));
+    expect(answer.body).toEqual({ goalId: idor, nodes: stored });
+    // The order's own counts are IDOR's: Session handling's observation is not in them.
+    expect(lineOf(answer.body, ORDER)).toMatchObject({
+      observations: 2,
+      openQuestions: 1,
+      intents: 1,
+    });
+    expect(lineOf((await surface(session)).body, ORDER)).toMatchObject({
+      observations: 1,
+      openQuestions: 0,
+      intents: 0,
+    });
+  });
+
+  test("one node's records for one goal: its observations with outcome, reason, cited ids, time and goal; its questions about the node; its unfinished intents naming it", async () => {
+    const answer = await node(idor, `GET ${HOST}/api/orders/17`);
+    expect(answer.status).toBe(200);
+    const view = answer.body as {
+      path: string;
+      observations: Record<string, unknown>[];
+      questions: Record<string, unknown>[];
+      intents: Record<string, unknown>[];
+    };
+    // An asset's raw path names the node it hangs on.
+    expect(view.path).toBe(ORDER);
+    expect(
+      view.observations.map((each) => [
+        each["claim"],
+        each["outcome"],
+        each["inconclusiveReason"],
+        each["requestIds"],
+        each["goalTitle"],
+        typeof each["recordedAt"],
+      ]),
+    ).toEqual([
+      [
+        "An order is returned only to its owner.",
+        "negative",
+        null,
+        ["344", "345"],
+        "IDOR across customers",
+        "number",
+      ],
+      [
+        "Repeating the same checkout twice charges once.",
+        "inconclusive",
+        "rate_limited",
+        [],
+        "IDOR across customers",
+        "number",
+      ],
+    ]);
+    // Only the question about this node: the other is about no node.
+    expect(
+      view.questions.map((each) => [
+        each["text"],
+        each["goalId"],
+        /^obs_[^#]+#u\d+$/u.test(String(each["address"])),
+      ]),
+    ).toEqual([["Is owner_id checked against the session?", idor, true]]);
+    expect(
+      view.intents.map((each) => [
+        each["text"],
+        each["status"],
+        each["kind"],
+        each["goalTitle"],
+      ]),
+    ).toEqual([
+      [
+        "Re-run the IDOR markers as two customers.",
+        "open",
+        "exploration",
+        "IDOR across customers",
+      ],
+    ]);
+    // The other goal's records on the same node are its own.
+    const other = (await node(session, ORDER)).body as typeof view;
+    expect(other.observations.map((each) => each["claim"])).toEqual([
+      "The session cookie is bound to the order owner.",
+    ]);
+    expect([other.questions, other.intents]).toEqual([[], []]);
+  });
+
+  test("a goal that reads another (surface tree ST4) has that goal's observations in its tree and its node's records, each with its own goal", async () => {
+    const linked = await signedIn(`/targets/${T}/goals/${idor}/reads`, {
+      method: "POST",
+      body: { sourceGoalId: session },
+    });
+    expect(linked.status).toBe(200);
+    expect(lineOf((await surface(idor)).body, ORDER)?.observations).toBe(3);
+    const view = (await node(idor, ORDER)).body as {
+      observations: Record<string, unknown>[];
+    };
+    expect(
+      view.observations.map((each) => [each["claim"], each["goalTitle"]]),
+    ).toEqual([
+      ["An order is returned only to its owner.", "IDOR across customers"],
+      [
+        "Repeating the same checkout twice charges once.",
+        "IDOR across customers",
+      ],
+      ["The session cookie is bound to the order owner.", "Session handling"],
+    ]);
+    const unlinked = await signedIn(
+      `/targets/${T}/goals/${idor}/reads/${session}/unlink`,
+      { method: "POST", body: {} },
+    );
+    expect(unlinked.status).toBe(200);
+  });
+
+  test("an unknown path is a 404 with the nearest paths; an unknown goal a 404; every route needs a session", async () => {
+    const missing = await node(idor, `GET ${HOST}/api/nothing`);
+    expect([missing.status, missing.body["_tag"]]).toEqual([
+      404,
+      "SurfacePathUnknown",
+    ]);
+    expect((missing.body["nearest"] as string[]).length).toBeGreaterThan(0);
+    for (const answer of [
+      await surface("goal_nope"),
+      await node("goal_nope", ORDER),
+    ])
+      expect([answer.status, answer.body["_tag"]]).toEqual([
+        404,
+        "GoalNotFound",
+      ]);
+    expect((await call(`/targets/${T}/goals/${idor}/surface`)).status).toBe(
+      401,
+    );
+    expect(
+      (
+        await call(
+          `/targets/${T}/goals/${idor}/surface/node?path=${encodeURIComponent(ORDER)}`,
+        )
+      ).status,
+    ).toBe(401);
+    expect(
+      (await read(await signedIn(`/targets/no-such/goals/${idor}/surface`)))
+        .body["_tag"],
+    ).toBe("TargetNotFound");
+  });
+});
+
+/**
+ * What the Surface graph's node read leaves out, and where each figure on the page comes from
+ * (SGP fix 1, review findings L1, L4 and M2). The operator's rule turns these on: a dismissed
+ * observation, an answered question and a finished intent are not on the node's lists, and
+ * each list's length is the count the tree carries for the row. The whole target's roll-up
+ * is the tree's own on-or-below total, which counts an observation on an operation *and*
+ * on one of its members once.
+ */
+describe("the surface graph page's reads leave out what the rule turns off (SGP fix 1)", () => {
+  const T = "surface-graph-out";
+  const HOST = "shop.test:8080";
+  const ORDER = `GET ${HOST}/api/orders/{id}`;
+  const CART = `GET ${HOST}/api/cart`;
+  const CART_REF = `${CART} query: ref`;
+  let goalId = "";
+  const hunt = () => join(fleetRoot, "targets", T, HUNT_FILE);
+  const withHunt = <A, E>(
+    use: (store: ObservationStore["Service"]) => Effect.Effect<A, E>,
+  ) =>
+    Effect.runPromise(
+      Effect.scoped(
+        Effect.flatMap(ObservationStore, use).pipe(
+          Effect.provide(ObservationStore.layer(hunt())),
+        ),
+      ),
+    );
+  const caller = (intentId: string, attemptId: string) =>
+    ({
+      _tag: "attempt",
+      callerScope: `${T}/${attemptId}`,
+      targetId: T,
+      intentId,
+      attemptId,
+      harnessSessionId: `ses_${attemptId}`,
+      workerId: `wk_${attemptId}`,
+      attemptFence: 0,
+    }) as const;
+  const at = (path: string, members: string[] = []) =>
+    ({
+      url: `http://${HOST}${path}`,
+      method: "GET",
+      relation: "tested",
+      ...(members.length === 0 ? {} : { members }),
+    }) as const;
+  type View = {
+    observations: Record<string, unknown>[];
+    questions: Record<string, unknown>[];
+    intents: Record<string, unknown>[];
+  };
+  const records = async (path: string) =>
+    (
+      await read(
+        await signedIn(
+          `/targets/${T}/goals/${goalId}/surface/node?path=${encodeURIComponent(path)}`,
+        ),
+      )
+    ).body as View;
+  const goalLine = async (path: string) =>
+    (
+      (await read(await signedIn(`/targets/${T}/goals/${goalId}/surface`)))
+        .body["nodes"] as Record<string, unknown>[]
+    ).find((line) => line["path"] === path);
+  const wholeNode = async (path: string) =>
+    (
+      (await read(await signedIn(`/targets/${T}/surface`))).body[
+        "nodes"
+      ] as Record<string, unknown>[]
+    ).find((each) => each["path"] === path);
+
+  beforeAll(async () => {
+    mkdirSync(join(workspaceRoot, T), { recursive: true });
+    expect(
+      (
+        await read(
+          await signedIn("/targets", {
+            method: "POST",
+            body: {
+              workspacePath: join(workspaceRoot, T),
+              name: T,
+              scopeNote: "",
+            },
+          }),
+        )
+      ).status,
+    ).toBe(200);
+    goalId = String(
+      (
+        await read(
+          await signedIn(`/targets/${T}/goals`, {
+            method: "POST",
+            body: { title: "IDOR across customers" },
+          }),
+        )
+      ).body["goalId"],
+    );
+    const triageId = await withHunt((store) =>
+      Effect.gen(function* () {
+        for (const [intentId, attemptId] of [
+          ["int_w", "att_w"],
+          ["int_tri", "att_tri"],
+        ] as const)
+          yield* store.seedAttempt({
+            targetId: T,
+            goalId,
+            goal: "g",
+            intentId,
+            question: "q",
+            attemptId,
+            workerId: `wk_${attemptId}`,
+            harnessInstanceId: "pi",
+            providerId: "openai",
+            modelId: "gpt",
+            modelOptions: null,
+            harnessSessionId: null,
+          });
+        yield* store.recordObservation(
+          caller("int_w", "att_w"),
+          multiCaseInput({
+            operationId: "out-1",
+            testedClaim: "KEPT An order is returned only to its owner.",
+            outcome: "negative",
+            assets: [at("/api/orders/17")],
+            untestedDimensions: [
+              { question: "OPEN Is the id the session's own?", about: ORDER },
+              {
+                question: "ANSWERED Is owner_id checked against the session?",
+                about: ORDER,
+              },
+            ],
+          }),
+        );
+        const answered = (yield* store.dimensionsForGoal(goalId)).find((each) =>
+          each.text.startsWith("ANSWERED"),
+        );
+        if (answered === undefined) throw new Error("no ANSWERED dimension");
+        yield* store.recordObservation(
+          caller("int_w", "att_w"),
+          multiCaseInput({
+            operationId: "out-2",
+            testedClaim: "KEPT owner_id is checked against the session.",
+            outcome: "negative",
+            assets: [at("/api/orders/19")],
+            addressesDimensions: [answered.address],
+          }),
+        );
+        // The review's case: one observation on an operation and on one of its members.
+        yield* store.recordObservation(
+          caller("int_w", "att_w"),
+          multiCaseInput({
+            operationId: "out-3",
+            testedClaim: "The cart reads the ref query value only for display.",
+            outcome: "negative",
+            assets: [at("/api/cart", ["query: ref"])],
+          }),
+        );
+        // A positive, recorded pending; the operator dismisses it below, over HTTP.
+        const begun = yield* store.beginTriage(
+          caller("int_tri", "att_tri"),
+          multiCaseInput({
+            operationId: "out-dis",
+            outcome: "positive",
+            testedClaim: "DISMISSED Any customer can refund any order.",
+            assets: [at("/api/orders/20")],
+            requests: [{ caidoId: "999", kind: "sent" }],
+          }),
+        );
+        if (begun._tag !== "started")
+          throw new Error(`expected a started claim, got ${begun._tag}`);
+        const settled = yield* store.settleTriage(begun.triageId, {
+          status: "pending",
+          cause: "proxy_unreachable",
+          reason: "The proxy MCP did not answer.",
+        });
+        if (settled._tag !== "recorded")
+          throw new Error("expected the positive recorded pending");
+        return begun.triageId;
+      }),
+    );
+    const dismissed = await read(
+      await signedIn(`/targets/${T}/triage/${triageId}/dismiss`, {
+        method: "POST",
+        body: { reason: "999 is alice reading her own refund." },
+      }),
+    );
+    expect(dismissed.status).toBe(200);
+    for (const question of [
+      "KEPT-INT Re-run the IDOR markers as two customers.",
+      "REJECTED-INT Brute-force every order id.",
+    ]) {
+      const intent = await read(
+        await signedIn(`/targets/${T}/goals/${goalId}/intents`, {
+          method: "POST",
+          body: {
+            question,
+            anchorObservationIds: [],
+            addressesDimension: null,
+            nodes: [ORDER],
+          },
+        }),
+      );
+      expect(intent.status).toBe(201);
+      if (question.startsWith("REJECTED"))
+        expect(
+          (
+            await read(
+              await signedIn(
+                `/targets/${T}/intents/${String(intent.body["intentId"])}/reject`,
+                {
+                  method: "POST",
+                  body: {
+                    reason:
+                      "The rate limit on order reads forbids walking every id.",
+                  },
+                },
+              ),
+            )
+          ).status,
+        ).toBe(200);
+    }
+  });
+
+  test("a dismissed observation is not listed, and the list is as long as the row's Obs", async () => {
+    const view = await records(ORDER);
+    expect(view.observations.map((each) => each["claim"])).toEqual([
+      "KEPT An order is returned only to its owner.",
+      "KEPT owner_id is checked against the session.",
+    ]);
+    expect((await goalLine(ORDER))?.["observations"]).toBe(
+      view.observations.length,
+    );
+  });
+
+  test("an answered question is not listed: the Questions list is the open ones, as many as the row's Q", async () => {
+    const view = await records(ORDER);
+    expect(view.questions.map((each) => each["text"])).toEqual([
+      "OPEN Is the id the session's own?",
+    ]);
+    const line = await goalLine(ORDER);
+    // The tree knows both questions; the row's Q, and the list, are the open one.
+    expect([line?.["questions"], line?.["openQuestions"]]).toEqual([2, 1]);
+    expect(line?.["openQuestions"]).toBe(view.questions.length);
+  });
+
+  test("a finished (rejected) intent is not listed, and the list is as long as the row's Int", async () => {
+    const view = await records(ORDER);
+    expect(view.intents.map((each) => [each["text"], each["status"]])).toEqual([
+      ["KEPT-INT Re-run the IDOR markers as two customers.", "open"],
+    ]);
+    expect((await goalLine(ORDER))?.["intents"]).toBe(view.intents.length);
+  });
+
+  test("an observation on an operation and on its member: the whole target's total counts it once, one goal's under counts it below", async () => {
+    // The whole target's tree: the page shows `observationsBelow` itself, "1 in all";
+    // total − own would say nothing is below the operation, which is wrong.
+    expect(await wholeNode(CART)).toMatchObject({
+      observations: 1,
+      observationsBelow: 1,
+    });
+    expect(await wholeNode(CART_REF)).toMatchObject({
+      observations: 1,
+      observationsBelow: 1,
+    });
+    // One goal's tree: `observationsUnder` is exact, and the page shows it as "1 below".
+    expect(await goalLine(CART)).toMatchObject({
+      observations: 1,
+      observationsUnder: 1,
+    });
+    expect((await records(CART_REF)).observations).toHaveLength(1);
+  });
+});

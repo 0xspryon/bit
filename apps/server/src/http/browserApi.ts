@@ -188,6 +188,7 @@ import { parkedStopRefusal } from "../persistence/parked";
 import { sentBackCounts } from "../persistence/reportStore";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { proofsOnDisk, readProofFile } from "./findingProofs";
+import { surfaceNodeRecords } from "./surfaceGraphViews";
 import type { SurfaceRefused } from "../persistence/surfaceStore";
 import type { FactChange, FactWriteRefused } from "../persistence/factStore";
 import type { GoalLinkWriteRefused } from "../persistence/goalReadsStore";
@@ -4504,6 +4505,63 @@ const fleetHandlers = HttpApiBuilder.group(
           maxConcurrent: saved.limit.maxConcurrent,
           updatedAt: saved.limit.updatedAt,
         };
+      }),
+
+      /**
+       * One goal's surface tree (SGP): `surfaceStructure` as its agents read it, unchanged.
+       */
+      goalSurface: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const nodes = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            const goal = yield* store.loadGoal(params.goalId);
+            if (goal === undefined || goal.targetId !== row.targetId)
+              return undefined;
+            return yield* store.surfaceStructure(params.goalId);
+          }),
+        ).pipe(Effect.orDie);
+        if (nodes === undefined) {
+          return yield* new GoalNotFound({
+            targetId: row.targetId,
+            goalId: params.goalId,
+            detail: `no goal '${params.goalId}' is recorded in this target`,
+          });
+        }
+        return { goalId: params.goalId, nodes };
+      }),
+
+      /** What one goal has recorded on one node (SGP), from the agents' own reads. */
+      goalSurfaceNode: Effect.fn(function* ({ params, query }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const view = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            const goal = yield* store.loadGoal(params.goalId);
+            if (goal === undefined || goal.targetId !== row.targetId)
+              return undefined;
+            return yield* surfaceNodeRecords(store, params.goalId, query.path);
+          }),
+        ).pipe(
+          // A read changes nothing, so the one refusal it has is the unknown path.
+          Effect.catchTags({
+            SurfaceRefused: (refused) => {
+              const refusal = surfaceRefusal(refused);
+              return refusal._tag === "SurfacePathUnknown"
+                ? Effect.fail(refusal)
+                : Effect.die(refused);
+            },
+            FleetError: Effect.die,
+            DatabaseError: Effect.die,
+            StoredRowError: Effect.die,
+          }),
+        );
+        if (view === undefined) {
+          return yield* new GoalNotFound({
+            targetId: row.targetId,
+            goalId: params.goalId,
+            detail: `no goal '${params.goalId}' is recorded in this target`,
+          });
+        }
+        return view;
       }),
 
       /** One goal's settings, where they came from and what changed since. */

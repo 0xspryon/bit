@@ -156,9 +156,24 @@ describe("the addressable inventory", () => {
       const addressable =
         item.id === "goals" ||
         item.id === "assets" ||
+        item.id === "surface" ||
         PLAIN_SECTIONS.some((section) => section === item.id);
       expect(addressable).toBe(true);
     }
+  });
+
+  test("the Surface graph keeps its goal, query and open node in the query string (SGP)", () => {
+    const bare: Place = { kind: "surface", targetId: T };
+    expect(pathOf(bare)).toBe("/t/acme-corp/surface");
+    expect(parsePath(pathOf(bare))).toEqual(bare);
+    const full: Place = {
+      kind: "surface",
+      targetId: T,
+      goal: "whole",
+      query: "kind:cookie has:observation",
+      node: "GET shop.test:8080/api/orders/{id} cookie: session",
+    };
+    expect(parsePath(pathOf(full))).toEqual(full);
   });
 
   test("each plain section round-trips under its own id", () => {

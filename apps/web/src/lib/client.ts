@@ -1033,6 +1033,36 @@ export const server = {
       ),
     ),
 
+  /** A target's surface tree: every node with its assets and observations (surface tree ST1). */
+  surface: (baseUrl: string, targetId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.surface({ params: { targetId } }),
+      ),
+    ),
+  /** One goal's surface tree (SGP): that goal's counts per node. */
+  goalSurface: (baseUrl: string, targetId: string, goalId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.goalSurface({ params: { targetId, goalId } }),
+      ),
+    ),
+  /** What one goal has recorded on one node (SGP). */
+  goalSurfaceNode: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    path: string,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.goalSurfaceNode({
+          params: { targetId, goalId },
+          query: { path },
+        }),
+      ),
+    ),
+
   /** A target's constraints (surface tree ST3b-2): what waits, and the approved by node. */
   constraints: (baseUrl: string, targetId: string) =>
     run(
