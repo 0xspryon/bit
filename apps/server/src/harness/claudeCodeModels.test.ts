@@ -8,7 +8,13 @@
  * the CLI takes one on, an alias and a dated id included.
  */
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -749,6 +755,33 @@ const running = (pid: number): boolean => {
   }
 };
 
+/** Waits, up to ten seconds, for `done`. */
+const until = async (done: () => boolean): Promise<void> => {
+  const deadline = Date.now() + 10_000;
+  while (!done() && Date.now() < deadline) await Bun.sleep(20);
+};
+
+/** A built instance whose layer stays open while `body` runs: its background work goes on. */
+const held = <A>(
+  options: ClaudeCodeHarnessOptions,
+  body: (harness: AgentHarness["Service"]) => Promise<A>,
+): Promise<A> =>
+  Effect.runPromise(
+    Effect.scoped(
+      Effect.flatMap(AgentHarness, (harness) =>
+        Effect.promise(() => body(harness)),
+      ).pipe(
+        Effect.provide(
+          claudeCodeHarness({
+            controlTimeout: "2 seconds",
+            sdk: NO_SESSION_SDK,
+            ...options,
+          }),
+        ),
+      ),
+    ),
+  );
+
 describe("the start's model list runs contained and leaves nothing behind (fun fix 1, M1)", () => {
   test("a lister that never answers is given up on at the bound, and the process it started is stopped and its record dropped", async () => {
     const records = mkdtempSync(join(tmpdir(), "bit-cc-models-"));
@@ -778,28 +811,157 @@ describe("the start's model list runs contained and leaves nothing behind (fun f
     expect(built.instance.notice ?? "").toContain("could not be asked");
   });
 
-  test("a lister that answers has its process stopped too, once it has", async () => {
-    const records = mkdtempSync(join(tmpdir(), "bit-cc-models-"));
+  /** A lister whose CLI is `sleep 45`, which never exits by itself, and the pids it started. */
+  const sleeper = (records: string) => {
     const pids: number[] = [];
+    const lister: ClaudeCodeModelLister = ({ spawn, abortController }) => {
+      const child = spawn({
+        command: "sleep",
+        args: ["45"],
+        env: { PATH: process.env["PATH"] },
+        signal: abortController.signal,
+      });
+      const pid = (child as unknown as { pid?: number }).pid;
+      if (pid !== undefined) pids.push(pid);
+      expect(readdirSync(records)).toHaveLength(1);
+      return Promise.resolve(STOCK_ROWS);
+    };
+    return { pids, lister };
+  };
+
+  test("a lister that answers has its process stopped too, at the latest when the harness's scope closes (fur, item 5)", async () => {
+    const records = mkdtempSync(join(tmpdir(), "bit-cc-models-"));
+    const { pids, lister } = sleeper(records);
     const built = await instanceOf({
       recordDirectory: records,
       cliStopBounds: { terminateGrace: 500, killGrace: 500, poll: 20 },
-      modelLister: ({ spawn, abortController }) => {
-        const child = spawn({
-          command: "sleep",
-          args: ["45"],
-          env: { PATH: process.env["PATH"] },
-          signal: abortController.signal,
-        });
-        const pid = (child as unknown as { pid?: number }).pid;
-        if (pid !== undefined) pids.push(pid);
-        expect(readdirSync(records)).toHaveLength(1);
-        return Promise.resolve(STOCK_ROWS);
-      },
+      modelLister: lister,
     });
     expect(running(pids[0] ?? 0)).toBe(false);
     expect(readdirSync(records)).toEqual([]);
     expect(built.instance.notice).toBeUndefined();
+  });
+
+  test("an answered probe is answered at once and stopped once its grace to exit by itself has passed (fur, item 5)", async () => {
+    const records = mkdtempSync(join(tmpdir(), "bit-cc-models-"));
+    const { pids, lister } = sleeper(records);
+    const seen = await held(
+      {
+        recordDirectory: records,
+        cliStopBounds: { terminateGrace: 500, killGrace: 500, poll: 20 },
+        modelListExitGrace: "300 millis",
+        modelLister: lister,
+      },
+      async (harness) => {
+        const atAnswer = running(pids[0] ?? 0);
+        await until(() => readdirSync(records).length === 0);
+        return {
+          atAnswer,
+          after: running(pids[0] ?? 0),
+          notice: harness.instance.notice,
+        };
+      },
+    );
+    expect(seen).toEqual({ atAnswer: true, after: false, notice: undefined });
+  });
+
+  /** A probe CLI that registers itself as Claude Code does, then runs `then`. */
+  const registering = (configDir: string, then: string) =>
+    `mkdir -p '${configDir}/sessions'; ` +
+    `printf '{"pid":%s,"startedAt":%s,"entrypoint":"sdk-ts"}' $$ $(date +%s%3N) > '${configDir}/sessions/'$$.json; ` +
+    `: > '${configDir}/sessions/'$$.0a1b.key; ${then}`;
+
+  test("an answered probe that exits by itself within the grace is never signalled, and what it removed itself stays removed (fur, item 5)", async () => {
+    const records = mkdtempSync(join(tmpdir(), "bit-cc-models-"));
+    const config = mkdtempSync(join(tmpdir(), "bit-cc-config-"));
+    const pids: number[] = [];
+    let child: { signalCode: string | null; exitCode: number | null } | undefined;
+    const options: ClaudeCodeHarnessOptions = {
+      recordDirectory: records,
+      configDir: config,
+      cliStopBounds: { terminateGrace: 500, killGrace: 500, poll: 20 },
+      modelListExitGrace: "5 seconds",
+      modelLister: ({ spawn, abortController }) => {
+        const spawned = spawn({
+          command: "sh",
+          // Exits on its own a little after it answers, cleaning up as the CLI does.
+          args: [
+            "-c",
+            registering(config, `sleep 0.3; rm -f '${config}/sessions/'$$.*`),
+          ],
+          env: { PATH: process.env["PATH"] },
+          signal: abortController.signal,
+        });
+        child = spawned as unknown as typeof child;
+        const pid = (spawned as unknown as { pid?: number }).pid;
+        if (pid !== undefined) pids.push(pid);
+        return new Promise((resolve) =>
+          setTimeout(() => {
+            resolve(STOCK_ROWS);
+          }, 100),
+        );
+      },
+    };
+    await held(options, () =>
+      until(() => readdirSync(records).length === 0),
+    );
+    expect(pids).toHaveLength(1);
+    expect(child?.exitCode).toBe(0);
+    expect(child?.signalCode).toBeNull();
+    expect(readdirSync(join(config, "sessions"))).toEqual([]);
+  });
+
+  test("an answered probe still running after its grace is stopped, and only its own registry files are removed (fur, item 5)", async () => {
+    const records = mkdtempSync(join(tmpdir(), "bit-cc-models-"));
+    const config = mkdtempSync(join(tmpdir(), "bit-cc-config-"));
+    mkdirSync(join(config, "sessions"));
+    // Another CLI's, live (this test process) and dead (a pid nothing runs): never touched.
+    const others = [
+      `${String(process.pid)}.json`,
+      `${String(process.pid)}.ffff.key`,
+      "4194301.json",
+    ];
+    for (const name of others)
+      writeFileSync(
+        join(config, "sessions", name),
+        JSON.stringify({ pid: Number(name.split(".")[0]), startedAt: Date.now() }),
+      );
+    const pids: number[] = [];
+    const options: ClaudeCodeHarnessOptions = {
+      recordDirectory: records,
+      configDir: config,
+      cliStopBounds: { terminateGrace: 300, killGrace: 500, poll: 20 },
+      modelListExitGrace: "300 millis",
+      modelLister: ({ spawn, abortController }) => {
+        // Registers, then ignores the TERM it is sent, as the CLI does for about a second.
+        const spawned = spawn({
+          command: "sh",
+          args: ["-c", registering(config, "trap '' TERM; sleep 45")],
+          env: { PATH: process.env["PATH"] },
+          signal: abortController.signal,
+        });
+        const pid = (spawned as unknown as { pid?: number }).pid;
+        if (pid !== undefined) pids.push(pid);
+        return new Promise((resolve) =>
+          setTimeout(() => {
+            resolve(STOCK_ROWS);
+          }, 150),
+        );
+      },
+    };
+    const atAnswer = await held(options, async () => {
+      const seen = readdirSync(join(config, "sessions")).sort();
+      await until(() => readdirSync(records).length === 0);
+      return seen;
+    });
+    const pid = String(pids[0] ?? 0);
+    expect(atAnswer).toEqual(
+      [...others, `${pid}.json`, `${pid}.0a1b.key`].sort(),
+    );
+    expect(running(pids[0] ?? 0)).toBe(false);
+    expect(readdirSync(join(config, "sessions")).sort()).toEqual(
+      [...others].sort(),
+    );
   });
 });
 
