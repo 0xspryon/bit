@@ -1010,6 +1010,15 @@ export const piHarness = (
        * list, by {@link askModels}); empty while it could not be asked.
        */
       let listed = new Map(probe.models.map((model) => [model.id, model]));
+      /**
+       * What Pi said of its models when it last **answered** (fuq, R1-L3): never emptied by
+       * an ask that fails. A session already running reads this — its model's window, whether
+       * it takes images, whether it has levels to resume at — because a later ask that
+       * failed says nothing new about the model it runs: a running session's window going
+       * to "unknown" while Pi is merely slow to list was the bug. The picker and the
+       * settings read {@link listed}, so a failed ask still offers no list.
+       */
+      let answered = listed;
       /** Whether the last ask was answered: an unread catalogue offers no list. */
       let read = true;
       const view = (
@@ -1081,6 +1090,7 @@ export const piHarness = (
                 listed = new Map(
                   answer.models.map((model) => [model.id, model]),
                 );
+                answered = listed;
                 read = true;
               },
               onFailure: (failure) => {
@@ -1101,11 +1111,18 @@ export const piHarness = (
           options.modelListReuse ?? PI_MODELS_REUSE,
         ),
       );
+      /** A session's model's window, as Pi last answered (R1-L3: kept through a failed ask). */
       const windowOf = (model: string): number | undefined =>
-        listed.get(model)?.contextWindow;
-      /** The levels `model` offers, as Pi's catalogue last said. */
+        answered.get(model)?.contextWindow;
+      /**
+       * The levels `model` offers, as Pi's catalogue last said: empty while it is unread,
+       * for a choice being made now (a switch).
+       */
       const levelsOf = (model: string): readonly PiThinkingLevel[] =>
         listed.get(model)?.levels ?? [];
+      /** {@link levelsOf} for a session already running: as Pi last answered (R1-L3). */
+      const runningLevelsOf = (model: string): readonly PiThinkingLevel[] =>
+        answered.get(model)?.levels ?? [];
 
       const instance: HarnessInstance = {
         instanceId: options.instanceId ?? defaultInstanceIdForDriver(PI_DRIVER),
@@ -1593,7 +1610,7 @@ export const piHarness = (
       const resumedAtDefault = (
         record: SessionRecord,
       ): Effect.Effect<PiThinkingLevel | undefined> =>
-        !record.resumed || levelsOf(record.model).length === 0
+        !record.resumed || runningLevelsOf(record.model).length === 0
           ? Effect.succeed(undefined)
           : defaultLevel(record.model, record.directory).pipe(
               Effect.catch((failure) =>
@@ -2134,7 +2151,7 @@ export const piHarness = (
         attachments: readonly MessageAttachment[],
       ): Effect.Effect<readonly PiImage[], HarnessTransportError> =>
         // Only to a model Pi says takes images: the path line reaches every model anyway.
-        listed.get(model)?.images !== true
+        answered.get(model)?.images !== true
           ? Effect.succeed([])
           : Effect.forEach(
               attachments.filter((file) => file.kind === "image"),
