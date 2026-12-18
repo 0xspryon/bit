@@ -8,7 +8,7 @@
  * waited for it would not be a test.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -22,6 +22,7 @@ import {
   ensureServerPassword,
 } from "./browserSessions";
 import { FleetStore, fleetRootsAt } from "../persistence/fleet";
+import { DatabaseError } from "../persistence/sql";
 
 const directories: string[] = [];
 
@@ -100,6 +101,46 @@ describe("the server password", () => {
     );
     expect(second.generated).toBeUndefined();
     expect(second.stored).toBe(first.stored);
+  });
+
+  test("bit start's hand-off file goes once the hash is stored, and stays when storing fails (review L2)", async () => {
+    const root = newRoot();
+    const handedOff = join(root, "password-to-store");
+    writeFileSync(handedOff, "typed-just-now", { mode: 0o600 });
+    // A boot that fails before the hash is stored: the file is left for the next start.
+    const failed = await withRoot(
+      root,
+      Effect.gen(function* () {
+        const fleet = yield* FleetStore;
+        return yield* Effect.result(
+          ensureServerPassword("typed-just-now", { handedOff }).pipe(
+            Effect.provideService(FleetStore, {
+              ...fleet,
+              setSetting: () =>
+                Effect.fail(
+                  new DatabaseError({
+                    operation: "query",
+                    reason: "the disk is full",
+                    cause: undefined,
+                  }),
+                ),
+            }),
+          ),
+        );
+      }),
+    );
+    expect(failed._tag).toBe("Failure");
+    expect(existsSync(handedOff)).toBe(true);
+    // Stored: gone.
+    const stored = await withRoot(
+      root,
+      Effect.gen(function* () {
+        yield* ensureServerPassword("typed-just-now", { handedOff });
+        return yield* (yield* FleetStore).setting(PASSWORD_SETTING_KEY);
+      }),
+    );
+    expect(stored).toStartWith("$argon2id$");
+    expect(existsSync(handedOff)).toBe(false);
   });
 
   test("a configured password becomes the stored one, and a later boot without it keeps it", async () => {

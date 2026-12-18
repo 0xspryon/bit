@@ -30,6 +30,8 @@
  * Only the *hash* of a session token is held, for the same reason `credentials.ts` holds
  * only hashes: a heap dump or a log of this map should not be a set of live bearers.
  */
+import { rmSync } from "node:fs";
+
 import { SessionRefused } from "@bit/contracts";
 import { Clock, Context, Effect, Layer, Redacted } from "effect";
 
@@ -122,6 +124,14 @@ export interface ServerPasswordState {
  */
 export const ensureServerPassword = (
   configured?: string | undefined,
+  options: {
+    /**
+     * The file `bit start` handed `configured` over in (`PASSWORD_HANDOFF_FILE`), deleted
+     * **after** its hash is stored: a boot that fails before then leaves it, so the
+     * password is not lost with the boot (release review L2).
+     */
+    readonly handedOff?: string | undefined;
+  } = {},
 ): Effect.Effect<ServerPasswordState, DatabaseError, FleetStore> =>
   Effect.gen(function* () {
     const fleet = yield* FleetStore;
@@ -130,6 +140,12 @@ export const ensureServerPassword = (
         Bun.password.hash(configured, { algorithm: "argon2id" }),
       );
       yield* fleet.setSetting(PASSWORD_SETTING_KEY, hash);
+      const handedOff = options.handedOff;
+      if (handedOff !== undefined) {
+        yield* Effect.sync(() => {
+          rmSync(handedOff, { force: true });
+        });
+      }
       return { generated: undefined } satisfies ServerPasswordState;
     }
     const existing = yield* fleet.setting(PASSWORD_SETTING_KEY);

@@ -108,8 +108,10 @@ import { ALL_KEYS, CATALOGUE, ignoredSettings, settingsOrExit } from "@bit/env";
 import {
   FINAL_EXIT_STATUS,
   FIRST_PASSWORD_FILE,
+  PASSWORD_HANDOFF_FILE,
   RELEASE_VERSION,
   WEB_APP_DIRECTORY,
+  sourceRunRefusal,
 } from "./release";
 import { Cause, Context, Effect, Exit, Latch, Layer } from "effect";
 
@@ -177,7 +179,11 @@ import {
   fleetPaths,
   startupRefusal,
 } from "./persistence/fleet";
-import { listBackups, writeRunVersion } from "./persistence/backups";
+import {
+  listBackups,
+  withRestoreAdvice,
+  writeRunVersion,
+} from "./persistence/backups";
 import { ObservationStore } from "./persistence/store";
 import { TargetStores } from "./persistence/targetStores";
 import { harnessSelection, renderSelection, KNOWN_DRIVERS } from "./run/model";
@@ -292,6 +298,16 @@ process.on("SIGTERM", requestShutdown);
 const CONFIG_DIR = SETTINGS.configDir;
 
 /**
+ * From source, a config folder an installed bit owns is refused before anything opens it
+ * (release review L8; the sentence and the reason are on `sourceRunRefusal`).
+ */
+const releaseFolder = sourceRunRefusal(CONFIG_DIR);
+if (releaseFolder !== undefined) {
+  console.error(`bit did not start: ${releaseFolder}`);
+  process.exit(1);
+}
+
+/**
  * Where the target folders live (`HUNT_ROOT`), one per target. Default
  * `<BIT_CONFIG_DIR>/targets`; reasons on the catalogue entry.
  */
@@ -364,13 +380,15 @@ const fleet = FleetStore.layer(
  * A release names it beside every database that did not open, so the way back is on the
  * same line as the problem (`bit restore <folder>`).
  */
-const newestBackupHint = (): string => {
-  const newest = Effect.runSync(
+const newestBackup = () =>
+  Effect.runSync(
     listBackups(CONFIG_DIR).pipe(
       Effect.map((all) => all[0]),
       Effect.orElseSucceed(() => undefined),
     ),
   );
+const newestBackupHint = (): string => {
+  const newest = newestBackup();
   return newest === undefined
     ? ""
     : ` The newest backup is ${newest.directory} (taken by ${newest.manifest.version} before ${newest.manifest.fromVersion} → ${newest.manifest.toVersion}); \`bit restore ${newest.directory}\` puts it back.`;
@@ -486,7 +504,11 @@ const prepareFleet = Effect.gen(function* () {
   // one is generated, stored as a hash and shown exactly once — nothing keeps the
   // plaintext. Why the variable is read and deleted before anything spawns a child is on
   // the catalogue's `BIT_PASSWORD` entry (`@bit/env`).
-  const password = yield* ensureServerPassword(CONFIGURED_PASSWORD);
+  // `bit start`'s hand-off file goes only once the hash is stored, so a start that fails
+  // before this point leaves it for the next one (release review L2).
+  const password = yield* ensureServerPassword(CONFIGURED_PASSWORD, {
+    handedOff: join(CONFIG_DIR, PASSWORD_HANDOFF_FILE),
+  });
   if (CONFIGURED_PASSWORD !== undefined) {
     console.log(
       `server password: set from ${CATALOGUE.password.name} and stored; later starts without it keep it`,
@@ -1895,7 +1917,7 @@ if (Exit.isFailure(booted)) {
   if (final !== undefined) {
     console.error(
       final.kind === "control-migration" && RELEASE_VERSION !== undefined
-        ? `${final.sentence}.${newestBackupHint()}`
+        ? withRestoreAdvice(final.sentence, newestBackup())
         : final.sentence,
     );
     process.exit(RELEASE_VERSION === undefined ? 1 : FINAL_EXIT_STATUS);
@@ -1906,7 +1928,7 @@ if (Exit.isFailure(booted)) {
     console.error(
       RELEASE_VERSION === undefined
         ? refusal
-        : `${refusal}.${newestBackupHint()}`,
+        : withRestoreAdvice(refusal, newestBackup()),
     );
     process.exit(RELEASE_VERSION === undefined ? 1 : FINAL_EXIT_STATUS);
   }

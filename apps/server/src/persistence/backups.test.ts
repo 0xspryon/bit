@@ -10,12 +10,14 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 
 import { Cause, Effect } from "effect";
 import { SqliteMigrator } from "@effect/sql-sqlite-bun";
@@ -30,8 +32,10 @@ import {
   listBackups,
   migrationDue,
   pruneBackups,
+  readBackup,
   restoreBackup,
   takeBackup,
+  withRestoreAdvice,
   writeRunVersion,
   type BackupManifest,
 } from "./backups";
@@ -202,12 +206,85 @@ describe("the backup before a migration", () => {
     const roots = newRoots();
     await makeFleet(roots, ["alpha"]);
     await oneBehind(huntFile(roots, "alpha"));
+    await run(writeRunVersion(roots.configDir, "0.1.0"));
+    // The upgrade's own backup, with alpha in it…
+    expect((await run(ensureUpgradeBackup(roots, "0.2.0"))).outcome).toBe(
+      "taken",
+    );
+    // …then 0.2.0 ran, and alpha's migration failed under it: the restart loop.
     await run(writeRunVersion(roots.configDir, "0.2.0"));
     expect(await run(migrationDue(roots))).toBe(true);
+    for (let restart = 0; restart < 3; restart += 1) {
+      expect((await run(ensureUpgradeBackup(roots, "0.2.0"))).outcome).toBe(
+        "same-version",
+      );
+    }
+    expect(backupFolders(roots)).toHaveLength(1);
+  });
+
+  test("a target away when the upgrade started is backed up when it comes back, once (review L7)", async () => {
+    const roots = newRoots();
+    await makeFleet(roots, ["alpha", "beta"]);
+    await oneBehind(huntFile(roots, "alpha"));
+    await oneBehind(huntFile(roots, "beta"));
+    await run(writeRunVersion(roots.configDir, "0.1.0"));
+    // beta's folder is away (an unmounted disk, a folder moved aside) when 0.2.0 starts.
+    const away = join(roots.configDir, "beta-away");
+    renameSync(join(roots.huntRoot, "beta"), away);
+    const upgrade = await run(ensureUpgradeBackup(roots, "0.2.0"));
+    expect(upgrade.backup?.manifest.files.map((file) => file.path)).toEqual([
+      "control.sqlite",
+      "targets/alpha/hunt.sqlite",
+    ]);
+    await run(writeRunVersion(roots.configDir, "0.2.0"));
+    // beta comes back, still on 0.1.0's chain: copied before it migrates…
+    renameSync(away, join(roots.huntRoot, "beta"));
+    const back = await run(ensureUpgradeBackup(roots, "0.2.0"));
+    expect(back.outcome).toBe("taken");
+    expect(back.backup?.manifest.files.map((file) => file.path)).toContain(
+      "targets/beta/hunt.sqlite",
+    );
+    // …and only once, however often a start that fails on it restarts.
     expect((await run(ensureUpgradeBackup(roots, "0.2.0"))).outcome).toBe(
       "same-version",
     );
-    expect(backupFolders(roots)).toEqual([]);
+    expect(backupFolders(roots)).toHaveLength(2);
+  });
+
+  test("the same, when the start that took the upgrade backup failed before recording its version", async () => {
+    const roots = newRoots();
+    await makeFleet(roots, ["alpha", "beta"]);
+    await oneBehind(huntFile(roots, "alpha"));
+    await oneBehind(huntFile(roots, "beta"));
+    await run(writeRunVersion(roots.configDir, "0.1.0"));
+    const away = join(roots.configDir, "beta-away");
+    renameSync(join(roots.huntRoot, "beta"), away);
+    const now = () => new Date(Date.now() + 60_000);
+    expect((await run(ensureUpgradeBackup(roots, "0.2.0", now))).outcome).toBe(
+      "taken",
+    );
+    renameSync(away, join(roots.huntRoot, "beta"));
+    expect((await run(ensureUpgradeBackup(roots, "0.2.0", now))).outcome).toBe(
+      "taken",
+    );
+    expect((await run(ensureUpgradeBackup(roots, "0.2.0", now))).outcome).toBe(
+      "exists",
+    );
+    expect(backupFolders(roots)).toHaveLength(2);
+  });
+
+  test("something due under a version that ran here with no backup into it is copied once", async () => {
+    const roots = newRoots();
+    await makeFleet(roots, ["alpha"]);
+    await oneBehind(huntFile(roots, "alpha"));
+    await run(writeRunVersion(roots.configDir, "0.2.0"));
+    expect((await run(ensureUpgradeBackup(roots, "0.2.0"))).outcome).toBe(
+      "taken",
+    );
+    expect((await run(ensureUpgradeBackup(roots, "0.2.0"))).outcome).toBe(
+      "same-version",
+    );
+    expect(backupFolders(roots)).toHaveLength(1);
   });
 
   test("an archived target that is behind is not due: the sweep never migrates it", async () => {
@@ -609,6 +686,50 @@ describe("restore", () => {
     ).toBe(false);
   });
 
+  test("a backup named through a symlink or a relative path is the same backup (review L3)", async () => {
+    const { roots, directory } = await backedUp();
+    const link = join(roots.configDir, "link-to-backup");
+    symlinkSync(directory, link);
+    const [listed] = await run(listBackups(roots.configDir));
+    expect((await run(readBackup(roots, link))).directory).toBe(
+      listed?.directory ?? "",
+    );
+    const fromCwd = relative(process.cwd(), directory);
+    expect((await run(readBackup(roots, fromCwd))).directory).toBe(
+      listed?.directory ?? "",
+    );
+  });
+
+  test("another config folder's backup is refused before anything is read from it (review n6)", async () => {
+    const { roots, directory } = await backedUp();
+    const other = newRoots();
+    const error = await failure(readBackup(other, directory));
+    expect(error.reason).toContain(`is a backup of ${roots.configDir}`);
+  });
+
+  test("restoring a backup from before any release ran here leaves no version file (review L8)", async () => {
+    const roots = newRoots();
+    await makeFleet(roots, ["alpha"]);
+    // A source run's manual backup: no version file, so from `unknown`.
+    const taken = await run(
+      takeBackup({
+        roots,
+        reason: "manual",
+        fromVersion: "unknown",
+        toVersion: "source",
+        now: new Date(),
+      }),
+    );
+    await run(
+      restoreBackup({
+        roots,
+        backupDirectory: taken.directory,
+        now: new Date(),
+      }),
+    );
+    expect(existsSync(join(roots.configDir, VERSION_FILE))).toBe(false);
+  });
+
   test("a backup of another config folder is refused, and nothing is moved", async () => {
     const { roots, directory, missing } = await backedUp();
     const other = newRoots();
@@ -624,5 +745,38 @@ describe("restore", () => {
     expect(existsSync(join(other.configDir, BACKUPS_DIRECTORY))).toBe(false);
     // Its own installation is untouched too.
     expect(journal(huntFile(roots, "alpha"))).toContain(missing);
+  });
+});
+
+describe("the refusal of a newer data folder (review n4)", () => {
+  const sentence =
+    "/cfg/control.sqlite was written by another build of bit: its migration journal holds 61 x, which this build's chain (through 60 y) does not have, so it is left untouched — start this server on a fresh data folder";
+  const newest = {
+    directory: "/cfg/backups/20261218T000000Z-v0.0.0-a",
+    manifest: {
+      version: "0.0.0-b",
+      createdAt: "2026-12-18T00:00:00.000Z",
+      reason: "upgrade",
+      fromVersion: "0.0.0-a",
+      toVersion: "0.0.0-b",
+      configDir: "/cfg",
+      huntRoot: "/cfg/targets",
+      files: [],
+    },
+  } as const;
+
+  test("leads with the newest backup and its bit restore line; a fresh folder is the fallback", () => {
+    const advice = withRestoreAdvice(sentence, newest);
+    expect(advice).toBe(
+      "/cfg/control.sqlite was written by another build of bit: its migration journal holds 61 x, which this build's chain (through 60 y) does not have, so it is left untouched. The newest backup is /cfg/backups/20261218T000000Z-v0.0.0-a (taken by 0.0.0-b before 0.0.0-a → 0.0.0-b); `bit restore /cfg/backups/20261218T000000Z-v0.0.0-a` puts it back. Otherwise, start this server on a fresh data folder.",
+    );
+    expect(advice.indexOf("bit restore")).toBeLessThan(
+      advice.indexOf("fresh data folder"),
+    );
+  });
+
+  test("without a backup it is the sentence as it was", () => {
+    expect(withRestoreAdvice(sentence, undefined)).toBe(sentence);
+    expect(withRestoreAdvice("other", newest)).toEndWith("puts it back.");
   });
 });

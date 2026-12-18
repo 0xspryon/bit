@@ -40,6 +40,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -59,13 +60,14 @@ export type { FleetRoots };
 import { controlMigrationLoader } from "./controlMigrations";
 import { migrationLoader } from "./migrations";
 import { readOnlySqliteLayer } from "./sql";
+import { VERSION_FILE } from "../release";
 
 /** Under `BIT_CONFIG_DIR`. */
 export const BACKUPS_DIRECTORY = "backups";
 /** The file a finished backup ends with. */
 export const MANIFEST_FILE = "manifest.json";
-/** `<configDir>/version`: the version that last ran here. */
-export const VERSION_FILE = "version";
+/** `<configDir>/version`: the version that last ran here (defined beside the release). */
+export { VERSION_FILE };
 /** How many of each reason are kept (besides the newest of each from-version). */
 export const KEEP_PER_REASON = 5;
 /** What the from-version is when `<configDir>/version` does not exist yet. */
@@ -245,24 +247,31 @@ const declaredIds = <R>(loader: SqliteMigrator.Loader<R>) =>
   );
 
 /**
- * Whether starting this build would migrate any database: one whose journal lacks an id
- * its chain declares. Reads only, on read-only connections. A database that does not
- * exist yet is not due (creating it migrates nothing that was there). A journal *ahead*
- * of this build is not "due" either: the fleet refuses it by name (`foreignJournal`).
+ * The databases starting this build would migrate, as paths within a backup
+ * (`control.sqlite`, `targets/<id>/hunt.sqlite`): each one whose journal lacks an id its
+ * chain declares. Reads only, on read-only connections. A database that does not exist yet
+ * is not due (creating it migrates nothing that was there). A journal *ahead* of this build
+ * is not "due" either: the fleet refuses it by name (`foreignJournal`).
  */
-export const migrationDue = (
+export const dueDatabases = (
   roots: FleetRoots,
-): Effect.Effect<boolean, BackupError> =>
+): Effect.Effect<readonly string[], BackupError> =>
   Effect.gen(function* () {
-    const control = controlFile(roots).source;
+    const control = controlFile(roots);
     const huntIds = yield* declaredIds(migrationLoader);
     const controlIds = yield* declaredIds(controlMigrationLoader);
     const lacks = (journal: ReadonlySet<number>, declared: readonly number[]) =>
       declared.some((id) => !journal.has(id));
+    const due: string[] = [];
     let swept: ReadonlySet<string> | undefined;
-    if (existsSync(control)) {
-      if (lacks(yield* journalIds(control), controlIds)) return true;
-      swept = yield* sweptTargets(control);
+    if (existsSync(control.source)) {
+      if (lacks(yield* journalIds(control.source), controlIds)) {
+        // A registry not yet migrated may not have the shape `sweptTargets` reads: every
+        // target file counts then, as it does with no registry at all.
+        due.push(control.path);
+      } else {
+        swept = yield* sweptTargets(control.source);
+      }
     }
     for (const file of targetFiles(roots)) {
       if (
@@ -271,10 +280,16 @@ export const migrationDue = (
         !swept.has(file.targetId)
       )
         continue;
-      if (lacks(yield* journalIds(file.source), huntIds)) return true;
+      if (lacks(yield* journalIds(file.source), huntIds)) due.push(file.path);
     }
-    return false;
+    return due;
   });
+
+/** Whether starting this build would migrate any database ({@link dueDatabases}). */
+export const migrationDue = (
+  roots: FleetRoots,
+): Effect.Effect<boolean, BackupError> =>
+  Effect.map(dueDatabases(roots), (due) => due.length > 0);
 
 /** `yyyymmddThhmmssZ`, UTC. */
 export const backupTimestamp = (now: Date): string =>
@@ -483,9 +498,16 @@ export const writeRunVersion = (
  * Backs up every database when starting `toVersion` would migrate one, once per from→to
  * pair (see the module comment). `"none-due"`: nothing would migrate, nothing copied
  * (a first install included). `"same-version"`: something is due, but `toVersion` already
- * ran here, so it is a target that failed to migrate under it, and no copy is taken.
- * `"exists"`: this pair's backup is already there and still
- * holds the data on disk. `"taken"`: a new one.
+ * ran here and the newest backup taken on the way into it holds every database still due —
+ * a target that failed to migrate under it — so no copy is taken. `"exists"`: this pair's
+ * backup is already there, still holds the data on disk, and holds every database due.
+ * `"taken"`: a new one.
+ *
+ * **Keyed on what a backup holds, not on the version alone** (release review L7). A
+ * target whose folder was absent when the upgrade started (an unmounted `HUNT_ROOT` disk,
+ * a folder moved aside) is in no backup; when it comes back it is due under a version that
+ * already ran, and it is copied before it migrates. Once that copy exists it covers the
+ * target, so a target that keeps failing still takes one copy, not one per restart.
  */
 export const ensureUpgradeBackup = (
   roots: FleetRoots,
@@ -499,22 +521,37 @@ export const ensureUpgradeBackup = (
   BackupError
 > =>
   Effect.gen(function* () {
-    if (!(yield* migrationDue(roots))) return { outcome: "none-due" as const };
+    const due = yield* dueDatabases(roots);
+    if (due.length === 0) return { outcome: "none-due" as const };
     const last = lastRunVersion(roots.configDir);
-    // This version already ran here, so what is still due is a target whose migration
-    // failed under it, and the backup taken on the way into it is the one that matters.
-    // Copying again on every start of a fleet with one broken target would fill the disk
-    // with copies of the same broken file and prune the useful one away.
-    if (last.version === toVersion) return { outcome: "same-version" as const };
-    const existing = (yield* listBackups(roots.configDir)).find(
+    const holdsEveryDue = (backup: Backup) =>
+      due.every((path) =>
+        backup.manifest.files.some((file) => file.path === path),
+      );
+    const upgrades = (yield* listBackups(roots.configDir)).filter(
       (backup) =>
         backup.manifest.reason === "upgrade" &&
-        backup.manifest.fromVersion === last.version &&
-        backup.manifest.toVersion === toVersion &&
-        Date.parse(backup.manifest.createdAt) >= Math.floor(last.writtenAtMs),
+        backup.manifest.toVersion === toVersion,
     );
-    if (existing !== undefined) {
-      return { outcome: "exists" as const, backup: existing };
+    if (last.version === toVersion) {
+      // This version already ran here, so what is still due is a target whose migration
+      // failed under it, or one that was away when it started. The backup taken on the way
+      // into this version is the one that matters, and copying again on every start of a
+      // fleet with one broken target would fill the disk with copies of the same broken
+      // file and prune the useful one away — unless it lacks a database now due.
+      const newestInto = upgrades[0];
+      if (newestInto !== undefined && holdsEveryDue(newestInto)) {
+        return { outcome: "same-version" as const };
+      }
+    } else {
+      const existing = upgrades.find(
+        (backup) =>
+          backup.manifest.fromVersion === last.version &&
+          Date.parse(backup.manifest.createdAt) >= Math.floor(last.writtenAtMs),
+      );
+      if (existing !== undefined && holdsEveryDue(existing)) {
+        return { outcome: "exists" as const, backup: existing };
+      }
     }
     const backup = yield* takeBackup({
       roots,
@@ -587,6 +624,37 @@ const moveFile = (from: string, to: string): void => {
  * and takes a fresh backup first. A target created after the backup keeps its folder and
  * database: only the databases in the manifest are replaced.
  */
+/**
+ * The backup in `directory` if it is one of this installation's, or the sentence that says
+ * why it is not: no readable manifest, or another config folder's. Read before anything
+ * about it is shown or asked (release review n6). `directory` is resolved through symlinks,
+ * so every spelling of the same folder is the same backup (L3).
+ */
+export const readBackup = (
+  roots: FleetRoots,
+  directory: string,
+): Effect.Effect<Backup, BackupError> =>
+  Effect.gen(function* () {
+    let real = resolve(directory);
+    try {
+      real = realpathSync(real);
+    } catch {
+      // Missing: the manifest check below says so.
+    }
+    const manifest = readManifest(real);
+    if (manifest === undefined) {
+      return yield* new BackupError({
+        reason: `${real} is not a backup: it has no readable ${MANIFEST_FILE}, so nothing was restored`,
+      });
+    }
+    if (manifest.configDir !== resolve(roots.configDir)) {
+      return yield* new BackupError({
+        reason: `${real} is a backup of ${manifest.configDir}, not of ${resolve(roots.configDir)}, so nothing was restored`,
+      });
+    }
+    return { directory: real, manifest };
+  });
+
 export const restoreBackup = (input: {
   readonly roots: FleetRoots;
   readonly backupDirectory: string;
@@ -597,18 +665,10 @@ export const restoreBackup = (input: {
 > =>
   Effect.gen(function* () {
     const { roots } = input;
-    const directory = resolve(input.backupDirectory);
-    const manifest = readManifest(directory);
-    if (manifest === undefined) {
-      return yield* new BackupError({
-        reason: `${directory} is not a backup: it has no readable ${MANIFEST_FILE}, so nothing was restored`,
-      });
-    }
-    if (manifest.configDir !== resolve(roots.configDir)) {
-      return yield* new BackupError({
-        reason: `${directory} is a backup of ${manifest.configDir}, not of ${resolve(roots.configDir)}, so nothing was restored`,
-      });
-    }
+    const { directory, manifest } = yield* readBackup(
+      roots,
+      input.backupDirectory,
+    );
     const plan: { readonly copy: string; readonly live: string }[] = [];
     for (const file of manifest.files) {
       const live = livePath(roots, file.path);
@@ -652,6 +712,35 @@ export const restoreBackup = (input: {
         copyFileSync(copy, live);
       });
     }
-    yield* writeRunVersion(roots.configDir, manifest.fromVersion);
+    // A backup from before any release ran here (`unknown`) leaves no `version` at all:
+    // writing the word would mark a source run's folder as a release's (`release.ts`).
+    if (manifest.fromVersion === UNKNOWN_VERSION) {
+      yield* attempt(
+        `could not remove ${join(roots.configDir, VERSION_FILE)}`,
+        () => rmSync(join(roots.configDir, VERSION_FILE), { force: true }),
+      );
+    } else {
+      yield* writeRunVersion(roots.configDir, manifest.fromVersion);
+    }
     return { movedAsideTo: aside, changedSince };
   });
+
+/** The advice a refusal of a newer or foreign data folder ends with, without the backup. */
+export const FRESH_FOLDER_ADVICE = "start this server on a fresh data folder";
+
+/**
+ * A release's refusal of a database it must not open, with the way back first (release
+ * review n4): after a downgrade the newest backup and its `bit restore` line are the
+ * advice, and a fresh data folder is the fallback. Without a backup, the sentence as it was.
+ */
+export const withRestoreAdvice = (
+  sentence: string,
+  newest: Backup | undefined,
+): string => {
+  if (newest === undefined) return sentence;
+  const restore = `The newest backup is ${newest.directory} (taken by ${newest.manifest.version} before ${newest.manifest.fromVersion} → ${newest.manifest.toVersion}); \`bit restore ${newest.directory}\` puts it back`;
+  const tail = ` — ${FRESH_FOLDER_ADVICE}`;
+  return sentence.endsWith(tail)
+    ? `${sentence.slice(0, -tail.length)}. ${restore}. Otherwise, ${FRESH_FOLDER_ADVICE}.`
+    : `${sentence}. ${restore}.`;
+};
