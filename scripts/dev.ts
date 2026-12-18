@@ -12,8 +12,14 @@
  * - `PORT=3000` — the Vite proxy follows it, as before.
  *
  * Anything already set wins, so `PORT=3100 bun run dev` and a throwaway `BIT_CONFIG_DIR`
- * work as they did with `HUNT_ROOT`. Then `turbo run dev` with inherited stdio, and its exit
- * status is this one's.
+ * work as they did with `HUNT_ROOT`.
+ *
+ * **A `HUNT_ROOT` given alone** is read as the one-root layout it always named: it becomes
+ * `BIT_CONFIG_DIR`, and the targets go under its `targets/`. Without that, a recipe written
+ * before the split (`HUNT_ROOT=/tmp/uat/hunt bun run dev`) would put its throwaway targets
+ * beside the operator's own dev `control.sqlite`, registering them there.
+ *
+ * Then `turbo run dev` with inherited stdio, and its exit status is this one's.
  */
 import { join } from "node:path";
 
@@ -23,6 +29,10 @@ const environment: Record<string, string | undefined> = { ...process.env };
 const unset = (name: string): boolean =>
   environment[name] === undefined || environment[name] === "";
 
+if (unset("BIT_CONFIG_DIR") && !unset("HUNT_ROOT")) {
+  environment["BIT_CONFIG_DIR"] = environment["HUNT_ROOT"];
+  environment["HUNT_ROOT"] = join(environment["HUNT_ROOT"] ?? "", "targets");
+}
 if (unset("BIT_CONFIG_DIR")) {
   environment["BIT_CONFIG_DIR"] = join(
     repositoryRoot,
@@ -33,7 +43,10 @@ if (unset("BIT_CONFIG_DIR")) {
   );
 }
 if (unset("HUNT_ROOT")) {
-  environment["HUNT_ROOT"] = join(environment["BIT_CONFIG_DIR"] ?? "", "targets");
+  environment["HUNT_ROOT"] = join(
+    environment["BIT_CONFIG_DIR"] ?? "",
+    "targets",
+  );
 }
 if (unset("PORT")) environment["PORT"] = "3000";
 

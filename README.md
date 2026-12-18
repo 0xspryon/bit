@@ -73,8 +73,11 @@ An unset (or empty) variable takes its default. **A malformed value stops startu
 a sentence naming the variable, the value and what was expected. `BIT_PASSWORD` is
 deleted from the server's environment as it is read, before anything can spawn a child.
 
-The ones most often set: `HUNT_ROOT` (the fleet directory, default `.runtime/hunt`),
-`PORT` (the listen port; the Vite dev proxy follows it) and `RECONCILE_ON_START=0` (skip
+The ones most often set: `BIT_CONFIG_DIR` (control data, skills and backups; `~/.bit` in a
+release, required from source, and set by `bun run dev` to `apps/server/.runtime/hunt`),
+`HUNT_ROOT` (the target folders, default `<BIT_CONFIG_DIR>/targets`), `PORT` (the listen
+port, 9292; `bun run dev` uses 3000 and the Vite dev proxy follows it) and
+`RECONCILE_ON_START=0` (skip
 startup reconciliation). There is no in-memory mode: the layout is a filesystem
 guarantee, and an in-memory fleet would be a different thing wearing the same name.
 
@@ -95,9 +98,11 @@ sees it and must set it itself.
 ## Persistence
 
 ```
-<HUNT_ROOT>/
+<BIT_CONFIG_DIR>/
   control.sqlite              settings and the target registry
-  targets/<target-id>/
+  backups/                    copies taken before a release migrates (docs/release.md)
+<HUNT_ROOT>/                  <BIT_CONFIG_DIR>/targets unless set
+  <target-id>/
     hunt.sqlite               the graph, its events and its outbox
     evidence/                 content-hashed blobs, out of SQLite
 ```
