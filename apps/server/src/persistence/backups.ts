@@ -613,17 +613,15 @@ const moveFile = (from: string, to: string): void => {
   }
 };
 
-/**
- * Puts a backup's databases back. The server must be stopped (the CLI's check).
- *
- * Refused, with nothing moved, when the folder has no manifest or belongs to another
- * installation, or a file it lists is missing. Otherwise every live database the backup
- * holds a copy of — with its `-wal` and `-shm` — is moved into
- * `backups/<time>-before-restore/`, the copies go into place, and `<configDir>/version`
- * becomes the backup's from-version, so the next start of a newer build migrates it again
- * and takes a fresh backup first. A target created after the backup keeps its folder and
- * database: only the databases in the manifest are replaced.
- */
+/** `path` through its symlinks, or just resolved when it does not exist (the caller says so). */
+const realOrResolved = (path: string): string => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+};
+
 /**
  * The backup in `directory` if it is one of this installation's, or the sentence that says
  * why it is not: no readable manifest, or another config folder's. Read before anything
@@ -635,12 +633,7 @@ export const readBackup = (
   directory: string,
 ): Effect.Effect<Backup, BackupError> =>
   Effect.gen(function* () {
-    let real = resolve(directory);
-    try {
-      real = realpathSync(real);
-    } catch {
-      // Missing: the manifest check below says so.
-    }
+    const real = realOrResolved(directory);
     const manifest = readManifest(real);
     if (manifest === undefined) {
       return yield* new BackupError({
@@ -655,6 +648,17 @@ export const readBackup = (
     return { directory: real, manifest };
   });
 
+/**
+ * Puts a backup's databases back. The server must be stopped (the CLI's check).
+ *
+ * Refused, with nothing moved, when the folder has no manifest or belongs to another
+ * installation, or a file it lists is missing. Otherwise every live database the backup
+ * holds a copy of — with its `-wal` and `-shm` — is moved into
+ * `backups/<time>-before-restore/`, the copies go into place, and `<configDir>/version`
+ * becomes the backup's from-version, so the next start of a newer build migrates it again
+ * and takes a fresh backup first. A target created after the backup keeps its folder and
+ * database: only the databases in the manifest are replaced.
+ */
 export const restoreBackup = (input: {
   readonly roots: FleetRoots;
   readonly backupDirectory: string;
