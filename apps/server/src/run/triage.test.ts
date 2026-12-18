@@ -50,7 +50,12 @@ import {
 } from "./steering";
 import type { VerdictAsked } from "./proxyLookup";
 import { WorkerEndpoints } from "./supervisor";
-import { noProxyToolReason, Triage, triageLayer } from "./triage";
+import {
+  checkerInstances,
+  noProxyToolReason,
+  Triage,
+  triageLayer,
+} from "./triage";
 
 const TARGET = "acme";
 const GOAL = "goal_1";
@@ -1712,5 +1717,38 @@ describe("a proxy_unreachable from a triager that never looked for the proxy's t
         cause: null,
       }),
     ).toEqual([true, false]);
+  });
+});
+
+describe("the instances a checker's start asks (fuq, R1-L7)", () => {
+  const resolver = HarnessResolver.fromEntries([
+    { instance: STUB_INSTANCE, harness: stubHarness() },
+  ]);
+  test("a pill naming a harness asks that instance only", () => {
+    expect(
+      checkerInstances(
+        { harness: "beta", model: "m", thinking: null },
+        resolver,
+      ),
+    ).toEqual(["beta"]);
+    expect(
+      checkerInstances(
+        { harness: "beta", model: null, thinking: null },
+        resolver,
+      ),
+    ).toEqual(["beta"]);
+  });
+  test("a pill naming a model only asks the instance it runs on, the default", () => {
+    expect(
+      checkerInstances({ harness: null, model: "m", thinking: null }, resolver),
+    ).toEqual([STUB_INSTANCE.instanceId]);
+  });
+  test("a pill naming nothing asks every instance: its default rule picks across them", () => {
+    expect(
+      checkerInstances(
+        { harness: null, model: null, thinking: null },
+        resolver,
+      ),
+    ).toBe("all");
   });
 });
