@@ -12357,6 +12357,7 @@ describe("the surface graph page's reads leave out what the rule turns off (SGP 
   const ORDER = `GET ${HOST}/api/orders/{id}`;
   const CART = `GET ${HOST}/api/cart`;
   const CART_REF = `${CART} query: ref`;
+  const INVOICE = `GET ${HOST}/api/invoices/{id}`;
   let goalId = "";
   const hunt = () => join(fleetRoot, "targets", T, HUNT_FILE);
   const withHunt = <A, E>(
@@ -12488,6 +12489,38 @@ describe("the surface graph page's reads leave out what the rule turns off (SGP 
             addressesDimensions: [answered.address],
           }),
         );
+        // A question addressed only inconclusively is still open (fuq, L2): the tree's
+        // `open_questions` counts it, so the node read lists it.
+        yield* store.recordObservation(
+          caller("int_w", "att_w"),
+          multiCaseInput({
+            operationId: "out-inv-1",
+            testedClaim: "KEPT An invoice is returned only to its owner.",
+            outcome: "negative",
+            assets: [at("/api/invoices/7")],
+            untestedDimensions: [
+              {
+                question: "INCONC Is the invoice id the session's own?",
+                about: INVOICE,
+              },
+            ],
+          }),
+        );
+        const unsure = (yield* store.dimensionsForGoal(goalId)).find((each) =>
+          each.text.startsWith("INCONC"),
+        );
+        if (unsure === undefined) throw new Error("no INCONC dimension");
+        yield* store.recordObservation(
+          caller("int_w", "att_w"),
+          multiCaseInput({
+            operationId: "out-inv-2",
+            testedClaim: "KEPT Invoice ids can be walked.",
+            outcome: "inconclusive",
+            inconclusiveReason: "rate_limited",
+            assets: [at("/api/invoices/8")],
+            addressesDimensions: [unsure.address],
+          }),
+        );
         // The review's case: one observation on an operation and on one of its members.
         yield* store.recordObservation(
           caller("int_w", "att_w"),
@@ -12583,6 +12616,16 @@ describe("the surface graph page's reads leave out what the rule turns off (SGP 
     const line = await goalLine(ORDER);
     // The tree knows both questions; the row's Q, and the list, are the open one.
     expect([line?.["questions"], line?.["openQuestions"]]).toEqual([2, 1]);
+    expect(line?.["openQuestions"]).toBe(view.questions.length);
+  });
+
+  test("a question addressed only inconclusively is still open: it is listed, and counted in the row's Q (fuq, L2)", async () => {
+    const view = await records(INVOICE);
+    expect(view.questions.map((each) => each["text"])).toEqual([
+      "INCONC Is the invoice id the session's own?",
+    ]);
+    const line = await goalLine(INVOICE);
+    expect([line?.["questions"], line?.["openQuestions"]]).toEqual([1, 1]);
     expect(line?.["openQuestions"]).toBe(view.questions.length);
   });
 
