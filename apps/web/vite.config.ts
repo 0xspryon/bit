@@ -1,4 +1,4 @@
-import { settingsOrExit } from "@bit/env";
+import { devProxyTarget } from "@bit/env";
 import { sveltekit } from "@sveltejs/kit/vite";
 import adapter from "@sveltejs/adapter-static";
 import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
@@ -17,14 +17,15 @@ import { defineConfig } from "vite";
  * port 3000 first, whatever `HUNT_ROOT` either was given.
  *
  * Two variables, in order, read through `@bit/env`'s catalogue — the one place bit's
- * variables are defined — and the old literal when neither is set, so nothing changes for
- * a default run:
+ * variables are defined — by `devProxyTarget`, which holds the rule and its test:
  *
  * - `BIT_SERVER_URL` — a whole origin, for a control plane on another host.
  * - `PORT` — the one the server already reads for its listener (`apps/server/src/main.ts`),
  *   so `PORT=3100 bun run dev` moves both halves together rather than moving the server
- *   and leaving the browser pointed at the old one. Its default, 3000, is the server's,
- *   because it is the same entry; a malformed one stops this dev server as it stops that.
+ *   and leaving the browser pointed at the old one. **Unset, it is the dev server's port,
+ *   3000** (`DEV_PORT`, what `scripts/dev.ts` gives the server), not the catalogue's
+ *   default: that is the release's 9292, and a Vite started on its own must not talk to an
+ *   installed bit. A malformed one stops this dev server as it stops that.
  *
  * This file runs in Node, which is why it may import `@bit/env`; the app under `src/` may
  * not (ESLint's browser-safety boundary). Both variables are in `turbo.json`'s
@@ -32,12 +33,7 @@ import { defineConfig } from "vite";
  * dropped** by turbo, which is the bug commit `2ebba0e` fixed for `BIT_PASSWORD` — and a
  * test now holds that list equal to the catalogue.
  */
-const controlPlane = (): string => {
-  const settings = settingsOrExit(["serverUrl", "port"]);
-  const url = settings.serverUrl?.trim();
-  if (url !== undefined && url !== "") return url;
-  return `http://127.0.0.1:${String(settings.port)}`;
-};
+const controlPlane = (): string => devProxyTarget();
 
 /**
  * Bun's own ceiling on a request body, which the server raises only past it

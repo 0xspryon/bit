@@ -1,0 +1,185 @@
+/**
+ * What the CLI's commands do to the machine, behind one interface: systemd, the health
+ * route, the journal, the terminal. `bit.ts` takes the live one; the tests pass a fake, so
+ * `start`, `stop` and `restore` are tested where their guards take effect (release review
+ * L9) — the hand-off at the `systemd-run` call, the confirmation at the restore — rather than
+ * only as the helper functions they call.
+ */
+
+/** What `systemctl --user show` says of a unit, in the fields `bit` reads. */
+export interface UnitStatus {
+  /** `active`, `activating`, `inactive`, `failed`…; `inactive` for a unit systemd does not know. */
+  readonly active: string;
+  /** `running`, `auto-restart`, `dead`…; `dead` for a unit systemd does not know. */
+  readonly sub: string;
+  /** How often systemd restarted it in this run (`NRestarts`). */
+  readonly restarts: number;
+  /** When it last became active, as systemd prints it; `""` when it is not. */
+  readonly since: string;
+}
+
+export interface HealthAnswer {
+  readonly status: string;
+  readonly version: string | null;
+}
+
+export interface CommandResult {
+  readonly status: number;
+  readonly stderr: string;
+}
+
+export interface Host {
+  /** The shell's environment: what the service's environment is composed from. */
+  readonly shell: Record<string, string | undefined>;
+  readonly systemdRun: (
+    args: readonly string[],
+    environment: Record<string, string>,
+  ) => CommandResult;
+  readonly unitStatus: (unit: string) => UnitStatus;
+  readonly stopUnit: (unit: string) => CommandResult;
+  /**
+   * The exit status of the unit's main process as systemd logged it since `sinceMs`, or
+   * `undefined` when none was logged. From the journal, because `--collect` unloads a unit
+   * that exited, and its `ExecMainStatus` with it (measured on systemd 259).
+   */
+  readonly exitStatus: (unit: string, sinceMs: number) => number | undefined;
+  readonly health: (url: string) => Promise<HealthAnswer | undefined>;
+  readonly journal: (unit: string, lines: number) => string;
+  /** Asks `question [y/N]`; anything but y/yes is no, and so is a closed stdin. */
+  readonly confirm: (question: string) => Promise<boolean>;
+  readonly out: (line: string) => void;
+  readonly err: (line: string) => void;
+  readonly sleep: (ms: number) => Promise<void>;
+  readonly now: () => number;
+}
+
+/** A command's result, captured. */
+const capture = (command: readonly string[]) => {
+  const result = Bun.spawnSync([...command], {
+    env: process.env,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  return {
+    status: result.exitCode,
+    stdout: result.stdout.toString(),
+    stderr: result.stderr.toString(),
+  };
+};
+
+/** One line from stdin; `undefined` at its end. */
+const readLine = async (): Promise<string | undefined> => {
+  for await (const line of console) return line;
+  return undefined;
+};
+
+const showUnit = (unit: string): UnitStatus => {
+  const shown = capture([
+    "systemctl",
+    "--user",
+    "show",
+    "-p",
+    "ActiveState",
+    "-p",
+    "SubState",
+    "-p",
+    "NRestarts",
+    "-p",
+    "ActiveEnterTimestamp",
+    unit,
+  ]).stdout;
+  const field = (name: string): string =>
+    new RegExp(`^${name}=(.*)$`, "mu").exec(shown)?.[1]?.trim() ?? "";
+  const restarts = Number.parseInt(field("NRestarts"), 10);
+  const active = field("ActiveState");
+  return {
+    active: active === "" ? "inactive" : active,
+    sub: field("SubState") === "" ? "dead" : field("SubState"),
+    restarts: Number.isNaN(restarts) ? 0 : restarts,
+    since: field("ActiveEnterTimestamp"),
+  };
+};
+
+export const liveHost: Host = {
+  shell: process.env,
+  systemdRun: (args, environment) => {
+    const launched = Bun.spawnSync(["systemd-run", ...args], {
+      env: environment,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    return {
+      status: launched.exitCode,
+      stderr: launched.stderr.toString().trim(),
+    };
+  },
+  unitStatus: showUnit,
+  stopUnit: (unit) => {
+    const stopped = capture(["systemctl", "--user", "stop", unit]);
+    return { status: stopped.status, stderr: stopped.stderr.trim() };
+  },
+  exitStatus: (unit, sinceMs) => {
+    const logged = capture([
+      "journalctl",
+      "--user",
+      "-u",
+      unit,
+      `--since=@${String(Math.floor(sinceMs / 1000))}`,
+      "-o",
+      "json",
+      "--no-pager",
+    ]).stdout;
+    let status: number | undefined;
+    for (const line of logged.split("\n")) {
+      if (line.trim() === "") continue;
+      try {
+        const entry = JSON.parse(line) as { EXIT_STATUS?: unknown };
+        const value = Number(entry.EXIT_STATUS);
+        if (entry.EXIT_STATUS !== undefined && Number.isInteger(value)) {
+          status = value;
+        }
+      } catch {
+        // Not a JSON line: skipped.
+      }
+    }
+    return status;
+  },
+  health: async (url) => {
+    try {
+      const response = await fetch(`${url}/api/v1/health`, {
+        signal: AbortSignal.timeout(2000),
+      });
+      if (!response.ok) return undefined;
+      return (await response.json()) as HealthAnswer;
+    } catch {
+      return undefined;
+    }
+  },
+  journal: (unit, lines) =>
+    capture([
+      "journalctl",
+      "--user",
+      "-u",
+      unit,
+      "-n",
+      String(lines),
+      "--no-pager",
+    ]).stdout,
+  confirm: async (question) => {
+    process.stdout.write(`${question} [y/N] `);
+    const answer = (await readLine())?.trim().toLowerCase();
+    return answer === "y" || answer === "yes";
+  },
+  out: (line) => {
+    console.log(line);
+  },
+  err: (line) => {
+    console.error(line);
+  },
+  sleep: (ms) => Bun.sleep(ms),
+  now: () => Date.now(),
+};
+
+/** Whether a unit is up or on its way up or down: not one a start may start again. */
+export const isRunning = (status: UnitStatus): boolean =>
+  ["active", "activating", "reloading", "deactivating"].includes(status.active);

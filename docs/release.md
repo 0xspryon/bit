@@ -36,6 +36,13 @@ is not kept anywhere in plaintext. To choose your own, run `BIT_PASSWORD=… bit
 put `BIT_PASSWORD` in `bit.env`. Either way it becomes the stored password, and later
 starts without it keep it.
 
+`bit start` never puts the password into the service's environment, which systemd would
+keep for the unit's lifetime. It writes it to `password-to-store` in the config folder
+(0600), and the server deletes that file once it has stored the hash. A start that fails
+deletes it and says the password was not stored. If a `bit start` without a password finds
+the file left over, it refuses and names it. Then either set the password again or delete
+the file to keep the stored one.
+
 | Command                          | What it does                                                   |
 | -------------------------------- | -------------------------------------------------------------- |
 | `bit start`                      | start the service; prints the URL (and the first password)     |
@@ -47,17 +54,37 @@ starts without it keep it.
 | `bit restore <backup> [--yes]`   | put a backup back (the server must be stopped)                 |
 | `bit upgrade <file.tgz> [--yes]` | stop, `bun add -g` the package, start                          |
 
-Every command takes `--config-dir <path>` (else `$BIT_CONFIG_DIR`, else `~/.bit`). Each
+Every command takes `--config-dir <path>` (else `$BIT_CONFIG_DIR`, else `~/.bit`). A
+relative folder is relative to the shell's folder, and `~/…` is under your home. Each
 config folder is its own installation with its own service, `bit-<hash of the folder>`.
+
+Answering no to a prompt (`stop`, `restore`, `upgrade`) exits with status 1: nothing was
+done. A refusal also exits 1.
+
+`bit start` waits up to a minute for the server to answer. If the service exits first, it
+reports at once with the exit status and the end of the log. If systemd was restarting
+it, those restarts are stopped.
 
 ### `bit.env`
 
 The service does not inherit your shell's bit settings. It does inherit everything else,
 so harness logins and `PATH` work "as if you launched it". bit's own settings come from
 `bit.env` and the defaults only. A stray `PORT` or `HUNT_ROOT` in your shell cannot move
-the release, and Claude Code's session variables (`CLAUDECODE`, `CLAUDE_CODE_*`) are never
-passed on. A malformed value is refused by `bit start` with the server's own sentence,
-before anything starts.
+the release. Two kinds of variables describe another process rather than your settings, and
+they are never passed on:
+
+- a parent Claude Code session's markers (`CLAUDECODE`, `CLAUDE_CODE_*`,
+  `CLAUDE_AGENT_SDK_VERSION`, `CLAUDE_EFFORT`, `CLAUDE_PID`, `AI_AGENT`) and the T3 Code
+  host's (`T3CODE_*`);
+- systemd's per-unit variables (`INVOCATION_ID`, `JOURNAL_STREAM`, `MEMORY_PRESSURE_*` and
+  the rest that `systemd.exec(5)` lists).
+
+Logins such as `ANTHROPIC_*` and `CLAUDE_CONFIG_DIR` are passed on. A malformed value is
+refused by `bit start` with the server's own sentence, before anything starts.
+
+**Paths in `bit.env`** (`HUNT_ROOT`, `WORKSPACE_ROOT`, `HARNESS_INSTANCES`) mean the same
+folder from every shell. A relative path is under the config folder, so `HUNT_ROOT=targets`
+is `~/.bit/targets`. A leading `~/` is your home. `bit status` shows the resolved folder.
 
 The server listens on `127.0.0.1` only.
 
@@ -94,14 +121,35 @@ version is newer than the backup's data, the next start migrates the restored da
 again and takes a fresh backup first. To go back to the old version instead, run
 `bit upgrade` with its package after the restore.
 
+A bare name such as the one above is a folder under `<config folder>/backups/`. Anything with
+a `/` is a path. Every spelling of a backup, including a path through a symlink, is
+described and confirmed the same way. A backup of another config folder is refused before
+anything about it is shown.
+
 A database written by a newer bit than the one installed is refused at startup by name.
-Restore the backup taken before that version, or upgrade.
+The sentence leads with the newest backup and its `bit restore` line. Restore the backup
+taken before that version, or upgrade.
 
 ## Development and tests
 
 From source, nothing falls back to `~/.bit`. The server refuses to start without
 `BIT_CONFIG_DIR`, and the CLI refuses without `--config-dir` or `BIT_CONFIG_DIR`.
-`bun run dev` sets the dev folder, `apps/server/.runtime/hunt`, and port 3000.
+`bun run dev` sets the dev folder, `apps/server/.runtime/hunt`, and port 3000. Vite started
+on its own also proxies to port 3000 when `PORT` is unset, never to the release's 9292.
+
+**A source run refuses an installed bit's folder.** A config folder that holds a `version`
+file belongs to a release, and a server or `bit` command run from source refuses it by name.
+This covers an exported `BIT_CONFIG_DIR=~/.bit` reaching a test, `bun run dev` or a script.
+Only a release writes `version`. A restore writes it too, but only when the backup came from
+a release.
+
+**`HUNT_ROOT` alone in `bun run dev`** is the old one-root layout. It becomes
+`BIT_CONFIG_DIR`, and the targets go under its `targets/`. So `HUNT_ROOT=/tmp/uat/hunt bun run dev`
+keeps the recipe's control data and targets together in `/tmp/uat/hunt`, away from the dev
+folder. A lone new-style `HUNT_ROOT=/x/targets` therefore gives `/x/targets` as the config
+folder, with targets in `/x/targets/targets`. That is safe but surprising, so set both
+(`BIT_CONFIG_DIR=/x HUNT_ROOT=/x/targets`) when you mean the split layout. A relative
+`BIT_CONFIG_DIR` or lone `HUNT_ROOT` is relative to the shell's folder.
 
 **A test, recipe or live check never touches `~/.bit` or the real Bun global prefix.**
 Install into `BUN_INSTALL=<throwaway folder>`, run every `bit` command with

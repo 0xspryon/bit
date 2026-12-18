@@ -66,6 +66,27 @@ describe("a stopped probe's registry files", () => {
     );
   });
 
+  test("a .key that only starts with the probe's digits is another CLI's: pid 123 never takes 1234.<hex>.key (fur review R1-L2)", () => {
+    const dir = folder({
+      "123.json": own({ pid: 123 }),
+      "123.aa.key": "",
+      // A live CLI with pid 1234, its key written just now.
+      "1234.json": own({ pid: 1234 }),
+      "1234.0f1e2d3c.key": "",
+      "12345.bb.key": "",
+    });
+    const removed = removeProbeRegistry({
+      configDir: dir,
+      pid: 123,
+      startedAt: STARTED,
+      running: () => false,
+    });
+    expect([...removed].sort()).toEqual(["123.aa.key", "123.json"]);
+    expect(left(dir)).toEqual(
+      ["12345.bb.key", "1234.0f1e2d3c.key", "1234.json"].sort(),
+    );
+  });
+
   test("stay while the pid runs: a reused pid's files may be a new process's", () => {
     const dir = folder({
       [`${String(PROBE)}.json`]: own(),

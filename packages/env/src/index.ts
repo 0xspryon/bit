@@ -5,4 +5,7 @@
  */
 export * from "./catalogue";
 export * from "./load";
+export { resolveSettingPath } from "./paths";
+export { DEV_PORT } from "./devPort";
+export { devProxyTarget } from "./devProxy";
 export { renderEnvExample } from "./envExample";

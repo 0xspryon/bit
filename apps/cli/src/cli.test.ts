@@ -9,8 +9,13 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
+  readdirSync,
   rmSync,
   statSync,
+  symlinkSync,
+  unlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,13 +26,25 @@ import { FleetStore, fleetRootsAt } from "@bit/server/fleet";
 import { Effect } from "effect";
 
 import { runningActivity } from "./activity";
-import { parseArguments, resolveConfigDir } from "./bit";
+import {
+  DECLINED_STATUS,
+  Refusal,
+  backup,
+  installation,
+  main,
+  parseArguments,
+  resolveConfigDir,
+  restore,
+  start,
+  status,
+} from "./bit";
 import { bitEnvTemplate, parseBitEnv } from "./bitEnv";
 import { composeServiceEnvironment } from "./environment";
+import type { Host, UnitStatus } from "./host";
 import {
   PASSWORD_HANDOFF_FILE,
   handOffPassword,
-  takeHandedOffPassword,
+  readHandedOffPassword,
 } from "./passwordHandoff";
 import { portInUse } from "./port";
 import { systemdRunArguments, timeoutStopSeconds, unitName } from "./unit";
@@ -300,9 +317,11 @@ describe("the unit", () => {
     expect(args.join(" ")).not.toContain("BIT_PASSWORD");
     const file = join(configDir, PASSWORD_HANDOFF_FILE);
     expect(statSync(file).mode & 0o777).toBe(0o600);
-    expect(takeHandedOffPassword(configDir)).toBe("typed-just-now");
-    expect(existsSync(file)).toBe(false);
-    expect(takeHandedOffPassword(configDir)).toBe(undefined);
+    // `serve` reads it and leaves it: the server deletes it once the hash is stored.
+    expect(readHandedOffPassword(configDir)).toBe("typed-just-now");
+    expect(existsSync(file)).toBe(true);
+    unlinkSync(file);
+    expect(readHandedOffPassword(configDir)).toBe(undefined);
     // No password set: no file.
     handOffPassword(configDir, { PATH: "/bin" });
     expect(existsSync(file)).toBe(false);
@@ -384,5 +403,432 @@ describe("what a stop would interrupt", () => {
     writeFileSync(join(records, "123.json"), "{}");
     writeFileSync(join(records, "note.txt"), "");
     expect(await runningActivity(roots)).toEqual({ goals: 1, agents: 1 });
+  });
+});
+
+/* ── Follow-ups S: the release review's leftovers ─────────────────────────────── */
+
+const STOPPED: UnitStatus = {
+  active: "inactive",
+  sub: "dead",
+  restarts: 0,
+  since: "",
+};
+const RUNNING: UnitStatus = {
+  active: "active",
+  sub: "running",
+  restarts: 0,
+  since: "Fri 2026-12-18 10:00:00 CET",
+};
+
+/** A fake machine: systemd, health and the terminal, recorded. */
+const fakeHost = (overrides: Partial<Host> = {}) => {
+  const out: string[] = [];
+  const err: string[] = [];
+  const runs: { args: string[]; environment: Record<string, string> }[] = [];
+  const stops: string[] = [];
+  const questions: string[] = [];
+  let clock = 0;
+  let launched = false;
+  const host: Host = {
+    shell: { PATH: "/usr/bin:/bin", HOME: "/home/nobody-here" },
+    systemdRun: (args, environment) => {
+      runs.push({ args: [...args], environment: { ...environment } });
+      launched = true;
+      return { status: 0, stderr: "" };
+    },
+    unitStatus: () => STOPPED,
+    stopUnit: (unit) => {
+      stops.push(unit);
+      return { status: 0, stderr: "" };
+    },
+    exitStatus: () => undefined,
+    // Up as soon as systemd-run has started it.
+    health: () =>
+      Promise.resolve(launched ? { status: "ok", version: null } : undefined),
+    journal: () => "(the journal)",
+    confirm: (question) => {
+      questions.push(question);
+      return Promise.resolve(false);
+    },
+    out: (line) => {
+      out.push(line);
+    },
+    err: (line) => {
+      err.push(line);
+    },
+    sleep: (ms) => {
+      clock += ms;
+      return Promise.resolve();
+    },
+    now: () => clock,
+    ...overrides,
+  };
+  return {
+    host,
+    out,
+    err,
+    runs,
+    stops,
+    questions,
+    launched: () => launched,
+    clock: () => clock,
+  };
+};
+
+/** A config folder with a free port in its bit.env, so no real bit is in the way. */
+const configFolder = async (lines: readonly string[] = []) => {
+  const configDir = scratch();
+  const probe = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => new Response(""),
+  });
+  const port = probe.port ?? 0;
+  await probe.stop(true);
+  writeFileSync(
+    join(configDir, "bit.env"),
+    [`PORT=${String(port)}`, ...lines].join("\n"),
+    { mode: 0o600 },
+  );
+  return configDir;
+};
+
+const rejection = async (promise: Promise<unknown>): Promise<Refusal> => {
+  try {
+    await promise;
+  } catch (error) {
+    if (error instanceof Refusal) return error;
+    throw error;
+  }
+  throw new Error("resolved, but should have been refused");
+};
+
+describe("paths in bit.env are one folder from every shell (review M1)", () => {
+  test("a relative HUNT_ROOT is under the config folder, not the shell's folder; ~/ is home", async () => {
+    const configDir = await configFolder(["HUNT_ROOT=targets-elsewhere"]);
+    expect(process.cwd()).not.toBe(configDir);
+    expect(installation(configDir, false, { HOME: "/h" }).roots).toEqual({
+      configDir,
+      huntRoot: join(configDir, "targets-elsewhere"),
+    });
+    writeFileSync(join(configDir, "bit.env"), 'HUNT_ROOT="~/hunt"\n');
+    expect(installation(configDir, false, { HOME: "/h" }).roots.huntRoot).toBe(
+      "/h/hunt",
+    );
+  });
+
+  test("bit backup from another folder backs up the targets, and status names the folder", async () => {
+    const configDir = await configFolder(["HUNT_ROOT=targets-elsewhere"]);
+    const roots = { configDir, huntRoot: join(configDir, "targets-elsewhere") };
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fleet = yield* FleetStore;
+          yield* fleet.register({
+            targetId: "alpha",
+            name: "alpha",
+            scopeNote: "fixture",
+          });
+          yield* fleet.migrateFleet();
+        }).pipe(Effect.provide(FleetStore.layer(roots))),
+      ),
+    );
+    const fake = fakeHost();
+    const taken = await backup(configDir, fake.host);
+    expect(taken.manifest.files.map((file) => file.path)).toEqual([
+      "control.sqlite",
+      "targets/alpha/hunt.sqlite",
+    ]);
+    await status(configDir, fake.host);
+    expect(fake.out.at(-1)).toContain(
+      `  targets:   ${join(configDir, "targets-elsewhere")}\n`,
+    );
+  });
+
+  test("--config-dir ~/x and a relative one resolve as the loader resolves them", () => {
+    expect(resolveConfigDir("~/x", { HOME: "/h" })).toBe("/h/x");
+    expect(resolveConfigDir("~", { HOME: "/h" })).toBe("/h");
+    expect(resolveConfigDir("cfg/./", { HOME: "/h" })).toBe(
+      join(process.cwd(), "cfg"),
+    );
+    expect(
+      resolveConfigDir(undefined, { BIT_CONFIG_DIR: "~/c", HOME: "/h" }),
+    ).toBe("/h/c");
+  });
+});
+
+describe("what the service never inherits (review L4, L5)", () => {
+  test("systemd's per-unit variables and a parent session's markers are dropped; logins are kept", () => {
+    const composed = composeServiceEnvironment({
+      shell: {
+        PATH: "/bin",
+        HOME: "/h",
+        ANTHROPIC_API_KEY: "sk-kept",
+        ANTHROPIC_BASE_URL: "https://kept.invalid",
+        CLAUDE_CONFIG_DIR: "/h/.claude-kept",
+        ZAI_API_KEY: "kept",
+        GIT_EDITOR: "true",
+        INVOCATION_ID: "6cca5dc838a84b19875cfb6faf1f738f",
+        JOURNAL_STREAM: "10:34099",
+        MEMORY_PRESSURE_WATCH:
+          "/sys/fs/cgroup/…/org.gnome.Shell@ubuntu.service/memory.pressure",
+        MEMORY_PRESSURE_WRITE: "c29tZQ==",
+        SYSTEMD_EXEC_PID: "4622",
+        MANAGERPID: "1827",
+        MANAGERPIDFDID: "41112",
+        NOTIFY_SOCKET: "/run/user/1000/systemd/notify",
+        LISTEN_FDS: "1",
+        LISTEN_PID: "1",
+        LISTEN_FDNAMES: "x",
+        WATCHDOG_USEC: "1",
+        WATCHDOG_PID: "1",
+        CLAUDE_AGENT_SDK_VERSION: "0.3.321",
+        CLAUDE_EFFORT: "high",
+        CLAUDE_PID: "1234",
+        AI_AGENT: "claude-code_2-1-351_agent",
+        NoDefaultCurrentDirectoryInExePath: "1",
+        CLAUDE_CODE_SESSION_ID: "s",
+        T3CODE_THREAD_ID: "t",
+      },
+      bitEnv: {},
+      configDir: "/cfg",
+      passPassword: false,
+    });
+    expect(Object.keys(composed).sort()).toEqual([
+      "ANTHROPIC_API_KEY",
+      "ANTHROPIC_BASE_URL",
+      "BIT_CONFIG_DIR",
+      "CLAUDE_CONFIG_DIR",
+      "GIT_EDITOR",
+      "HOME",
+      "PATH",
+      "ZAI_API_KEY",
+    ]);
+  });
+});
+
+describe("bit start (review L2, L9, n3)", () => {
+  test("the password goes into the hand-off file, never into --setenv or the unit's environment", async () => {
+    const configDir = await configFolder();
+    const fake = fakeHost();
+    fake.host = {
+      ...fake.host,
+      shell: { ...fake.host.shell, BIT_PASSWORD: "typed-just-now" },
+    };
+    await start(configDir, fake.host);
+    expect(fake.runs).toHaveLength(1);
+    const [run] = fake.runs;
+    expect(run?.args.filter((arg) => arg.includes("BIT_PASSWORD"))).toEqual([]);
+    expect(Object.keys(run?.environment ?? {})).not.toContain("BIT_PASSWORD");
+    expect(JSON.stringify(run)).not.toContain("typed-just-now");
+    expect(readFileSync(join(configDir, PASSWORD_HANDOFF_FILE), "utf8")).toBe(
+      "typed-just-now",
+    );
+    expect(fake.out.join("\n")).toContain(" is running at http://127.0.0.1:");
+  });
+
+  test("a systemd-run that fails takes the hand-off file with it and says the password was not stored", async () => {
+    const configDir = await configFolder();
+    const fake = fakeHost({
+      shell: { PATH: "/bin", HOME: "/h", BIT_PASSWORD: "typed-just-now" },
+      systemdRun: () => ({ status: 1, stderr: "Failed to connect to bus" }),
+    });
+    const refusal = await rejection(start(configDir, fake.host));
+    expect(refusal.message).toBe(
+      `systemd-run could not start ${unitName(configDir)}: Failed to connect to bus\nThe password you set was not stored; set it again with the next start: BIT_PASSWORD=… bit start`,
+    );
+    expect(existsSync(join(configDir, PASSWORD_HANDOFF_FILE))).toBe(false);
+  });
+
+  test("a service that exits while starting is reported at once, with its status, and the password is not left behind", async () => {
+    const configDir = await configFolder();
+    let launched = false;
+    const fake = fakeHost({
+      shell: { PATH: "/bin", HOME: "/h", BIT_PASSWORD: "typed-just-now" },
+      systemdRun: () => {
+        launched = true;
+        return { status: 0, stderr: "" };
+      },
+      health: () => Promise.resolve(undefined),
+      // Exit 3: no restart, and `--collect` unloads it.
+      unitStatus: () => STOPPED,
+      exitStatus: () => (launched ? 3 : undefined),
+    });
+    const refusal = await rejection(start(configDir, fake.host));
+    expect(fake.clock()).toBe(0);
+    expect(fake.err[0]).toBe(
+      `bit exited with status 3 while starting (${unitName(configDir)}). The last lines of its log:`,
+    );
+    expect(refusal.message).toBe(
+      `see: journalctl --user -u ${unitName(configDir)}\nThe password you set was not stored; set it again with the next start: BIT_PASSWORD=… bit start`,
+    );
+    expect(existsSync(join(configDir, PASSWORD_HANDOFF_FILE))).toBe(false);
+  });
+
+  test("a service systemd is restarting is stopped, not left looping behind the refusal", async () => {
+    const configDir = await configFolder();
+    let launched = false;
+    const fake = fakeHost({
+      systemdRun: () => {
+        launched = true;
+        return { status: 0, stderr: "" };
+      },
+      health: () => Promise.resolve(undefined),
+      unitStatus: () =>
+        launched ? { ...RUNNING, sub: "auto-restart", restarts: 1 } : STOPPED,
+      exitStatus: () => 1,
+    });
+    await rejection(start(configDir, fake.host));
+    expect(fake.stops).toEqual([unitName(configDir)]);
+    expect(fake.err[0]).toBe(
+      `bit exited with status 1 while starting (${unitName(configDir)}), and its restarts were stopped. The last lines of its log:`,
+    );
+  });
+
+  test("a service still starting after the minute keeps the hand-off file: it may yet store it", async () => {
+    const configDir = await configFolder();
+    let launched = false;
+    const fake = fakeHost({
+      shell: { PATH: "/bin", HOME: "/h", BIT_PASSWORD: "typed-just-now" },
+      systemdRun: () => {
+        launched = true;
+        return { status: 0, stderr: "" };
+      },
+      health: () => Promise.resolve(undefined),
+      unitStatus: () => (launched ? RUNNING : STOPPED),
+    });
+    const refusal = await rejection(start(configDir, fake.host));
+    expect(fake.clock()).toBe(60_000);
+    expect(fake.err[0]).toContain("within 60 s and is still starting");
+    expect(refusal.message).toBe(
+      `see: journalctl --user -u ${unitName(configDir)}`,
+    );
+    expect(existsSync(join(configDir, PASSWORD_HANDOFF_FILE))).toBe(true);
+  });
+
+  test("a leftover hand-off file is never applied silently: a start that sets no password is refused", async () => {
+    const configDir = await configFolder();
+    const file = join(configDir, PASSWORD_HANDOFF_FILE);
+    writeFileSync(file, "typed-days-ago", { mode: 0o600 });
+    utimesSync(
+      file,
+      new Date("2026-12-01T10:00:00Z"),
+      new Date("2026-12-01T10:00:00Z"),
+    );
+    const fake = fakeHost();
+    const refusal = await rejection(start(configDir, fake.host));
+    expect(refusal.message).toBe(
+      `${file} holds a password an earlier bit start handed over at 2026-12-01T10:00:00.000Z, and the server never stored it, so bit was not started. To set it: BIT_PASSWORD=… bit start. To keep the password already stored, delete that file and start again.`,
+    );
+    expect(fake.runs).toEqual([]);
+    // Setting a password again replaces it.
+    const again = fakeHost({
+      shell: { PATH: "/bin", HOME: "/h", BIT_PASSWORD: "typed-now" },
+    });
+    await start(configDir, again.host);
+    expect(readFileSync(file, "utf8")).toBe("typed-now");
+  });
+});
+
+describe("bit restore (review L3, n5, n6, n7)", () => {
+  /** An installation with one target and one manual backup of it. */
+  const withBackup = async () => {
+    const configDir = await configFolder();
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fleet = yield* FleetStore;
+          yield* fleet.register({
+            targetId: "alpha",
+            name: "alpha",
+            scopeNote: "fixture",
+          });
+          yield* fleet.migrateFleet();
+        }).pipe(Effect.provide(FleetStore.layer(fleetRootsAt(configDir)))),
+      ),
+    );
+    const taken = await backup(configDir, fakeHost().host);
+    return { configDir, directory: taken.directory };
+  };
+  const restoredAside = (configDir: string) =>
+    readdirSync(join(configDir, "backups")).filter((name) =>
+      name.endsWith("-before-restore"),
+    );
+
+  test("a backup named through a symlink is described and confirmed like any other", async () => {
+    const { configDir, directory } = await withBackup();
+    const link = join(scratch(), "a-link");
+    symlinkSync(directory, link);
+    for (const named of [link, relative(process.cwd(), directory)]) {
+      const fake = fakeHost();
+      expect(await restore(configDir, named, false, fake.host)).toBe(
+        "declined",
+      );
+      expect(fake.questions).toEqual(["restore it?"]);
+      expect(fake.out[0]).toStartWith(`restoring ${directory}: taken `);
+    }
+    expect(restoredAside(configDir)).toEqual([]);
+  });
+
+  test("a bare name is a folder under <config>/backups, whatever the shell's folder", async () => {
+    const { configDir, directory } = await withBackup();
+    const name = directory.split("/").at(-1) ?? "";
+    const fake = fakeHost({ confirm: () => Promise.resolve(true) });
+    expect(await restore(configDir, name, false, fake.host)).toBe("restored");
+    const missing = await rejection(
+      restore(configDir, "20990101T000000Z-v9", true, fakeHost().host),
+    );
+    expect(missing.message).toStartWith(
+      `${join(configDir, "backups", "20990101T000000Z-v9")} is not a backup`,
+    );
+  });
+
+  test("another config folder's backup is refused before anything about it is printed", async () => {
+    const { directory } = await withBackup();
+    const other = await configFolder();
+    const fake = fakeHost();
+    const refusal = await rejection(
+      restore(other, directory, false, fake.host),
+    );
+    expect(refusal.message).toContain("is a backup of ");
+    expect(fake.out).toEqual([]);
+    expect(fake.questions).toEqual([]);
+  });
+
+  test("answering no exits with the same status for stop, restore and upgrade", async () => {
+    const { configDir, directory } = await withBackup();
+    // An agent record, so stop has something to ask about.
+    const records = join(configDir, "harness", "owned-processes");
+    mkdirSync(records, { recursive: true });
+    writeFileSync(join(records, "123.json"), "{}");
+    const running = fakeHost({ unitStatus: () => RUNNING });
+    expect(await main(["stop", "--config-dir", configDir], running.host)).toBe(
+      DECLINED_STATUS,
+    );
+    const tgz = join(scratch(), "bit-9.9.9.tgz");
+    writeFileSync(tgz, "");
+    expect(
+      await main(["upgrade", tgz, "--config-dir", configDir], running.host),
+    ).toBe(DECLINED_STATUS);
+    expect(
+      await main(
+        ["restore", directory, "--config-dir", configDir],
+        fakeHost().host,
+      ),
+    ).toBe(DECLINED_STATUS);
+    expect(DECLINED_STATUS).toBe(1);
+    expect(running.stops).toEqual([]);
+  });
+
+  test("from source, an installed bit's folder is refused by every command (review L8)", async () => {
+    const configDir = await configFolder();
+    writeFileSync(join(configDir, "version"), "0.0.1\n");
+    const refusal = await rejection(
+      main(["status", "--config-dir", configDir], fakeHost().host),
+    );
+    expect(refusal.message).toContain(
+      `${configDir} belongs to an installed bit`,
+    );
   });
 });

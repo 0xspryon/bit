@@ -20,11 +20,17 @@
  *   the decoded path and not on the URL.
  * - **An existing regular file is served**, `_app/immutable/` ones as cacheable forever
  *   (their names carry a content hash) and the rest uncached.
+ * - **A missing asset is a `404`** (release review n1): anything under `/_app/` — a chunk
+ *   an older build named, asked for by a tab opened before an upgrade — and a top-level
+ *   name with a file extension (`/favicon.png`, `/robots.txt`). Answered with the page, a
+ *   stale chunk would fail to parse as JavaScript rather than fail to load, which the app
+ *   cannot tell from a broken build. No client route is either: every route the app makes
+ *   is `/` or under `/t/`.
  * - **Anything else answers `index.html`**, uncached: a client-side route (`/targets/x/goal`)
  *   is the app's to resolve.
  */
 import { existsSync, statSync } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { API_PREFIX } from "@bit/contracts";
 import { Effect, Layer } from "effect";
@@ -46,6 +52,7 @@ export type WebFile =
     }
   | { readonly _tag: "index" }
   | { readonly _tag: "api" }
+  | { readonly _tag: "missing" }
   | { readonly _tag: "refused" };
 
 /**
@@ -88,7 +95,11 @@ export const resolveWebFile = (
       immutable: inside.startsWith(join("_app", "immutable")),
     };
   }
-  return { _tag: "index" };
+  const asset =
+    inside === "_app" ||
+    inside.startsWith(`_app${sep}`) ||
+    (!inside.includes(sep) && extname(inside) !== "");
+  return asset ? { _tag: "missing" } : { _tag: "index" };
 };
 
 const isRegularFile = (path: string): boolean => {
@@ -127,6 +138,7 @@ export const webAppRoutes = (directory: string): ControlPlaneRoutes => {
           );
           switch (found._tag) {
             case "api":
+            case "missing":
             case "refused":
               return notFound();
             case "file":

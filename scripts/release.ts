@@ -35,6 +35,8 @@ import {
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
+import { smokeFailureSentence } from "../apps/cli/src/smoke";
+
 const repositoryRoot = join(import.meta.dir, "..");
 const releases = join(repositoryRoot, "releases");
 
@@ -250,12 +252,14 @@ if (healthy !== undefined) {
     // Checked below: an empty page is not the web app.
   }
 }
+// Whether it had exited by itself, read before it is stopped below.
+const exitedEarly = served.exitCode;
 // Stopped by its own handle whatever happened above, so no smoke server outlives the script.
 served.kill("SIGTERM");
 await served.exited;
 if (healthy?.status !== "ok" || healthy.version !== version) {
   fail(
-    `the smoke test's health answer was ${JSON.stringify(healthy)}, not { status: "ok", version: "${version}" }. Kept for a look: ${work} (stderr: ${await new Response(served.stderr).text()})`,
+    `${smokeFailureSentence({ answer: healthy, exitCode: exitedEarly, version, waitedSeconds: 60 })}. Kept for a look: ${work} (stderr: ${await new Response(served.stderr).text()})`,
   );
 }
 if (!page.includes("<!doctype html>") || !page.includes("_app/immutable")) {

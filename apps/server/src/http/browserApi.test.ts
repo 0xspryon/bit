@@ -535,6 +535,18 @@ const conversationsRecordingClose = Layer.effect(
   ),
 );
 
+/**
+ * The model each replay of an importer session was handed (fur review R1-L3): the row's
+ * stored choice, which the route passes on as `recorded.model`.
+ */
+const importerReplayModels: (string | null | undefined)[] = [];
+
+/**
+ * Each transcript read of the stub harness, with the model it was asked under (fur review
+ * R1-L3): the attempt view passes the attempt row's stored `model_id`.
+ */
+const messageReads: { id: string; model: string | undefined }[] = [];
+
 const importerHoldingOne = Layer.effect(
   ScopeImporter,
   Effect.gen(function* () {
@@ -559,6 +571,10 @@ const importerHoldingOne = Layer.effect(
           uploads: recordUploads(input.uploads),
         });
         return base.send(input);
+      },
+      replay: (input) => {
+        importerReplayModels.push(input.recorded.model);
+        return base.replay(input);
       },
       view: (importId) =>
         Effect.succeed(
@@ -653,8 +669,9 @@ const endpoint = Layer.unwrap(
                 // One session two attempts worked in (bug-forge C4 fix 1, L1): the
                 // narration route splits it.
                 harness: stubHarness({
-                  messages: (id) =>
-                    Effect.succeed(
+                  messages: (id, read) => {
+                    messageReads.push({ id, model: read?.model });
+                    return Effect.succeed(
                       id === REOPENED_SESSION
                         ? reopenedSession()
                         : id === STOPPED_SESSION
@@ -664,7 +681,8 @@ const endpoint = Layer.unwrap(
                             : id === CUT_PAUSED_SESSION
                               ? cutPausedSession()
                               : [],
-                    ),
+                    );
+                  },
                 }),
               },
               {
@@ -2790,6 +2808,42 @@ describe("reading an attempt's transcript", () => {
    * old enough, and an error status would make a browser treat the common case as a fault.
    * The sentence is the server's own, not the browser's guess.
    */
+  test("the attempt view asks the harness under the model the attempt's row stored (fur review R1-L3)", async () => {
+    const database = new Database(
+      join(fleetRoot, "targets", targetId, HUNT_FILE),
+    );
+    try {
+      database.run(
+        `INSERT INTO attempts
+           (id, intent_id, target_id, worker_id, harness_session_id,
+            harness_instance_id, provider_id, model_id, status, started_at, write_fence)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          "at_model_choice",
+          "in_m",
+          targetId,
+          "wk_m",
+          "ses_model_choice",
+          "stub",
+          "stub",
+          "picked/model-x",
+          "succeeded",
+          3,
+          0,
+        ],
+      );
+    } finally {
+      database.close();
+    }
+    const answered = await read(
+      await signedIn(`/targets/${targetId}/attempts/at_model_choice/narration`),
+    );
+    expect(answered.status).toBe(200);
+    expect(messageReads.filter((one) => one.id === "ses_model_choice")).toEqual(
+      [{ id: "ses_model_choice", model: "picked/model-x" }],
+    );
+  });
+
   test("an attempt with no transcript is a success that says there is none", async () => {
     const answered = await read(
       await signedIn(`/targets/${targetId}/attempts/${attemptId}/narration`),
@@ -8120,6 +8174,14 @@ describe("a target's importer sessions", () => {
       expect(String(response.body["note"])).toContain(
         "no agent harness configured",
       );
+    });
+
+    test("the replay is handed the model the import's row stored (fur review R1-L3)", async () => {
+      importerReplayModels.length = 0;
+      await signedIn(
+        `/targets/${withSessions}/importer-sessions/imp_old/messages`,
+      );
+      expect(importerReplayModels).toEqual(["openai/gpt-5.6-sol"]);
     });
 
     test("an import whose session was never created is absent: nothing was ever said in it", async () => {

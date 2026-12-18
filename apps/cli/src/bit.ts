@@ -25,32 +25,53 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
-import { ALL_KEYS, loadSettings, type Settings } from "@bit/env";
+import {
+  ALL_KEYS,
+  loadSettings,
+  resolveSettingPath,
+  type Settings,
+} from "@bit/env";
 import {
   BACKUPS_DIRECTORY,
   changedSinceBackup,
   lastRunVersion,
   listBackups,
+  readBackup,
   restoreBackup,
   takeBackup,
   type Backup,
   type FleetRoots,
 } from "@bit/server/backups";
-import { FIRST_PASSWORD_FILE, RELEASE_VERSION } from "@bit/server/release";
+import {
+  FIRST_PASSWORD_FILE,
+  RELEASE_VERSION,
+  sourceRunRefusal,
+} from "@bit/server/release";
 import { Effect } from "effect";
 
 import { runningActivity } from "./activity";
 import { BIT_ENV_FILE, bitEnvTemplate, parseBitEnv } from "./bitEnv";
-import { handOffPassword, takeHandedOffPassword } from "./passwordHandoff";
 import { composeServiceEnvironment } from "./environment";
+import { isRunning, liveHost, type HealthAnswer, type Host } from "./host";
+import {
+  discardHandedOffPassword,
+  handOffPassword,
+  leftoverHandOff,
+  readHandedOffPassword,
+} from "./passwordHandoff";
 import { portInUse } from "./port";
 import { systemdRunArguments, unitName } from "./unit";
 
 /** What `--version` says, and what a backup is labelled with, from source. */
 const VERSION = RELEASE_VERSION ?? "source";
 const HEALTH_WAIT_MS = 60_000;
+/**
+ * The exit status when the operator answers no to a prompt (`stop`, `restore`, `upgrade`):
+ * nothing was done, which a script should be able to tell from success (release review n7).
+ */
+export const DECLINED_STATUS = 1;
 
 const USAGE = `bit ${VERSION} — runs bit in the background from its own folder
 
@@ -65,12 +86,14 @@ usage: bit <command> [--config-dir <path>]
   serve             run the server in the foreground (what the service runs)
   backup            back up every database now
   restore <backup> [--yes]
-                    put a backup's databases back (the server must be stopped)
+                    put a backup's databases back (the server must be stopped);
+                    a bare name is a folder under <config>/backups/
   upgrade <file.tgz> [--yes]
                     stop, install the package with bun add -g, start
   --version         the installed version
 
-The installation is --config-dir, else $BIT_CONFIG_DIR, else ~/.bit.`;
+The installation is --config-dir, else $BIT_CONFIG_DIR, else ~/.bit.
+Answering no to a prompt (stop, restore, upgrade) exits with status 1: nothing was done.`;
 
 interface Options {
   readonly command: string | undefined;
@@ -81,7 +104,7 @@ interface Options {
 }
 
 /** Thrown for a refusal: printed as the sentence, exit 1 (or the given status). */
-class Refusal extends Error {
+export class Refusal extends Error {
   constructor(
     message: string,
     readonly status = 1,
@@ -144,44 +167,16 @@ export const resolveConfigDir = (
       "bit run from source needs --config-dir <folder> or BIT_CONFIG_DIR; it never falls back to ~/.bit, which is a release's",
     );
   }
-  const chosen = flag ?? fromShell ?? join(shell["HOME"] ?? homedir(), ".bit");
-  const absolute = isAbsolute(chosen) ? chosen : resolve(chosen);
-  return absolute.length > 1 ? absolute.replace(/\/+$/u, "") : absolute;
+  const home = shell["HOME"] ?? homedir();
+  const chosen = flag ?? fromShell ?? join(home, ".bit");
+  // The same resolver the server's loader uses for every path (`@bit/env`, review M1): a
+  // relative folder against this shell's working directory, `~/…` against the home.
+  const absolute = resolveSettingPath(chosen, { base: process.cwd(), home });
+  if (absolute === undefined) {
+    throw new Refusal(`${chosen} starts with ~, and HOME is not set`);
+  }
+  return absolute;
 };
-
-/** A command's result, captured. */
-const capture = (command: readonly string[]) => {
-  const result = Bun.spawnSync([...command], {
-    env: process.env,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  return {
-    status: result.exitCode,
-    stdout: result.stdout.toString(),
-    stderr: result.stderr.toString(),
-  };
-};
-
-/** `active`, `activating`, `inactive`, `failed`…; `inactive` for a unit systemd does not know. */
-const unitState = (unit: string): string => {
-  const shown = capture([
-    "systemctl",
-    "--user",
-    "show",
-    "-p",
-    "ActiveState",
-    "--value",
-    unit,
-  ]);
-  const state = shown.stdout.trim();
-  return state === "" ? "inactive" : state;
-};
-
-const isRunning = (unit: string): boolean =>
-  ["active", "activating", "reloading", "deactivating"].includes(
-    unitState(unit),
-  );
 
 /** One installation's paths and settings, read from its `bit.env`. */
 interface Installation {
@@ -208,18 +203,21 @@ const readBitEnv = (configDir: string): Record<string, string> => {
  * `@bit/env` from the **composed** environment, so a malformed `bit.env` value is refused
  * here, with the server's own sentence, before anything is started.
  */
-const installation = (
+export const installation = (
   configDir: string,
   passPassword: boolean,
+  shell: Record<string, string | undefined> = process.env,
 ): Installation & { readonly environment: Record<string, string> } => {
   const bitEnv = readBitEnv(configDir);
   const environment = composeServiceEnvironment({
-    shell: process.env,
+    shell,
     bitEnv,
     configDir,
     passPassword,
   });
-  // A copy: the loader deletes secrets from what it reads.
+  // A copy: the loader deletes secrets from what it reads. Every path in it resolves as
+  // the service resolves it (`@bit/env`'s `paths.ts`, review M1): relative to the config
+  // folder, never to this shell's working directory.
   const loaded = Effect.runSync(
     Effect.result(
       loadSettings(ALL_KEYS, {
@@ -245,47 +243,6 @@ const installation = (
   };
 };
 
-/** One line from stdin; `undefined` at its end. */
-const readLine = async (): Promise<string | undefined> => {
-  for await (const line of console) return line;
-  return undefined;
-};
-
-/** Asks `question [y/N]`; anything but y/yes is no, and so is a closed stdin. */
-const confirm = async (question: string): Promise<boolean> => {
-  process.stdout.write(`${question} [y/N] `);
-  const answer = (await readLine())?.trim().toLowerCase();
-  return answer === "y" || answer === "yes";
-};
-
-interface HealthAnswer {
-  readonly status: string;
-  readonly version: string | null;
-}
-
-const health = async (url: string): Promise<HealthAnswer | undefined> => {
-  try {
-    const response = await fetch(`${url}/api/v1/health`, {
-      signal: AbortSignal.timeout(2000),
-    });
-    if (!response.ok) return undefined;
-    return (await response.json()) as HealthAnswer;
-  } catch {
-    return undefined;
-  }
-};
-
-const journal = (unit: string, lines: number): string =>
-  capture([
-    "journalctl",
-    "--user",
-    "-u",
-    unit,
-    "-n",
-    String(lines),
-    "--no-pager",
-  ]).stdout;
-
 /** This file, as the service should run it: the installed `dist/bit.js`, resolved. */
 const entryPath = (): string => {
   const entry = process.argv[1];
@@ -299,21 +256,30 @@ const entryPath = (): string => {
 };
 
 /** Writes the commented `bit.env` template on first start, mode 0600. */
-const ensureConfigDir = (configDir: string): void => {
+const ensureConfigDir = (configDir: string, host: Host): void => {
   mkdirSync(configDir, { recursive: true, mode: 0o700 });
   const file = join(configDir, BIT_ENV_FILE);
   if (!existsSync(file)) {
     writeFileSync(file, bitEnvTemplate(), { mode: 0o600 });
-    console.log(`wrote ${file}: every setting, commented out`);
+    host.out(`wrote ${file}: every setting, commented out`);
   }
 };
 
-const start = async (configDir: string): Promise<void> => {
-  ensureConfigDir(configDir);
-  const install = installation(configDir, true);
-  if (isRunning(install.unit)) {
-    const answer = await health(install.url);
-    console.log(
+/**
+ * Starts the service and waits for its health route. A start that fails says why at once:
+ * `systemd-run` refused, or the service exited while starting (release review n3) — then
+ * with its exit status, its restarts stopped, and the hand-off file it was given deleted
+ * (L2), so a password typed for it is never left to be applied later without a word.
+ */
+export const start = async (
+  configDir: string,
+  host: Host = liveHost,
+): Promise<void> => {
+  ensureConfigDir(configDir, host);
+  const install = installation(configDir, true, host.shell);
+  if (isRunning(host.unitStatus(install.unit))) {
+    const answer = await host.health(install.url);
+    host.out(
       `bit is already running (${install.unit}) at ${install.url}${answer?.version === undefined || answer.version === null ? "" : `, version ${answer.version}`}`,
     );
     return;
@@ -323,60 +289,88 @@ const start = async (configDir: string): Promise<void> => {
       `port ${String(install.settings.port)} is in use, so bit was not started. Stop what holds it, or set PORT in ${join(configDir, BIT_ENV_FILE)}.`,
     );
   }
-  // The password goes over in a file `serve` deletes, not as a unit variable systemd keeps.
+  const settingPassword = install.environment["BIT_PASSWORD"] !== undefined;
+  const leftover = leftoverHandOff(configDir);
+  if (leftover !== undefined && !settingPassword) throw new Refusal(leftover);
+  // The password goes over in a file the server deletes once it is stored, not as a unit
+  // variable systemd keeps.
   const environment = handOffPassword(configDir, install.environment);
   const names = Object.keys(environment).sort();
-  const launched = Bun.spawnSync(
-    [
-      "systemd-run",
-      ...systemdRunArguments({
-        unit: install.unit,
-        configDir,
-        names,
-        windDownMs: install.settings.windDownMs,
-        bun: process.execPath,
-        entry: entryPath(),
-      }),
-    ],
-    { env: environment, stdout: "pipe", stderr: "pipe" },
+  /** After a failed start: the file this start wrote goes, and the operator is told. */
+  const notStored = (): string =>
+    settingPassword && discardHandedOffPassword(configDir)
+      ? "\nThe password you set was not stored; set it again with the next start: BIT_PASSWORD=… bit start"
+      : "";
+  const startedAt = host.now();
+  const launched = host.systemdRun(
+    systemdRunArguments({
+      unit: install.unit,
+      configDir,
+      names,
+      windDownMs: install.settings.windDownMs,
+      bun: process.execPath,
+      entry: entryPath(),
+    }),
+    environment,
   );
-  if (launched.exitCode !== 0) {
+  if (launched.status !== 0) {
     throw new Refusal(
-      `systemd-run could not start ${install.unit}: ${launched.stderr.toString().trim()}`,
+      `systemd-run could not start ${install.unit}: ${launched.stderr}${notStored()}`,
     );
   }
-  const deadline = Date.now() + HEALTH_WAIT_MS;
+  const deadline = startedAt + HEALTH_WAIT_MS;
   let answer: HealthAnswer | undefined;
-  while (Date.now() < deadline) {
-    answer = await health(install.url);
+  let exited = false;
+  while (host.now() < deadline) {
+    answer = await host.health(install.url);
     if (answer?.status === "ok") break;
-    if (!isRunning(install.unit)) break;
-    await Bun.sleep(500);
+    const unit = host.unitStatus(install.unit);
+    // Gone (`--collect` unloads a unit that exited) or restarted by systemd: either way
+    // its first run ended, and waiting out the minute would only hide why.
+    if (!isRunning(unit) || unit.restarts > 0) {
+      exited = true;
+      break;
+    }
+    await host.sleep(500);
   }
   if (
     answer?.status !== "ok" ||
     (RELEASE_VERSION !== undefined && answer.version !== RELEASE_VERSION)
   ) {
-    console.error(
-      answer?.status === "ok"
-        ? `something answered on ${install.url}, but not this bit (version ${String(answer.version)}, expected ${VERSION})`
-        : `bit did not come up on ${install.url} within ${String(HEALTH_WAIT_MS / 1000)} s (${install.unit}: ${unitState(install.unit)}). The last lines of its log:`,
-    );
-    console.error(journal(install.unit, 30));
-    throw new Refusal(`see: journalctl --user -u ${install.unit}`);
+    if (answer?.status === "ok") {
+      host.err(
+        `something answered on ${install.url}, but not this bit (version ${String(answer.version)}, expected ${VERSION})`,
+      );
+    } else if (exited) {
+      // A restart would fail the same way while this says it failed: stopped instead.
+      const restarting = isRunning(host.unitStatus(install.unit));
+      if (restarting) host.stopUnit(install.unit);
+      const status = host.exitStatus(install.unit, startedAt);
+      host.err(
+        `bit exited${status === undefined ? "" : ` with status ${String(status)}`} while starting (${install.unit})${restarting ? ", and its restarts were stopped" : ""}. The last lines of its log:`,
+      );
+    } else {
+      host.err(
+        `bit did not answer on ${install.url} within ${String(HEALTH_WAIT_MS / 1000)} s and is still starting (${install.unit}: ${host.unitStatus(install.unit).active}). The last lines of its log:`,
+      );
+    }
+    host.err(host.journal(install.unit, 30));
+    // Still starting, the service may yet store the password, and deletes the file then.
+    const lost = exited ? notStored() : "";
+    throw new Refusal(`see: journalctl --user -u ${install.unit}${lost}`);
   }
-  console.log(`bit ${answer.version ?? VERSION} is running at ${install.url}`);
-  console.log(`  service ${install.unit}; data in ${configDir}`);
+  host.out(`bit ${answer.version ?? VERSION} is running at ${install.url}`);
+  host.out(`  service ${install.unit}; data in ${configDir}`);
   const passwordFile = join(configDir, FIRST_PASSWORD_FILE);
   if (existsSync(passwordFile)) {
     const password = readFileSync(passwordFile, "utf8").trim();
     unlinkSync(passwordFile);
-    console.log("");
-    console.log("  the browser password generated for this installation:");
-    console.log("");
-    console.log(`      ${password}`);
-    console.log("");
-    console.log(
+    host.out("");
+    host.out("  the browser password generated for this installation:");
+    host.out("");
+    host.out(`      ${password}`);
+    host.out("");
+    host.out(
       "  it is shown once and not kept. To set another: BIT_PASSWORD=… bit stop && bit start",
     );
   }
@@ -386,56 +380,52 @@ const start = async (configDir: string): Promise<void> => {
 const confirmStop = async (
   install: Installation,
   yes: boolean,
+  host: Host,
 ): Promise<boolean> => {
   const activity = await runningActivity(install.roots);
   if (activity.goals === 0 && activity.agents === 0) return true;
-  console.log(
+  host.out(
     `${String(activity.goals)} goal(s) running and ${String(activity.agents)} agent process(es) held by bit. Stopping winds them down; they continue after the next start.`,
   );
   if (yes) return true;
-  return confirm("stop bit?");
+  return host.confirm("stop bit?");
 };
 
-const stop = async (
+export const stop = async (
   configDir: string,
   yes: boolean,
+  host: Host = liveHost,
 ): Promise<"stopped" | "not-running" | "declined"> => {
-  const install = installation(configDir, false);
-  if (!isRunning(install.unit)) {
-    console.log(`bit is not running (${install.unit})`);
+  const install = installation(configDir, false, host.shell);
+  if (!isRunning(host.unitStatus(install.unit))) {
+    host.out(`bit is not running (${install.unit})`);
     return "not-running";
   }
-  if (!(await confirmStop(install, yes))) {
-    console.log("not stopped");
+  if (!(await confirmStop(install, yes, host))) {
+    host.out("not stopped");
     return "declined";
   }
-  const stopped = capture(["systemctl", "--user", "stop", install.unit]);
+  const stopped = host.stopUnit(install.unit);
   if (stopped.status !== 0) {
     throw new Refusal(
-      `systemctl could not stop ${install.unit}: ${stopped.stderr.trim()}`,
+      `systemctl could not stop ${install.unit}: ${stopped.stderr}`,
     );
   }
-  console.log(`bit stopped (${install.unit})`);
+  host.out(`bit stopped (${install.unit})`);
   return "stopped";
 };
 
 const newest = (backups: readonly Backup[]): Backup | undefined => backups[0];
 
-const status = async (configDir: string): Promise<void> => {
-  const install = installation(configDir, false);
-  const state = unitState(install.unit);
-  const answer = isRunning(install.unit)
-    ? await health(install.url)
-    : undefined;
-  const since = capture([
-    "systemctl",
-    "--user",
-    "show",
-    "-p",
-    "ActiveEnterTimestamp",
-    "--value",
-    install.unit,
-  ]).stdout.trim();
+/** Running or not, and where: every folder as the service resolves it (review M1). */
+export const status = async (
+  configDir: string,
+  host: Host = liveHost,
+): Promise<void> => {
+  const install = installation(configDir, false, host.shell);
+  const unit = host.unitStatus(install.unit);
+  const state = unit.active;
+  const answer = isRunning(unit) ? await host.health(install.url) : undefined;
   const backups = await Effect.runPromise(
     Effect.orElseSucceed(listBackups(configDir), () => []),
   );
@@ -446,10 +436,10 @@ const status = async (configDir: string): Promise<void> => {
     `  url:       ${install.url}`,
     `  config:    ${configDir}`,
     `  targets:   ${install.roots.huntRoot}`,
-    `  up since:  ${state === "active" && since !== "" ? since : "-"}`,
+    `  up since:  ${state === "active" && unit.since !== "" ? unit.since : "-"}`,
     `  last backup: ${last === undefined ? "none" : `${last.directory} (${last.manifest.reason}, ${last.manifest.createdAt})`}`,
   ];
-  console.log(lines.join("\n"));
+  host.out(lines.join("\n"));
 };
 
 const logs = (configDir: string, follow: boolean): number => {
@@ -486,8 +476,11 @@ const open = (configDir: string): void => {
   console.log(install.url);
 };
 
-const backup = async (configDir: string): Promise<void> => {
-  const install = installation(configDir, false);
+export const backup = async (
+  configDir: string,
+  host: Host = liveHost,
+): Promise<Backup> => {
+  const install = installation(configDir, false, host.shell);
   const taken = await Effect.runPromise(
     takeBackup({
       roots: install.roots,
@@ -497,24 +490,35 @@ const backup = async (configDir: string): Promise<void> => {
       now: new Date(),
     }),
   );
-  console.log(
+  host.out(
     `backed up ${String(taken.manifest.files.length)} database(s) into ${taken.directory}`,
   );
+  return taken;
 };
 
-/** A backup named by folder (under `backups/`) or by path. */
-const backupDirectory = (configDir: string, named: string): string => {
-  const underBackups = join(configDir, BACKUPS_DIRECTORY, named);
-  if (!named.includes("/") && existsSync(underBackups)) return underBackups;
-  return resolve(named);
-};
+/**
+ * A backup as the operator named it: a bare name is a folder under `<configDir>/backups/`
+ * whatever the shell's folder (release review n5); a name with a slash is a path, relative
+ * to the shell's folder.
+ */
+export const backupDirectory = (configDir: string, named: string): string =>
+  named.includes("/")
+    ? resolve(named)
+    : join(configDir, BACKUPS_DIRECTORY, named);
 
-const restore = async (
+/**
+ * Puts a backup back. Every spelling of a backup — its bare name, a path, a symlink to it —
+ * is read the same way (`readBackup` resolves it, review L3), refused before anything about
+ * it is printed when it is not this installation's (n6), and then always described and
+ * confirmed, unless `--yes`.
+ */
+export const restore = async (
   configDir: string,
   named: string | undefined,
   yes: boolean,
-): Promise<void> => {
-  const install = installation(configDir, false);
+  host: Host = liveHost,
+): Promise<"restored" | "declined"> => {
+  const install = installation(configDir, false, host.shell);
   if (named === undefined) {
     const backups = await Effect.runPromise(listBackups(configDir));
     throw new Refusal(
@@ -523,66 +527,66 @@ const restore = async (
         : `name a backup to restore, one of:\n${backups.map((one) => `  ${one.directory.split("/").at(-1) ?? ""}  (${one.manifest.reason}, from v${one.manifest.fromVersion} to v${one.manifest.toVersion}, ${one.manifest.createdAt})`).join("\n")}`,
     );
   }
-  if (isRunning(install.unit)) {
+  if (isRunning(host.unitStatus(install.unit))) {
     throw new Refusal(
       `bit is running (${install.unit}), so nothing was restored. Stop it first: bit stop`,
     );
   }
-  const directory = backupDirectory(configDir, named);
-  const found = (await Effect.runPromise(listBackups(configDir))).find(
-    (one) => one.directory === directory,
+  const read = await Effect.runPromise(
+    Effect.result(readBackup(install.roots, backupDirectory(configDir, named))),
   );
-  if (found !== undefined) {
-    const changed = await Effect.runPromise(
-      changedSinceBackup(install.roots, found.manifest),
+  if (read._tag === "Failure") throw new Refusal(read.failure.reason);
+  const found = read.success;
+  const changed = await Effect.runPromise(
+    changedSinceBackup(install.roots, found.manifest),
+  );
+  host.out(
+    `restoring ${found.directory}: taken ${found.manifest.createdAt} (${found.manifest.reason}), before v${found.manifest.toVersion} ran on data from v${found.manifest.fromVersion}`,
+  );
+  if (changed.length > 0) {
+    host.out(
+      "these databases were written after the backup; what was done since (agent sessions, findings, targets created since) will not be known to the restored databases:",
     );
-    console.log(
-      `restoring ${directory}: taken ${found.manifest.createdAt} (${found.manifest.reason}), before v${found.manifest.toVersion} ran on data from v${found.manifest.fromVersion}`,
-    );
-    if (changed.length > 0) {
-      console.log(
-        "these databases were written after the backup; what was done since (agent sessions, findings, targets created since) will not be known to the restored databases:",
-      );
-      for (const path of changed) console.log(`  ${path}`);
-    }
-    if (found.manifest.fromVersion !== VERSION) {
-      console.log(
-        `the backup holds data from v${found.manifest.fromVersion}; v${VERSION} is installed, so the next start migrates it forward again (taking a fresh backup first). To go back to v${found.manifest.fromVersion} instead: bit upgrade releases/bit-${found.manifest.fromVersion}.tgz after this restore.`,
-      );
-    }
-    if (!yes && !(await confirm("restore it?"))) {
-      console.log("nothing was restored");
-      return;
-    }
+    for (const path of changed) host.out(`  ${path}`);
   }
-  // An unlisted folder is not a backup: `restoreBackup` refuses it with the sentence.
+  if (found.manifest.fromVersion !== VERSION) {
+    host.out(
+      `the backup holds data from v${found.manifest.fromVersion}; v${VERSION} is installed, so the next start migrates it forward again (taking a fresh backup first). To go back to v${found.manifest.fromVersion} instead: bit upgrade releases/bit-${found.manifest.fromVersion}.tgz after this restore.`,
+    );
+  }
+  if (!yes && !(await host.confirm("restore it?"))) {
+    host.out("nothing was restored");
+    return "declined";
+  }
   const restored = await Effect.runPromise(
     Effect.result(
       restoreBackup({
         roots: install.roots,
-        backupDirectory: directory,
+        backupDirectory: found.directory,
         now: new Date(),
       }),
     ),
   );
   if (restored._tag === "Failure") throw new Refusal(restored.failure.reason);
-  console.log(
+  host.out(
     `restored. The databases it replaced are in ${restored.success.movedAsideTo}`,
   );
+  return "restored";
 };
 
 const upgrade = async (
   configDir: string,
   file: string | undefined,
   yes: boolean,
-): Promise<void> => {
+  host: Host,
+): Promise<"upgraded" | "declined"> => {
   if (file === undefined || !existsSync(file) || !statSync(file).isFile()) {
     throw new Refusal(
       `bit upgrade needs a package file: bit upgrade releases/bit-<version>.tgz`,
     );
   }
-  const stopped = await stop(configDir, yes);
-  if (stopped === "declined") return;
+  const stopped = await stop(configDir, yes, host);
+  if (stopped === "declined") return "declined";
   const added = Bun.spawnSync([process.execPath, "add", "-g", resolve(file)], {
     env: process.env,
     stdio: ["inherit", "inherit", "inherit"],
@@ -598,6 +602,7 @@ const upgrade = async (
     { env: process.env, stdio: ["inherit", "inherit", "inherit"] },
   );
   if (started.exitCode !== 0) process.exit(started.exitCode);
+  return "upgraded";
 };
 
 /**
@@ -615,8 +620,9 @@ const serve = async (configDir: string): Promise<void> => {
   for (const [name, value] of Object.entries(install.environment)) {
     process.env[name] = value;
   }
-  // What `bit start` handed off wins: it is what the operator just typed.
-  const handedOff = takeHandedOffPassword(configDir);
+  // What `bit start` handed off wins: it is what the operator just typed. The server
+  // deletes the file once the hash is stored (`passwordHandoff.ts`).
+  const handedOff = readHandedOffPassword(configDir);
   if (handedOff !== undefined) process.env["BIT_PASSWORD"] = handedOff;
   const bundled = join(dirname(entryPath()), "main.js");
   const main = existsSync(bundled)
@@ -625,7 +631,10 @@ const serve = async (configDir: string): Promise<void> => {
   await import(main);
 };
 
-export const main = async (argv: readonly string[]): Promise<number> => {
+export const main = async (
+  argv: readonly string[],
+  host: Host = liveHost,
+): Promise<number> => {
   const options = parseArguments(argv);
   switch (options.command) {
     case undefined:
@@ -636,15 +645,20 @@ export const main = async (argv: readonly string[]): Promise<number> => {
       console.log(VERSION);
       return 0;
   }
-  const configDir = resolveConfigDir(options.configDir, process.env);
+  const configDir = resolveConfigDir(options.configDir, host.shell);
+  // From source, never an installed bit's folder (release review L8; `release.ts`).
+  const releaseFolder = sourceRunRefusal(configDir);
+  if (releaseFolder !== undefined) throw new Refusal(releaseFolder);
   switch (options.command) {
     case "start":
-      await start(configDir);
+      await start(configDir, host);
       return 0;
     case "stop":
-      return (await stop(configDir, options.yes)) === "declined" ? 1 : 0;
+      return (await stop(configDir, options.yes, host)) === "declined"
+        ? DECLINED_STATUS
+        : 0;
     case "status":
-      await status(configDir);
+      await status(configDir, host);
       return 0;
     case "logs":
       return logs(configDir, options.follow);
@@ -655,14 +669,26 @@ export const main = async (argv: readonly string[]): Promise<number> => {
       await serve(configDir);
       return 0;
     case "backup":
-      await backup(configDir);
+      await backup(configDir, host);
       return 0;
     case "restore":
-      await restore(configDir, options.operands[0], options.yes);
-      return 0;
+      return (await restore(
+        configDir,
+        options.operands[0],
+        options.yes,
+        host,
+      )) === "declined"
+        ? DECLINED_STATUS
+        : 0;
     case "upgrade":
-      await upgrade(configDir, options.operands[0], options.yes);
-      return 0;
+      return (await upgrade(
+        configDir,
+        options.operands[0],
+        options.yes,
+        host,
+      )) === "declined"
+        ? DECLINED_STATUS
+        : 0;
     default:
       throw new Refusal(`unknown command ${options.command}\n\n${USAGE}`);
   }
