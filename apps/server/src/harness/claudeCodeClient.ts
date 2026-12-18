@@ -6404,9 +6404,14 @@ export const claudeCodeHarness = (
             ),
         });
         const kept = entries.filter((entry) => !isLocalCommandEntry(entry));
-        // Every model a stored entry names, in the catalogue's spelling.
+        /*
+         * Every model a stored entry names, in the catalogue's spelling. Among several entries
+         * resolving to one model, the session's chosen one: this process's record while it
+         * has one, else the caller's stored choice (fur, item 1) — after a restart the frames
+         * alone read as whichever entry was declared last (`modelSpellings.ts`).
+         */
         const respell = (model: string | undefined) =>
-          spellings.toCatalogue(model, record?.model);
+          spellings.toCatalogue(model, record?.model ?? read?.model);
         const live = record !== undefined && !record.closed;
         const subagents: SubagentCalls = new Map();
         /*

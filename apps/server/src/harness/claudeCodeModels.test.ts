@@ -997,3 +997,117 @@ describe("a stored level the model no longer offers is logged where it falls bac
     );
   });
 });
+
+describe("a stored reply is named for the entry the session chose (fur, item 1; fuq review 1, Q1-L1, Q1-L4)", () => {
+  /** z.ai's rows as its CLI lists them: two pairs of entries resolve to one model each. */
+  const ZAI_ROWS: readonly ModelInfo[] = [
+    row("default", FIVE, "glm-5.3[1m]"),
+    row("opus", FIVE, "glm-5.3"),
+    row("sonnet", FIVE, "glm-5.3-flash"),
+    row("haiku", FIVE, "glm-5.3-flash"),
+  ];
+
+  /** One stored reply per model, as the CLI's transcript names them: the provider's. */
+  const stored = (...models: readonly string[]) =>
+    models.map((model, index) => ({
+      type: "assistant" as const,
+      uuid: `u${String(index)}`,
+      session_id: "s",
+      message: {
+        id: `msg_${String(index)}`,
+        model,
+        content: [{ type: "text", text: `on ${model}` }],
+        usage: { input_tokens: 5, output_tokens: 1 },
+      },
+      parent_tool_use_id: null,
+      parent_agent_id: null,
+    }));
+
+  /** A server that has just started: it holds no session, and its CLI lists `rows`. */
+  const restarted = <A>(
+    rows: readonly ModelInfo[],
+    transcript: ReturnType<typeof stored>,
+    body: (harness: AgentHarness["Service"]) => Effect.Effect<A, unknown>,
+  ): Promise<A> =>
+    Effect.runPromise(
+      Effect.scoped(
+        Effect.flatMap(AgentHarness, body).pipe(
+          Effect.provide(
+            claudeCodeHarness({
+              controlTimeout: "2 seconds",
+              configDir: "/cc/zai",
+              sdk: {
+                ...NO_SESSION_SDK,
+                sessionMessages: () =>
+                  Promise.resolve(transcript as never as []),
+              },
+              modelLister: listing(() => Promise.resolve(rows)),
+            }),
+          ),
+          Effect.orDie,
+        ),
+      ),
+    );
+
+  const replayed = (
+    harness: AgentHarness["Service"],
+    model: string | undefined,
+  ) =>
+    Effect.map(
+      harness.messages("00000000-0000-4000-8000-00000000f0a1", {
+        ...(model === undefined ? {} : { model }),
+      }),
+      (entries) => entries.map((entry) => entry.model ?? "-"),
+    );
+
+  test("with no choice stored, a reply the CLI's list resolves is named by the list: the provider's name never reaches a screen (Q1-L1)", async () => {
+    const names = await restarted(
+      ZAI_ROWS,
+      stored("glm-5.3", "glm-5.3-flash"),
+      (harness) => replayed(harness, undefined),
+    );
+    // The entry declared last among those resolving to one model, as before this round.
+    expect(names).toEqual(["opus", "haiku"]);
+  });
+
+  test("the stored choice names it, even where another entry resolves to the same model and was declared after it (item 1)", async () => {
+    const names = await restarted(
+      ZAI_ROWS,
+      stored("glm-5.3", "glm-5.3[1m]"),
+      (harness) =>
+        Effect.all({
+          default: replayed(harness, "default"),
+          opus: replayed(harness, "opus"),
+          sonnet: replayed(harness, "sonnet"),
+        }),
+    );
+    expect(names.default).toEqual(["default", "default"]);
+    expect(names.opus).toEqual(["opus", "opus"]);
+    // A choice that resolves to another model (a switch since) names none of these.
+    expect(names.sonnet).toEqual(["opus", "opus"]);
+
+    const flash = await restarted(
+      ZAI_ROWS,
+      stored("glm-5.3-flash"),
+      (harness) =>
+        Effect.all({
+          sonnet: replayed(harness, "sonnet"),
+          haiku: replayed(harness, "haiku"),
+        }),
+    );
+    expect(flash).toEqual({ sonnet: ["sonnet"], haiku: ["haiku"] });
+  });
+
+  test("the context read after a restart names its measured call by the stored choice too (item 1)", async () => {
+    const used = await restarted(ZAI_ROWS, stored("glm-5.3"), (harness) =>
+      Effect.map(
+        harness.contextUsage("00000000-0000-4000-8000-00000000f0a2", {
+          model: "default",
+          breakdown: false,
+        }),
+        (usage) => usage.usedModel,
+      ),
+    );
+    expect(used).toBe("default");
+  });
+});

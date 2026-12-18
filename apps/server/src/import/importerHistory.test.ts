@@ -1024,3 +1024,33 @@ describe("the uploads folder the replay is given", () => {
     ).toEqual([`${importDirectory(TARGET, IMPORT)}/uploads`]);
   });
 });
+
+describe("the model the replay is told (fur, item 1)", () => {
+  test("the row's chosen model, which names a stored reply after a restart; a row read without one tells none", async () => {
+    const asked: (string | undefined)[] = [];
+    const replay = (over: Partial<RecordedImportSession>) =>
+      Effect.runPromise(
+        importerConversation({
+          resolver: HarnessResolver.fromEntries([
+            {
+              instance: STUB_INSTANCE,
+              harness: stubHarness({
+                messages: (_, read) => {
+                  asked.push(read?.model);
+                  return Effect.succeed([]);
+                },
+              }),
+            },
+          ]),
+          targetId: TARGET,
+          importId: IMPORT,
+          recorded: recorded(over),
+          liveSessionId: undefined,
+          importDirectory,
+        }),
+      );
+    await replay({ model: "default" });
+    await replay({});
+    expect(asked).toEqual(["default", undefined]);
+  });
+});
