@@ -79,7 +79,15 @@
  * changing harness mid-engagement is a new attempt rather than a retarget
  * (DECISIONS.md §15). Nothing here offers a way to move one.
  */
-import { Context, Duration, Effect, Fiber, Layer, Option, Schema } from "effect";
+import {
+  Context,
+  Duration,
+  Effect,
+  Fiber,
+  Layer,
+  Option,
+  Schema,
+} from "effect";
 
 import { AgentHarness } from "./agentHarness";
 import type { HarnessProcessError } from "./errors";

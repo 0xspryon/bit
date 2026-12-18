@@ -40,7 +40,9 @@ describe("an intent's question points one way (fuq, R1-L5)", () => {
   });
 
   test("the exploration intent's description and a draft's thesis say it too", () => {
-    expect(CREATE_EXPLORATION_INTENT_DESCRIPTION.replace(/\s+/g, " ")).toContain(
+    expect(
+      CREATE_EXPLORATION_INTENT_DESCRIPTION.replace(/\s+/g, " "),
+    ).toContain(
       "Its question points one way: one claim, whose yes is what a positive observation asserts; never which of two alternatives holds, since two alternatives are two intents.",
     );
     expect(described(SaveDraftArgs, "thesis")).toContain(

@@ -321,7 +321,10 @@ export const triageLayer = (options?: {
           if (agent._tag === "Failure") return failed(agent.failure.message);
           // The models as the harness says them now (fup, item 1): the one the pill names
           // (fuq, R1-L7).
-          yield* askHarnessModels(resolver, checkerInstances(choice.pill, resolver));
+          yield* askHarnessModels(
+            resolver,
+            checkerInstances(choice.pill, resolver),
+          );
           const pill = triagerPillFor(choice.pill, triagerCatalogue(resolver));
           const chosen = yield* Effect.result(
             resolver.resolve(pill.harness ?? undefined),

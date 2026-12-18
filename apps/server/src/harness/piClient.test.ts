@@ -441,8 +441,9 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
       await Effect.runPromise(f.harness.instance.refreshModels ?? Effect.void);
       expect(f.harness.instance.catalogueRead).toBe(false);
       expect(
-        f.harness.instance.models.find((entry) => entry.id === "fake/fake-think")
-          ?.optionDescriptors,
+        f.harness.instance.models.find(
+          (entry) => entry.id === "fake/fake-think",
+        )?.optionDescriptors,
       ).toBeUndefined();
       expect(await window()).toBe(known);
 

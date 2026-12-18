@@ -86,7 +86,9 @@ describe("decode-encoded-value (encv D6)", () => {
       '"no structure found" supports a claim that the value cannot be read or forged from what a client sees, and does not support a claim that it can.',
     ])
       expect(body).toContain(needle);
-    expect(body).not.toContain("to act as another account you hold is a positive");
+    expect(body).not.toContain(
+      "to act as another account you hold is a positive",
+    );
   });
 
   test("a JWT's HMAC secret is tried offline against a small list by default; guessing against the target needs a fact (fun, R1-L3)", () => {

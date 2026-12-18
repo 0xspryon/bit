@@ -634,8 +634,7 @@ export const CreateExplorationIntentArgs = Schema.Struct({
       "Stable operation identity. An exact retry replays and spends no budget; the same id with different arguments is refused as a conflict.",
   }),
   question: Schema.NonEmptyString.annotate({
-    description:
-      `The direction, as a question a bounded test could speak to. Not a task list. ${ONE_WAY_QUESTION}`,
+    description: `The direction, as a question a bounded test could speak to. Not a task list. ${ONE_WAY_QUESTION}`,
   }),
   anchor_observation_ids: Schema.Array(Schema.String).annotate({
     description:
@@ -808,8 +807,7 @@ export const ProposeIntentArgs = Schema.Struct({
       "Stable operation identity. An exact retry replays; the same id with different arguments is refused as a conflict.",
   }),
   question: Schema.NonEmptyString.annotate({
-    description:
-      `The side-quest, as a question a bounded test could speak to. Not a task list. ${ONE_WAY_QUESTION}`,
+    description: `The side-quest, as a question a bounded test could speak to. Not a task list. ${ONE_WAY_QUESTION}`,
   }),
   why: Schema.NonEmptyString.annotate({
     description:
@@ -893,8 +891,7 @@ export const CREATE_FINDING_INTENT_DESCRIPTION = [
 export const CreateFindingIntentArgs = Schema.Struct({
   ...createdIntentFields,
   question: Schema.NonEmptyString.annotate({
-    description:
-      `The claim to confirm, in one sentence: which request, as whom, produces what it should not. ${ONE_WAY_QUESTION}`,
+    description: `The claim to confirm, in one sentence: which request, as whom, produces what it should not. ${ONE_WAY_QUESTION}`,
   }),
   present_markers: Schema.Array(Schema.NonEmptyString).annotate({
     description:

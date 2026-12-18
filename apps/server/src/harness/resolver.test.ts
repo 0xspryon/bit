@@ -383,7 +383,7 @@ describe("asking instances for their models (fuq, R1-L7)", () => {
     ),
   });
 
-  test("only the instances named are asked; null is the first configured; \"all\" asks every ready one", async () => {
+  test('only the instances named are asked; null is the first configured; "all" asks every ready one', async () => {
     const asked: string[] = [];
     await withResolver(
       [

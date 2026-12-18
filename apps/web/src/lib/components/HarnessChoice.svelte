@@ -421,9 +421,9 @@
         {#if !asking && active !== undefined && shown.length === 0}
           <li class="no-results">
             <p>
-              No model here matches that. This list is what the harness said when
-              the picker opened, and an operator may still name one that is not on
-              it — whether a model runs is the harness's answer.
+              No model here matches that. This list is what the harness said
+              when the picker opened, and an operator may still name one that is
+              not on it — whether a model runs is the harness's answer.
             </p>
           </li>
         {/if}

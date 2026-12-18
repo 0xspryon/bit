@@ -338,7 +338,10 @@ describe("a stock instance offers the models its CLI lists, as it lists them (fu
     const built = await instanceOf({
       modelLister: listing(() =>
         Promise.resolve([
-          { ...row("default", ["low", "high"], "claude-opus-5-5"), displayName: "Default (recommended)" },
+          {
+            ...row("default", ["low", "high"], "claude-opus-5-5"),
+            displayName: "Default (recommended)",
+          },
           ...STOCK_ROWS.slice(1),
         ]),
       ),
