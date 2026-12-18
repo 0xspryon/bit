@@ -106,6 +106,7 @@ import {
 import { API_PREFIX } from "@bit/contracts";
 import { ALL_KEYS, CATALOGUE, ignoredSettings, settingsOrExit } from "@bit/env";
 import {
+  FINAL_EXIT_STATUS,
   FIRST_PASSWORD_FILE,
   RELEASE_VERSION,
   WEB_APP_DIRECTORY,
@@ -170,7 +171,13 @@ import { GoalCriticalActions } from "./plan/criticalActions";
 import { PlanSupervisor } from "./plan/planSupervisor";
 import { RoundOpener } from "./plan/roundOpener";
 import { McpCallCounter } from "./mcp/server";
-import { FleetStore, fleetPaths, startupRefusal } from "./persistence/fleet";
+import {
+  FleetStore,
+  finalStartupFailure,
+  fleetPaths,
+  startupRefusal,
+} from "./persistence/fleet";
+import { listBackups, writeRunVersion } from "./persistence/backups";
 import { ObservationStore } from "./persistence/store";
 import { TargetStores } from "./persistence/targetStores";
 import { harnessSelection, renderSelection, KNOWN_DRIVERS } from "./run/model";
@@ -338,7 +345,36 @@ const CONFIGURED_PASSWORD = SETTINGS.password;
  */
 const WORKSPACE_ROOT = resolveRoot(SETTINGS.workspaceRoot);
 
-const fleet = FleetStore.layer({ configDir: CONFIG_DIR, huntRoot: HUNT_ROOT });
+/**
+ * The fleet, which in a release backs every database up before it migrates any (release
+ * design §4): `backups.ts`. A source run takes none — its data is a developer's.
+ */
+const fleet = FleetStore.layer(
+  { configDir: CONFIG_DIR, huntRoot: HUNT_ROOT },
+  {
+    upgradeBackup:
+      RELEASE_VERSION === undefined
+        ? undefined
+        : { toVersion: RELEASE_VERSION },
+  },
+);
+
+/**
+ * The newest backup of this installation as a sentence's tail, or `""` when there is none.
+ * A release names it beside every database that did not open, so the way back is on the
+ * same line as the problem (`bit restore <folder>`).
+ */
+const newestBackupHint = (): string => {
+  const newest = Effect.runSync(
+    listBackups(CONFIG_DIR).pipe(
+      Effect.map((all) => all[0]),
+      Effect.orElseSucceed(() => undefined),
+    ),
+  );
+  return newest === undefined
+    ? ""
+    : ` The newest backup is ${newest.directory} (taken by ${newest.manifest.version} before ${newest.manifest.fromVersion} → ${newest.manifest.toVersion}); \`bit restore ${newest.directory}\` puts it back.`;
+};
 
 /**
  * Where this installation records the OS processes it owns.
@@ -506,7 +542,20 @@ const prepareFleet = Effect.gen(function* () {
     console.error(
       `fleet: ${String(unavailable.length)} target(s) unavailable, each for the reason on its line above, and refused by name until that is fixed: ${unavailable
         .map((outcome) => outcome.targetId)
-        .join(", ")}`,
+        .join(
+          ", ",
+        )}.${RELEASE_VERSION === undefined ? "" : newestBackupHint()}`,
+    );
+  }
+  // The version that ran here, for the next start's backup (`backups.ts`): written only
+  // after the fleet migrated, so a start that failed leaves the previous one in place.
+  if (RELEASE_VERSION !== undefined) {
+    yield* writeRunVersion(CONFIG_DIR, RELEASE_VERSION).pipe(
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          console.error(`fleet: ${error.reason}`);
+        }),
+      ),
     );
   }
 });
@@ -1836,11 +1885,25 @@ const booted = await Effect.runPromiseExit(
 );
 // A data folder this build must not write is refused in one sentence, like the other
 // unusable startup inputs (goal port P2 review); any other failed boot is thrown as before.
+//
+// In a release, a start that no restart can fix exits with `FINAL_EXIT_STATUS`, which the
+// service's `RestartPreventExitStatus` does not restart (release design §4): a backup due
+// before a migration that could not be taken, a control database that did not migrate, and
+// a folder another build wrote. Restarting into each would loop on the same sentence.
 if (Exit.isFailure(booted)) {
+  const final = finalStartupFailure(booted.cause);
+  if (final !== undefined) {
+    console.error(
+      final.kind === "control-migration" && RELEASE_VERSION !== undefined
+        ? `${final.sentence}.${newestBackupHint()}`
+        : final.sentence,
+    );
+    process.exit(RELEASE_VERSION === undefined ? 1 : FINAL_EXIT_STATUS);
+  }
   const refusal = startupRefusal(booted.cause);
   if (refusal !== undefined) {
     console.error(refusal);
-    process.exit(1);
+    process.exit(RELEASE_VERSION === undefined ? 1 : FINAL_EXIT_STATUS);
   }
   throw Cause.squash(booted.cause);
 }
