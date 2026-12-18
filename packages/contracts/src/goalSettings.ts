@@ -537,7 +537,8 @@ const pillProblems = (
      * Only its level changed (fuq review 1, Q1-n3): the model is the stored one and would be
      * kept, so the sentence says that the level change is what makes it a change.
      */
-    const before = previous === undefined ? undefined : normalizedPill(previous);
+    const before =
+      previous === undefined ? undefined : normalizedPill(previous);
     const levelOnly =
       !unchanged &&
       before !== undefined &&

@@ -220,12 +220,13 @@ export const OPENCODE_REMOVED =
  * driver the entry names (fuq review 1, Q1-n4): each harness says in its own way which model
  * an entry is.
  */
-export const REPORTED_AS_REMOVED: Readonly<Record<"claude-code" | "pi", string>> =
-  {
-    "claude-code":
-      ": bit no longer reads it. The Claude Code CLI's own model list says which model each entry resolves to; remove the field",
-    pi: ": bit no longer reads it. Pi names each model in full, as its own model list gives it; remove the field",
-  };
+export const REPORTED_AS_REMOVED: Readonly<
+  Record<"claude-code" | "pi", string>
+> = {
+  "claude-code":
+    ": bit no longer reads it. The Claude Code CLI's own model list says which model each entry resolves to; remove the field",
+  pi: ": bit no longer reads it. Pi names each model in full, as its own model list gives it; remove the field",
+};
 
 /** Said after an instance file's `modelLabels` is refused (fuq, item 7). */
 export const MODEL_LABELS_REMOVED =

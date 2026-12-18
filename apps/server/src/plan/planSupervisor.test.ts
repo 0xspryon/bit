@@ -3573,9 +3573,7 @@ describe("a round runs its chain", () => {
       );
     const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
       askTimeout: "10 millis",
-      resolver: askedFresh.pipe(
-        Layer.provide(fakeClient(scriptFor, recorder)),
-      ),
+      resolver: askedFresh.pipe(Layer.provide(fakeClient(scriptFor, recorder))),
     });
     await ready;
     const stages = await runtime.runPromise(
@@ -3583,25 +3581,27 @@ describe("a round runs its chain", () => {
         const input = yield* goal(root, workspace, "goal_thinking_asked");
         yield* Effect.flatMap(TargetStores, (stores) =>
           withTargetStore(stores, TARGET, (store) =>
-            Effect.flatMap(store.goalSettings("goal_thinking_asked"), (stored) =>
-              store.saveGoalSettings(
-                "goal_thinking_asked",
-                {
-                  ...stored.settings,
-                  plannerChain: [
-                    {
-                      definitionId: "main-agent",
-                      brief: "",
-                      pill: {
-                        harness: null,
-                        model: "scripted/model",
-                        thinking: "high",
+            Effect.flatMap(
+              store.goalSettings("goal_thinking_asked"),
+              (stored) =>
+                store.saveGoalSettings(
+                  "goal_thinking_asked",
+                  {
+                    ...stored.settings,
+                    plannerChain: [
+                      {
+                        definitionId: "main-agent",
+                        brief: "",
+                        pill: {
+                          harness: null,
+                          model: "scripted/model",
+                          thinking: "high",
+                        },
                       },
-                    },
-                  ],
-                },
-                stored.version,
-              ),
+                    ],
+                  },
+                  stored.version,
+                ),
             ),
           ),
         ).pipe(Effect.orDie);

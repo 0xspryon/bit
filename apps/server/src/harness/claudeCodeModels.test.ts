@@ -875,7 +875,8 @@ describe("the start's model list runs contained and leaves nothing behind (fun f
     const records = mkdtempSync(join(tmpdir(), "bit-cc-models-"));
     const config = mkdtempSync(join(tmpdir(), "bit-cc-config-"));
     const pids: number[] = [];
-    let child: { signalCode: string | null; exitCode: number | null } | undefined;
+    let child:
+      { signalCode: string | null; exitCode: number | null } | undefined;
     const options: ClaudeCodeHarnessOptions = {
       recordDirectory: records,
       configDir: config,
@@ -902,9 +903,7 @@ describe("the start's model list runs contained and leaves nothing behind (fun f
         );
       },
     };
-    await held(options, () =>
-      until(() => readdirSync(records).length === 0),
-    );
+    await held(options, () => until(() => readdirSync(records).length === 0));
     expect(pids).toHaveLength(1);
     expect(child?.exitCode).toBe(0);
     expect(child?.signalCode).toBeNull();
@@ -924,7 +923,10 @@ describe("the start's model list runs contained and leaves nothing behind (fun f
     for (const name of others)
       writeFileSync(
         join(config, "sessions", name),
-        JSON.stringify({ pid: Number(name.split(".")[0]), startedAt: Date.now() }),
+        JSON.stringify({
+          pid: Number(name.split(".")[0]),
+          startedAt: Date.now(),
+        }),
       );
     const pids: number[] = [];
     const options: ClaudeCodeHarnessOptions = {
