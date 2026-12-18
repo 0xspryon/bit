@@ -775,6 +775,20 @@ describe("the refusal of a newer data folder (review n4)", () => {
     );
   });
 
+  test("a manual backup is named as one, not as an upgrade from a version to itself", () => {
+    const manual = {
+      directory: "/cfg/backups/20261218T000000Z-v0.0.0-b",
+      manifest: {
+        ...newest.manifest,
+        reason: "manual",
+        fromVersion: "0.0.0-b",
+      },
+    } as const;
+    expect(withRestoreAdvice("other", manual)).toBe(
+      "other. The newest backup is /cfg/backups/20261218T000000Z-v0.0.0-b (made by bit backup under 0.0.0-b at 2026-12-18T00:00:00.000Z); `bit restore /cfg/backups/20261218T000000Z-v0.0.0-b` puts it back.",
+    );
+  });
+
   test("without a backup it is the sentence as it was", () => {
     expect(withRestoreAdvice(sentence, undefined)).toBe(sentence);
     expect(withRestoreAdvice("other", newest)).toEndWith("puts it back.");

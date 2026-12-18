@@ -742,7 +742,13 @@ export const withRestoreAdvice = (
   newest: Backup | undefined,
 ): string => {
   if (newest === undefined) return sentence;
-  const restore = `The newest backup is ${newest.directory} (taken by ${newest.manifest.version} before ${newest.manifest.fromVersion} → ${newest.manifest.toVersion}); \`bit restore ${newest.directory}\` puts it back`;
+  const { manifest } = newest;
+  // A manual backup has no upgrade to name: "before 1.2.0 → 1.2.0" read as if one was due.
+  const taken =
+    manifest.reason === "manual"
+      ? `made by bit backup under ${manifest.version} at ${manifest.createdAt}`
+      : `taken by ${manifest.version} before ${manifest.fromVersion} → ${manifest.toVersion}`;
+  const restore = `The newest backup is ${newest.directory} (${taken}); \`bit restore ${newest.directory}\` puts it back`;
   const tail = ` — ${FRESH_FOLDER_ADVICE}`;
   return sentence.endsWith(tail)
     ? `${sentence.slice(0, -tail.length)}. ${restore}. Otherwise, ${FRESH_FOLDER_ADVICE}.`
