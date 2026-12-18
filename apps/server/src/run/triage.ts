@@ -70,6 +70,7 @@ import {
   bitMcpServerName,
   triageClaimName,
   triagerPillFor,
+  type ModelPill,
   type SettingsCatalogue,
   type TriageCause,
   type TriageTrigger,
@@ -171,6 +172,20 @@ type RunOutcome =
       readonly cause: TriageCause;
       readonly reason: string;
     };
+
+/**
+ * The instances a triager's or report reviewer's start asks for their models (fuq, R1-L7):
+ * the one its pill names — the resolver's default for a pill that names a model only — and
+ * every instance only for a pill that names neither, whose default rule picks across them
+ * all ({@link triagerPillFor}).
+ */
+export const checkerInstances = (
+  pill: ModelPill,
+  resolver: HarnessResolver["Service"],
+): "all" | readonly (string | null)[] =>
+  pill.harness === null && pill.model === null
+    ? "all"
+    : [pill.harness ?? resolver.defaultInstanceId ?? null];
 
 /** The harness instances as the triager's default-model rule reads them. */
 export const triagerCatalogue = (
@@ -304,8 +319,12 @@ export const triageLayer = (options?: {
             agentNamed(store, targetId, choice.definitionId, "triager"),
           );
           if (agent._tag === "Failure") return failed(agent.failure.message);
-          // The harnesses' models as they say them now (fup, item 1).
-          yield* askHarnessModels(resolver);
+          // The models as the harness says them now (fup, item 1): the one the pill names
+          // (fuq, R1-L7).
+          yield* askHarnessModels(
+            resolver,
+            checkerInstances(choice.pill, resolver),
+          );
           const pill = triagerPillFor(choice.pill, triagerCatalogue(resolver));
           const chosen = yield* Effect.result(
             resolver.resolve(pill.harness ?? undefined),

@@ -174,7 +174,7 @@ import type { WindDownWhy } from "../persistence/windDownStore";
 import { SessionTasks } from "../agent/sessionTasks";
 import { butlerTask, plannerTask } from "../agent/taskContent";
 import { WorkerActivity } from "../run/workerActivity";
-import { thinkingOptions } from "../harness/modelOptions";
+import { askModels, thinkingOptions } from "../harness/modelOptions";
 import { HarnessResolver, type ResolvedHarness } from "../harness/resolver";
 import { FleetStore } from "../persistence/fleet";
 import * as identifier from "../persistence/identifier";
@@ -1154,6 +1154,9 @@ const make = Effect.fnUntraced(function* (options?: {
         plan.kind === "main" && input.model !== undefined
           ? input.model
           : (plan.agent.pill.model ?? harness.instance.defaultModel);
+      // Against the harness's answer of the last few seconds (fuq, R1-L2), as every other
+      // session start resolves its level: not whatever the instance last heard.
+      yield* askModels(harness);
       const thinking = thinkingOptions(
         harness,
         model,

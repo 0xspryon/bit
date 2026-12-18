@@ -12,8 +12,13 @@ import type {
   PromptRole,
 } from "@bit/contracts";
 
+import { App } from "../../src/lib/app.svelte";
 import ModelPillPicker from "../../src/lib/components/ModelPillPicker.svelte";
-import { click, mountInto, settle, type Mounted } from "./dom";
+import { harnessAskContext } from "../../src/lib/harnessAsk";
+import { FakeCountdown } from "../fakeCountdown";
+import { FakeServer } from "../fakeServer";
+import { click, mountInto, press, settle, type Mounted } from "./dom";
+import HeldPill from "./fixtures/HeldPill.svelte";
 
 let mounted: Mounted[] = [];
 afterEach(() => {
@@ -246,5 +251,87 @@ describe("a settings pill over two Claude Code instances and Pi", () => {
       thinking: "high",
     });
     expect(levelMinWidth(high)).toBe("4ch");
+  });
+});
+
+describe("the picker asks the harnesses when it opens (fuq, R1-L1)", () => {
+  test("one ask of the instance shown per opening, and one when the rail moves; a loading line and no rows while it is out, the rows once it answers", async () => {
+    const fake = new FakeServer();
+    fake.onHarnesses = () => ({ _tag: "Ok", value: [...INSTANCES] });
+    const app = new App(fake, new FakeCountdown());
+    mounted.push(
+      mountInto(
+        HeldPill,
+        {
+          start: { harness: "cc-zai", model: "sonnet", thinking: "high" },
+          instances: INSTANCES,
+          role: "challenger" as PromptRole,
+          label: "Goal agent harness, model and thinking",
+        },
+        harnessAskContext({
+          ask: (instance) => app.askHarnesses(instance),
+          asking: (instance) => app.askingHarness(instance),
+        }),
+      ),
+    );
+    const chip = document.querySelector<HTMLButtonElement>("button.chip");
+    if (chip === null) throw new Error("no pill");
+    const asked = () =>
+      fake.calls
+        .filter((call) => call.method === "harnesses")
+        .map((call) => String(call.args[1]));
+    await settle();
+    expect(fake.countOf("harnesses")).toBe(0);
+
+    const release = fake.hold("harnesses");
+    click(chip);
+    await settle();
+    expect(fake.countOf("harnesses")).toBe(1);
+    // The pill's own instance alone: another that is slow to answer does not hold it.
+    expect(asked()).toEqual(["cc-zai"]);
+    const status = document.querySelector(".models-asking");
+    expect(said(status)).toBe(
+      "Asking Claude Code · z.ai which models it offers…",
+    );
+    expect(status?.getAttribute("role")).toBe("status");
+    expect(
+      document.querySelector(".model-list")?.getAttribute("aria-busy"),
+    ).toBe("true");
+    expect(document.querySelectorAll(".model-list .model-row").length).toBe(0);
+
+    release();
+    await settle();
+    expect(document.querySelector(".models-asking")).toBeNull();
+    expect(
+      document.querySelector(".model-list")?.hasAttribute("aria-busy"),
+    ).toBe(false);
+    expect(
+      [...document.querySelectorAll(".model-list .model-name")].map((row) =>
+        said(row),
+      ),
+    ).toEqual(["GLM-5.3", "glm-5.3-flash"]);
+    expect(fake.countOf("harnesses")).toBe(1);
+
+    // Another instance in the rail: that one is asked, and only it says it is asking.
+    const held = fake.hold("harnesses");
+    const pi = [...document.querySelectorAll<HTMLElement>(".rail-row")].find(
+      (row) => said(row).includes("Pi · z.ai"),
+    );
+    if (pi === undefined) throw new Error("no Pi row");
+    click(pi);
+    await settle();
+    expect(asked()).toEqual(["cc-zai", "pi-zai"]);
+    expect(said(document.querySelector(".models-asking"))).toBe(
+      "Asking Pi · z.ai which models it offers…",
+    );
+    held();
+    await settle();
+    expect(document.querySelector(".models-asking")).toBeNull();
+
+    press("Escape");
+    await settle();
+    click(chip);
+    await settle();
+    expect(fake.countOf("harnesses")).toBe(3);
   });
 });

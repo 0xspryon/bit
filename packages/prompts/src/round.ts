@@ -279,7 +279,9 @@ Read the record and every draft in your task, decide what is worth investigating
 next, and promote the round: create intents for those directions, and record what you
 concluded. You do not run anything: a worker agent picks up each intent later and
 records observations under it. An intent is a question a bounded test could speak to,
-not a task list and not a plan of work.
+not a task list and not a plan of work. Its question points one way: one claim, whose
+yes is what a positive observation asserts. Never ask which of two alternatives holds;
+two alternatives are two intents.
 
 You may promote at most {{ V.round_intents_limit }} intent(s) in this round. Fewer is
 a legitimate answer and zero is a legitimate answer. The limit is a property of this
@@ -532,9 +534,10 @@ HOW TO WORK
    line of the briefing means.
 2. Drop any direction an intent already covers or an observation already answers.
    Keep at most {{ V.round_intents_limit }} drafts; prefer one claim and one
-   condition per draft — a claim may span a flow of several requests. You may
-   draft from a note the briefing's "Notes from the operator" lists; only the main
-   agent resolves notes, and only it asks the operator questions.`),
+   condition per draft — a claim may span a flow of several requests. A draft points
+   one way: never which of two alternatives holds, since two alternatives are two
+   drafts. You may draft from a note the briefing's "Notes from the operator" lists;
+   only the main agent resolves notes, and only it asks the operator questions.`),
   block("output_format"),
   text(`
 ${CHALLENGER_CONSTRAINTS_RULE}

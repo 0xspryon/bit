@@ -192,16 +192,24 @@ your duplicate and send again as the answer says.
    hash of a known input. Stop after the steps above: that is a result, not a failure.
    Never invent a structure. Record it as **one** observation, not one per check, whose
    \`result_line\` is the words "no structure found" and nothing else. What you sampled
-   and checked goes in its interpretation, not in that line.
+   and checked goes in its interpretation, not in that line. Its outcome follows the rule
+   below: "no structure found" supports a claim that the value cannot be read or forged
+   from what a client sees, and does not support a claim that it can.
 
 ## What to record
 
 One observation per thing you established, citing the requests that show it: what the
 value encodes, how it is made where you know, and whether you could forge, swap or
 predict it — with the request sent with the altered value and the
-response that shows whose data came back. A value you could forge or swap to act as
-another account you hold is a positive: report it as your intent's end asks, and the
-planner follows it up with a finding intent.
+response that shows whose data came back.
+
+The outcome says whether your intent's claim held — what a yes to its question asserts —
+never whether you found a weakness. Record the claim as your intent states it, in its own
+direction. A value you could forge or swap to act as another account you hold supports a
+claim that it can be forged or swapped, and refutes a claim that it is bound to its
+account: positive for the first, negative for the second, with the same requests cited.
+Either way report it as your intent's end asks; the planner follows a forgeable value up
+with a finding intent.
 
 ## Do not
 

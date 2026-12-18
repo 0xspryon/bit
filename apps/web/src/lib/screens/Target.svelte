@@ -43,8 +43,16 @@
   import { IconSearch } from "../icons";
   import { navItems } from "../mock";
   import type { App } from "../app.svelte";
+  import { setHarnessAsk } from "../harnessAsk";
 
   let { app }: { app: App } = $props();
+
+  // A model picker on any page of the target asks the harnesses again when it opens (fuq,
+  // R1-L1). Read through `app` at ask time, so the context needs no props of its own.
+  setHarnessAsk({
+    ask: (instance) => app.askHarnesses(instance),
+    asking: (instance) => app.askingHarness(instance),
+  });
 
   let item = $derived(navItems.find((i) => i.id === app.navItem));
   let label = $derived(item?.label ?? "Settings");

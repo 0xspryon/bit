@@ -19,8 +19,9 @@
     ModelOptionSelection,
     PromptRole,
   } from "@bit/contracts";
-  import type { Snippet } from "svelte";
+  import { untrack, type Snippet } from "svelte";
 
+  import { harnessAsk } from "../harnessAsk";
   import { instanceOf, modelDescriptorsIn, modelNameIn } from "../modelNames";
 
   import HarnessChoice from "./HarnessChoice.svelte";
@@ -154,6 +155,22 @@
   const leaves = () => () => {
     onLeave?.();
   };
+
+  /**
+   * The instance shown asked again each time the dialog opens, and when the rail moves to
+   * another (fuq, R1-L1): the list it shows is that instance's answer of the last few
+   * seconds, not the one read at sign-in, and no other instance's answer holds it. While the
+   * answer is on its way the model list says so rather than showing a list about to change.
+   * By id: the instance object is replaced when the answer lands, and that is no reason to
+   * ask again.
+   */
+  const ask = harnessAsk();
+  let activeId = $derived(active?.instanceId);
+  $effect(() => {
+    const id = activeId;
+    if (open) untrack(() => void ask?.ask(id));
+  });
+  let asking = $derived(open && (ask?.asking(activeId) ?? false));
 </script>
 
 <div class="picker" {@attach leaves}>
@@ -188,6 +205,7 @@
         {active}
         {role}
         {model}
+        {asking}
         bind:query
         {onPickInstance}
         {onPickModel}

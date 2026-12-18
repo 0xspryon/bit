@@ -1880,8 +1880,10 @@ export class App {
   /**
    * Every harness instance the server configures, ready or not.
    *
-   * Server-fed and read once per session: it is the server's configuration plus what it
-   * observed bringing each harness up, so it does not move while the server runs.
+   * Server-fed: the server's configuration, what it observed bringing each harness up, and
+   * each harness's answer of the last few seconds for which models it offers. That answer
+   * moves while the server runs (fup, item 1), so a picker asks again each time it opens
+   * ({@link askHarnesses}; fuq, R1-L1).
    *
    * **The unusable ones are kept.** `ready` is false on them and `reason` says why, and
    * the picker shows them with that sentence instead of dropping them — a configured
@@ -2407,8 +2409,9 @@ export class App {
       this.password = "";
       this.screen = "welcome";
       await this.loadTargets();
-      // Once per session, with the target list: the harness configuration does not move
-      // while a server runs, and the composer on every open target reads the same answer.
+      // With the target list, so the composer on every open target has an answer to draw;
+      // a picker asks again when it opens (fuq, R1-L1), since the models a harness offers
+      // move while the server runs.
       await this.loadHarnesses();
       this.releaseRequestedPlace();
     } finally {
@@ -7005,8 +7008,52 @@ export class App {
    * if there is no harness comes from the server with its own words. An empty picker is
    * better than a picker full of guesses.
    */
-  async loadHarnesses() {
-    const call = await this.client.harnesses(this.serverUrl);
+  /**
+   * The asks of the harnesses with the server ({@link askHarnesses}), by the instance each
+   * asks (`*`: all of them): a picker shows it is asking rather than a list that may be
+   * about to change.
+   */
+  harnessesAsking = $state<ReadonlySet<string>>(new Set());
+  /**
+   * The state picker declared {@link harnesses} (a scenario): there is no server to ask, so
+   * a picker opening shows them as they are.
+   */
+  harnessesDeclared = $state(false);
+  readonly #harnessAsks = new Map<string, Promise<void>>();
+
+  /**
+   * Asks the server which models a harness offers now, for a picker that has just opened or
+   * moved to another instance (fuq, R1-L1): the list it shows is that instance's answer, not
+   * one read at sign-in, and another instance that is slow to answer does not hold it.
+   * `instance` absent: every instance. An ask of the same instance while one is with the
+   * server shares it; the server's own few-second reuse makes a repeat cheap.
+   */
+  askHarnesses(instance?: string): Promise<void> {
+    if (this.harnessesDeclared) return Promise.resolve();
+    const key = instance ?? "*";
+    const pending = this.#harnessAsks.get(key);
+    if (pending !== undefined) return pending;
+    this.harnessesAsking = new Set([...this.harnessesAsking, key]);
+    const asked = this.loadHarnesses(instance).finally(() => {
+      this.harnessesAsking = new Set(
+        [...this.harnessesAsking].filter((each) => each !== key),
+      );
+      this.#harnessAsks.delete(key);
+    });
+    this.#harnessAsks.set(key, asked);
+    return asked;
+  }
+
+  /** Whether an ask that covers `instance` is with the server ({@link askHarnesses}). */
+  askingHarness(instance?: string): boolean {
+    return (
+      this.harnessesAsking.has("*") ||
+      (instance !== undefined && this.harnessesAsking.has(instance))
+    );
+  }
+
+  async loadHarnesses(instance?: string) {
+    const call = await this.client.harnesses(this.serverUrl, instance);
     if (call._tag === "Refused") {
       if (call.error._tag === "Unauthenticated") this.signOut("expired");
       return;
@@ -7936,6 +7983,7 @@ export class App {
    */
   reset() {
     this.screen = "connect";
+    this.harnessesDeclared = false;
     this.password = "";
     this.connectError = "none";
     this.connectDetail = "";
@@ -8287,6 +8335,7 @@ export const scenarios: Scenario[] = [
       // There is no server to ask which harnesses are ready or which model an import would
       // run on, so the chip's picker is given declared ones.
       a.harnesses = mockHarnesses();
+      a.harnessesDeclared = true;
       a.harnessesLoaded = true;
       a.importerModel = mockImporterModel();
       a.importer.load(state);
@@ -8344,6 +8393,7 @@ export const scenarios: Scenario[] = [
       a.importerIndex = mockImporterIndex(Date.now());
       a.importerIndexTargetId = "acme-corp";
       a.harnesses = mockHarnesses();
+      a.harnessesDeclared = true;
       a.harnessesLoaded = true;
       a.importerModel = mockImporterModel();
     },

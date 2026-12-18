@@ -1421,6 +1421,13 @@ export const HarnessInstanceView = Schema.Struct({
    * older answers, and read as true.
    */
   catalogueKnown: Schema.optional(Schema.Boolean),
+  /**
+   * True when this instance was asked for this answer and had not answered in time (fuq,
+   * R1-L7): its {@link models} are what it said last, {@link notice} says so, and
+   * {@link catalogueKnown} is false. The ask goes on, so asking again shortly gets its
+   * answer. Absent: it answered, or was not asked.
+   */
+  answering: Schema.optional(Schema.Boolean),
 });
 export type HarnessInstanceView = typeof HarnessInstanceView.Type;
 
@@ -2193,8 +2200,15 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
      * {@link HarnessInstanceView}. A client filters by `ready` to decide what to offer and
      * shows the rest with what they said, which is the one behaviour this endpoint exists
      * to make possible.
+     *
+     * **Each answer is asked now** (fup, item 1), every instance's on its own, for a few
+     * seconds at most (fuq, R1-L7). `instance` asks that one alone (fuq, R1-L1: a picker
+     * asks the instance it shows, so another instance that is slow to answer does not hold
+     * it); the others are listed as they last answered. An id this server does not
+     * configure asks nothing.
      */
     HttpApiEndpoint.get("harnesses", "/harnesses", {
+      query: { instance: Schema.optional(Schema.String) },
       success: Schema.Array(HarnessInstanceView),
     }),
     /**

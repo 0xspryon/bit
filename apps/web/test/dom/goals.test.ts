@@ -1668,7 +1668,7 @@ describe("a goal's Settings tab (H6)", () => {
 });
 
 describe("fix round 2: the check's scope, its warnings, and focus", () => {
-  test("on a goal's tab, a goal-agent problem is neither counted nor blocking; the defaults page marks it", async () => {
+  test("on a goal's tab, a goal-agent problem is neither counted nor blocking; the defaults page checks it", async () => {
     const unlisted = {
       ...builtInGoalSettings(),
       goalAgent: {
@@ -1694,12 +1694,24 @@ describe("fix round 2: the check's scope, its warnings, and focus", () => {
     expect(text()).not.toContain("to fix before saving");
     expect((button("Save") as HTMLButtonElement).disabled).toBe(false);
 
-    // The defaults page shows the goal agent, so it marks the same problem beside it.
+    // The defaults page shows the goal agent, so it checks it: stored and unchanged, the
+    // unlisted model is the server's warning (fuq, R1-M1), and nothing holds Save.
+    const kept =
+      "The goal agent names the model 'claude-unlisted', which Claude Code does not list now; it is kept, and runs on it name it as stored until it is changed.";
     result.fake.onGoalDefaults = (_b, targetId) =>
-      ok(goalDefaultsView({ targetId, version: 3, settings: unlisted }));
+      ok(
+        goalDefaultsView({
+          targetId,
+          version: 3,
+          settings: unlisted,
+          warnings: [{ path: "goalAgent", message: kept }],
+        }),
+      );
     result.app.openTargetSettings();
     await settle();
-    expect(text()).toContain(
+    expect(text()).toContain(kept);
+    expect(text()).not.toContain("to fix before saving");
+    expect(text()).not.toContain(
       "The goal agent names the model 'claude-unlisted', which Claude Code does not list.",
     );
   });

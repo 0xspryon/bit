@@ -1816,7 +1816,8 @@ export class FakeServer implements ServerClient {
   onBriefingCeiling: (baseUrl: string) => Answer<"briefingCeiling"> = () =>
     ok({ maxChars: 320_000 });
 
-  onHarnesses: (baseUrl: string) => Answer<"harnesses"> = () => ok([]);
+  onHarnesses: (baseUrl: string, instance?: string) => Answer<"harnesses"> =
+    () => ok([]);
 
   onImporterModel: (baseUrl: string) => Answer<"importerModel"> = () =>
     ok(importerModelView());
@@ -2669,8 +2670,12 @@ export class FakeServer implements ServerClient {
   stageNarration = (...args: Parameters<ServerClient["stageNarration"]>) =>
     this.record("stageNarration", args, () => this.onStageNarration(...args));
 
-  harnesses = (baseUrl: string) =>
-    this.record("harnesses", [baseUrl], () => this.onHarnesses(baseUrl));
+  harnesses = (baseUrl: string, instance?: string) =>
+    this.record(
+      "harnesses",
+      instance === undefined ? [baseUrl] : [baseUrl, instance],
+      () => this.onHarnesses(baseUrl, instance),
+    );
 
   importerModel = (baseUrl: string) =>
     this.record("importerModel", [baseUrl], () =>

@@ -27,13 +27,12 @@
  *   { "id": "claude-code", "driver": "claude-code" },
  *   { "id": "cc-zai", "driver": "claude-code", "displayName": "Claude Code · z.ai",
  *     "configDir": "/abs/path/cc_z_ai", "provider": "zai",
- *     "models": [ { "id": "opus", "label": "GLM-5.3", "reportedAs": "glm-5.3" },
- *                 { "id": "sonnet", "label": "GLM-5.3 Flash", "reportedAs": "glm-5.3-flash" } ],
+ *     "models": [ { "id": "opus", "label": "GLM-5.3" },
+ *                 { "id": "sonnet", "label": "GLM-5.3 Flash" } ],
  *     "defaultModel": "sonnet", "maxRetries": 1 },
  *   { "id": "pi-zai", "driver": "pi", "displayName": "Pi · z.ai",
  *     "models": [ { "id": "zai/glm-5.3-flash", "label": "GLM-5.3 Flash" } ] },
- *   { "id": "claude-code-2", "driver": "claude-code", "displayName": "Claude Code (work)",
- *     "modelLabels": { "claude-haiku-4-5": "Claude Haiku 4.5" } }
+ *   { "id": "claude-code-2", "driver": "claude-code", "displayName": "Claude Code (work)" }
  * ] }
  * ```
  *
@@ -51,9 +50,9 @@
  *   when absent.
  * - `models` (Claude Code): the picker's catalogue, in the spelling a run asks with — for
  *   an aliasing instance the aliases (`sonnet`), since those are what the instance's
- *   settings map. `label` is what a screen shows; `reportedAs` is the spelling the CLI's
- *   frames name the model by (`glm-5.3-flash`), so a frame can be matched back to the
- *   entry before any session has said it (see `claudeCodeClient.ts`'s model spellings).
+ *   settings map. `label` is what a screen shows; absent, the provider's name for the
+ *   model, which the CLI's own list states (`opus` resolves to `glm-5.3`) and which is how
+ *   a frame naming `glm-5.3` is matched back to the entry (`modelSpellings.ts`).
  *   It is the operator's choice, not a list of bit's: the thinking levels each entry
  *   offers are still the CLI's, asked when bit needs them (fup, item 1). Absent: the
  *   models the CLI lists for the folder, asked the same way; bit writes none down.
@@ -73,12 +72,13 @@
  *   labels. Absent: every model Pi lists for the providers it holds credentials for, asked
  *   when bit needs the list (`piClient.ts`, fup item 1). Pi's frames name a model the way it was asked for, so
  *   there is no `reportedAs`.
- * - `modelLabels` (either driver): `{ "<model id>": "<label>" }`, what a screen shows for a
- *   model of the instance's catalogue whichever way that catalogue came — the models the
- *   Claude Code CLI lists (`{ "claude-haiku-4-5": "Claude Haiku 4.5" }`), Pi's, or
- *   `models`. It beats a name the driver reports (Pi names every model it lists), but a
- *   `models` entry's own `label` wins. It only labels: a model it names that the catalogue
- *   lacks is not added. Nothing in code labels a model by name.
+ * - No `reportedAs` on a model (fuq, item 7): the CLI's list says which model each value
+ *   resolves to, and a live z.ai check matched every frame to its entry without it. A file
+ *   that still has it is refused, saying so.
+ * - No `modelLabels` (fuq, item 7): a model is shown by the name its harness gives it — the
+ *   Claude Code CLI's `displayName`, Pi's name — or by a `models` entry's own `label`. The
+ *   field existed to name the models of a list bit wrote down, and that list is gone; a
+ *   file that still has it is refused, saying so.
  * - `memoryMax` (either driver): a cap on each session's systemd scope — the Pi process or
  *   the Claude Code CLI, and everything it starts — in systemd's spelling (`2G`, `512M`: a whole number, then K, M, G or T), with no swap.
  *   A session over it is stopped whole and ends as a process death that says so
@@ -108,16 +108,8 @@ const Trimmed = Schema.NonEmptyString.check(Schema.isTrimmed());
 const ConfiguredModel = Schema.Struct({
   id: Trimmed,
   label: Schema.optionalKey(Trimmed),
-  reportedAs: Schema.optionalKey(Trimmed),
 });
 export type ConfiguredModel = typeof ConfiguredModel.Type;
-
-/**
- * Labels for models by id, over whatever catalogue the instance has (goal port D1): the
- * models the harness lists, or `models`. Labels only; it never
- * adds a model or takes one away.
- */
-const ModelLabels = Schema.Record(Trimmed, Trimmed);
 
 /** A scope's memory cap in systemd's whole-number spelling (`2G`), for either driver. */
 const MemoryMax = Trimmed.check(
@@ -131,7 +123,6 @@ const ClaudeCodeEntry = Schema.Struct({
   id: InstanceId,
   driver: Schema.Literal("claude-code"),
   displayName: Schema.optionalKey(Trimmed),
-  modelLabels: Schema.optionalKey(ModelLabels),
   configDir: Schema.optionalKey(Trimmed),
   provider: Schema.optionalKey(Trimmed),
   models: Schema.optionalKey(Schema.NonEmptyArray(ConfiguredModel)),
@@ -157,7 +148,6 @@ const PiEntry = Schema.Struct({
   id: InstanceId,
   driver: Schema.Literal("pi"),
   displayName: Schema.optionalKey(Trimmed),
-  modelLabels: Schema.optionalKey(ModelLabels),
   binary: Schema.optionalKey(Trimmed),
   agentDir: Schema.optionalKey(Trimmed),
   models: Schema.optionalKey(Schema.NonEmptyArray(PiModel)),
@@ -182,8 +172,6 @@ export interface ClaudeCodeInstanceConfig {
   readonly maxRetries: number | undefined;
   /** The cap on each CLI's scope (`2G`), as Pi's; `undefined` for none. */
   readonly memoryMax?: string | undefined;
-  /** Labels by model id over the instance's catalogue (`modelLabels`); empty for none. */
-  readonly modelLabels?: Readonly<Record<string, string>> | undefined;
 }
 
 /** A Pi instance, as configured. Any number: each session is its own process. */
@@ -197,46 +185,9 @@ export interface PiInstanceConfig {
   readonly defaultModel: string | undefined;
   /** The cap on each session's scope (`2G`); `undefined` for none. */
   readonly memoryMax: string | undefined;
-  /** Labels by model id over the instance's catalogue (`modelLabels`); empty for none. */
-  readonly modelLabels?: Readonly<Record<string, string>> | undefined;
 }
 
 export type InstanceConfig = ClaudeCodeInstanceConfig | PiInstanceConfig;
-
-/**
- * The models of a Claude Code instance with its own config folder that name no
- * `reportedAs`, per instance, for a startup line (slice 1 review, L1).
- *
- * Such an instance's settings may map a model to a provider's own name (z.ai answers
- * `glm-5.3-flash` for `sonnet`). bit learns that from a live session, but a replay after a
- * restart runs before the session says anything, so its turns show the provider's name
- * until the session runs again. bit never opens the folder's settings to find out, so all
- * it can do is say which models it has no spelling for. An instance whose models are the
- * provider's own names needs none; the line is a prompt to check, not an error.
- */
-export const modelsWithoutSpelling = (
-  config: readonly InstanceConfig[],
-  /**
-   * The provider names a session has already reported for an instance's models, kept across
-   * restarts (`learnedModelNames.ts`). A model named there is not listed: its name is known
-   * (follow-ups B review, finding 2). Absent: nothing has been learned.
-   */
-  learned: (instanceId: string) => ReadonlyMap<string, string> = () =>
-    new Map(),
-): readonly { readonly id: string; readonly models: readonly string[] }[] =>
-  config.flatMap((entry) => {
-    if (entry.driver !== "claude-code" || entry.configDir === undefined)
-      return [];
-    const names = learned(entry.id);
-    // No `models` at all: the models the CLI lists, which declare no spellings either. Said as
-    // an empty list, for the caller to word — unless a session has already reported names.
-    if (entry.models === undefined)
-      return names.size > 0 ? [] : [{ id: entry.id, models: [] }];
-    const missing = entry.models
-      .filter((model) => model.reportedAs === undefined && !names.has(model.id))
-      .map((model) => model.id);
-    return missing.length === 0 ? [] : [{ id: entry.id, models: missing }];
-  });
 
 /** What reading the file came to: the instances, or one sentence naming what is wrong. */
 export type InstanceConfigResult =
@@ -263,6 +214,14 @@ const liveFolderCheck: FolderCheck = (path) => {
  */
 export const OPENCODE_REMOVED =
   ". OpenCode was removed from bit; configure a Claude Code instance (driver 'claude-code') or Pi (driver 'pi') instead. Attempts, rounds and sessions that ran on it stay readable";
+
+/** Said after a model's `reportedAs` in an instance file is refused (fuq, item 7). */
+export const REPORTED_AS_REMOVED =
+  ": bit no longer reads it. The Claude Code CLI's own model list says which model each entry resolves to; remove the field";
+
+/** Said after an instance file's `modelLabels` is refused (fuq, item 7). */
+export const MODEL_LABELS_REMOVED =
+  ": bit no longer reads it. A model is shown by the name its harness gives it, or by a `models` entry's own `label`; remove the field";
 
 const DRIVER_NAMES: ReadonlyMap<string, string> = new Map([
   [CLAUDE_CODE_DRIVER, "Claude Code"],
@@ -337,6 +296,25 @@ export const decodeInstanceConfig = (
       typeof raw === "object" && raw !== null && "driver" in raw
         ? (raw as { driver: unknown }).driver
         : undefined;
+    // Named rather than refused as any unknown key (fuq, item 7): it was a field, and the
+    // operator is told what replaced it.
+    if (typeof raw === "object" && raw !== null && "modelLabels" in raw) {
+      return invalid(`${at}.modelLabels${MODEL_LABELS_REMOVED}`);
+    }
+    const listedModels =
+      typeof raw === "object" && raw !== null && "models" in raw
+        ? (raw as { models: unknown }).models
+        : undefined;
+    if (Array.isArray(listedModels)) {
+      const named = listedModels.findIndex(
+        (model) =>
+          typeof model === "object" && model !== null && "reportedAs" in model,
+      );
+      if (named !== -1)
+        return invalid(
+          `${at}.models[${String(named)}].reportedAs${REPORTED_AS_REMOVED}`,
+        );
+    }
     if (driver === CLAUDE_CODE_DRIVER) {
       let entry: typeof ClaudeCodeEntry.Type;
       try {
@@ -385,7 +363,6 @@ export const decodeInstanceConfig = (
         defaultModel: entry.defaultModel ?? models?.[0]?.id,
         maxRetries: entry.maxRetries,
         memoryMax: entry.memoryMax,
-        modelLabels: entry.modelLabels,
       });
     } else if (driver === PI_DRIVER) {
       let entry: typeof PiEntry.Type;
@@ -434,7 +411,6 @@ export const decodeInstanceConfig = (
         models,
         defaultModel: entry.defaultModel ?? models?.[0]?.id,
         memoryMax: entry.memoryMax,
-        modelLabels: entry.modelLabels,
       });
     } else {
       return invalid(
@@ -502,45 +478,4 @@ export const readInstanceConfig = (
     };
   }
   return decodeInstanceConfig(text, path, folder);
-};
-
-/**
- * An instance's catalogue with its `modelLabels` applied (goal port D1): each model the map
- * names gets that label, over any name the driver reported for it — the instance file is the
- * operator's word, and Pi names every model it lists (goal port G1, D1 review L1). A
- * `models` entry's own `label` is not overridden: {@link modelLabelsOf} leaves those ids out
- * of the map. Never adds or drops a model.
- */
-export const withModelLabels = <
-  M extends { readonly id: string; readonly label?: string | undefined },
->(
-  models: readonly M[],
-  labels: Readonly<Record<string, string>> | undefined,
-): readonly M[] =>
-  labels === undefined
-    ? models
-    : models.map((model) => {
-        const label = labels[model.id];
-        return label === undefined ? model : { ...model, label };
-      });
-
-/**
- * The `modelLabels` an instance applies over its catalogue: the file's map without the ids
- * its own `models` list labels, since a `models` entry's `label` wins (goal port G1).
- */
-export const modelLabelsOf = (config: {
-  readonly modelLabels?: Readonly<Record<string, string>> | undefined;
-  readonly models?:
-    | readonly { readonly id: string; readonly label?: string | undefined }[]
-    | undefined;
-}): Readonly<Record<string, string>> | undefined => {
-  if (config.modelLabels === undefined) return undefined;
-  const own = new Set(
-    (config.models ?? [])
-      .filter((model) => model.label !== undefined)
-      .map((model) => model.id),
-  );
-  return Object.fromEntries(
-    Object.entries(config.modelLabels).filter(([id]) => !own.has(id)),
-  );
 };

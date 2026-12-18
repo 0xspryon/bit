@@ -515,16 +515,6 @@ const pillProblems = (
   }
   const modelId = pill.model ?? instance.defaultModel;
   const model = listedModelOf(instance.models, modelId);
-  if (pill.model !== null && model === undefined) {
-    return [
-      {
-        path,
-        message: `${name} names the model ${quoted(pill.model)}, which ${instance.displayName ?? instance.instanceId} does not list.`,
-      },
-    ];
-  }
-  if (pill.thinking === null) return [];
-  const levels = model?.optionDescriptors?.[0]?.options.map((each) => each.id);
   /*
    * A stored pill whose level the model no longer offers (fun, R1-L6) — the harness now
    * says otherwise, or a level was saved while it was down — is kept with a warning, as an
@@ -534,6 +524,30 @@ const pillProblems = (
    */
   const unchanged =
     previous !== undefined && samePill(normalizedPill(previous), pill);
+  if (pill.model !== null && model === undefined) {
+    const who = instance.displayName ?? instance.instanceId;
+    /*
+     * A stored model the harness no longer lists (fuq, R1-M1) is kept with a warning, the
+     * way a stored level it no longer offers is: the list is the harness's answer of the
+     * last few seconds, and a save that leaves this pill alone must not be refused for
+     * what the harness says today. Its runs name the model as stored, and go without a
+     * level, which nothing listed vouches for. A model picked in this save must be listed.
+     */
+    return [
+      unchanged
+        ? {
+            path,
+            message: `${name} names the model ${quoted(pill.model)}, which ${who} does not list now; it is kept, and runs on it name it as stored${pill.thinking === null ? "" : " and go without a thinking level"} until it is changed.`,
+            warning: true,
+          }
+        : {
+            path,
+            message: `${name} names the model ${quoted(pill.model)}, which ${who} does not list.`,
+          },
+    ];
+  }
+  if (pill.thinking === null) return [];
+  const levels = model?.optionDescriptors?.[0]?.options.map((each) => each.id);
   const kept = unchanged
     ? `; it is kept, and runs on it go without a thinking level until it is changed`
     : "";

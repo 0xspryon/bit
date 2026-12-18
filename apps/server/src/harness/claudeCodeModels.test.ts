@@ -197,9 +197,8 @@ describe("an instance's catalogue carries the CLI's effort levels (fun, R1-L6)",
     const built = await instanceOf({
       modelLister: listing(() => Promise.reject(new Error("no CLI"))),
     });
-    expect(levelsByModel(built.instance.models)).toEqual([
-      "claude-sonnet-5: none",
-    ]);
+    // The CLI's own pick, nothing known of it (fuq, R1-L6): no model of bit's.
+    expect(levelsByModel(built.instance.models)).toEqual(["default: none"]);
     expect(built.instance.catalogueRead).toBe(false);
     expect(built.instance.notice ?? "").toContain(
       "could not be asked which models it offers",
@@ -209,7 +208,7 @@ describe("an instance's catalogue carries the CLI's effort levels (fun, R1-L6)",
       options: [{ id: "effort", value: "high" }],
       dropped: [],
     });
-    expect(built.thinking("claude-sonnet-5", "default")).toEqual({
+    expect(built.thinking("default", "default")).toEqual({
       options: undefined,
       dropped: [],
     });
@@ -232,7 +231,7 @@ describe("an instance's catalogue carries the CLI's effort levels (fun, R1-L6)",
 
   test("no lister: never asked, unread, the default alone, and nothing to say about it", async () => {
     const built = await instanceOf({});
-    expect(built.instance.models).toEqual([{ id: "claude-sonnet-5" }]);
+    expect(built.instance.models).toEqual([{ id: "default" }]);
     expect(built.instance.catalogueRead).toBe(false);
     expect(built.instance.notice).toBeUndefined();
   });
@@ -269,6 +268,8 @@ describe("the levels are the CLI's, as it names them (fun fix 1, L1: E3–E5; fu
       ),
     });
     expect(levelsByModel(built.instance.models)).toEqual([
+      // A CLI that gives no `default` row: its pick is still the default, nothing known.
+      "default: none",
       "claude-sonnet-5: effort default,low,medium,high,xhigh,max",
       "claude-opus-5-5: effort default,low,high",
       "claude-sonnet-5-5: none",
@@ -306,13 +307,15 @@ describe("a stock instance offers the models its CLI lists, as it lists them (fu
       modelLister: listing(() => Promise.resolve(STOCK_ROWS)),
     });
     expect(levelsByModel(built.instance.models)).toEqual([
-      "claude-sonnet-5: effort default,low,medium,high,xhigh,max",
+      // The CLI's own `default` row, first: its pick, with its levels (fuq, R1-L6).
+      "default: effort default,low,medium,high,xhigh,max",
       "opus: effort default,low,medium,high,xhigh,max",
       "claude-fable-5-2: effort default,low,medium,high,xhigh,max",
       "sonnet: effort default,low,medium,high,xhigh,max",
       "haiku: effort default,low,medium,high,xhigh,max",
       "fable: effort default,low,medium,high,xhigh,max",
       "claude-haiku-4-5-20251001: none",
+      "claude-sonnet-5: effort default,low,medium,high,xhigh,max",
       "claude-opus-5: effort default,low,medium,high,xhigh,max",
       "claude-opus-4-6: effort default,low,medium,high,max",
       "claude-sonnet-4-6: effort default,low,medium,high,max",
@@ -329,6 +332,45 @@ describe("a stock instance offers the models its CLI lists, as it lists them (fu
       "fable=claude-fable-5-1",
     ]);
     expect(built.instance.notice).toBeUndefined();
+  });
+
+  test("the CLI's `default` row is the default, by its value, named and levelled as the CLI gives it, and claims no model of its own (fuq, R1-L6)", async () => {
+    const built = await instanceOf({
+      modelLister: listing(() =>
+        Promise.resolve([
+          {
+            ...row("default", ["low", "high"], "claude-opus-5-5"),
+            displayName: "Default (recommended)",
+          },
+          ...STOCK_ROWS.slice(1),
+        ]),
+      ),
+    });
+    expect(built.instance.defaultModel).toBe("default");
+    expect(built.instance.models[0]).toEqual({
+      id: "default",
+      label: "Default (recommended)",
+      optionDescriptors: [
+        {
+          id: "effort",
+          label: "Thinking",
+          type: "select",
+          options: [
+            { id: "default", label: "Default", isDefault: true },
+            { id: "low", label: "Low" },
+            { id: "high", label: "High" },
+          ],
+        },
+      ],
+    });
+    // A full id the default resolves to is still the alias's alone, with its levels.
+    expect(built.thinking("claude-opus-5-5", "max")).toEqual({
+      options: [{ id: "effort", value: "max" }],
+      dropped: [],
+    });
+    expect(built.thinking("default", "high").options).toEqual([
+      { id: "effort", value: "high" },
+    ]);
   });
 
   test("a goal saved under the full id an alias resolves to finds the alias's row and its levels, and still sends that id", async () => {
@@ -355,8 +397,8 @@ describe("a stock instance offers the models its CLI lists, as it lists them (fu
       modelLister: listing(() => Promise.resolve(STOCK_ROWS.slice(0, 6))),
     });
     expect(levelsByModel(built.instance.models)).toEqual([
-      // The default, which the CLI does not list: shown, nothing known of it.
-      "claude-sonnet-5: none",
+      // The CLI's own pick, with its levels: nothing of bit's (fuq, R1-L6).
+      "default: effort default,low,medium,high,xhigh,max",
       "opus: effort default,low,medium,high,xhigh,max",
       "claude-fable-5-2: effort default,low,medium,high,xhigh,max",
       "sonnet: effort default,low,medium,high,xhigh,max",
@@ -578,8 +620,8 @@ describe("the list is asked for when bit needs it (fup, item 1)", () => {
         };
       }),
     );
-    expect(seen.before).toBe(10);
-    expect(seen.after).toEqual(["claude-sonnet-5: none"]);
+    expect(seen.before).toBe(11);
+    expect(seen.after).toEqual(["default: none"]);
     expect(seen.read).toBe(false);
     expect(seen.notice ?? "").toContain("could not be asked");
   });
@@ -600,7 +642,7 @@ describe("the list is asked for when bit needs it (fup, item 1)", () => {
     expect(options).toEqual([{ id: "effort", value: "max" }]);
   });
 
-  test("the resolver asks every ready instance, and a labelled instance reads the new answer through (fuo, N-L1)", async () => {
+  test("the resolver asks the instance, and its listing reads the new answer through (fuo, N-L1)", async () => {
     const lister = answering(FRESH, STOCK_ROWS);
     const seen = await Effect.runPromise(
       Effect.scoped(
@@ -613,7 +655,7 @@ describe("the list is asked for when bit needs it (fup, item 1)", () => {
             );
           const before = ids();
           yield* sleep(150);
-          yield* askHarnessModels(resolver);
+          yield* askHarnessModels(resolver, "all");
           const { harness } = yield* resolver.resolve(undefined);
           return {
             before,
@@ -636,7 +678,6 @@ describe("the list is asked for when bit needs it (fup, item 1)", () => {
                   }),
                   setup: "",
                   placeholder: STUB_INSTANCE,
-                  modelLabels: { "claude-opus-4-6": "Opus 4.6" },
                 },
               ]),
             ),
@@ -645,8 +686,8 @@ describe("the list is asked for when bit needs it (fup, item 1)", () => {
         ),
       ),
     );
-    expect(seen.before).not.toContain("claude-opus-4-6 (Opus 4.6)");
-    expect(seen.after).toContain("claude-opus-4-6 (Opus 4.6)");
+    expect(seen.before).not.toContain("claude-opus-4-6");
+    expect(seen.after).toContain("claude-opus-4-6");
     expect(seen.picked).toBe(seen.after.length);
     expect(seen.read).toBe(true);
   });

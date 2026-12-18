@@ -1734,10 +1734,17 @@ export const server = {
    *
    * Includes the unusable ones with their reason, which is the whole point: the picker
    * keeps a configured harness visible and says why it cannot be used, rather than
-   * leaving an operator to wonder where it went.
+   * leaving an operator to wonder where it went. `instance` asks that one alone for its
+   * current answer (fuq, R1-L1); the others come as they last answered.
    */
-  harnesses: (baseUrl: string) =>
-    run(Effect.flatMap(client(baseUrl), (api) => api.fleet.harnesses())),
+  harnesses: (baseUrl: string, instance?: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.harnesses({
+          query: instance === undefined ? {} : { instance },
+        }),
+      ),
+    ),
 
   /** The server's ceiling on a rendered goal briefing, in characters. */
   briefingCeiling: (baseUrl: string) =>

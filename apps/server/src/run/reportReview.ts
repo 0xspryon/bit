@@ -118,7 +118,11 @@ import {
 import { makeProxyLookups } from "./proxyLookup";
 import { LoopSignals, announce } from "./steering";
 import { WorkerEndpoints } from "./supervisor";
-import { noProxyToolReason, triagerCatalogue } from "./triage";
+import {
+  checkerInstances,
+  noProxyToolReason,
+  triagerCatalogue,
+} from "./triage";
 
 export * from "./reportReviewApi";
 
@@ -604,8 +608,12 @@ export const reportReviewLayer = (options?: {
             return cannot(
               `its ${who} could not be loaded: ${agent.failure.message}`,
             );
-          // The harnesses' models as they say them now (fup, item 1).
-          yield* askHarnessModels(resolver);
+          // The models as the harness says them now (fup, item 1): the one the pill names
+          // (fuq, R1-L7).
+          yield* askHarnessModels(
+            resolver,
+            checkerInstances(choice.pill, resolver),
+          );
           const pill = triagerPillFor(choice.pill, triagerCatalogue(resolver));
           const chosen = yield* Effect.result(
             resolver.resolve(pill.harness ?? undefined),

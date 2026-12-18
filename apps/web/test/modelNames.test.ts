@@ -105,6 +105,16 @@ describe("modelDisplayName", () => {
     ).toBe("Haiku");
   });
 
+  test("a provider's name two aliases resolve to names neither: it is shown as given, as the server matches it (fuq, R1-n1)", () => {
+    const shared = [
+      { id: "sonnet", label: "Sonnet here", reportedAs: "glm-5.3-flash" },
+      { id: "haiku", label: "Haiku here", reportedAs: "glm-5.3-flash" },
+      { id: "opus", label: "Opus here", reportedAs: "glm-5.3" },
+    ];
+    expect(modelDisplayName(shared, "glm-5.3-flash")).toBe("glm-5.3-flash");
+    expect(modelDisplayName(shared, "glm-5.3")).toBe("Opus here");
+  });
+
   test("a live turn's bare id finds the catalogue's provider-named entry, and only when one does (bug-forge D, C2 review 3 N1)", () => {
     const pi = [
       { id: "openai/gpt-5.6-luna", label: "GPT-5.6 Luna" },

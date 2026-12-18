@@ -1697,46 +1697,89 @@ const fleetHandlers = HttpApiBuilder.group(
           })),
         } satisfies GoalPlannerChannelsView;
       });
-    /** Every configured harness instance as the browser sees it, ready or not. */
-    const harnessViews = (): HarnessInstanceView[] =>
-      harnesses.instances.map((listing): HarnessInstanceView => ({
-        instanceId: listing.instance.instanceId,
-        driver: listing.instance.driver,
-        displayName: listing.instance.displayName,
-        version: listing.instance.version,
-        ready: isReady(listing),
-        ...(listing.reason === undefined ? {} : { reason: listing.reason }),
-        ...(listing.setup === undefined ? {} : { setup: listing.setup }),
-        auth: listing.instance.auth,
-        isDefault: listing.isDefault,
-        defaultModel: listing.instance.defaultModel,
-        models: listing.instance.models,
-        ...(listing.instance.notice === undefined
-          ? {}
-          : { notice: listing.instance.notice }),
-        // A placeholder listing, or a catalogue that could not be read, is not a list a
-        // settings check may refuse a model against.
-        catalogueKnown:
-          isReady(listing) && listing.instance.catalogueRead !== false,
-      }));
+    /**
+     * Every configured harness instance as the browser sees it, ready or not. `unanswered`:
+     * the instances asked for this view that had not answered in time (fuq, R1-L7), each
+     * shown as not answered yet, with what it said last.
+     */
+    const harnessViews = (
+      unanswered: ReadonlySet<string> = new Set(),
+    ): HarnessInstanceView[] =>
+      harnesses.instances.map((listing): HarnessInstanceView => {
+        const late = unanswered.has(listing.instance.instanceId);
+        const notice = late
+          ? `${listing.instance.displayName} has not answered yet which models it offers, so what it said last is shown and nothing is checked against it; open the picker again in a moment.`
+          : listing.instance.notice;
+        return {
+          instanceId: listing.instance.instanceId,
+          driver: listing.instance.driver,
+          displayName: listing.instance.displayName,
+          version: listing.instance.version,
+          ready: isReady(listing),
+          ...(listing.reason === undefined ? {} : { reason: listing.reason }),
+          ...(listing.setup === undefined ? {} : { setup: listing.setup }),
+          auth: listing.instance.auth,
+          isDefault: listing.isDefault,
+          defaultModel: listing.instance.defaultModel,
+          models: listing.instance.models,
+          ...(notice === undefined ? {} : { notice }),
+          ...(late ? { answering: true } : {}),
+          // A placeholder listing, a catalogue that could not be read, or one still being
+          // asked, is not a list a settings check may refuse a model against.
+          catalogueKnown:
+            isReady(listing) &&
+            listing.instance.catalogueRead !== false &&
+            !late,
+        };
+      });
+    /**
+     * The instances a settings record's pills run on, for {@link settingsCatalogue} to ask
+     * (fuq, R1-L7): each pill's harness, or `null` for the instance a pill naming none runs
+     * on. A pill naming nothing at all is checked against nothing, so asks nothing.
+     */
+    const pillInstances = (
+      settings: GoalSettings | undefined,
+    ): (string | null)[] =>
+      settings === undefined
+        ? []
+        : [
+            settings.goalAgent,
+            ...settings.plannerChain.map((agent) => agent.pill),
+            settings.defaultWorker.pill,
+            settings.triager.pill,
+            settings.reportReviewer.pill,
+            settings.butler.pill,
+          ].flatMap((pill) =>
+            pill.harness !== null
+              ? [pill.harness]
+              : pill.model !== null || pill.thinking !== null
+                ? [null]
+                : [],
+          );
     /**
      * What a target's settings are checked against: its loaded agents (`agentDefinitionsFor`,
      * goal port slice F) and this server's harnesses. One read, outside any transaction.
      */
     const settingsCatalogue = (
       targetId: string,
+      ...records: readonly (GoalSettings | undefined)[]
     ): Effect.Effect<SettingsCatalogue> =>
       withTargetStore(stores, targetId, (store) =>
         agentDefinitionsFor(store, targetId),
       ).pipe(
         Effect.orDie,
-        // The harnesses' models as they say them now (fup, item 1): every settings read
-        // and every save is checked against an answer of the last few seconds.
-        Effect.tap(() => askHarnessModels(harnesses)),
-        Effect.map((definitions) => ({
-          definitions,
-          instances: harnessViews(),
-        })),
+        // The models as the harnesses say them now (fup, item 1): every settings read and
+        // every save is checked against an answer of the last few seconds — from only the
+        // instances the records' pills run on (fuq, R1-L7). No record: definitions only.
+        Effect.flatMap((definitions) =>
+          Effect.map(
+            askHarnessModels(harnesses, records.flatMap(pillInstances)),
+            (unanswered) => ({
+              definitions,
+              instances: harnessViews(unanswered),
+            }),
+          ),
+        ),
       );
     /** The target's "Run at most (whole target)" (goal port W1), for the settings views. */
     const targetMaxOf = (targetId: string): Effect.Effect<number> =>
@@ -3050,8 +3093,17 @@ const fleetHandlers = HttpApiBuilder.group(
 
       // The picker's list: each harness asked now (fup, item 1), never a list kept from the
       // start.
-      harnesses: () =>
-        Effect.map(askHarnessModels(harnesses), () => harnessViews()),
+      // Each answering on its own (fuq, R1-L7): one slow or hung instance holds neither
+      // the others' answers nor the list past `HARNESS_ANSWER_WAIT`, and shows as not
+      // answered yet.
+      harnesses: ({ query }) =>
+        Effect.map(
+          askHarnessModels(
+            harnesses,
+            query.instance === undefined ? "all" : [query.instance],
+          ),
+          harnessViews,
+        ),
 
       /**
        * One attempt's conversation as chat items (bug-forge C1), for the attempt transcript
@@ -4423,7 +4475,10 @@ const fleetHandlers = HttpApiBuilder.group(
         return goalDefaultsView(
           row.targetId,
           saved,
-          yield* settingsCatalogue(row.targetId),
+          yield* settingsCatalogue(
+            row.targetId,
+            saved?.settings ?? builtInGoalSettings(),
+          ),
           yield* targetMaxOf(row.targetId),
         );
       }),
@@ -4446,14 +4501,16 @@ const fleetHandlers = HttpApiBuilder.group(
         const stored = yield* withTargetStore(stores, row.targetId, (store) =>
           store.goalDefaults(row.targetId),
         ).pipe(Effect.orDie);
-        yield* checkSettings(
-          "defaults",
+        // One ask for the check and the answer (fuq, R1-L7): asked twice, a harness that
+        // does not answer would hold the save twice as long.
+        const catalogue = yield* settingsCatalogue(
+          row.targetId,
           settings,
-          yield* settingsCatalogue(row.targetId),
-          {
-            previous: stored?.settings,
-          },
+          stored?.settings,
         );
+        yield* checkSettings("defaults", settings, catalogue, {
+          previous: stored?.settings,
+        });
         const saved = yield* keepConflict(
           withTargetStore(stores, row.targetId, (store) =>
             store
@@ -4464,7 +4521,7 @@ const fleetHandlers = HttpApiBuilder.group(
         return goalDefaultsView(
           row.targetId,
           saved,
-          yield* settingsCatalogue(row.targetId),
+          catalogue,
           yield* targetMaxOf(row.targetId),
         );
       }),
@@ -4621,7 +4678,7 @@ const fleetHandlers = HttpApiBuilder.group(
         return goalSettingsView(
           read.goal,
           read.defaultsVersion,
-          yield* settingsCatalogue(row.targetId),
+          yield* settingsCatalogue(row.targetId, read.goal.settings),
           yield* targetMaxOf(row.targetId),
         );
       }),
@@ -4637,22 +4694,27 @@ const fleetHandlers = HttpApiBuilder.group(
               const stored = yield* store.goalSettings(params.goalId);
               // H6 does not show the goal agent (it is picked in the Chat tab's composer
               // and checked there), so a goal's own save does not check it either.
-              yield* checkSettings(
-                params.goalId,
+              // One ask for the check and the answer (fuq, R1-L7).
+              const catalogue = yield* settingsCatalogue(
+                row.targetId,
                 settings,
-                yield* settingsCatalogue(row.targetId),
-                {
-                  goalAgent: false,
-                  previous: stored.settings,
-                },
+                stored.settings,
               );
+              yield* checkSettings(params.goalId, settings, catalogue, {
+                goalAgent: false,
+                previous: stored.settings,
+              });
               const goal = yield* store.saveGoalSettings(
                 params.goalId,
                 settings,
                 payload.version,
               );
               const defaults = yield* store.goalDefaults(row.targetId);
-              return { goal, defaultsVersion: defaults?.version ?? 0 };
+              return {
+                goal,
+                defaultsVersion: defaults?.version ?? 0,
+                catalogue,
+              };
             }).pipe(settingsRefusal(row.targetId)),
           ),
         );
@@ -4664,7 +4726,7 @@ const fleetHandlers = HttpApiBuilder.group(
         return goalSettingsView(
           read.goal,
           read.defaultsVersion,
-          yield* settingsCatalogue(row.targetId),
+          read.catalogue,
           yield* targetMaxOf(row.targetId),
         );
       }),
@@ -4702,7 +4764,7 @@ const fleetHandlers = HttpApiBuilder.group(
         return goalSettingsView(
           read.goal,
           read.defaultsVersion,
-          yield* settingsCatalogue(row.targetId),
+          yield* settingsCatalogue(row.targetId, read.goal.settings),
           yield* targetMaxOf(row.targetId),
         );
       }),
@@ -4719,10 +4781,16 @@ const fleetHandlers = HttpApiBuilder.group(
               // which H6 does not show and the store does not copy (the defaults keep theirs).
               const current = yield* store.goalSettings(params.goalId);
               const defaults = yield* store.goalDefaults(row.targetId);
+              // One ask for the check and both answers (fuq, R1-L7).
+              const catalogue = yield* settingsCatalogue(
+                row.targetId,
+                current.settings,
+                defaults?.settings,
+              );
               yield* checkSettings(
                 "defaults",
                 current.settings,
-                yield* settingsCatalogue(row.targetId),
+                catalogue,
                 // The defaults are what changes here, so a pill on an instance no longer
                 // configured is kept only where the defaults already hold it (D3), and an
                 // archived challenger only where they already name it (fix 1, L3).
@@ -4731,12 +4799,13 @@ const fleetHandlers = HttpApiBuilder.group(
                   previous: defaults?.settings,
                 },
               );
-              return yield* store.saveGoalSettingsAsDefaults(
+              const moved = yield* store.saveGoalSettingsAsDefaults(
                 row.targetId,
                 params.goalId,
                 payload.goalVersion,
                 payload.defaultsVersion,
               );
+              return { ...moved, catalogue };
             }).pipe(settingsRefusal(row.targetId)),
           ),
         );
@@ -4744,13 +4813,13 @@ const fleetHandlers = HttpApiBuilder.group(
           goal: goalSettingsView(
             saved.goal,
             saved.defaults.version,
-            yield* settingsCatalogue(row.targetId),
+            saved.catalogue,
             yield* targetMaxOf(row.targetId),
           ),
           defaults: goalDefaultsView(
             row.targetId,
             saved.defaults,
-            yield* settingsCatalogue(row.targetId),
+            saved.catalogue,
             yield* targetMaxOf(row.targetId),
           ),
         };

@@ -45,6 +45,42 @@ describe("an aliasing instance", () => {
     expect(spellings.toCatalogue("glm-5.3-flash", undefined)).toBe("haiku");
   });
 
+  test("the CLI's list declares each value's model, without moving what a session reported since (fuq, item 7)", () => {
+    // No `reportedAs` in the instance file: the CLI's rows say it.
+    const spellings = modelSpellings([
+      { id: "opus" },
+      { id: "sonnet" },
+      { id: "haiku" },
+    ]);
+    expect(spellings.toCatalogue("glm-5.3", undefined)).toBe("glm-5.3");
+    const rows = [
+      { id: "opus", reportedAs: "glm-5.3" },
+      { id: "sonnet", reportedAs: "glm-5.3-flash" },
+      { id: "haiku", reportedAs: "glm-5.3-flash" },
+    ];
+    spellings.declare(rows);
+    expect(spellings.toCatalogue("glm-5.3", undefined)).toBe("opus");
+    expect(spellings.toCatalogue("glm-5.3-flash", "sonnet")).toBe("sonnet");
+    expect(spellings.providerName("opus")).toBe("glm-5.3");
+    // A session on `sonnet` reports; the next answer of the list leaves it the newest.
+    spellings.learn("glm-5.3-flash", "sonnet");
+    spellings.declare(rows);
+    expect(spellings.toCatalogue("glm-5.3-flash", undefined)).toBe("sonnet");
+  });
+
+  test("the CLI's `default` row is declared too: a session asked for it reads as `default` after a restart, one with no model of its own as the row after it (fuq, item 7, live)", () => {
+    // Measured live on z.ai: the default row resolves to `glm-5.3[1m]`, its calls are
+    // stored as `glm-5.3`, and `opus` resolves to `glm-5.3` too.
+    const spellings = modelSpellings([]);
+    spellings.declare([
+      { id: "default", reportedAs: "glm-5.3[1m]" },
+      { id: "opus", reportedAs: "glm-5.3" },
+    ]);
+    expect(spellings.toCatalogue("glm-5.3", "default")).toBe("default");
+    expect(spellings.toCatalogue("glm-5.3", "opus")).toBe("opus");
+    expect(spellings.toCatalogue("glm-5.3", undefined)).toBe("opus");
+  });
+
   test("a spelling nobody declared or learned is left as it came", () => {
     const spellings = modelSpellings([{ id: "sonnet" }]);
     expect(spellings.toCatalogue("glm-9", "sonnet")).toBe("glm-9");

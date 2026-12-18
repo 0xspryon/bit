@@ -78,6 +78,19 @@ describe("decode-encoded-value (encv D6)", () => {
       expect(body).toContain(needle);
   });
 
+  test("the outcome says whether the intent's claim held, in what to record and for an opaque value (fuq, R1-L4)", () => {
+    for (const needle of [
+      "The outcome says whether your intent's claim held — what a yes to its question asserts — never whether you found a weakness.",
+      "Record the claim as your intent states it, in its own direction.",
+      "supports a claim that it can be forged or swapped, and refutes a claim that it is bound to its account: positive for the first, negative for the second",
+      '"no structure found" supports a claim that the value cannot be read or forged from what a client sees, and does not support a claim that it can.',
+    ])
+      expect(body).toContain(needle);
+    expect(body).not.toContain(
+      "to act as another account you hold is a positive",
+    );
+  });
+
   test("a JWT's HMAC secret is tried offline against a small list by default; guessing against the target needs a fact (fun, R1-L3)", () => {
     for (const needle of [
       "a few hundred entries at most, never a generated or brute-forced space",

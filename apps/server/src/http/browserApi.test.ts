@@ -1316,6 +1316,201 @@ describe("creating a target", () => {
 });
 
 /**
+ * Which harnesses a settings read or save asks, and what a slow one does to the answer
+ * (fuq, R1-L7). Its own listener over two ready instances that count their asks, because
+ * the suite's shared resolver has one ready instance and so cannot tell "the one the pills
+ * name" from "all of them". `beta` can be made to take longer than the routes wait.
+ */
+describe("only the instances a goal's pills name are asked, and a slow one holds nothing (fuq, R1-L7)", () => {
+  const ownBase = realpathSync(mkdtempSync(join(tmpdir(), "bit-asked-")));
+  const ownWorkspaceRoot = join(ownBase, "ws");
+  const ownFleet = FleetStore.layer(join(ownBase, "hunt"));
+  const asked = { alpha: 0, beta: 0 };
+  let betaTakes: Duration.Input = Duration.zero;
+  const instance = (id: "alpha" | "beta") => ({
+    ...STUB_INSTANCE,
+    instanceId: InstanceId.make(id),
+    displayName: id === "alpha" ? "Alpha harness" : "Beta harness",
+    refreshModels: Effect.suspend(() => {
+      asked[id] += 1;
+      return id === "beta" ? Effect.sleep(betaTakes) : Effect.void;
+    }),
+  });
+
+  let ownApi = "";
+  let ownToken = "";
+  let dispose: () => Promise<void>;
+
+  beforeAll(async () => {
+    mkdirSync(join(ownWorkspaceRoot, "shop"), { recursive: true });
+    const ownPassword = "asked-pass";
+    const layer = Layer.unwrap(
+      Effect.map(Effect.context<RunNarrations>(), (shared) =>
+        ControlPlaneEndpoint.layer({
+          extraRoutes: browserApiRoutes({
+            workspaceRoot: ownWorkspaceRoot,
+          }).pipe(
+            Layer.provide(BrowserSessions.layerWithPassword(ownPassword)),
+            Layer.provide(GoalWindDowns.none),
+            Layer.provide(GoalCriticalActions.unavailable),
+            Layer.provide(ScopeImporter.unavailable),
+            Layer.provide(TargetStores.layer.pipe(Layer.provide(ownFleet))),
+            Layer.provide(ownFleet),
+            Layer.provide(supervisorHolding),
+            Layer.provide(PlanSupervisor.unavailable),
+            Layer.provide(
+              GoalConversations.unavailable.pipe(
+                Layer.provide(TargetStores.layer.pipe(Layer.provide(ownFleet))),
+              ),
+            ),
+            Layer.provide(
+              Layer.succeed(
+                HarnessResolver,
+                HarnessResolver.fromEntries(
+                  (["alpha", "beta"] as const).map((id) => ({
+                    instance: instance(id),
+                    harness: stubHarness({ instance: instance(id) }),
+                  })),
+                ),
+              ),
+            ),
+            Layer.provide(Layer.succeedContext(shared)),
+            Layer.orDie,
+          ),
+        }),
+      ),
+    ).pipe(
+      Layer.provideMerge(RunNarrations.layer),
+      Layer.provideMerge(McpCredentials.layer),
+      Layer.provideMerge(McpCallCounter.layer),
+      Layer.provide(
+        TargetStores.ofStore("t").pipe(
+          Layer.provide(ObservationStore.layer(join(ownBase, "served.sqlite"))),
+        ),
+      ),
+    );
+    const own = ManagedRuntime.make(layer);
+    dispose = () => own.dispose();
+    const endpoint = await own.runPromise(ControlPlaneEndpoint);
+    ownApi = `${endpoint.origin}/api/v1`;
+    const opened = await fetch(`${ownApi}/session`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ password: ownPassword }),
+    });
+    ownToken = String(
+      ((await opened.json()) as Record<string, unknown>)["token"],
+    );
+  });
+
+  afterAll(async () => {
+    await dispose?.();
+    rmSync(ownBase, { recursive: true, force: true });
+  });
+
+  const own = async (path: string, method = "GET", body?: unknown) =>
+    read(
+      await fetch(`${ownApi}${path}`, {
+        method,
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${ownToken}`,
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }),
+    );
+  const counted = async <A>(run: () => Promise<A>) => {
+    asked.alpha = 0;
+    asked.beta = 0;
+    const answer = await run();
+    return { answer, asked: { ...asked } };
+  };
+
+  test("a settings read asks the instances its pills name (a pill naming only a model: the first configured; none: nothing); a save asks once; the list asks every one, and a slow one shows as not answered yet; `instance` asks that one alone", async () => {
+    const target = await own("/targets", "POST", {
+      workspacePath: join(ownWorkspaceRoot, "shop"),
+      name: "shop",
+      scopeNote: "",
+    });
+    const targetId = String(
+      (target.body["target"] as Record<string, unknown>)["id"],
+    );
+    const goal = await own(`/targets/${targetId}/goals`, "POST", {
+      title: "Which instances a settings read asks.",
+    });
+    const route = `/targets/${targetId}/goals/${String(goal.body["goalId"])}/settings`;
+
+    // Every pill at the defaults: no model is named, so there is nothing to check.
+    const plain = await counted(() => own(route));
+    expect(plain.answer.status).toBe(200);
+    expect(plain.asked).toEqual({ alpha: 0, beta: 0 });
+
+    const settings = plain.answer.body["settings"] as Record<string, unknown>;
+    const pilled = (role: string, pill: unknown) => ({
+      ...(settings[role] as Record<string, unknown>),
+      pill,
+    });
+    const named = {
+      ...settings,
+      triager: pilled("triager", {
+        harness: "beta",
+        model: null,
+        thinking: null,
+      }),
+      reportReviewer: pilled("reportReviewer", {
+        harness: null,
+        model: STUB_INSTANCE.defaultModel,
+        thinking: null,
+      }),
+    };
+    const saved = await counted(() =>
+      own(route, "PUT", {
+        settings: named,
+        version: plain.answer.body["version"],
+      }),
+    );
+    expect(saved.answer.status).toBe(200);
+    // The new record's pills, once each, for the check and the answer together.
+    expect(saved.asked).toEqual({ alpha: 1, beta: 1 });
+    expect((await counted(() => own(route))).asked).toEqual({
+      alpha: 1,
+      beta: 1,
+    });
+
+    const listed = await counted(() => own("/harnesses"));
+    expect(listed.asked).toEqual({ alpha: 1, beta: 1 });
+
+    betaTakes = Duration.seconds(30);
+    const started = Date.now();
+    const slow = await own("/harnesses");
+    const took = Date.now() - started;
+    expect(took).toBeGreaterThanOrEqual(4_500);
+    expect(took).toBeLessThan(8_000);
+    const views = slow.body as unknown as readonly Record<string, unknown>[];
+    const beta = views.find((each) => each["instanceId"] === "beta");
+    const alpha = views.find((each) => each["instanceId"] === "alpha");
+    expect(beta?.["answering"]).toBe(true);
+    expect(beta?.["catalogueKnown"]).toBe(false);
+    expect(String(beta?.["notice"])).toContain(
+      "Beta harness has not answered yet which models it offers",
+    );
+    expect(alpha?.["answering"]).toBeUndefined();
+
+    // A picker asks the instance it shows (fuq, R1-L1): beta, still slow, holds nothing.
+    const startedOne = Date.now();
+    const one = await counted(() => own("/harnesses?instance=alpha"));
+    expect(Date.now() - startedOne).toBeLessThan(2_000);
+    expect(one.asked).toEqual({ alpha: 1, beta: 0 });
+    expect(
+      (one.answer.body as unknown as readonly Record<string, unknown>[]).map(
+        (each) => each["instanceId"],
+      ),
+    ).toEqual(["alpha", "beta"]);
+    betaTakes = Duration.zero;
+  }, 20_000);
+});
+
+/**
  * A workspace folder that would hold the target's own fleet directory.
  *
  * **Its own listener, because the suite's fleet root is a sibling of its picker root** and
@@ -4319,6 +4514,97 @@ describe("a target's goals", () => {
     expect(String(changed.body["detail"])).toContain(
       "'cc-also-removed', which this server does not configure",
     );
+  });
+
+  test("a stored pill whose model the harness no longer lists saves unchanged with a warning, and a pill changed to an unlisted model is refused (fuq, R1-M1)", async () => {
+    const created = await read(
+      await create(first, {
+        title: "Settings naming a model no longer listed.",
+      }),
+    );
+    const goalId = String(created.body["goalId"]);
+    const route = `/targets/${first}/goals/${goalId}/settings`;
+    const base = builtInGoalSettings();
+    const withChallenger = (model: string, thinking: string | null) => ({
+      ...base,
+      plannerChain: [
+        {
+          definitionId: "challenger",
+          brief: "Race two checkouts.",
+          pill: { harness: STUB_INSTANCE.instanceId, model, thinking },
+        },
+        base.plannerChain[0],
+      ],
+    });
+    // Saved while the harness still listed it (review: stock `claude-sonnet-4-5`).
+    const stored = withChallenger("claude-sonnet-4-5", "high");
+    const database = new Database(join(fleetRoot, "targets", first, HUNT_FILE));
+    try {
+      database.run("UPDATE goals SET settings = ? WHERE id = ?", [
+        JSON.stringify(stored),
+        goalId,
+      ]);
+    } finally {
+      database.close();
+    }
+    const shown = await read(await signedIn(route));
+    expect(shown.body["warnings"]).toEqual([
+      {
+        path: "plannerChain.0.pill",
+        message:
+          "Challenger 1 names the model 'claude-sonnet-4-5', which Scripted harness does not list now; it is kept, and runs on it name it as stored and go without a thinking level until it is changed.",
+      },
+    ]);
+    // The PUT the review saw refused with 400: the record unchanged.
+    const same = await read(
+      await signedIn(route, {
+        method: "PUT",
+        body: { settings: stored, version: shown.body["version"] },
+      }),
+    );
+    expect(same.status).toBe(200);
+    // An unrelated edit with that pill unchanged saves too, and still says so.
+    const unrelated = await read(
+      await signedIn(route, {
+        method: "PUT",
+        body: {
+          settings: { ...stored, intentsPerRound: 3 },
+          version: same.body["version"],
+        },
+      }),
+    );
+    expect(unrelated.status).toBe(200);
+    expect(
+      (unrelated.body["warnings"] as ReadonlyArray<{ path: string }>).map(
+        (warning) => warning.path,
+      ),
+    ).toEqual(["plannerChain.0.pill"]);
+    // Changed to another model the harness does not list (fresh folder: `claude-opus-5`).
+    const changed = await read(
+      await signedIn(route, {
+        method: "PUT",
+        body: {
+          settings: withChallenger("claude-opus-5", null),
+          version: unrelated.body["version"],
+        },
+      }),
+    );
+    expect(changed.status).toBe(400);
+    expect(changed.body["_tag"]).toBe("GoalSettingsInvalid");
+    expect(String(changed.body["detail"])).toContain(
+      "'claude-opus-5', which Scripted harness does not list.",
+    );
+    // The same model at another level is a change too: refused.
+    const relevelled = await read(
+      await signedIn(route, {
+        method: "PUT",
+        body: {
+          settings: withChallenger("claude-sonnet-4-5", "low"),
+          version: unrelated.body["version"],
+        },
+      }),
+    );
+    expect(relevelled.status).toBe(400);
   });
 
   test("a thinking level saved as `default` is stored as null, the one spelling of the model's default (goal port, H4)", async () => {
@@ -12268,6 +12554,7 @@ describe("the surface graph page's reads leave out what the rule turns off (SGP 
   const ORDER = `GET ${HOST}/api/orders/{id}`;
   const CART = `GET ${HOST}/api/cart`;
   const CART_REF = `${CART} query: ref`;
+  const INVOICE = `GET ${HOST}/api/invoices/{id}`;
   let goalId = "";
   const hunt = () => join(fleetRoot, "targets", T, HUNT_FILE);
   const withHunt = <A, E>(
@@ -12399,6 +12686,38 @@ describe("the surface graph page's reads leave out what the rule turns off (SGP 
             addressesDimensions: [answered.address],
           }),
         );
+        // A question addressed only inconclusively is still open (fuq, L2): the tree's
+        // `open_questions` counts it, so the node read lists it.
+        yield* store.recordObservation(
+          caller("int_w", "att_w"),
+          multiCaseInput({
+            operationId: "out-inv-1",
+            testedClaim: "KEPT An invoice is returned only to its owner.",
+            outcome: "negative",
+            assets: [at("/api/invoices/7")],
+            untestedDimensions: [
+              {
+                question: "INCONC Is the invoice id the session's own?",
+                about: INVOICE,
+              },
+            ],
+          }),
+        );
+        const unsure = (yield* store.dimensionsForGoal(goalId)).find((each) =>
+          each.text.startsWith("INCONC"),
+        );
+        if (unsure === undefined) throw new Error("no INCONC dimension");
+        yield* store.recordObservation(
+          caller("int_w", "att_w"),
+          multiCaseInput({
+            operationId: "out-inv-2",
+            testedClaim: "KEPT Invoice ids can be walked.",
+            outcome: "inconclusive",
+            inconclusiveReason: "rate_limited",
+            assets: [at("/api/invoices/8")],
+            addressesDimensions: [unsure.address],
+          }),
+        );
         // The review's case: one observation on an operation and on one of its members.
         yield* store.recordObservation(
           caller("int_w", "att_w"),
@@ -12494,6 +12813,16 @@ describe("the surface graph page's reads leave out what the rule turns off (SGP 
     const line = await goalLine(ORDER);
     // The tree knows both questions; the row's Q, and the list, are the open one.
     expect([line?.["questions"], line?.["openQuestions"]]).toEqual([2, 1]);
+    expect(line?.["openQuestions"]).toBe(view.questions.length);
+  });
+
+  test("a question addressed only inconclusively is still open: it is listed, and counted in the row's Q (fuq, L2)", async () => {
+    const view = await records(INVOICE);
+    expect(view.questions.map((each) => each["text"])).toEqual([
+      "INCONC Is the invoice id the session's own?",
+    ]);
+    const line = await goalLine(INVOICE);
+    expect([line?.["questions"], line?.["openQuestions"]]).toEqual([1, 1]);
     expect(line?.["openQuestions"]).toBe(view.questions.length);
   });
 

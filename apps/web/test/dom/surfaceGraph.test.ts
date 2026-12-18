@@ -668,6 +668,229 @@ describe("switching goal (SGP fix 1, M1)", () => {
   });
 });
 
+describe("a goal switch's edges (fuq, L1, L2)", () => {
+  const orderCells = () => cells("n_order").join(" | ");
+  const IDOR = "1 | 2 · 1 below | 1";
+  const SESSION = "· | 7 · 1 below | 1";
+  const RATE = "· | 3 · 1 below | ·";
+
+  /** A third goal, "Rate limits", whose order holds three observations and nothing else. */
+  const rateLimits = (each: FakeServer) => {
+    each.onGoals = () =>
+      ok({
+        goals: [
+          goalView({
+            goalId: "goal_1",
+            title: "IDOR across customers",
+            status: "running",
+            createdAt: AT,
+          }),
+          goalView({
+            goalId: "goal_old",
+            title: "Session handling",
+            status: "paused",
+            createdAt: AT + 10,
+          }),
+          goalView({
+            goalId: "goal_c",
+            title: "Rate limits",
+            status: "paused",
+            createdAt: AT + 20,
+          }),
+        ],
+      });
+    each.goalSurfaces.set("goal_c", {
+      goalId: "goal_c",
+      nodes: GOAL_1.map((line) =>
+        line.path === ORDER
+          ? {
+              ...line,
+              observations: 3,
+              questions: 0,
+              openQuestions: 0,
+              intents: 0,
+            }
+          : line,
+      ),
+    });
+  };
+  /** One goal's tree read is refused while `when` says so, as it is answered. */
+  const refusing =
+    (goalId: string, when: () => boolean) => (each: FakeServer) => {
+      const read = each.onGoalSurface;
+      each.onGoalSurface = (...args) =>
+        when() && args[2] === goalId
+          ? refused(
+              new TargetUnavailable({
+                reason: "schema_unavailable",
+                targetId: "acme-corp",
+                detail: "Busy.",
+              }),
+            )
+          : read(...args);
+    };
+  /** The page is on one goal: its name over its own figures, no cell loading. */
+  const settledOn = (title: string, figures: string) => {
+    expect(text(".picker .trigger-goal")).toBe(title);
+    expect(text(".head .goal-chip")).toBe(title);
+    expect(document.querySelectorAll(".cell.num.pending").length).toBe(0);
+    expect(document.querySelector(".cell-bone")).toBeNull();
+    expect(orderCells()).toBe(figures);
+  };
+
+  test("a Refresh during a held switch reads the new goal's tree; the switch then failing leaves the page on that goal, with its figures and no bar", async () => {
+    let fail = false;
+    const { app, fake } = await show(refusing("goal_old", () => fail));
+    const release = fake.holdOne("goalSurface");
+    await pickGoal("Session handling");
+    expect(rowOf("n_order").querySelectorAll(".cell.num.pending").length).toBe(
+      3,
+    );
+    click(button("Refresh"));
+    await settle();
+    await settle();
+    // Refresh's own read of Session handling landed: its figures, under its name.
+    settledOn("Session handling", SESSION);
+    fail = true;
+    release();
+    await settle();
+    await settle();
+    expect(app.surfaceGraph.goal).toBe("goal_old");
+    settledOn("Session handling", SESSION);
+    // The numbers on screen are Session handling's: no bar says otherwise.
+    expect(document.querySelector(".switch-bar")).toBeNull();
+  });
+
+  test("A → B → A → B: the first B lands, the second fails; the page stays on B with B's figures and no bar", async () => {
+    let fail = false;
+    const { app, fake } = await show(refusing("goal_old", () => fail));
+    const first = fake.holdOne("goalSurface");
+    await pickGoal("Session handling");
+    // IDOR's tree is still in hand: back on it at once, with its figures.
+    await pickGoal("IDOR across customers");
+    settledOn("IDOR across customers", IDOR);
+    const second = fake.holdOne("goalSurface");
+    await pickGoal("Session handling");
+    first();
+    await settle();
+    await settle();
+    settledOn("Session handling", SESSION);
+    fail = true;
+    second();
+    await settle();
+    await settle();
+    expect(app.surfaceGraph.goal).toBe("goal_old");
+    settledOn("Session handling", SESSION);
+    expect(document.querySelector(".switch-bar")).toBeNull();
+  });
+
+  test("a failed switch goes back to the goal whose tree is in hand, and its bar names that goal", async () => {
+    let fail = false;
+    const { app, fake } = await show((each) => {
+      rateLimits(each);
+      refusing("goal_c", () => fail)(each);
+    });
+    // A → B held; a Refresh brings B's tree; then → C, which fails. A's tree is gone.
+    const toB = fake.holdOne("goalSurface");
+    await pickGoal("Session handling");
+    click(button("Refresh"));
+    await settle();
+    await settle();
+    const toC = fake.holdOne("goalSurface");
+    await pickGoal("Rate limits");
+    fail = true;
+    toC();
+    await settle();
+    await settle();
+    expect(app.surfaceGraph.goal).toBe("goal_old");
+    settledOn("Session handling", SESSION);
+    expect(text(".switch-bar")).toBe(
+      "Switching to Rate limits didn't work: bit's server answered 409. Busy. The numbers below are still for Session handling. Copy error details",
+    );
+    // B's own late answer changes nothing.
+    toB();
+    await settle();
+    await settle();
+    settledOn("Session handling", SESSION);
+  });
+
+  test("A → B → C fast, C lands, then B late: C's figures stay under C's name", async () => {
+    const { app, fake } = await show(rateLimits);
+    const toB = fake.holdOne("goalSurface");
+    await pickGoal("Session handling");
+    const toC = fake.holdOne("goalSurface");
+    await pickGoal("Rate limits");
+    expect(rowOf("n_order").querySelectorAll(".cell.num.pending").length).toBe(
+      3,
+    );
+    toC();
+    await settle();
+    await settle();
+    settledOn("Rate limits", RATE);
+    // B's tree lands for a goal no longer chosen: it is dropped, not kept in hand.
+    toB();
+    await settle();
+    await settle();
+    expect(app.surfaceGraph.goal).toBe("goal_c");
+    expect(app.surfaceGraph.goalTree?.goalId).toBe("goal_c");
+    settledOn("Rate limits", RATE);
+  });
+
+  test("A → B → C fast, C lands, then B fails late: the page stays on C, and no bar speaks of B", async () => {
+    let fail = false;
+    const { app, fake } = await show((each) => {
+      rateLimits(each);
+      refusing("goal_old", () => fail)(each);
+    });
+    const toB = fake.holdOne("goalSurface");
+    await pickGoal("Session handling");
+    const toC = fake.holdOne("goalSurface");
+    await pickGoal("Rate limits");
+    toC();
+    await settle();
+    await settle();
+    settledOn("Rate limits", RATE);
+    // A superseded switch's failure is dropped: it is not the switch the operator asked for last.
+    fail = true;
+    toB();
+    await settle();
+    await settle();
+    expect(app.surfaceGraph.goal).toBe("goal_c");
+    settledOn("Rate limits", RATE);
+    expect(document.querySelector(".switch-bar")).toBeNull();
+  });
+
+  test("with the sheet open, the new goal's tree landed and its node read held: the sheet reads, and shows none of the last goal's records", async () => {
+    const { fake } = await show();
+    click(rowOf("n_order"));
+    await settle();
+    await settle();
+    expect(all("aside .section-head").join(" | ")).toBe(
+      "Questions 1 | Intents 1 | Observations 3 | Constraints 2",
+    );
+    const release = fake.hold("goalSurfaceNode");
+    await pickGoal("Session handling");
+    await settle();
+    // The tree is in: the row shows Session handling's figures. The records are not.
+    settledOn("Session handling", SESSION);
+    expect(text("aside")).not.toContain("A request without a session");
+    expect(text("aside")).not.toContain("Does the id belong");
+    expect(text("aside")).not.toContain("Read another customer's order");
+    expect(all("aside .section-head").join(" | ")).toBe(
+      "Questions | Intents | Observations | Constraints 2",
+    );
+    expect(all("aside .empty").slice(0, 3).join(" | ")).toBe(
+      "Reading… | Reading… | Reading…",
+    );
+    release();
+    await settle();
+    await settle();
+    expect(all("aside .section-head").join(" | ")).toBe(
+      "Questions 0 | Intents 0 | Observations 0 | Constraints 2",
+    );
+  });
+});
+
 describe("the sheet's Questions (SGP fix 1, L1)", () => {
   test("its count is the row's Q: the server lists the open questions only, each marked open", async () => {
     await show();
@@ -695,7 +918,7 @@ describe("the treegrid with only the rows on screen drawn (SGP fix 1, L2)", () =
       }),
     );
 
-  test("the focused row stays drawn when it scrolls out of the window, and ↑ ↓ go on from it", async () => {
+  test("the focused row stays drawn when it scrolls out of the window, and ↑ ↓ go on from it; every drawn row keeps its place among all its siblings", async () => {
     const { app } = await show((fake) => {
       fake.surfaceTree = { nodes: many(120) };
       fake.goalSurfaces.set("goal_1", { goalId: "goal_1", nodes: [] });
@@ -711,6 +934,23 @@ describe("the treegrid with only the rows on screen drawn (SGP fix 1, L2)", () =
     expect(rowOf("h0").className).toContain("away");
     expect(rowOf("h0").getAttribute("aria-rowindex")).toBe("2");
     expect(document.activeElement?.getAttribute("data-node")).toBe("h0");
+    // Each drawn row's place is counted from the whole list, not from the few rows drawn
+    // (fuq, n1): h0 is still 1 of 120, and a row of the window keeps its own place.
+    const places = [...document.querySelectorAll(".row[data-node]")].map(
+      (row) =>
+        [
+          row.getAttribute("data-node"),
+          row.getAttribute("aria-posinset"),
+          row.getAttribute("aria-setsize"),
+        ].join(" "),
+    );
+    expect(places.length).toBeGreaterThan(1);
+    expect(places).toEqual(
+      places.map((place) => {
+        const id = place.split(" ")[0] ?? "";
+        return `${id} ${String(Number(id.slice(1)) + 1)} 120`;
+      }),
+    );
     press("ArrowDown");
     await settle();
     expect(document.activeElement?.getAttribute("data-node")).toBe("h1");
