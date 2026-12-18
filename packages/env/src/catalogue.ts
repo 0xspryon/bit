@@ -63,14 +63,33 @@ export type EnvType =
  * an unset one means.
  */
 export interface ComputedDefault<T> {
-  readonly compute: (context: DefaultContext) => T;
+  /**
+   * The default here, or `undefined` for "no default here": the variable has to be set.
+   * `BIT_CONFIG_DIR` from source is the case (see its entry).
+   */
+  readonly compute: (context: DefaultContext) => T | undefined;
   readonly shown: string;
+  /**
+   * What the refusal says was expected when {@link compute} found no default. Only on an
+   * entry whose default can be missing.
+   */
+  readonly whenMissing?: string;
 }
 
 /** What a computed default may look at. Passed in, so a test can set it. */
 export interface DefaultContext {
   readonly cwd: string;
   readonly home: string | undefined;
+  /**
+   * Whether this process is a released build (the release stamps a version in, which a
+   * source run does not have). Only a released build may fall back to `~/.bit`.
+   */
+  readonly released: boolean;
+  /**
+   * `BIT_CONFIG_DIR` as resolved before the other entries, or `undefined` when it is not
+   * asked for or could not be resolved. `HUNT_ROOT`'s default is under it.
+   */
+  readonly configDir: string | undefined;
 }
 
 export interface EnvEntry<T, HasDefault extends boolean = boolean> {
@@ -176,24 +195,53 @@ const BIT_SERVER_URL = entry<string, false>({
 });
 
 /**
- * Where the fleet lives.
+ * Where this installation keeps its own data (release design §1): `control.sqlite`, bit's
+ * `skills/`, the records of the processes it owns (`harness/owned-processes/`), its
+ * `backups/` and the `version` that last ran here. The default `HUNT_ROOT` is under it.
  *
- * A directory, not a file: the control database and every target's directory sit under
- * it. There is deliberately no in-memory default — the layout is a filesystem guarantee,
- * and an in-memory fleet would be a different thing wearing the same name. The default is
- * under the gitignored `.runtime/`, relative to the working directory, which is why the
- * scope fixture and the server agree on it without being told when both are started from
- * the same place.
+ * **`~/.bit` only in a released build.** A server started from source with this unset
+ * refuses to start, naming it: the released build is the operator's real data, and a
+ * delegate's or a test's server that fell back to it would write into it. The release
+ * script stamps a version into the build (`apps/server/src/release.ts`), which is how the
+ * loader is told it may fall back (`LoadOptions.released`). `bun run dev` sets it to the
+ * dev folder (`scripts/dev.ts`).
+ *
+ * `bitOnly`, not secret: a path an agent has no use for.
+ */
+const BIT_CONFIG_DIR = entry<string, true>({
+  name: "BIT_CONFIG_DIR",
+  type: path,
+  default: {
+    compute: ({ home, cwd, released }) =>
+      released ? join(home ?? cwd, ".bit") : undefined,
+    shown: "~/.bit in a release; must be set when bit runs from source",
+    whenMissing: "a folder — bit run from source never falls back to ~/.bit",
+  },
+  description:
+    "This installation's own folder: control.sqlite, skills, process records, backups. Holds HUNT_ROOT by default.",
+  secret: false,
+  bitOnly: true,
+});
+
+/**
+ * Where the target folders live: one folder per target (`<HUNT_ROOT>/<id>/hunt.sqlite`, its
+ * evidence, planning, goal and import folders).
+ *
+ * A directory, not a file. There is deliberately no in-memory default — the layout is a
+ * filesystem guarantee, and an in-memory fleet would be a different thing wearing the same
+ * name. The default is `<BIT_CONFIG_DIR>/targets`, so `BIT_CONFIG_DIR=X` alone is exactly
+ * the layout a fleet root `X` had before the release split the two (control data at `X`,
+ * targets under `X/targets`).
  */
 const HUNT_ROOT = entry<string, true>({
   name: "HUNT_ROOT",
   type: path,
   default: {
-    compute: ({ cwd }) => join(cwd, ".runtime", "hunt"),
-    shown: "<working directory>/.runtime/hunt",
+    compute: ({ configDir }) =>
+      configDir === undefined ? undefined : join(configDir, "targets"),
+    shown: "<BIT_CONFIG_DIR>/targets",
   },
-  description:
-    "The fleet directory: control.sqlite and every target's files live under it.",
+  description: "The target folders: one folder per target lives under it.",
   secret: false,
   bitOnly: true,
 });
@@ -221,11 +269,14 @@ const WORKSPACE_ROOT = entry<string, true>({
 /**
  * The control plane's port. Read by the server for its listener and by the Vite dev proxy
  * for its target, so one variable moves both.
+ *
+ * 9292 is the release's port (release design §1); `bun run dev` sets 3000 itself
+ * (`scripts/dev.ts`), so the dev routine is unchanged.
  */
 const PORT = entry<number, true>({
   name: "PORT",
   type: port,
-  default: 3000,
+  default: 9292,
   description: "The control plane's port; the Vite dev proxy follows it.",
   secret: false,
   bitOnly: true,
@@ -534,6 +585,8 @@ const UPLOAD_MAX_TOTAL_BYTES = entry<number, true>({
 export const CATALOGUE = {
   password: BIT_PASSWORD,
   serverUrl: BIT_SERVER_URL,
+  // Before `huntRoot`: its default is under this one.
+  configDir: BIT_CONFIG_DIR,
   huntRoot: HUNT_ROOT,
   workspaceRoot: WORKSPACE_ROOT,
   port: PORT,

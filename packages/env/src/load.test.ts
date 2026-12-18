@@ -19,9 +19,24 @@ import {
   loadSettingsSync,
 } from "./load";
 
+/**
+ * A source run's environment always names its config folder (release design §1): from
+ * source an unset one is refused, which has tests of its own below.
+ */
+const CONFIG_DIR = "/data/bit";
+
+const withConfigDir = (
+  environment: Record<string, string | undefined>,
+): Record<string, string | undefined> => {
+  if (!("BIT_CONFIG_DIR" in environment)) {
+    environment["BIT_CONFIG_DIR"] = CONFIG_DIR;
+  }
+  return environment;
+};
+
 const load = (environment: Record<string, string | undefined>) =>
   loadSettingsSync(ALL_KEYS, {
-    environment,
+    environment: withConfigDir(environment),
     cwd: "/srv/bit",
   });
 
@@ -29,7 +44,12 @@ const refusal = (
   environment: Record<string, string | undefined>,
 ): EnvironmentError => {
   const result = Effect.runSync(
-    Effect.result(loadSettings(ALL_KEYS, { environment, cwd: "/srv/bit" })),
+    Effect.result(
+      loadSettings(ALL_KEYS, {
+        environment: withConfigDir(environment),
+        cwd: "/srv/bit",
+      }),
+    ),
   );
   if (result._tag === "Success") throw new Error("loaded, but should not have");
   return result.failure;
@@ -65,9 +85,10 @@ describe("an unset variable takes its default", () => {
     const settings = load({ HOME: "/home/operator" });
     expect(settings.password).toBeUndefined();
     expect(settings.serverUrl).toBeUndefined();
-    expect(settings.huntRoot).toBe("/srv/bit/.runtime/hunt");
+    expect(settings.configDir).toBe(CONFIG_DIR);
+    expect(settings.huntRoot).toBe(`${CONFIG_DIR}/targets`);
     expect(settings.workspaceRoot).toBe("/home/operator");
-    expect(settings.port).toBe(3000);
+    expect(settings.port).toBe(9292);
     expect(settings.harness).toBeUndefined();
     expect(settings.reconcileOnStart).toBe(true);
     expect(settings.continuation).toBe("unset");
@@ -93,11 +114,103 @@ describe("an unset variable takes its default", () => {
       CONTINUATION: "",
       RECONCILE_ON_START: "",
     });
-    expect(settings.port).toBe(3000);
+    expect(settings.port).toBe(9292);
     expect(settings.goalBriefingMaxChars).toBe(320_000);
     expect(settings.harness).toBeUndefined();
     expect(settings.continuation).toBe("unset");
     expect(settings.reconcileOnStart).toBe(true);
+  });
+});
+
+describe("BIT_CONFIG_DIR and the released build (release design §1)", () => {
+  test("a source run with BIT_CONFIG_DIR unset is refused, naming it", () => {
+    const r = Effect.runSync(
+      Effect.result(
+        loadSettings(["configDir", "huntRoot"], {
+          environment: { HOME: "/h" },
+          released: false,
+        }),
+      ),
+    );
+    if (r._tag === "Success") throw new Error("loaded, but should not have");
+    // One problem, not two: HUNT_ROOT's default is missing for the same reason.
+    expect(r.failure.problems.map((p) => p.name)).toEqual(["BIT_CONFIG_DIR"]);
+    expect(r.failure.message).toBe(
+      [
+        "bit did not start: an environment variable is not set.",
+        "  BIT_CONFIG_DIR is not set: expected a folder — bit run from source never falls back to ~/.bit. Set it.",
+      ].join("\n"),
+    );
+  });
+
+  test("the default is a release's: loading from source never says ~/.bit unasked", () => {
+    // `released` defaults to false, so a caller that forgets it is refused, not defaulted.
+    const r = Effect.runSync(
+      Effect.result(
+        loadSettings(["huntRoot"], { environment: { HOME: "/h" } }),
+      ),
+    );
+    expect(r._tag).toBe("Failure");
+  });
+
+  test("a released build defaults BIT_CONFIG_DIR to ~/.bit and HUNT_ROOT under it", () => {
+    const s = loadSettingsSync(["configDir", "huntRoot", "port"], {
+      environment: { HOME: "/h" },
+      released: true,
+    });
+    expect([s.configDir, s.huntRoot, s.port]).toEqual([
+      "/h/.bit",
+      "/h/.bit/targets",
+      9292,
+    ]);
+  });
+
+  test("HUNT_ROOT follows a set BIT_CONFIG_DIR, and a set HUNT_ROOT wins", () => {
+    expect(
+      loadSettingsSync(["huntRoot"], { environment: { BIT_CONFIG_DIR: "/x" } })
+        .huntRoot,
+    ).toBe("/x/targets");
+    expect(
+      loadSettingsSync(["configDir", "huntRoot"], {
+        environment: { BIT_CONFIG_DIR: "/x", HUNT_ROOT: "/y" },
+        released: true,
+      }),
+    ).toEqual({ configDir: "/x", huntRoot: "/y" });
+  });
+
+  test("a source run with BIT_CONFIG_DIR set loads", () => {
+    expect(
+      loadSettingsSync(["configDir", "huntRoot"], {
+        environment: { BIT_CONFIG_DIR: " /x " },
+        released: false,
+      }),
+    ).toEqual({ configDir: "/x", huntRoot: "/x/targets" });
+  });
+
+  test("an entry list without configDir or huntRoot never asks for BIT_CONFIG_DIR", () => {
+    expect(
+      loadSettingsSync(["port"], { environment: {}, released: false }),
+    ).toEqual({ port: 9292 });
+  });
+
+  test("a set HUNT_ROOT asked for alone does not need BIT_CONFIG_DIR", () => {
+    expect(
+      loadSettingsSync(["huntRoot"], { environment: { HUNT_ROOT: "/y" } }),
+    ).toEqual({ huntRoot: "/y" });
+  });
+
+  test("a malformed BIT_CONFIG_DIR is one problem, and beside another it says both", () => {
+    const error = refusal({ BIT_CONFIG_DIR: "  " });
+    expect(error.problems.map((p) => p.name)).toEqual(["BIT_CONFIG_DIR"]);
+    const r = Effect.runSync(
+      Effect.result(
+        loadSettings(ALL_KEYS, { environment: { PORT: "x" }, released: false }),
+      ),
+    );
+    if (r._tag === "Success") throw new Error("loaded, but should not have");
+    expect(r.failure.message).toStartWith(
+      "bit did not start: an environment variable is malformed and one is not set.",
+    );
   });
 });
 

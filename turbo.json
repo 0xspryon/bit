@@ -16,6 +16,7 @@
       "passThroughEnv": [
         "BIT_PASSWORD",
         "BIT_SERVER_URL",
+        "BIT_CONFIG_DIR",
         "HUNT_ROOT",
         "WORKSPACE_ROOT",
         "PORT",

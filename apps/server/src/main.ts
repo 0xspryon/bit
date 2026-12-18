@@ -102,6 +102,7 @@ import {
 } from "./agent/agentSets";
 import { API_PREFIX } from "@bit/contracts";
 import { ALL_KEYS, CATALOGUE, ignoredSettings, settingsOrExit } from "@bit/env";
+import { RELEASE_VERSION } from "./release";
 import { Cause, Context, Effect, Exit, Latch, Layer } from "effect";
 
 import { browserApiRoutes } from "./http/browserApi";
@@ -226,7 +227,9 @@ import {
  * short version is that the child here is an agent running model-chosen shell commands,
  * and `env` is a command. Deliberately not inside an effect, for the same reason.
  */
-const SETTINGS = settingsOrExit(ALL_KEYS);
+const SETTINGS = settingsOrExit(ALL_KEYS, {
+  released: RELEASE_VERSION !== undefined,
+});
 
 /**
  * Opened when this process is asked to stop. Armed **at module scope**, before any of the
@@ -320,7 +323,7 @@ const CONFIGURED_PASSWORD = SETTINGS.password;
  */
 const WORKSPACE_ROOT = resolveRoot(SETTINGS.workspaceRoot);
 
-const fleet = FleetStore.layer(HUNT_ROOT);
+const fleet = FleetStore.layer(SETTINGS.configDir);
 
 /**
  * Where this installation records the OS processes it owns.

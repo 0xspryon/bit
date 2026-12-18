@@ -31,12 +31,17 @@ import {
   type Settings,
 } from "./catalogue";
 
-/** One malformed variable. `value` is `undefined` for a secret, which is never echoed. */
+/**
+ * One malformed variable, or one that has no default here and is unset (`missing`).
+ * `value` is `undefined` for a secret, which is never echoed, and for a missing one.
+ */
 export interface EnvironmentProblem {
   readonly name: string;
   readonly value: string | undefined;
   readonly expected: string;
   readonly fallback: string | undefined;
+  /** Unset, and nothing to fall back to: `BIT_CONFIG_DIR` from source. */
+  readonly missing?: true;
 }
 
 /** Startup refused: at least one variable did not read as its type. */
@@ -52,13 +57,30 @@ export class EnvironmentError extends Data.TaggedError("EnvironmentError")<{
 export const renderProblems = (
   problems: readonly EnvironmentProblem[],
 ): string => {
-  const count =
-    problems.length === 1
-      ? "an environment variable is malformed"
-      : `${String(problems.length)} environment variables are malformed`;
+  const missing = problems.filter((problem) => problem.missing === true);
+  const malformed = problems.length - missing.length;
+  const count = [
+    ...(malformed === 0
+      ? []
+      : [
+          malformed === 1
+            ? "an environment variable is malformed"
+            : `${String(malformed)} environment variables are malformed`,
+        ]),
+    ...(missing.length === 0
+      ? []
+      : [
+          missing.length === 1
+            ? `${malformed === 0 ? "an environment variable" : "one"} is not set`
+            : `${String(missing.length)}${malformed === 0 ? " environment variables" : ""} are not set`,
+        ]),
+  ].join(" and ");
   return [
     `bit did not start: ${count}.`,
     ...problems.map((problem) => {
+      if (problem.missing === true) {
+        return `  ${problem.name} is not set: expected ${problem.expected}. Set it.`;
+      }
       const value =
         problem.value === undefined
           ? "(secret, not shown)"
@@ -153,6 +175,12 @@ export interface LoadOptions {
   readonly environment?: Record<string, string | undefined>;
   /** For computed defaults. `process.cwd()` unless given. */
   readonly cwd?: string;
+  /**
+   * Whether this process is a released build (`apps/server/src/release.ts`). Only a
+   * released build may default `BIT_CONFIG_DIR` to `~/.bit`; from source an unset one is
+   * refused. `false` unless given, so nothing but the release can reach `~/.bit`.
+   */
+  readonly released?: boolean;
 }
 
 /** Every key, in catalogue order. */
@@ -167,15 +195,26 @@ export const loadSettings = <const K extends SettingKey>(
 ): Effect.Effect<Settings<K>, EnvironmentError> =>
   Effect.gen(function* () {
     const environment = options.environment ?? process.env;
-    const context: DefaultContext = {
+    const base = {
       cwd: options.cwd ?? process.cwd(),
       home: nonEmpty(environment["HOME"]),
+      released: options.released ?? false,
     };
+
+    // `BIT_CONFIG_DIR` is read whenever `HUNT_ROOT` is, because `HUNT_ROOT`'s default is
+    // under it; it is resolved first so that default can see it.
+    const needsConfigDir = keys.some(
+      (key) => key === "configDir" || key === "huntRoot",
+    );
+    const read: readonly SettingKey[] =
+      needsConfigDir && !keys.includes("configDir" as K)
+        ? ["configDir", ...keys]
+        : keys;
 
     // The snapshot first, then the deletion, then the reading: a secret is out of the
     // environment before anything else here can fail.
     const snapshot: Record<string, string> = {};
-    for (const key of keys) {
+    for (const key of read) {
       const name = CATALOGUE[key].name;
       const value = environment[name];
       if (value !== undefined) snapshot[name] = value;
@@ -188,6 +227,65 @@ export const loadSettings = <const K extends SettingKey>(
     const provider = ConfigProvider.fromEnv({ env: snapshot });
     const settings: Record<string, unknown> = {};
     const problems: EnvironmentProblem[] = [];
+    const readOne = (key: SettingKey, context: DefaultContext) =>
+      Effect.gen(function* () {
+        const entry: EnvEntry<unknown> = CATALOGUE[key];
+        const result = yield* Effect.result(
+          Config.option(configOf(entry)).parse(provider),
+        );
+        if (result._tag === "Failure") {
+          return {
+            _tag: "problem" as const,
+            problem: {
+              name: entry.name,
+              value: entry.secret ? undefined : snapshot[entry.name],
+              expected: expectedFor(entry, snapshot[entry.name]),
+              fallback: shownDefault(entry),
+            },
+          };
+        }
+        if (Option.isSome(result.success)) {
+          return { _tag: "value" as const, value: result.success.value };
+        }
+        const fallback = defaultValue(entry, context);
+        if (fallback !== undefined || !isComputed(entry.default)) {
+          return { _tag: "value" as const, value: fallback };
+        }
+        return {
+          _tag: "missing" as const,
+          problem: {
+            name: entry.name,
+            value: undefined,
+            expected: entry.default.whenMissing ?? expectedOf(entry.type),
+            fallback: undefined,
+            missing: true as const,
+          },
+        };
+      });
+
+    let configDir: string | undefined;
+    // Whether `BIT_CONFIG_DIR` is already reported: `HUNT_ROOT` then adds no second
+    // problem for the same cause.
+    let configDirReported = false;
+    if (needsConfigDir) {
+      const outcome = yield* readOne("configDir", {
+        ...base,
+        configDir: undefined,
+      });
+      if (outcome._tag === "value") {
+        configDir = outcome.value as string;
+      } else if (
+        keys.includes("configDir" as K) ||
+        nonEmpty(environment[CATALOGUE.huntRoot.name]) === undefined
+      ) {
+        // Reported when it was asked for, or when `HUNT_ROOT` needs its default: a set
+        // `HUNT_ROOT` asked for on its own does not need it.
+        problems.push(outcome.problem);
+        configDirReported = true;
+      }
+    }
+    const context: DefaultContext = { ...base, configDir };
+
     for (const key of keys) {
       const entry: EnvEntry<unknown> = CATALOGUE[key];
       if (
@@ -197,21 +295,17 @@ export const loadSettings = <const K extends SettingKey>(
         settings[key] = undefined;
         continue;
       }
-      const read = yield* Effect.result(
-        Config.option(configOf(entry)).parse(provider),
-      );
-      if (read._tag === "Failure") {
-        problems.push({
-          name: entry.name,
-          value: entry.secret ? undefined : snapshot[entry.name],
-          expected: expectedFor(entry, snapshot[entry.name]),
-          fallback: shownDefault(entry),
-        });
+      if (key === "configDir") {
+        if (configDir !== undefined) settings[key] = configDir;
         continue;
       }
-      settings[key] = Option.isSome(read.success)
-        ? read.success.value
-        : defaultValue(entry, context);
+      const outcome = yield* readOne(key, context);
+      if (outcome._tag === "value") {
+        settings[key] = outcome.value;
+        continue;
+      }
+      if (outcome._tag === "missing" && configDirReported) continue;
+      problems.push(outcome.problem);
     }
     if (problems.length > 0) {
       return yield* new EnvironmentError({ problems });

@@ -31,11 +31,12 @@
  * registration is skipped if the row is there, `recordAsset` is keyed by `operationId`,
  * and `addScopeEntry` is a no-op on an entry that already exists. It deletes nothing and
  * touches no other target. To start over, remove the target's own directory —
- * `.runtime/hunt/targets/scope-demo/` — which is the whole of its state.
+ * `<HUNT_ROOT>/scope-demo/` — which is the whole of its state.
  *
- * `HUNT_ROOT` is read through `@bit/env` exactly as `main.ts` reads it, so the server started by
- * `bun run dev` reads the file this writes. Point both at the same place with the
- * environment variable if you keep your fleet elsewhere.
+ * `BIT_CONFIG_DIR` and `HUNT_ROOT` are read through `@bit/env` exactly as `main.ts` reads
+ * them, so the server started by `bun run dev` reads the files this writes when both are
+ * given the same values (`bun run dev` sets them to `apps/server/.runtime/hunt` and its
+ * `targets/`; set the same two here). From source `BIT_CONFIG_DIR` must be set.
  */
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -52,7 +53,9 @@ import { runMain } from "../spike/main";
  * Read through the same catalogue entry `main.ts` reads, so the server and this agree
  * without being told — same variable, same default, same refusal of a malformed value.
  */
-const HUNT_ROOT = settingsOrExit(["huntRoot"]).huntRoot;
+const SETTINGS = settingsOrExit(["configDir", "huntRoot"]);
+const HUNT_ROOT = SETTINGS.huntRoot;
+const CONFIG_DIR = SETTINGS.configDir;
 
 const TARGET_ID = "scope-demo";
 const GOAL_ID = "goal_scope_demo";
@@ -65,7 +68,7 @@ const ATTEMPT_ID = "att_scope_demo";
  * Created because the New target dialog would have chosen an existing one, and a row
  * pointing at a folder that is not there makes the rail mark the target unavailable.
  */
-const WORKSPACE = join(HUNT_ROOT, "workspaces", TARGET_ID);
+const WORKSPACE = join(CONFIG_DIR, "workspaces", TARGET_ID);
 
 /**
  * What the agent "found", as the URLs it would have submitted.
@@ -318,7 +321,7 @@ const seed = Effect.gen(function* () {
   // `TargetStores` resolves a store per target id and needs the registry to do it, so the
   // fleet layer is provided to it as well as being merged in for this script's own use.
   Effect.provide(
-    TargetStores.layer.pipe(Layer.provideMerge(FleetStore.layer(HUNT_ROOT))),
+    TargetStores.layer.pipe(Layer.provideMerge(FleetStore.layer(CONFIG_DIR))),
   ),
 );
 
