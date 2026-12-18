@@ -448,11 +448,12 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
       expect(await window()).toBe(known);
 
       // Still unread, Pi can run again: a level chosen now is sent as chosen, not dropped
-      // for want of a list to check it against.
+      // for want of a list to check it against. `low`, not Pi's default here (`high`), so
+      // a dropped level would show.
       rmSync(flag);
       await Effect.runPromise(
         f.harness.switchModel(sessionId, "fake/fake-think", [
-          { id: PI_THINKING_OPTION, value: "high" },
+          { id: PI_THINKING_OPTION, value: "low" },
         ]),
       );
       await Effect.runPromise(
@@ -460,12 +461,86 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
       );
       await Effect.runPromise(f.harness.waitForIdle(sessionId));
       expect(f.harness.instance.catalogueRead).toBe(false);
-      expect(model.requests.at(-1)?.reasoningEffort).toBe("high");
+      expect(model.requests.at(-1)?.reasoningEffort).toBe("low");
       await Effect.runPromise(f.harness.endSession({ id: sessionId }));
     } finally {
       await close(f);
     }
   });
+
+  test("a resume at Pi's default while Pi will not list its models still asks Pi's default for the model the session ran (fuq, R1-L3)", async () => {
+    const folders = await fixture();
+    await close(folders);
+    const work = folders.work;
+    const records = join(work, "..", "records");
+    const sessionId = crypto.randomUUID();
+    const own = join(root, "agent-resume-unread");
+    mkdirSync(own, { recursive: true });
+    const flag = join(own, "unlisting");
+    // Only the catalogue probe fails (`--no-session`, no `--model`): sessions start, and the
+    // default-level probe (`--model`) answers.
+    const wrapper = join(own, "pi-unlisting");
+    writeFileSync(
+      wrapper,
+      `#!/bin/sh\nif [ -e '${flag}' ]; then case " $* " in *" --no-session "*) case " $* " in *" --model "*) ;; *) exit 3;; esac;; esac; fi\nexec pi "$@"\n`,
+    );
+    chmodSync(wrapper, 0o755);
+    const first = await fixture({}, { records, work });
+    try {
+      await Effect.runPromise(
+        first.harness.createSession({
+          permissions: FULL,
+          title: "bit test session",
+          model: "fake/fake-think",
+          directory: work,
+          sessionId,
+          multiTurn: true,
+          options: [{ id: PI_THINKING_OPTION, value: "low" }],
+        }),
+      );
+      await Effect.runPromise(
+        first.harness.prompt(sessionId, S([{ text: "one" }])),
+      );
+      await Effect.runPromise(first.harness.waitForIdle(sessionId));
+      await Effect.runPromise(first.harness.endSession({ id: sessionId }));
+      expect(model.requests.at(-1)?.reasoningEffort).toBe("low");
+    } finally {
+      await close(first);
+    }
+    const second = await fixture(
+      { binary: wrapper, modelListReuse: "100 millis" },
+      { records, work },
+    );
+    try {
+      writeFileSync(flag, "");
+      await Bun.sleep(150);
+      await Effect.runPromise(
+        second.harness.instance.refreshModels ?? Effect.void,
+      );
+      expect(second.harness.instance.catalogueRead).toBe(false);
+      await Effect.runPromise(
+        second.harness.createSession({
+          permissions: FULL,
+          title: "bit test session",
+          model: "fake/fake-think",
+          directory: work,
+          resume: sessionId,
+          multiTurn: true,
+          options: [{ id: PI_THINKING_OPTION, value: "default" }],
+        }),
+      );
+      await Effect.runPromise(
+        second.harness.prompt(sessionId, S([{ text: "two" }])),
+      );
+      await Effect.runPromise(second.harness.waitForIdle(sessionId));
+      // Pi's default for this model here (its `medium`, clamped up to `high`), not the
+      // `low` the file was left at: the unread list says nothing new about the model.
+      expect(model.requests.at(-1)?.reasoningEffort).toBe("high");
+      await Effect.runPromise(second.harness.endSession({ id: sessionId }));
+    } finally {
+      await close(second);
+    }
+  }, 60_000);
 
   test("a configured catalogue keeps its order and labels", async () => {
     const f = await fixture({
