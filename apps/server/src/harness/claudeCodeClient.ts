@@ -4397,10 +4397,14 @@ export const claudeCodeHarness = (
               modelAnswer = latest;
               // Which model each value resolves to, as the CLI says it (fuq, item 7): a
               // frame naming `glm-5.3` is matched back to `opus` before any session has run.
+              // The `default` row too: it resolves to a model another row names, and a
+              // session asked for `default` is then still read as `default` after a restart
+              // (its own model wins among the matches), where it would otherwise read as
+              // that other row. The default's listed entry claims no `reportedAs` all the
+              // same (`claudeCodeDefaultEntry`).
               if (latest.rows !== undefined)
                 spellings.declare(
                   latest.rows.flatMap((row) =>
-                    row.value === CLAUDE_CODE_DEFAULT_ROW ||
                     row.resolvedModel === undefined
                       ? []
                       : [{ id: row.value, reportedAs: row.resolvedModel }],

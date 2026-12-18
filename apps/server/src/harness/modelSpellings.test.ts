@@ -68,6 +68,19 @@ describe("an aliasing instance", () => {
     expect(spellings.toCatalogue("glm-5.3-flash", undefined)).toBe("sonnet");
   });
 
+  test("the CLI's `default` row is declared too: a session asked for it reads as `default` after a restart, one with no model of its own as the row after it (fuq, item 7, live)", () => {
+    // Measured live on z.ai: the default row resolves to `glm-5.3[1m]`, its calls are
+    // stored as `glm-5.3`, and `opus` resolves to `glm-5.3` too.
+    const spellings = modelSpellings([]);
+    spellings.declare([
+      { id: "default", reportedAs: "glm-5.3[1m]" },
+      { id: "opus", reportedAs: "glm-5.3" },
+    ]);
+    expect(spellings.toCatalogue("glm-5.3", "default")).toBe("default");
+    expect(spellings.toCatalogue("glm-5.3", "opus")).toBe("opus");
+    expect(spellings.toCatalogue("glm-5.3", undefined)).toBe("opus");
+  });
+
   test("a spelling nobody declared or learned is left as it came", () => {
     const spellings = modelSpellings([{ id: "sonnet" }]);
     expect(spellings.toCatalogue("glm-9", "sonnet")).toBe("glm-9");

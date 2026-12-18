@@ -10,6 +10,7 @@ import {
   decodeInstanceConfig,
   readInstanceConfig,
   MODEL_LABELS_REMOVED,
+  REPORTED_AS_REMOVED,
   type FolderCheck,
   type InstanceConfigResult,
 } from "./instanceConfig";
@@ -38,7 +39,7 @@ const GOOD = {
       configDir: ZAI,
       provider: "zai",
       models: [
-        { id: "opus", label: "GLM-5.3", reportedAs: "glm-5.3" },
+        { id: "opus", label: "GLM-5.3" },
         { id: "sonnet", label: "GLM-5.3 Flash" },
       ],
       defaultModel: "sonnet",
@@ -69,7 +70,7 @@ describe("a good file", () => {
       configDir: ZAI,
       provider: "zai",
       models: [
-        { id: "opus", label: "GLM-5.3", reportedAs: "glm-5.3" },
+        { id: "opus", label: "GLM-5.3" },
         { id: "sonnet", label: "GLM-5.3 Flash" },
       ],
       defaultModel: "sonnet",
@@ -359,7 +360,27 @@ describe("a Pi instance", () => {
   });
 });
 
-describe("model labels are the harness's (fuq, item 7)", () => {
+describe("model labels and spellings are the harness's (fuq, item 7)", () => {
+  test("a model that still names `reportedAs` is refused, by its place, saying what replaced it", () => {
+    expect(
+      refusal({
+        instances: [
+          {
+            id: "cc-zai",
+            driver: "claude-code",
+            configDir: ZAI,
+            models: [
+              { id: "opus", label: "GLM-5.3" },
+              { id: "sonnet", reportedAs: "glm-5.3-flash" },
+            ],
+          },
+        ],
+      }),
+    ).toBe(
+      `HARNESS_INSTANCES names /etc/bit/instances.json, which is not a usable instance file: instances[0].models[1].reportedAs${REPORTED_AS_REMOVED}`,
+    );
+  });
+
   test("a file that still names `modelLabels` is refused, for either driver, saying what replaced it", () => {
     for (const driver of ["claude-code", "pi"]) {
       expect(

@@ -30,9 +30,12 @@
  *
  * 1. **Declared**: the CLI's own model list, whose rows say which model each value resolves
  *    to (`opus` → `glm-5.3` on z.ai; fuq, item 7), fed in on every answer ({@link
- *    ModelSpellings.declare}), and a configured model's `reportedAs`
- *    (`harness/instanceConfig.ts`). The source before a session has said anything, which is
- *    what a replay or a context read after a restart needs.
+ *    ModelSpellings.declare}); the instance file names no spelling of its own (fuq, item 7).
+ *    The source before a session has said anything, which is what a replay or a context
+ *    read after a restart needs. Several entries resolving to one model (z.ai's `sonnet`
+ *    and `haiku`; `default` and `opus` anywhere) are told apart by the session's own model
+ *    while the server holds the session; a replay after a restart, which does not, reads as
+ *    the entry declared last (the list's order: `opus` over `default`).
  * 2. **Learned**: the CLI's own answer for the model the session was asked for — its
  *    `system/init` frame, and the context read right after a switch. Both name the model the
  *    session is on, in the provider's spelling, at a moment the harness knows which

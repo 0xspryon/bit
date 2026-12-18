@@ -27,8 +27,8 @@
  *   { "id": "claude-code", "driver": "claude-code" },
  *   { "id": "cc-zai", "driver": "claude-code", "displayName": "Claude Code · z.ai",
  *     "configDir": "/abs/path/cc_z_ai", "provider": "zai",
- *     "models": [ { "id": "opus", "label": "GLM-5.3", "reportedAs": "glm-5.3" },
- *                 { "id": "sonnet", "label": "GLM-5.3 Flash", "reportedAs": "glm-5.3-flash" } ],
+ *     "models": [ { "id": "opus", "label": "GLM-5.3" },
+ *                 { "id": "sonnet", "label": "GLM-5.3 Flash" } ],
  *     "defaultModel": "sonnet", "maxRetries": 1 },
  *   { "id": "pi-zai", "driver": "pi", "displayName": "Pi · z.ai",
  *     "models": [ { "id": "zai/glm-5.3-flash", "label": "GLM-5.3 Flash" } ] },
@@ -50,9 +50,9 @@
  *   when absent.
  * - `models` (Claude Code): the picker's catalogue, in the spelling a run asks with — for
  *   an aliasing instance the aliases (`sonnet`), since those are what the instance's
- *   settings map. `label` is what a screen shows; `reportedAs` is the spelling the CLI's
- *   frames name the model by (`glm-5.3-flash`), so a frame can be matched back to the
- *   entry before any session has said it (see `claudeCodeClient.ts`'s model spellings).
+ *   settings map. `label` is what a screen shows; absent, the provider's name for the
+ *   model, which the CLI's own list states (`opus` resolves to `glm-5.3`) and which is how
+ *   a frame naming `glm-5.3` is matched back to the entry (`modelSpellings.ts`).
  *   It is the operator's choice, not a list of bit's: the thinking levels each entry
  *   offers are still the CLI's, asked when bit needs them (fup, item 1). Absent: the
  *   models the CLI lists for the folder, asked the same way; bit writes none down.
@@ -72,6 +72,9 @@
  *   labels. Absent: every model Pi lists for the providers it holds credentials for, asked
  *   when bit needs the list (`piClient.ts`, fup item 1). Pi's frames name a model the way it was asked for, so
  *   there is no `reportedAs`.
+ * - No `reportedAs` on a model (fuq, item 7): the CLI's list says which model each value
+ *   resolves to, and a live z.ai check matched every frame to its entry without it. A file
+ *   that still has it is refused, saying so.
  * - No `modelLabels` (fuq, item 7): a model is shown by the name its harness gives it — the
  *   Claude Code CLI's `displayName`, Pi's name — or by a `models` entry's own `label`. The
  *   field existed to name the models of a list bit wrote down, and that list is gone; a
@@ -105,7 +108,6 @@ const Trimmed = Schema.NonEmptyString.check(Schema.isTrimmed());
 const ConfiguredModel = Schema.Struct({
   id: Trimmed,
   label: Schema.optionalKey(Trimmed),
-  reportedAs: Schema.optionalKey(Trimmed),
 });
 export type ConfiguredModel = typeof ConfiguredModel.Type;
 
@@ -213,6 +215,10 @@ const liveFolderCheck: FolderCheck = (path) => {
 export const OPENCODE_REMOVED =
   ". OpenCode was removed from bit; configure a Claude Code instance (driver 'claude-code') or Pi (driver 'pi') instead. Attempts, rounds and sessions that ran on it stay readable";
 
+/** Said after a model's `reportedAs` in an instance file is refused (fuq, item 7). */
+export const REPORTED_AS_REMOVED =
+  ": bit no longer reads it. The Claude Code CLI's own model list says which model each entry resolves to; remove the field";
+
 /** Said after an instance file's `modelLabels` is refused (fuq, item 7). */
 export const MODEL_LABELS_REMOVED =
   ": bit no longer reads it. A model is shown by the name its harness gives it, or by a `models` entry's own `label`; remove the field";
@@ -294,6 +300,20 @@ export const decodeInstanceConfig = (
     // operator is told what replaced it.
     if (typeof raw === "object" && raw !== null && "modelLabels" in raw) {
       return invalid(`${at}.modelLabels${MODEL_LABELS_REMOVED}`);
+    }
+    const listedModels =
+      typeof raw === "object" && raw !== null && "models" in raw
+        ? (raw as { models: unknown }).models
+        : undefined;
+    if (Array.isArray(listedModels)) {
+      const named = listedModels.findIndex(
+        (model) =>
+          typeof model === "object" && model !== null && "reportedAs" in model,
+      );
+      if (named !== -1)
+        return invalid(
+          `${at}.models[${String(named)}].reportedAs${REPORTED_AS_REMOVED}`,
+        );
     }
     if (driver === CLAUDE_CODE_DRIVER) {
       let entry: typeof ClaudeCodeEntry.Type;
