@@ -1711,25 +1711,25 @@ const fleetHandlers = HttpApiBuilder.group(
           ? `${listing.instance.displayName} has not answered yet which models it offers, so what it said last is shown and nothing is checked against it; open the picker again in a moment.`
           : listing.instance.notice;
         return {
-        instanceId: listing.instance.instanceId,
-        driver: listing.instance.driver,
-        displayName: listing.instance.displayName,
-        version: listing.instance.version,
-        ready: isReady(listing),
-        ...(listing.reason === undefined ? {} : { reason: listing.reason }),
-        ...(listing.setup === undefined ? {} : { setup: listing.setup }),
-        auth: listing.instance.auth,
-        isDefault: listing.isDefault,
-        defaultModel: listing.instance.defaultModel,
-        models: listing.instance.models,
-        ...(notice === undefined ? {} : { notice }),
-        ...(late ? { answering: true } : {}),
-        // A placeholder listing, a catalogue that could not be read, or one still being
-        // asked, is not a list a settings check may refuse a model against.
-        catalogueKnown:
-          isReady(listing) &&
-          listing.instance.catalogueRead !== false &&
-          !late,
+          instanceId: listing.instance.instanceId,
+          driver: listing.instance.driver,
+          displayName: listing.instance.displayName,
+          version: listing.instance.version,
+          ready: isReady(listing),
+          ...(listing.reason === undefined ? {} : { reason: listing.reason }),
+          ...(listing.setup === undefined ? {} : { setup: listing.setup }),
+          auth: listing.instance.auth,
+          isDefault: listing.isDefault,
+          defaultModel: listing.instance.defaultModel,
+          models: listing.instance.models,
+          ...(notice === undefined ? {} : { notice }),
+          ...(late ? { answering: true } : {}),
+          // A placeholder listing, a catalogue that could not be read, or one still being
+          // asked, is not a list a settings check may refuse a model against.
+          catalogueKnown:
+            isReady(listing) &&
+            listing.instance.catalogueRead !== false &&
+            !late,
         };
       });
     /**
@@ -4495,14 +4495,16 @@ const fleetHandlers = HttpApiBuilder.group(
         const stored = yield* withTargetStore(stores, row.targetId, (store) =>
           store.goalDefaults(row.targetId),
         ).pipe(Effect.orDie);
-        yield* checkSettings(
-          "defaults",
+        // One ask for the check and the answer (fuq, R1-L7): asked twice, a harness that
+        // does not answer would hold the save twice as long.
+        const catalogue = yield* settingsCatalogue(
+          row.targetId,
           settings,
-          yield* settingsCatalogue(row.targetId, settings, stored?.settings),
-          {
-            previous: stored?.settings,
-          },
+          stored?.settings,
         );
+        yield* checkSettings("defaults", settings, catalogue, {
+          previous: stored?.settings,
+        });
         const saved = yield* keepConflict(
           withTargetStore(stores, row.targetId, (store) =>
             store
@@ -4513,7 +4515,7 @@ const fleetHandlers = HttpApiBuilder.group(
         return goalDefaultsView(
           row.targetId,
           saved,
-          yield* settingsCatalogue(row.targetId, saved.settings),
+          catalogue,
           yield* targetMaxOf(row.targetId),
         );
       }),
@@ -4686,26 +4688,27 @@ const fleetHandlers = HttpApiBuilder.group(
               const stored = yield* store.goalSettings(params.goalId);
               // H6 does not show the goal agent (it is picked in the Chat tab's composer
               // and checked there), so a goal's own save does not check it either.
-              yield* checkSettings(
-                params.goalId,
+              // One ask for the check and the answer (fuq, R1-L7).
+              const catalogue = yield* settingsCatalogue(
+                row.targetId,
                 settings,
-                yield* settingsCatalogue(
-                  row.targetId,
-                  settings,
-                  stored.settings,
-                ),
-                {
-                  goalAgent: false,
-                  previous: stored.settings,
-                },
+                stored.settings,
               );
+              yield* checkSettings(params.goalId, settings, catalogue, {
+                goalAgent: false,
+                previous: stored.settings,
+              });
               const goal = yield* store.saveGoalSettings(
                 params.goalId,
                 settings,
                 payload.version,
               );
               const defaults = yield* store.goalDefaults(row.targetId);
-              return { goal, defaultsVersion: defaults?.version ?? 0 };
+              return {
+                goal,
+                defaultsVersion: defaults?.version ?? 0,
+                catalogue,
+              };
             }).pipe(settingsRefusal(row.targetId)),
           ),
         );
@@ -4717,7 +4720,7 @@ const fleetHandlers = HttpApiBuilder.group(
         return goalSettingsView(
           read.goal,
           read.defaultsVersion,
-          yield* settingsCatalogue(row.targetId, read.goal.settings),
+          read.catalogue,
           yield* targetMaxOf(row.targetId),
         );
       }),
@@ -4772,14 +4775,16 @@ const fleetHandlers = HttpApiBuilder.group(
               // which H6 does not show and the store does not copy (the defaults keep theirs).
               const current = yield* store.goalSettings(params.goalId);
               const defaults = yield* store.goalDefaults(row.targetId);
+              // One ask for the check and both answers (fuq, R1-L7).
+              const catalogue = yield* settingsCatalogue(
+                row.targetId,
+                current.settings,
+                defaults?.settings,
+              );
               yield* checkSettings(
                 "defaults",
                 current.settings,
-                yield* settingsCatalogue(
-                  row.targetId,
-                  current.settings,
-                  defaults?.settings,
-                ),
+                catalogue,
                 // The defaults are what changes here, so a pill on an instance no longer
                 // configured is kept only where the defaults already hold it (D3), and an
                 // archived challenger only where they already name it (fix 1, L3).
@@ -4788,12 +4793,13 @@ const fleetHandlers = HttpApiBuilder.group(
                   previous: defaults?.settings,
                 },
               );
-              return yield* store.saveGoalSettingsAsDefaults(
+              const moved = yield* store.saveGoalSettingsAsDefaults(
                 row.targetId,
                 params.goalId,
                 payload.goalVersion,
                 payload.defaultsVersion,
               );
+              return { ...moved, catalogue };
             }).pipe(settingsRefusal(row.targetId)),
           ),
         );
@@ -4801,13 +4807,13 @@ const fleetHandlers = HttpApiBuilder.group(
           goal: goalSettingsView(
             saved.goal,
             saved.defaults.version,
-            yield* settingsCatalogue(row.targetId, saved.goal.settings),
+            saved.catalogue,
             yield* targetMaxOf(row.targetId),
           ),
           defaults: goalDefaultsView(
             row.targetId,
             saved.defaults,
-            yield* settingsCatalogue(row.targetId, saved.defaults.settings),
+            saved.catalogue,
             yield* targetMaxOf(row.targetId),
           ),
         };
