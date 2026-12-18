@@ -333,7 +333,7 @@ export const decodeInstanceConfig = (
       );
       if (named !== -1)
         return invalid(
-          `${at}.models[${String(named)}].reportedAs${REPORTED_AS_REMOVED[driver]}`,
+          `${at}.models[${String(named)}].reportedAs${REPORTED_AS_REMOVED[driver === PI_DRIVER ? "pi" : "claude-code"]}`,
         );
     }
     if (driver === CLAUDE_CODE_DRIVER) {
