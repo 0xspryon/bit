@@ -1902,7 +1902,12 @@ if (Exit.isFailure(booted)) {
   }
   const refusal = startupRefusal(booted.cause);
   if (refusal !== undefined) {
-    console.error(refusal);
+    // In a release the likely cause is a downgrade, and the way back is a backup: named.
+    console.error(
+      RELEASE_VERSION === undefined
+        ? refusal
+        : `${refusal}.${newestBackupHint()}`,
+    );
     process.exit(RELEASE_VERSION === undefined ? 1 : FINAL_EXIT_STATUS);
   }
   throw Cause.squash(booted.cause);
