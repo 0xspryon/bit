@@ -468,6 +468,72 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
     }
   });
 
+  test("a later answer reaches a running session: after a failed ask, the next one Pi answers is what its window reads (fuq review 1, Q1-L2)", async () => {
+    const own = join(root, "agent-ask-later");
+    mkdirSync(own, { recursive: true });
+    writeFileSync(join(own, "models.json"), fakeModelsJson(model.url));
+    const flag = join(own, "broken");
+    const wrapper = join(own, "pi-or-not");
+    writeFileSync(
+      wrapper,
+      `#!/bin/sh\n[ -e '${flag}' ] && exit 3\nexec pi "$@"\n`,
+    );
+    chmodSync(wrapper, 0o755);
+    const f = await fixture({
+      agentDir: own,
+      binary: wrapper,
+      modelListReuse: "100 millis",
+    });
+    const sessionId = f.harness.newSessionId();
+    const ask = async () => {
+      await Bun.sleep(150);
+      await Effect.runPromise(f.harness.instance.refreshModels ?? Effect.void);
+    };
+    try {
+      await Effect.runPromise(
+        f.harness.createSession({
+          permissions: FULL,
+          title: "bit test session",
+          model: "fake/fake-think",
+          directory: f.work,
+          sessionId,
+          multiTurn: true,
+        }),
+      );
+      const window = async () =>
+        (
+          await Effect.runPromise(
+            f.harness.contextUsage(sessionId, {
+              model: "fake/fake-think",
+              breakdown: false,
+            }),
+          )
+        ).window;
+      expect(await window()).toBe(100_000);
+
+      // Pi stops answering: the running session keeps what Pi said at the start.
+      writeFileSync(flag, "");
+      await ask();
+      expect(f.harness.instance.catalogueRead).toBe(false);
+      expect(await window()).toBe(100_000);
+
+      // Pi answers again, and now says something new of the session's model.
+      const grown = JSON.parse(fakeModelsJson(model.url)) as {
+        providers: { fake: { models: Record<string, unknown>[] } };
+      };
+      for (const entry of grown.providers.fake.models)
+        if (entry["id"] === "fake-think") entry["contextWindow"] = 300_000;
+      writeFileSync(join(own, "models.json"), JSON.stringify(grown));
+      rmSync(flag);
+      await ask();
+      expect(f.harness.instance.catalogueRead).toBe(true);
+      expect(await window()).toBe(300_000);
+      await Effect.runPromise(f.harness.endSession({ id: sessionId }));
+    } finally {
+      await close(f);
+    }
+  });
+
   test("a resume at Pi's default while Pi will not list its models still asks Pi's default for the model the session ran (fuq, R1-L3)", async () => {
     const folders = await fixture();
     await close(folders);
