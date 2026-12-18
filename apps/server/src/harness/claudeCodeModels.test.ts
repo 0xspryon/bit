@@ -1188,10 +1188,10 @@ describe("a stored reply is named for the entry the session chose (fur, item 1; 
     }));
 
   /** A server that has just started: it holds no session, and its CLI lists `rows`. */
-  const restarted = <A>(
+  const restarted = <A, E>(
     rows: readonly ModelInfo[],
     transcript: ReturnType<typeof stored>,
-    body: (harness: AgentHarness["Service"]) => Effect.Effect<A, unknown>,
+    body: (harness: AgentHarness["Service"]) => Effect.Effect<A, E>,
   ): Promise<A> =>
     Effect.runPromise(
       Effect.scoped(
@@ -1218,9 +1218,10 @@ describe("a stored reply is named for the entry the session chose (fur, item 1; 
     model: string | undefined,
   ) =>
     Effect.map(
-      harness.messages("00000000-0000-4000-8000-00000000f0a1", {
-        ...(model === undefined ? {} : { model }),
-      }),
+      harness.messages(
+        "00000000-0000-4000-8000-00000000f0a1",
+        model === undefined ? {} : { model },
+      ),
       (entries) => entries.map((entry) => entry.model ?? "-"),
     );
 
