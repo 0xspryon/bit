@@ -1126,6 +1126,73 @@ describe("the check while a harness is down", () => {
     );
   });
 
+  test("a stored model the harness no longer lists is kept with a warning while unchanged, and refused once changed (fuq, R1-M1)", () => {
+    // A folder no session has used lists the CLI's aliases only (F-N1).
+    const fresh: SettingsCatalogue = {
+      definitions: BUILT_IN_GOAL_AGENT_DEFINITIONS,
+      instances: [
+        {
+          ...ready,
+          models: [
+            {
+              id: "opus",
+              reportedAs: "claude-opus-5-5",
+              optionDescriptors: [
+                { options: [{ id: "default" }, { id: "low" }, { id: "high" }] },
+              ],
+            },
+            { id: "sonnet", reportedAs: "claude-sonnet-5-5" },
+          ],
+        },
+      ],
+    };
+    const check = (
+      pill: { model: string; thinking: string | null },
+      previous?: { model: string; thinking: string | null },
+    ) => {
+      const found = goalSettingsCheck(
+        withChallengerPill({ harness: "claude-code", ...pill }),
+        fresh,
+        previous === undefined
+          ? {}
+          : {
+              previous: withChallengerPill({
+                harness: "claude-code",
+                ...previous,
+              }),
+            },
+      );
+      return {
+        problems: found.problems.map((problem) => problem.message),
+        warnings: found.warnings.map((warning) => warning.message),
+      };
+    };
+    const opus5 = { model: "claude-opus-5", thinking: "high" };
+    expect(check(opus5, opus5)).toEqual({
+      problems: [],
+      warnings: [
+        "Challenger 1 names the model 'claude-opus-5', which Claude Code does not list now; it is kept, and runs on it name it as stored and go without a thinking level until it is changed.",
+      ],
+    });
+    const sonnet45 = { model: "claude-sonnet-4-5", thinking: null };
+    expect(check(sonnet45, sonnet45)).toEqual({
+      problems: [],
+      warnings: [
+        "Challenger 1 names the model 'claude-sonnet-4-5', which Claude Code does not list now; it is kept, and runs on it name it as stored until it is changed.",
+      ],
+    });
+    // Picked in this save, or changed from what is stored: refused.
+    expect(check(opus5).problems).toEqual([
+      "Challenger 1 names the model 'claude-opus-5', which Claude Code does not list.",
+    ]);
+    expect(check(opus5, { ...opus5, thinking: "low" }).problems).toEqual([
+      "Challenger 1 names the model 'claude-opus-5', which Claude Code does not list.",
+    ]);
+    expect(check(sonnet45, opus5).problems).toEqual([
+      "Challenger 1 names the model 'claude-sonnet-4-5', which Claude Code does not list.",
+    ]);
+  });
+
   test("a goal's own check leaves the goal agent out; the defaults' check covers it", () => {
     const settings = {
       ...builtInGoalSettings(),

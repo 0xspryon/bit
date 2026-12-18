@@ -4321,6 +4321,95 @@ describe("a target's goals", () => {
     );
   });
 
+  test("a stored pill whose model the harness no longer lists saves unchanged with a warning, and a pill changed to an unlisted model is refused (fuq, R1-M1)", async () => {
+    const created = await read(
+      await create(first, { title: "Settings naming a model no longer listed." }),
+    );
+    const goalId = String(created.body["goalId"]);
+    const route = `/targets/${first}/goals/${goalId}/settings`;
+    const base = builtInGoalSettings();
+    const withChallenger = (model: string, thinking: string | null) => ({
+      ...base,
+      plannerChain: [
+        {
+          definitionId: "challenger",
+          brief: "Race two checkouts.",
+          pill: { harness: STUB_INSTANCE.instanceId, model, thinking },
+        },
+        base.plannerChain[0],
+      ],
+    });
+    // Saved while the harness still listed it (review: stock `claude-sonnet-4-5`).
+    const stored = withChallenger("claude-sonnet-4-5", "high");
+    const database = new Database(join(fleetRoot, "targets", first, HUNT_FILE));
+    try {
+      database.run("UPDATE goals SET settings = ? WHERE id = ?", [
+        JSON.stringify(stored),
+        goalId,
+      ]);
+    } finally {
+      database.close();
+    }
+    const shown = await read(await signedIn(route));
+    expect(shown.body["warnings"]).toEqual([
+      {
+        path: "plannerChain.0.pill",
+        message:
+          "Challenger 1 names the model 'claude-sonnet-4-5', which Scripted harness does not list now; it is kept, and runs on it name it as stored and go without a thinking level until it is changed.",
+      },
+    ]);
+    // The PUT the review saw refused with 400: the record unchanged.
+    const same = await read(
+      await signedIn(route, {
+        method: "PUT",
+        body: { settings: stored, version: shown.body["version"] },
+      }),
+    );
+    expect(same.status).toBe(200);
+    // An unrelated edit with that pill unchanged saves too, and still says so.
+    const unrelated = await read(
+      await signedIn(route, {
+        method: "PUT",
+        body: {
+          settings: { ...stored, intentsPerRound: 3 },
+          version: same.body["version"],
+        },
+      }),
+    );
+    expect(unrelated.status).toBe(200);
+    expect(
+      (unrelated.body["warnings"] as ReadonlyArray<{ path: string }>).map(
+        (warning) => warning.path,
+      ),
+    ).toEqual(["plannerChain.0.pill"]);
+    // Changed to another model the harness does not list (fresh folder: `claude-opus-5`).
+    const changed = await read(
+      await signedIn(route, {
+        method: "PUT",
+        body: {
+          settings: withChallenger("claude-opus-5", null),
+          version: unrelated.body["version"],
+        },
+      }),
+    );
+    expect(changed.status).toBe(400);
+    expect(changed.body["_tag"]).toBe("GoalSettingsInvalid");
+    expect(String(changed.body["detail"])).toContain(
+      "'claude-opus-5', which Scripted harness does not list.",
+    );
+    // The same model at another level is a change too: refused.
+    const relevelled = await read(
+      await signedIn(route, {
+        method: "PUT",
+        body: {
+          settings: withChallenger("claude-sonnet-4-5", "low"),
+          version: unrelated.body["version"],
+        },
+      }),
+    );
+    expect(relevelled.status).toBe(400);
+  });
+
   test("a thinking level saved as `default` is stored as null, the one spelling of the model's default (goal port, H4)", async () => {
     const current = await read(
       await signedIn(`/targets/${first}/goal-defaults`),
