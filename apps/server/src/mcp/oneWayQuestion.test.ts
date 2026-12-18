@@ -5,7 +5,7 @@
  * that the words are where a planner reads them.
  */
 import { describe, expect, test } from "bun:test";
-import { Tool } from "effect/ai";
+import { SchemaAST } from "effect";
 
 import { SaveDraftArgs } from "./challengerTools";
 import {
@@ -16,15 +16,9 @@ import {
   ProposeIntentArgs,
 } from "./plannerTools";
 
-const described = (
-  params: Parameters<typeof Tool.getJsonSchemaFromSchema>[0],
-  name: string,
-): string =>
-  (
-    Tool.getJsonSchemaFromSchema(params) as {
-      properties: Record<string, { description?: string }>;
-    }
-  ).properties[name]?.description ?? "";
+/** A field's description, as the tool's JSON schema carries it to the planner. */
+const described = (field: { readonly ast: SchemaAST.AST }): string =>
+  SchemaAST.resolveDescription(field.ast) ?? "";
 
 describe("an intent's question points one way (fuq, R1-L5)", () => {
   test("every tool a planner writes an intent's question with says it", () => {
@@ -33,7 +27,7 @@ describe("an intent's question points one way (fuq, R1-L5)", () => {
       ProposeIntentArgs,
       CreateFindingIntentArgs,
     ])
-      expect(described(params, "question")).toContain(ONE_WAY_QUESTION);
+      expect(described(params.fields.question)).toContain(ONE_WAY_QUESTION);
     expect(ONE_WAY_QUESTION).toContain(
       "its yes is what a positive observation asserts",
     );
@@ -45,7 +39,7 @@ describe("an intent's question points one way (fuq, R1-L5)", () => {
     ).toContain(
       "Its question points one way: one claim, whose yes is what a positive observation asserts; never which of two alternatives holds, since two alternatives are two intents.",
     );
-    expect(described(SaveDraftArgs, "thesis")).toContain(
+    expect(described(SaveDraftArgs.fields.thesis)).toContain(
       "never which of two alternatives holds — two alternatives are two drafts.",
     );
   });
