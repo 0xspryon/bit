@@ -133,6 +133,12 @@ export interface RecordedImportSession {
    * before. A session whose agent is gone is not continued — resumed or fresh.
    */
   readonly agentHeld?: boolean | undefined;
+  /**
+   * The model the row records, as it was chosen and as a switch last moved it: what the
+   * replay names a stored reply's model by when this process does not hold the session
+   * (fur, item 1). Absent: the harness names it from its frames alone, as before.
+   */
+  readonly model?: string | undefined;
 }
 
 /**
@@ -617,6 +623,7 @@ export const importerConversation = Effect.fnUntraced(function* (input: {
       harness.messages(sessionId, {
         uploadsFolder:
           runsIn === undefined ? undefined : uploadsFolderIn(runsIn),
+        model: input.recorded.model,
       }),
       input.fetchTimeout ?? IMPORTER_HISTORY_FETCH_TIMEOUT,
     ),

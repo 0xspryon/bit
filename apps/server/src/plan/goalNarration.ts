@@ -84,6 +84,12 @@ export const GOAL_NARRATION_READ_LIMIT = 400;
 export interface RecordedGoalSession {
   readonly harnessSessionId: string;
   readonly harnessInstanceId: string | null;
+  /**
+   * The model its row records, as it was chosen and as a switch last moved it: what the
+   * replay names a stored reply's model by when this process does not hold the session
+   * (fur, item 1). `null` for a row written before `0030`.
+   */
+  readonly model?: string | null | undefined;
 }
 
 const empty = (input: {
@@ -255,6 +261,7 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
     Effect.timeout(
       resolved.success.harness.messages(sessionId, {
         uploadsFolder: input.uploadsFolder,
+        model: input.recorded.model ?? undefined,
       }),
       input.fetchTimeout ?? GOAL_NARRATION_FETCH_TIMEOUT,
     ),

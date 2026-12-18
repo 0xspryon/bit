@@ -1707,8 +1707,15 @@ const fleetHandlers = HttpApiBuilder.group(
     ): HarnessInstanceView[] =>
       harnesses.instances.map((listing): HarnessInstanceView => {
         const late = unanswered.has(listing.instance.instanceId);
+        /*
+         * Not led by the instance's name (fuq review 1, Q1-n2): the picker heads every notice
+         * with it. And "what it said last" only where its last ask was answered: after one
+         * that failed, what is shown is the failed ask's, which is not a list of its own.
+         */
         const notice = late
-          ? `${listing.instance.displayName} has not answered yet which models it offers, so what it said last is shown and nothing is checked against it; open the picker again in a moment.`
+          ? listing.instance.catalogueRead === false
+            ? "It has not answered yet which models it offers, and it could not be asked the time before either, so no list of its own is shown and nothing is checked against it; open the picker again in a moment."
+            : "It has not answered yet which models it offers, so what it said last is shown and nothing is checked against it; open the picker again in a moment."
           : listing.instance.notice;
         return {
           instanceId: listing.instance.instanceId,
@@ -3067,6 +3074,7 @@ const fleetHandlers = HttpApiBuilder.group(
             endedAt: session.endedAt,
             confirmedAt: session.confirmedAt,
             agentId: session.agentId,
+            model: session.model,
           },
         });
       }),
@@ -3145,6 +3153,7 @@ const fleetHandlers = HttpApiBuilder.group(
           attemptId: params.attemptId,
           harnessSessionId: found.attempt.harness_session_id,
           harnessInstanceId: found.attempt.harness_instance_id,
+          model: found.attempt.model_id,
           running: found.attempt.status === "running",
           endAt: found.attempt.end_at,
           serverStopped: serverStoppedRun(found.attempt),
@@ -3289,6 +3298,7 @@ const fleetHandlers = HttpApiBuilder.group(
           attemptId: run.runId,
           harnessSessionId: run.harnessSessionId,
           harnessInstanceId: run.instanceId,
+          model: run.model,
           running: run.endedAt === null,
           startedAt: run.startedAt,
           endedAt: run.endedAt,
@@ -3349,6 +3359,7 @@ const fleetHandlers = HttpApiBuilder.group(
           attemptId: run.runId,
           harnessSessionId: run.harnessSessionId,
           harnessInstanceId: run.instanceId,
+          model: run.model,
           running: run.endedAt === null,
           startedAt: run.startedAt,
           endedAt: run.endedAt,
@@ -6111,6 +6122,8 @@ const fleetHandlers = HttpApiBuilder.group(
                   : found.round.status,
             harnessSessionId: stage?.harnessSessionId ?? null,
             harnessInstanceId: stage?.ran?.instanceId ?? null,
+            // The stage's own model, as it was chosen (fur, item 1).
+            modelId: stage?.ran?.modelId ?? null,
           },
           stage:
             stage === undefined

@@ -33,9 +33,11 @@
  *    ModelSpellings.declare}); the instance file names no spelling of its own (fuq, item 7).
  *    The source before a session has said anything, which is what a replay or a context
  *    read after a restart needs. Several entries resolving to one model (z.ai's `sonnet`
- *    and `haiku`; `default` and `opus` anywhere) are told apart by the session's own model
- *    while the server holds the session; a replay after a restart, which does not, reads as
- *    the entry declared last (the list's order: `opus` over `default`).
+ *    and `haiku`; `default` and `opus` anywhere) are told apart by the session's own model:
+ *    this process's record while it holds the session, else the model its row stored as
+ *    chosen, which a replay after a restart is handed (`MessageRead.model`, fur, item 1).
+ *    Only a row that stored none (before `0030`) reads as the entry declared last (the
+ *    list's order: `opus` over `default`).
  * 2. **Learned**: the CLI's own answer for the model the session was asked for — its
  *    `system/init` frame, and the context read right after a switch. Both name the model the
  *    session is on, in the provider's spelling, at a moment the harness knows which

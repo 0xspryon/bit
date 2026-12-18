@@ -183,7 +183,10 @@ export const roundNarration = Effect.fnUntraced(function* (input: {
   const displayName = resolved.success.instance.displayName;
   const fetched = yield* Effect.result(
     Effect.timeout(
-      resolved.success.harness.messages(round.harnessSessionId),
+      // The model as the round's row chose it names a stored reply's (fur, item 1).
+      resolved.success.harness.messages(round.harnessSessionId, {
+        model: round.modelId ?? undefined,
+      }),
       input.fetchTimeout ?? ROUND_NARRATION_FETCH_TIMEOUT,
     ),
   );

@@ -8,7 +8,13 @@
  * the CLI takes one on, an alias and a dated id included.
  */
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -749,6 +755,33 @@ const running = (pid: number): boolean => {
   }
 };
 
+/** Waits, up to ten seconds, for `done`. */
+const until = async (done: () => boolean): Promise<void> => {
+  const deadline = Date.now() + 10_000;
+  while (!done() && Date.now() < deadline) await Bun.sleep(20);
+};
+
+/** A built instance whose layer stays open while `body` runs: its background work goes on. */
+const held = <A>(
+  options: ClaudeCodeHarnessOptions,
+  body: (harness: AgentHarness["Service"]) => Promise<A>,
+): Promise<A> =>
+  Effect.runPromise(
+    Effect.scoped(
+      Effect.flatMap(AgentHarness, (harness) =>
+        Effect.promise(() => body(harness)),
+      ).pipe(
+        Effect.provide(
+          claudeCodeHarness({
+            controlTimeout: "2 seconds",
+            sdk: NO_SESSION_SDK,
+            ...options,
+          }),
+        ),
+      ),
+    ),
+  );
+
 describe("the start's model list runs contained and leaves nothing behind (fun fix 1, M1)", () => {
   test("a lister that never answers is given up on at the bound, and the process it started is stopped and its record dropped", async () => {
     const records = mkdtempSync(join(tmpdir(), "bit-cc-models-"));
@@ -778,28 +811,159 @@ describe("the start's model list runs contained and leaves nothing behind (fun f
     expect(built.instance.notice ?? "").toContain("could not be asked");
   });
 
-  test("a lister that answers has its process stopped too, once it has", async () => {
-    const records = mkdtempSync(join(tmpdir(), "bit-cc-models-"));
+  /** A lister whose CLI is `sleep 45`, which never exits by itself, and the pids it started. */
+  const sleeper = (records: string) => {
     const pids: number[] = [];
+    const lister: ClaudeCodeModelLister = ({ spawn, abortController }) => {
+      const child = spawn({
+        command: "sleep",
+        args: ["45"],
+        env: { PATH: process.env["PATH"] },
+        signal: abortController.signal,
+      });
+      const pid = (child as unknown as { pid?: number }).pid;
+      if (pid !== undefined) pids.push(pid);
+      expect(readdirSync(records)).toHaveLength(1);
+      return Promise.resolve(STOCK_ROWS);
+    };
+    return { pids, lister };
+  };
+
+  test("a lister that answers has its process stopped too, at the latest when the harness's scope closes (fur, item 5)", async () => {
+    const records = mkdtempSync(join(tmpdir(), "bit-cc-models-"));
+    const { pids, lister } = sleeper(records);
     const built = await instanceOf({
       recordDirectory: records,
       cliStopBounds: { terminateGrace: 500, killGrace: 500, poll: 20 },
-      modelLister: ({ spawn, abortController }) => {
-        const child = spawn({
-          command: "sleep",
-          args: ["45"],
-          env: { PATH: process.env["PATH"] },
-          signal: abortController.signal,
-        });
-        const pid = (child as unknown as { pid?: number }).pid;
-        if (pid !== undefined) pids.push(pid);
-        expect(readdirSync(records)).toHaveLength(1);
-        return Promise.resolve(STOCK_ROWS);
-      },
+      modelLister: lister,
     });
     expect(running(pids[0] ?? 0)).toBe(false);
     expect(readdirSync(records)).toEqual([]);
     expect(built.instance.notice).toBeUndefined();
+  });
+
+  test("an answered probe is answered at once and stopped once its grace to exit by itself has passed (fur, item 5)", async () => {
+    const records = mkdtempSync(join(tmpdir(), "bit-cc-models-"));
+    const { pids, lister } = sleeper(records);
+    const seen = await held(
+      {
+        recordDirectory: records,
+        cliStopBounds: { terminateGrace: 500, killGrace: 500, poll: 20 },
+        modelListExitGrace: "300 millis",
+        modelLister: lister,
+      },
+      async (harness) => {
+        const atAnswer = running(pids[0] ?? 0);
+        await until(() => readdirSync(records).length === 0);
+        return {
+          atAnswer,
+          after: running(pids[0] ?? 0),
+          notice: harness.instance.notice,
+        };
+      },
+    );
+    expect(seen).toEqual({ atAnswer: true, after: false, notice: undefined });
+  });
+
+  /** A probe CLI that registers itself as Claude Code does, then runs `then`. */
+  const registering = (configDir: string, then: string) =>
+    `mkdir -p '${configDir}/sessions'; ` +
+    `printf '{"pid":%s,"startedAt":%s,"entrypoint":"sdk-ts"}' $$ $(date +%s%3N) > '${configDir}/sessions/'$$.json; ` +
+    `: > '${configDir}/sessions/'$$.0a1b.key; ${then}`;
+
+  test("an answered probe that exits by itself within the grace is never signalled, and what it removed itself stays removed (fur, item 5)", async () => {
+    const records = mkdtempSync(join(tmpdir(), "bit-cc-models-"));
+    const config = mkdtempSync(join(tmpdir(), "bit-cc-config-"));
+    const pids: number[] = [];
+    let child:
+      { signalCode: string | null; exitCode: number | null } | undefined;
+    const options: ClaudeCodeHarnessOptions = {
+      recordDirectory: records,
+      configDir: config,
+      cliStopBounds: { terminateGrace: 500, killGrace: 500, poll: 20 },
+      modelListExitGrace: "5 seconds",
+      modelLister: ({ spawn, abortController }) => {
+        const spawned = spawn({
+          command: "sh",
+          // Exits on its own a little after it answers, cleaning up as the CLI does.
+          args: [
+            "-c",
+            registering(config, `sleep 0.3; rm -f '${config}/sessions/'$$.*`),
+          ],
+          env: { PATH: process.env["PATH"] },
+          signal: abortController.signal,
+        });
+        child = spawned as unknown as typeof child;
+        const pid = (spawned as unknown as { pid?: number }).pid;
+        if (pid !== undefined) pids.push(pid);
+        return new Promise((resolve) =>
+          setTimeout(() => {
+            resolve(STOCK_ROWS);
+          }, 100),
+        );
+      },
+    };
+    await held(options, () => until(() => readdirSync(records).length === 0));
+    expect(pids).toHaveLength(1);
+    expect(child?.exitCode).toBe(0);
+    expect(child?.signalCode).toBeNull();
+    expect(readdirSync(join(config, "sessions"))).toEqual([]);
+  });
+
+  test("an answered probe still running after its grace is stopped, and only its own registry files are removed (fur, item 5)", async () => {
+    const records = mkdtempSync(join(tmpdir(), "bit-cc-models-"));
+    const config = mkdtempSync(join(tmpdir(), "bit-cc-config-"));
+    mkdirSync(join(config, "sessions"));
+    // Another CLI's, live (this test process) and dead (a pid nothing runs): never touched.
+    const others = [
+      `${String(process.pid)}.json`,
+      `${String(process.pid)}.ffff.key`,
+      "4194301.json",
+    ];
+    for (const name of others)
+      writeFileSync(
+        join(config, "sessions", name),
+        JSON.stringify({
+          pid: Number(name.split(".")[0]),
+          startedAt: Date.now(),
+        }),
+      );
+    const pids: number[] = [];
+    const options: ClaudeCodeHarnessOptions = {
+      recordDirectory: records,
+      configDir: config,
+      cliStopBounds: { terminateGrace: 300, killGrace: 500, poll: 20 },
+      modelListExitGrace: "300 millis",
+      modelLister: ({ spawn, abortController }) => {
+        // Registers, then ignores the TERM it is sent, as the CLI does for about a second.
+        const spawned = spawn({
+          command: "sh",
+          args: ["-c", registering(config, "trap '' TERM; sleep 45")],
+          env: { PATH: process.env["PATH"] },
+          signal: abortController.signal,
+        });
+        const pid = (spawned as unknown as { pid?: number }).pid;
+        if (pid !== undefined) pids.push(pid);
+        return new Promise((resolve) =>
+          setTimeout(() => {
+            resolve(STOCK_ROWS);
+          }, 150),
+        );
+      },
+    };
+    const atAnswer = await held(options, async () => {
+      const seen = readdirSync(join(config, "sessions")).sort();
+      await until(() => readdirSync(records).length === 0);
+      return seen;
+    });
+    const pid = String(pids[0] ?? 0);
+    expect(atAnswer).toEqual(
+      [...others, `${pid}.json`, `${pid}.0a1b.key`].sort(),
+    );
+    expect(running(pids[0] ?? 0)).toBe(false);
+    expect(readdirSync(join(config, "sessions")).sort()).toEqual(
+      [...others].sort(),
+    );
   });
 });
 
@@ -995,5 +1159,120 @@ describe("a stored level the model no longer offers is logged where it falls bac
     expect(warnings[1]).toContain(
       "a worker's thinking level is not one its model offers; it runs at the model's default",
     );
+  });
+});
+
+describe("a stored reply is named for the entry the session chose (fur, item 1; fuq review 1, Q1-L1, Q1-L4)", () => {
+  /** z.ai's rows as its CLI lists them: two pairs of entries resolve to one model each. */
+  const ZAI_ROWS: readonly ModelInfo[] = [
+    row("default", FIVE, "glm-5.3[1m]"),
+    row("opus", FIVE, "glm-5.3"),
+    row("sonnet", FIVE, "glm-5.3-flash"),
+    row("haiku", FIVE, "glm-5.3-flash"),
+  ];
+
+  /** One stored reply per model, as the CLI's transcript names them: the provider's. */
+  const stored = (...models: readonly string[]) =>
+    models.map((model, index) => ({
+      type: "assistant" as const,
+      uuid: `u${String(index)}`,
+      session_id: "s",
+      message: {
+        id: `msg_${String(index)}`,
+        model,
+        content: [{ type: "text", text: `on ${model}` }],
+        usage: { input_tokens: 5, output_tokens: 1 },
+      },
+      parent_tool_use_id: null,
+      parent_agent_id: null,
+    }));
+
+  /** A server that has just started: it holds no session, and its CLI lists `rows`. */
+  const restarted = <A, E>(
+    rows: readonly ModelInfo[],
+    transcript: ReturnType<typeof stored>,
+    body: (harness: AgentHarness["Service"]) => Effect.Effect<A, E>,
+  ): Promise<A> =>
+    Effect.runPromise(
+      Effect.scoped(
+        Effect.flatMap(AgentHarness, body).pipe(
+          Effect.provide(
+            claudeCodeHarness({
+              controlTimeout: "2 seconds",
+              configDir: "/cc/zai",
+              sdk: {
+                ...NO_SESSION_SDK,
+                sessionMessages: () =>
+                  Promise.resolve(transcript as never as []),
+              },
+              modelLister: listing(() => Promise.resolve(rows)),
+            }),
+          ),
+          Effect.orDie,
+        ),
+      ),
+    );
+
+  const replayed = (
+    harness: AgentHarness["Service"],
+    model: string | undefined,
+  ) =>
+    Effect.map(
+      harness.messages(
+        "00000000-0000-4000-8000-00000000f0a1",
+        model === undefined ? {} : { model },
+      ),
+      (entries) => entries.map((entry) => entry.model ?? "-"),
+    );
+
+  test("with no choice stored, a reply the CLI's list resolves is named by the list: the provider's name never reaches a screen (Q1-L1)", async () => {
+    const names = await restarted(
+      ZAI_ROWS,
+      stored("glm-5.3", "glm-5.3-flash"),
+      (harness) => replayed(harness, undefined),
+    );
+    // The entry declared last among those resolving to one model, as before this round.
+    expect(names).toEqual(["opus", "haiku"]);
+  });
+
+  test("the stored choice names it, even where another entry resolves to the same model and was declared after it (item 1)", async () => {
+    const names = await restarted(
+      ZAI_ROWS,
+      stored("glm-5.3", "glm-5.3[1m]"),
+      (harness) =>
+        Effect.all({
+          default: replayed(harness, "default"),
+          opus: replayed(harness, "opus"),
+          sonnet: replayed(harness, "sonnet"),
+        }),
+    );
+    expect(names.default).toEqual(["default", "default"]);
+    expect(names.opus).toEqual(["opus", "opus"]);
+    // A choice that resolves to another model (a switch since) names none of these.
+    expect(names.sonnet).toEqual(["opus", "opus"]);
+
+    const flash = await restarted(
+      ZAI_ROWS,
+      stored("glm-5.3-flash"),
+      (harness) =>
+        Effect.all({
+          sonnet: replayed(harness, "sonnet"),
+          haiku: replayed(harness, "haiku"),
+        }),
+    );
+    expect(flash).toEqual({ sonnet: ["sonnet"], haiku: ["haiku"] });
+  });
+
+  test("the context read after a restart names its measured call by the stored choice too (item 1)", async () => {
+    const used = await restarted(ZAI_ROWS, stored("glm-5.3"), (harness) =>
+      Effect.map(
+        harness.contextUsage("00000000-0000-4000-8000-00000000f0a2", {
+          model: "default",
+          breakdown: false,
+        }),
+        (usage) => usage.usedModel,
+      ),
+    );
+    expect(used).toBe("default");
   });
 });

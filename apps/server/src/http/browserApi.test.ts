@@ -1327,10 +1327,15 @@ describe("only the instances a goal's pills name are asked, and a slow one holds
   const ownFleet = FleetStore.layer(join(ownBase, "hunt"));
   const asked = { alpha: 0, beta: 0 };
   let betaTakes: Duration.Input = Duration.zero;
+  /** Whether beta's last ask was answered: `false` after one that failed. */
+  let betaRead = true;
   const instance = (id: "alpha" | "beta") => ({
     ...STUB_INSTANCE,
     instanceId: InstanceId.make(id),
     displayName: id === "alpha" ? "Alpha harness" : "Beta harness",
+    get catalogueRead() {
+      return id === "alpha" || betaRead;
+    },
     refreshModels: Effect.suspend(() => {
       asked[id] += 1;
       return id === "beta" ? Effect.sleep(betaTakes) : Effect.void;
@@ -1491,10 +1496,24 @@ describe("only the instances a goal's pills name are asked, and a slow one holds
     const alpha = views.find((each) => each["instanceId"] === "alpha");
     expect(beta?.["answering"]).toBe(true);
     expect(beta?.["catalogueKnown"]).toBe(false);
-    expect(String(beta?.["notice"])).toContain(
-      "Beta harness has not answered yet which models it offers",
+    // Not led by its name, which the picker already heads the notice with (Q1-n2).
+    expect(beta?.["notice"]).toBe(
+      "It has not answered yet which models it offers, so what it said last is shown and nothing is checked against it; open the picker again in a moment.",
     );
     expect(alpha?.["answering"]).toBeUndefined();
+
+    // Its last ask failed: what is shown is not what it said last (Q1-n2).
+    betaRead = false;
+    const unread = (
+      (await own("/harnesses")).body as unknown as readonly Record<
+        string,
+        unknown
+      >[]
+    ).find((each) => each["instanceId"] === "beta");
+    expect(unread?.["notice"]).toBe(
+      "It has not answered yet which models it offers, and it could not be asked the time before either, so no list of its own is shown and nothing is checked against it; open the picker again in a moment.",
+    );
+    betaRead = true;
 
     // A picker asks the instance it shows (fuq, R1-L1): beta, still slow, holds nothing.
     const startedOne = Date.now();
@@ -1507,7 +1526,7 @@ describe("only the instances a goal's pills name are asked, and a slow one holds
       ),
     ).toEqual(["alpha", "beta"]);
     betaTakes = Duration.zero;
-  }, 20_000);
+  }, 30_000);
 });
 
 /**
@@ -4605,6 +4624,10 @@ describe("a target's goals", () => {
       }),
     );
     expect(relevelled.status).toBe(400);
+    // Said as a level change (fuq review 1, Q1-n3).
+    expect(String(relevelled.body["detail"])).toContain(
+      "changes the thinking level of 'claude-sonnet-4-5', which Scripted harness does not list now",
+    );
   });
 
   test("a thinking level saved as `default` is stored as null, the one spelling of the model's default (goal port, H4)", async () => {

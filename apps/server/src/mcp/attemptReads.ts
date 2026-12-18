@@ -675,6 +675,7 @@ const transcriptOf = Effect.fnUntraced(function* (
       // The whole session: a compaction must not drop where each part begins (C4 fix 1).
       resolved.success.harness.messages(row.harness_session_id, {
         wholeSession: true,
+        model: row.model_id,
       }),
       "15 seconds",
     ),

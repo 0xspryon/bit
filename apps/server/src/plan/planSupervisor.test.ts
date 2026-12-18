@@ -3538,6 +3538,90 @@ describe("a round runs its chain", () => {
     await runtime.dispose();
   });
 
+  test("a stage resolves its level against the answer it asks for at its start, not what the instance last heard (fuq review 1, Q1-L3)", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor, releaseAll } = scripts({
+      narration: [],
+      status: "succeeded",
+    });
+    /*
+     * An instance whose list offers no level for the stage's model until it is asked again,
+     * as a CLI whose list moved since the last ask: a stage that resolved its level without
+     * asking would drop `high`.
+     */
+    let asks = 0;
+    const askedFresh: Layer.Layer<HarnessResolver, never, AgentHarness> =
+      Layer.effect(
+        HarnessResolver,
+        Effect.map(AgentHarness, (harness) => {
+          const fresh = harness.instance.models;
+          let models: typeof fresh = fresh.map(({ id }) => ({ id }));
+          const instance = {
+            ...harness.instance,
+            get models() {
+              return models;
+            },
+            refreshModels: Effect.sync(() => {
+              asks += 1;
+              models = fresh;
+            }),
+          };
+          return HarnessResolver.fromEntries([
+            { instance, harness: { ...harness, instance } },
+          ]);
+        }),
+      );
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      askTimeout: "10 millis",
+      resolver: askedFresh.pipe(Layer.provide(fakeClient(scriptFor, recorder))),
+    });
+    await ready;
+    const stages = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_thinking_asked");
+        yield* Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, TARGET, (store) =>
+            Effect.flatMap(
+              store.goalSettings("goal_thinking_asked"),
+              (stored) =>
+                store.saveGoalSettings(
+                  "goal_thinking_asked",
+                  {
+                    ...stored.settings,
+                    plannerChain: [
+                      {
+                        definitionId: "main-agent",
+                        brief: "",
+                        pill: {
+                          harness: null,
+                          model: "scripted/model",
+                          thinking: "high",
+                        },
+                      },
+                    ],
+                  },
+                  stored.version,
+                ),
+            ),
+          ),
+        ).pipe(Effect.orDie);
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        yield* releaseAll();
+        yield* awaitSettled(started.roundId);
+        return yield* Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, TARGET, (store) =>
+            chainStagesOf(store, started.roundId),
+          ),
+        ).pipe(Effect.orDie);
+      }).pipe(Effect.orDie),
+    );
+    expect(asks).toBeGreaterThan(0);
+    expect(recorder.options).toEqual([[{ id: "effort", value: "high" }]]);
+    expect(stages[0]?.ran?.thinking).toBe("high");
+    await runtime.dispose();
+  });
+
   test("a steer while a challenger runs is queued for the main agent's opening; while the main agent runs it reaches its session", async () => {
     const recorder = emptyRecorder();
     const { scriptFor, release } = scripts({

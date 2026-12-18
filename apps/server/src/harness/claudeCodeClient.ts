@@ -156,7 +156,9 @@ import {
   Semaphore,
   Stream,
   Duration,
+  Exit,
   type Cause,
+  type Scope,
 } from "effect";
 
 import type { InstalledSkill } from "../skills/skillStore";
@@ -208,6 +210,7 @@ import {
   questionFieldsOfInput,
 } from "./questions";
 import { claudeCodeMessageId } from "./messageId";
+import { removeProbeRegistry } from "./cliRegistry";
 import {
   forgetOwnedProcess,
   leadsOwnGroup,
@@ -568,6 +571,16 @@ const releaseContained = (cli: Containment): Effect.Effect<void> =>
  * the same bounds as a session's, then the record and scope let go. A probe that hangs (the
  * reviewer's hook sleeping 45 s, before hooks were turned off) therefore leaves nothing
  * running once the start has given up on it.
+ *
+ * **An answered probe is let exit on its own first** (fuq review 1, Q1-L5; fur, item 5). The
+ * lister's `close()` ends the CLI's input, and the CLI then exits by itself about a second
+ * later, removing the registry files it wrote into its config folder (`cliRegistry.ts`).
+ * Signalled at once, as it was, about 3 probes in 20 died before that and left them. So
+ * the answer is returned at once, and the stop waits in the background, in the harness's
+ * own scope, for {@link ModelListContainment.exitGrace} before it signals anything — and
+ * still runs if that scope closes first. A probe that failed or timed out is stopped at once,
+ * as before. After any stop the probe's own registry files are removed if it left them:
+ * only files named by its pid, once that pid is gone.
  */
 const listModelsContained = (
   lister: ClaudeCodeModelLister,
@@ -580,11 +593,11 @@ const listModelsContained = (
     readonly recordDirectory: string | undefined;
     readonly stopBounds: StopBounds;
     readonly timeout: Duration.Input;
-  },
+  } & ModelListContainment,
 ): Effect.Effect<readonly ModelInfo[], unknown> =>
   Effect.suspend(() => {
     const abortController = new AbortController();
-    const started: ContainedCli[] = [];
+    const started: (ContainedCli & { readonly startedAt: number })[] = [];
     const spawn = (spawnOptions: SpawnOptions): SpawnedProcess => {
       const { child, contained } = spawnContainedCli(spawnOptions, {
         scopes: input.scopes,
@@ -598,9 +611,12 @@ const listModelsContained = (
       // Read and dropped: an unread pipe fills and stalls the CLI.
       child.stderr.resume();
       child.stderr.on("error", () => undefined);
-      if (contained !== undefined) started.push({ child, ...contained });
+      if (contained !== undefined)
+        started.push({ child, ...contained, startedAt: Date.now() });
       return child;
     };
+    const exited = (each: ContainedCli) =>
+      each.child.exitCode !== null || each.child.signalCode !== null;
     const stopAll = Effect.suspend(() => {
       abortController.abort();
       return Effect.forEach(
@@ -611,9 +627,7 @@ const listModelsContained = (
               {
                 pid: each.child.pid,
                 tree: each.tree,
-                exited: () =>
-                  each.child.exitCode !== null ||
-                  each.child.signalCode !== null,
+                exited: () => exited(each),
                 kill: (signal) => {
                   each.child.kill(signal);
                 },
@@ -629,15 +643,70 @@ const listModelsContained = (
               return;
             }
             yield* releaseContained(each);
+            const pid = each.child.pid;
+            if (pid === undefined) return;
+            const removed = removeProbeRegistry({
+              configDir: input.configDir,
+              pid,
+              startedAt: each.startedAt,
+            });
+            if (removed.length > 0)
+              yield* Effect.logDebug(
+                "the CLI that listed Claude Code's models was stopped before it removed its own registry files; removed them",
+                { instanceId: input.instanceId, pid, outcome, removed },
+              );
           }),
         { concurrency: "unbounded", discard: true },
       );
     });
+    /** Waits, up to the grace, for every CLI the probe started to exit by itself. */
+    const exitedOnItsOwn = Effect.gen(function* () {
+      const deadline = Date.now() + Duration.toMillis(input.exitGrace);
+      while (!started.every(exited) && Date.now() < deadline)
+        yield* Effect.sleep(PROBE_EXIT_POLL);
+    });
     return Effect.tryPromise({
       try: () => lister({ env: input.env, spawn, abortController }),
       catch: (cause) => cause,
-    }).pipe(Effect.timeout(input.timeout), Effect.ensuring(stopAll));
+    }).pipe(
+      Effect.timeout(input.timeout),
+      Effect.onExit((exit) =>
+        Exit.isSuccess(exit)
+          ? Effect.asVoid(
+              Effect.forkIn(
+                // Started uninterruptible, so a scope that closes before the fiber has run
+                // still stops the CLI: only the wait can be cut short.
+                Effect.interruptible(exitedOnItsOwn).pipe(
+                  Effect.ensuring(stopAll),
+                ),
+                input.windDown,
+                { uninterruptible: true },
+              ),
+            )
+          : stopAll,
+      ),
+    );
   });
+
+/** What an answered model-list probe is given to exit on its own (fur, item 5). */
+interface ModelListContainment {
+  /** The CLI's config folder, where it registers itself: `CLAUDE_CONFIG_DIR`, else `~/.claude`. */
+  readonly configDir: string;
+  /** Where the wait and the stop after it run: the harness's own scope. */
+  readonly windDown: Scope.Scope;
+  /** How long an answered probe's CLI is given to exit by itself before it is stopped. */
+  readonly exitGrace: Duration.Input;
+}
+
+/** How often an answered probe's exit is looked for. */
+const PROBE_EXIT_POLL = "50 millis";
+
+/**
+ * How long an answered probe's CLI is given to exit by itself (fur, item 5): it took
+ * 1.06–1.26 s after `close()` in four probes on CLI 2.1.351, so five is room for a busy
+ * machine and still bounded.
+ */
+export const MODEL_PROBE_EXIT_GRACE: Duration.Input = "5 seconds";
 
 /**
  * The provider every Claude Code model runs on.
@@ -1597,6 +1666,11 @@ export interface ClaudeCodeHarnessOptions {
    * {@link CLAUDE_CODE_MODELS_REUSE}; tests shorten it.
    */
   readonly modelListReuse?: Duration.Input;
+  /**
+   * How long an answered probe's CLI is given to exit by itself before it is stopped
+   * (fur, item 5). Defaults to {@link MODEL_PROBE_EXIT_GRACE}; tests shorten it.
+   */
+  readonly modelListExitGrace?: Duration.Input;
   /**
    * How long a control request to a live session may take.
    *
@@ -4374,6 +4448,11 @@ export const claudeCodeHarness = (
               recordDirectory: options.recordDirectory,
               stopBounds: cliStopBounds,
               timeout: options.modelListTimeout ?? SUPPORTED_MODELS_TIMEOUT,
+              configDir:
+                instanceEnvironment?.["CLAUDE_CONFIG_DIR"] ??
+                defaultClaudeConfigDir(),
+              windDown: harnessScope,
+              exitGrace: options.modelListExitGrace ?? MODEL_PROBE_EXIT_GRACE,
             }).pipe(
               Effect.map((rows): ModelAnswer => ({ rows })),
               Effect.catchCause((cause) =>
@@ -6404,9 +6483,14 @@ export const claudeCodeHarness = (
             ),
         });
         const kept = entries.filter((entry) => !isLocalCommandEntry(entry));
-        // Every model a stored entry names, in the catalogue's spelling.
+        /*
+         * Every model a stored entry names, in the catalogue's spelling. Among several entries
+         * resolving to one model, the session's chosen one: this process's record while it
+         * has one, else the caller's stored choice (fur, item 1) — after a restart the frames
+         * alone read as whichever entry was declared last (`modelSpellings.ts`).
+         */
         const respell = (model: string | undefined) =>
-          spellings.toCatalogue(model, record?.model);
+          spellings.toCatalogue(model, record?.model ?? read?.model);
         const live = record !== undefined && !record.closed;
         const subagents: SubagentCalls = new Map();
         /*

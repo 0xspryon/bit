@@ -298,10 +298,17 @@ describe("the picker asks the harnesses when it opens (fuq, R1-L1)", () => {
       document.querySelector(".model-list")?.getAttribute("aria-busy"),
     ).toBe("true");
     expect(document.querySelectorAll(".model-list .model-row").length).toBe(0);
+    // The thinking column offers no level from the answer about to be replaced (Q1-n1).
+    expect(document.querySelectorAll(".option-row").length).toBe(0);
+    const levels = document.querySelector(".options-asking");
+    expect(said(levels)).toBe("The levels come with its answer.");
+    expect(levels?.getAttribute("aria-busy")).toBe("true");
 
     release();
     await settle();
     expect(document.querySelector(".models-asking")).toBeNull();
+    expect(document.querySelector(".options-asking")).toBeNull();
+    expect(document.querySelectorAll(".option-row").length).toBeGreaterThan(0);
     expect(
       document.querySelector(".model-list")?.hasAttribute("aria-busy"),
     ).toBe(false);
