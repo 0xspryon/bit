@@ -370,15 +370,13 @@ describe("the backup before a migration", () => {
 
 describe("a start no restart can fix (release design §4: exit status 3)", () => {
   const openCause = async (roots: FleetRoots) => {
-    const opened = await Effect.runPromise(
-      Effect.exit(
-        Effect.scoped(
-          Effect.flatMap(FleetStore, (fleet) => fleet.migrateFleet()).pipe(
-            Effect.provide(
-              FleetStore.layer(roots, {
-                upgradeBackup: { toVersion: "0.2.0" },
-              }),
-            ),
+    const opened = await Effect.runPromiseExit(
+      Effect.scoped(
+        Effect.flatMap(FleetStore, (fleet) => fleet.migrateFleet()).pipe(
+          Effect.provide(
+            FleetStore.layer(roots, {
+              upgradeBackup: { toVersion: "0.2.0" },
+            }),
           ),
         ),
       ),
@@ -460,12 +458,11 @@ describe("pruning", () => {
       });
     }
     const removed = await run(pruneBackups(roots.configDir));
-    expect(removed.map((path) => path.split("/").at(-1)).sort()).toEqual([
-      "m0",
-      "m1",
-      "u0",
-      "u1",
-    ]);
+    expect(
+      removed
+        .map((path) => path.split("/").at(-1) ?? "")
+        .sort((a, b) => a.localeCompare(b)),
+    ).toEqual(["m0", "m1", "u0", "u1"]);
     expect(backupFolders(roots)).toEqual([
       "m2",
       "m3",
@@ -504,10 +501,11 @@ describe("pruning", () => {
       });
     }
     const removed = await run(pruneBackups(roots.configDir));
-    expect(removed.map((path) => path.split("/").at(-1)).sort()).toEqual([
-      "u2",
-      "u3",
-    ]);
+    expect(
+      removed
+        .map((path) => path.split("/").at(-1) ?? "")
+        .sort((a, b) => a.localeCompare(b)),
+    ).toEqual(["u2", "u3"]);
     expect(backupFolders(roots)).toContain("u-old");
     expect(backupFolders(roots)).toContain("u-older-same");
   });

@@ -50,6 +50,7 @@ import { dirname, join, relative, resolve } from "node:path";
 
 import { Data, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
+import type { SqliteMigrator } from "@effect/sql-sqlite-bun";
 
 import { CONTROL_FILE, HUNT_FILE, TARGETS_DIRECTORY } from "./fleet";
 import type { FleetRoots } from "./fleet";
@@ -231,13 +232,7 @@ const sweptTargets = (control: string) =>
     }),
   );
 
-const declaredIds = <R>(
-  loader: Effect.Effect<
-    ReadonlyArray<readonly [number, ...unknown[]]>,
-    unknown,
-    R
-  >,
-) =>
+const declaredIds = <R>(loader: SqliteMigrator.Loader<R>) =>
   loader.pipe(
     Effect.map((resolved) => resolved.map(([id]) => id)),
     Effect.mapError(
