@@ -157,15 +157,20 @@
   };
 
   /**
-   * The harnesses asked again each time the dialog opens (fuq, R1-L1): the list it shows is
-   * their answer of the last few seconds, not the one read at sign-in. While the answer is
-   * on its way the model list says so rather than showing a list about to change.
+   * The instance shown asked again each time the dialog opens, and when the rail moves to
+   * another (fuq, R1-L1): the list it shows is that instance's answer of the last few
+   * seconds, not the one read at sign-in, and no other instance's answer holds it. While the
+   * answer is on its way the model list says so rather than showing a list about to change.
+   * By id: the instance object is replaced when the answer lands, and that is no reason to
+   * ask again.
    */
   const ask = harnessAsk();
+  let activeId = $derived(active?.instanceId);
   $effect(() => {
-    if (open) untrack(() => void ask?.ask());
+    const id = activeId;
+    if (open) untrack(() => void ask?.ask(id));
   });
-  let asking = $derived(open && (ask?.asking ?? false));
+  let asking = $derived(open && (ask?.asking(activeId) ?? false));
 </script>
 
 <div class="picker" {@attach leaves}>

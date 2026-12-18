@@ -7009,38 +7009,51 @@ export class App {
    * better than a picker full of guesses.
    */
   /**
-   * Whether a picker's ask of the harnesses is with the server ({@link askHarnesses}): the
-   * picker shows it is asking rather than a list that may be about to change.
+   * The asks of the harnesses with the server ({@link askHarnesses}), by the instance each
+   * asks (`*`: all of them): a picker shows it is asking rather than a list that may be
+   * about to change.
    */
-  harnessesAsking = $state(false);
+  harnessesAsking = $state<ReadonlySet<string>>(new Set());
   /**
    * The state picker declared {@link harnesses} (a scenario): there is no server to ask, so
    * a picker opening shows them as they are.
    */
   harnessesDeclared = $state(false);
-  #harnessAsk: Promise<void> | undefined;
+  readonly #harnessAsks = new Map<string, Promise<void>>();
 
   /**
-   * Asks the server which models each harness offers now, for a picker that has just opened
-   * (fuq, R1-L1): the list it shows is the harnesses' answer, not one read at sign-in. Asks
-   * made while one is with the server share it; the server's own few-second reuse makes a
-   * repeat cheap, and a harness slow to answer is shown as not answered yet rather than
-   * holding the others.
+   * Asks the server which models a harness offers now, for a picker that has just opened or
+   * moved to another instance (fuq, R1-L1): the list it shows is that instance's answer, not
+   * one read at sign-in, and another instance that is slow to answer does not hold it.
+   * `instance` absent: every instance. An ask of the same instance while one is with the
+   * server shares it; the server's own few-second reuse makes a repeat cheap.
    */
-  askHarnesses(): Promise<void> {
+  askHarnesses(instance?: string): Promise<void> {
     if (this.harnessesDeclared) return Promise.resolve();
-    if (this.#harnessAsk !== undefined) return this.#harnessAsk;
-    this.harnessesAsking = true;
-    const asked = this.loadHarnesses().finally(() => {
-      this.harnessesAsking = false;
-      this.#harnessAsk = undefined;
+    const key = instance ?? "*";
+    const pending = this.#harnessAsks.get(key);
+    if (pending !== undefined) return pending;
+    this.harnessesAsking = new Set([...this.harnessesAsking, key]);
+    const asked = this.loadHarnesses(instance).finally(() => {
+      this.harnessesAsking = new Set(
+        [...this.harnessesAsking].filter((each) => each !== key),
+      );
+      this.#harnessAsks.delete(key);
     });
-    this.#harnessAsk = asked;
+    this.#harnessAsks.set(key, asked);
     return asked;
   }
 
-  async loadHarnesses() {
-    const call = await this.client.harnesses(this.serverUrl);
+  /** Whether an ask that covers `instance` is with the server ({@link askHarnesses}). */
+  askingHarness(instance?: string): boolean {
+    return (
+      this.harnessesAsking.has("*") ||
+      (instance !== undefined && this.harnessesAsking.has(instance))
+    );
+  }
+
+  async loadHarnesses(instance?: string) {
+    const call = await this.client.harnesses(this.serverUrl, instance);
     if (call._tag === "Refused") {
       if (call.error._tag === "Unauthenticated") this.signOut("expired");
       return;

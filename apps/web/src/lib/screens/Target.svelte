@@ -50,10 +50,8 @@
   // A model picker on any page of the target asks the harnesses again when it opens (fuq,
   // R1-L1). Read through `app` at ask time, so the context needs no props of its own.
   setHarnessAsk({
-    ask: () => app.askHarnesses(),
-    get asking() {
-      return app.harnessesAsking;
-    },
+    ask: (instance) => app.askHarnesses(instance),
+    asking: (instance) => app.askingHarness(instance),
   });
 
   let item = $derived(navItems.find((i) => i.id === app.navItem));

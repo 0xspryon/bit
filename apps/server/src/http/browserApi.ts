@@ -3096,8 +3096,14 @@ const fleetHandlers = HttpApiBuilder.group(
       // Each answering on its own (fuq, R1-L7): one slow or hung instance holds neither
       // the others' answers nor the list past `HARNESS_ANSWER_WAIT`, and shows as not
       // answered yet.
-      harnesses: () =>
-        Effect.map(askHarnessModels(harnesses, "all"), harnessViews),
+      harnesses: ({ query }) =>
+        Effect.map(
+          askHarnessModels(
+            harnesses,
+            query.instance === undefined ? "all" : [query.instance],
+          ),
+          harnessViews,
+        ),
 
       /**
        * One attempt's conversation as chat items (bug-forge C1), for the attempt transcript

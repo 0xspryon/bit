@@ -1426,7 +1426,7 @@ describe("only the instances a goal's pills name are asked, and a slow one holds
     return { answer, asked: { ...asked } };
   };
 
-  test("a settings read asks the instances its pills name (a pill naming only a model: the first configured; none: nothing); a save asks once; the list asks every one, and a slow one shows as not answered yet", async () => {
+  test("a settings read asks the instances its pills name (a pill naming only a model: the first configured; none: nothing); a save asks once; the list asks every one, and a slow one shows as not answered yet; `instance` asks that one alone", async () => {
     const target = await own("/targets", "POST", {
       workspacePath: join(ownWorkspaceRoot, "shop"),
       name: "shop",
@@ -1495,6 +1495,17 @@ describe("only the instances a goal's pills name are asked, and a slow one holds
       "Beta harness has not answered yet which models it offers",
     );
     expect(alpha?.["answering"]).toBeUndefined();
+
+    // A picker asks the instance it shows (fuq, R1-L1): beta, still slow, holds nothing.
+    const startedOne = Date.now();
+    const one = await counted(() => own("/harnesses?instance=alpha"));
+    expect(Date.now() - startedOne).toBeLessThan(2_000);
+    expect(one.asked).toEqual({ alpha: 1, beta: 0 });
+    expect(
+      (one.answer.body as unknown as readonly Record<string, unknown>[]).map(
+        (each) => each["instanceId"],
+      ),
+    ).toEqual(["alpha", "beta"]);
     betaTakes = Duration.zero;
   }, 20_000);
 });

@@ -13,10 +13,13 @@
 import { getContext, setContext } from "svelte";
 
 export interface HarnessAsk {
-  /** Asks now; answers when the list is in. Never rejects. */
-  readonly ask: () => Promise<void>;
-  /** Whether an ask is with the server. */
-  readonly asking: boolean;
+  /**
+   * Asks `instance` now (absent: every instance); answers when the list is in. Never
+   * rejects.
+   */
+  readonly ask: (instance?: string) => Promise<void>;
+  /** Whether an ask that covers `instance` is with the server. */
+  readonly asking: (instance?: string) => boolean;
 }
 
 const KEY = Symbol("bit.harnessAsk");
