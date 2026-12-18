@@ -1,0 +1,20 @@
+{
+  "name": "@bit/cli",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "bit": "./src/bit.ts"
+  },
+  "scripts": {
+    "typecheck": "NODE_OPTIONS=--max-old-space-size=1536 tsc -p tsconfig.json",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@bit/env": "workspace:*",
+    "@bit/server": "workspace:*",
+    "effect": "4.0.6"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.3"
+  }
+}

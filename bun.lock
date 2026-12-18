@@ -18,6 +18,20 @@
         "typescript-eslint": "8.71.2",
       },
     },
+    "apps/cli": {
+      "name": "@bit/cli",
+      "bin": {
+        "bit": "./src/bit.ts",
+      },
+      "dependencies": {
+        "@bit/env": "workspace:*",
+        "@bit/server": "workspace:*",
+        "effect": "4.0.6",
+      },
+      "devDependencies": {
+        "@types/bun": "1.4.3",
+      },
+    },
     "apps/server": {
       "name": "@bit/server",
       "dependencies": {
@@ -123,6 +137,8 @@
     "@asamuzakjp/dom-selector": ["@asamuzakjp/dom-selector@10.0.5", "", { "dependencies": { "bidi-js": "^1.1.0", "css-tree": "^3.2.1", "is-potential-custom-element-name": "^1.0.1", "lru-cache": "^11.5.3" } }, "sha512-EgmJ7oEaGQECTn3H3wmnQpEy4hKY66VvM7VQndwPIQob3p877BgbyOUE3EX0LgXQCciF2H8KMdR+RznqjMNOLw=="],
 
     "@babel/runtime": ["@babel/runtime@7.29.10", "", {}, "sha512-NpugTzbKgGrNe45Ui32cN8vCFFMxVtP/9rtfwv0nP5FRDAjvYBxJcLVpYA9mr1jxP6cnIT7x9LUzuDTbWYYNRA=="],
+
+    "@bit/cli": ["@bit/cli@workspace:apps/cli"],
 
     "@bit/contracts": ["@bit/contracts@workspace:packages/contracts"],
 
