@@ -928,7 +928,7 @@ export const sessionProbe = (
   issuedAt: AT,
   expiresAt: AT + 3_600_000,
   workspaceRoot: "/work",
-  fleetRoot: "/fleet",
+  huntRoot: "/fleet/targets",
   ...over,
 });
 

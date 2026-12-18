@@ -31,7 +31,7 @@ import { ControlPlaneEndpoint } from "../http/controlPlane";
 import { McpCredentials } from "../mcp/credentials";
 import { McpCallCounter } from "../mcp/server";
 import { multiCaseWireArgs, openStartedGoal } from "../persistence/fixtures";
-import { FleetStore } from "../persistence/fleet";
+import { FleetStore, fleetRootsAt } from "../persistence/fleet";
 import { operatorScope } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { RunNarrations } from "../run/narration";
@@ -43,7 +43,7 @@ const directory = mkdtempSync(join(tmpdir(), "bit-task-gate-"));
 const TARGET = "alpha";
 const PROTOCOL_VERSION = "2026-07-28";
 
-const fleet = FleetStore.layer(join(directory, "fleet"));
+const fleet = FleetStore.layer(fleetRootsAt(join(directory, "fleet")));
 const stores = TargetStores.layer.pipe(Layer.provide(fleet));
 const credentials = McpCredentials.layer;
 const tasks = SessionTasks.layer;

@@ -20,7 +20,11 @@ import { join } from "node:path";
 
 import { Effect } from "effect";
 
-import { FleetStore, UncheckedRoleDirectory } from "../persistence/fleet";
+import {
+  FleetStore,
+  UncheckedRoleDirectory,
+  fleetRootsAt,
+} from "../persistence/fleet";
 import {
   isWithin,
   resolveThroughSymlinks,
@@ -45,7 +49,7 @@ const withFleet = <A, E>(
   Effect.runPromise(
     Effect.scoped(
       Effect.flatMap(FleetStore, use).pipe(
-        Effect.provide(FleetStore.layer(root)),
+        Effect.provide(FleetStore.layer(fleetRootsAt(root))),
       ),
     ),
   );

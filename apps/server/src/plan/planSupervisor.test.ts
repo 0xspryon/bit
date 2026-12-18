@@ -70,7 +70,7 @@ import { HarnessResolver } from "../harness/resolver";
 import { stubHarness } from "../harness/stubHarness";
 import { McpCredentials } from "../mcp/credentials";
 import { McpCallCounter } from "../mcp/server";
-import { FleetStore } from "../persistence/fleet";
+import { FleetStore, fleetRootsAt } from "../persistence/fleet";
 import { ObservationStore, operatorScope } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { projectEvent } from "../run/liveTranscript";
@@ -562,7 +562,7 @@ const world = (
   const workspace = join(scratch, "work");
   mkdirSync(workspace, { recursive: true });
 
-  const fleet = FleetStore.layer(root);
+  const fleet = FleetStore.layer(fleetRootsAt(root));
   const stores = TargetStores.layer.pipe(Layer.provide(fleet));
   const credentials = McpCredentials.layer;
   /**

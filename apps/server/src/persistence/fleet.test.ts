@@ -38,6 +38,7 @@ import {
   isTargetId,
   startupRefusal,
   targetStoreLayer,
+  fleetRootsAt,
 } from "./fleet";
 import { ObservationStore, type AttemptCaller } from "./store";
 import { DatabaseError, sqliteLayer } from "./sql";
@@ -67,7 +68,7 @@ const withFleet = <A, E>(
   Effect.runPromise(
     Effect.scoped(
       Effect.flatMap(FleetStore, use).pipe(
-        Effect.provide(FleetStore.layer(root)),
+        Effect.provide(FleetStore.layer(fleetRootsAt(root))),
       ),
     ),
   );
@@ -82,7 +83,7 @@ const withTarget = <A, E>(
     Effect.scoped(
       Effect.flatMap(ObservationStore, use).pipe(
         Effect.provide(targetStoreLayer(targetId)),
-        Effect.provide(FleetStore.layer(root)),
+        Effect.provide(FleetStore.layer(fleetRootsAt(root))),
       ),
     ),
   );
@@ -154,7 +155,7 @@ describe("target ids", () => {
   });
 
   test("a path is never built from an unvalidated id", () => {
-    const paths = fleetPaths("/tmp/root");
+    const paths = fleetPaths(fleetRootsAt("/tmp/root"));
     expect(paths.huntFile("ok")).toBe("/tmp/root/targets/ok/hunt.sqlite");
     // Throws rather than returning a traversing path, because a caller that ignored a
     // typed refusal would otherwise get a working path outside the fleet.
@@ -163,7 +164,69 @@ describe("target ids", () => {
   });
 
   test("bit's skills sit beside the control file, outside every target", () => {
-    expect(fleetPaths("/tmp/root").skillsDirectory).toBe("/tmp/root/skills");
+    expect(fleetPaths(fleetRootsAt("/tmp/root")).skillsDirectory).toBe(
+      "/tmp/root/skills",
+    );
+  });
+});
+
+describe("the config folder and the target folders (release design §1)", () => {
+  test("BIT_CONFIG_DIR=X with HUNT_ROOT=X/targets is exactly the one-root layout at X", () => {
+    const paths = fleetPaths({ configDir: "/x", huntRoot: "/x/targets" });
+    expect([
+      paths.controlFile,
+      paths.skillsDirectory,
+      paths.huntFile("t"),
+      paths.evidenceDirectory("t"),
+      paths.targetDirectory("t"),
+      paths.planningDirectory("t", "r"),
+      paths.goalDirectory("t", "g"),
+      paths.importDirectory("t", "i"),
+    ]).toEqual([
+      "/x/control.sqlite",
+      "/x/skills",
+      "/x/targets/t/hunt.sqlite",
+      "/x/targets/t/evidence",
+      "/x/targets/t",
+      "/x/targets/t/planning/r",
+      "/x/targets/t/goal/g",
+      "/x/targets/t/import/i",
+    ]);
+    expect(fleetRootsAt("/x")).toEqual({
+      configDir: "/x",
+      huntRoot: "/x/targets",
+    });
+  });
+
+  test("a HUNT_ROOT elsewhere holds the targets, and control data stays in the config folder", () => {
+    const paths = fleetPaths({ configDir: "/x", huntRoot: "/y" });
+    expect(paths.huntFile("t")).toBe("/y/t/hunt.sqlite");
+    expect(paths.evidenceDirectory("t")).toBe("/y/t/evidence");
+    expect(paths.controlFile).toBe("/x/control.sqlite");
+    expect(paths.skillsDirectory).toBe("/x/skills");
+  });
+
+  test("a fleet on two folders writes each file where it belongs", async () => {
+    const configDir = newRoot();
+    const huntRoot = newRoot();
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.flatMap(FleetStore, (fleet) =>
+          Effect.gen(function* () {
+            yield* register(fleet, "alpha");
+            yield* fleet.migrateFleet();
+          }),
+        ).pipe(Effect.provide(FleetStore.layer({ configDir, huntRoot }))),
+      ),
+    );
+    expect(existsSync(join(huntRoot, "alpha", "hunt.sqlite"))).toBe(true);
+    expect(readdirSync(huntRoot)).toEqual(["alpha"]);
+    // Nothing but the control database (and its WAL files) in the config folder: no
+    // `targets/`, no target's file.
+    expect(
+      readdirSync(configDir).filter((name) => !name.startsWith(CONTROL_FILE)),
+    ).toEqual([]);
+    expect(readdirSync(configDir)).toContain(CONTROL_FILE);
   });
 });
 
@@ -475,7 +538,7 @@ describe("a data folder another build of bit wrote (goal port P1 review, L3)", (
       Effect.result(
         Effect.scoped(
           Effect.flatMap(FleetStore, (fleet) => fleet.targets()).pipe(
-            Effect.provide(FleetStore.layer(root)),
+            Effect.provide(FleetStore.layer(fleetRootsAt(root))),
           ),
         ),
       ),
@@ -486,7 +549,7 @@ describe("a data folder another build of bit wrote (goal port P1 review, L3)", (
       const error = outcome.failure;
       expect(error).toBeInstanceOf(DatabaseError);
       expect((error as DatabaseError).reason).toContain(
-        `${root} is a data folder another build of bit wrote`,
+        `${root}/targets holds data another build of bit wrote`,
       );
       expect((error as DatabaseError).reason).toContain(hunt);
       expect((error as DatabaseError).reason).toContain(
@@ -519,7 +582,7 @@ describe("a data folder another build of bit wrote (goal port P1 review, L3)", (
     const exit = await Effect.runPromiseExit(
       Effect.scoped(
         Effect.flatMap(FleetStore, (fleet) => fleet.targets()).pipe(
-          Effect.provide(FleetStore.layer(root)),
+          Effect.provide(FleetStore.layer(fleetRootsAt(root))),
         ),
       ),
     );
@@ -528,7 +591,7 @@ describe("a data folder another build of bit wrote (goal port P1 review, L3)", (
       const sentence = startupRefusal(exit.cause);
       expect(sentence).toBeDefined();
       expect(sentence).toStartWith(
-        `${root} is a data folder another build of bit wrote`,
+        `${root}/targets holds data another build of bit wrote`,
       );
       expect(sentence).toContain("9000_goal_loop_far_ahead");
       expect(sentence).toEndWith("start this server on a fresh data folder");
@@ -542,7 +605,7 @@ describe("a data folder another build of bit wrote (goal port P1 review, L3)", (
         Cause.fail(
           new DatabaseError({
             operation: "open",
-            reason: "could not create the fleet root /nope",
+            reason: "could not create the folder /nope",
             cause: new Error("EACCES"),
           }),
         ),
@@ -777,7 +840,7 @@ describe("role directories", () => {
   };
 
   test("the planning, goal, evidence, hunt and workspace paths are all distinct", () => {
-    const paths = fleetPaths("/tmp/root");
+    const paths = fleetPaths(fleetRootsAt("/tmp/root"));
     const one = Object.values(everyPath(paths, "alpha", "/tmp/ws/alpha"));
     const two = Object.values(everyPath(paths, "beta", "/tmp/ws/beta"));
     expect(new Set(one).size).toBe(one.length);
@@ -804,7 +867,7 @@ describe("role directories", () => {
   });
 
   test("two round ids give two directories, and one round id gives one", () => {
-    const paths = fleetPaths("/tmp/root");
+    const paths = fleetPaths(fleetRootsAt("/tmp/root"));
     expect(paths.planningDirectory("alpha", "rnd_a")).not.toBe(
       paths.planningDirectory("alpha", "rnd_b"),
     );
@@ -817,7 +880,7 @@ describe("role directories", () => {
   });
 
   test("a path built for one target never resolves inside another's tree", () => {
-    const paths = fleetPaths("/tmp/root");
+    const paths = fleetPaths(fleetRootsAt("/tmp/root"));
     const tree = (targetId: string) => resolve(paths.targetDirectory(targetId));
     // A target id that is a prefix of the other's is the case a string prefix test gets
     // wrong; the resolved relation does not.

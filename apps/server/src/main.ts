@@ -8,8 +8,8 @@
  * demos bring up. The health route is a route on the control plane now, so there is one
  * router, one port and one shutdown path in this process too.
  *
- * **Two tiers, from here down** (DECISIONS.md §3). `<HUNT_ROOT>/control.sqlite` holds the
- * settings and the target registry; each target's graph is `targets/<id>/hunt.sqlite`.
+ * **Two tiers, from here down** (DECISIONS.md §3). `<BIT_CONFIG_DIR>/control.sqlite` holds
+ * the settings and the target registry; each target's graph is `<HUNT_ROOT>/<id>/hunt.sqlite`.
  * Startup migrates the control database, then **iterates the registry** and migrates
  * every unarchived target's own file. A target whose file does not migrate is marked
  * unavailable and refused by name; its neighbours are served. The reasoning for that
@@ -270,8 +270,15 @@ process.on("SIGINT", requestShutdown);
 process.on("SIGTERM", requestShutdown);
 
 /**
- * Where the fleet lives: a directory holding the control database and every target's
- * directory. Default and reasons on the catalogue's `HUNT_ROOT` entry.
+ * This installation's own folder (`BIT_CONFIG_DIR`): the control database, bit's skills, the
+ * records of the processes it owns, its backups. From source it must be set; only a
+ * released build falls back to `~/.bit` (the catalogue entry says why).
+ */
+const CONFIG_DIR = SETTINGS.configDir;
+
+/**
+ * Where the target folders live (`HUNT_ROOT`), one per target. Default
+ * `<BIT_CONFIG_DIR>/targets`; reasons on the catalogue entry.
  */
 const HUNT_ROOT = SETTINGS.huntRoot;
 const PORT = SETTINGS.port;
@@ -323,23 +330,23 @@ const CONFIGURED_PASSWORD = SETTINGS.password;
  */
 const WORKSPACE_ROOT = resolveRoot(SETTINGS.workspaceRoot);
 
-const fleet = FleetStore.layer(SETTINGS.configDir);
+const fleet = FleetStore.layer({ configDir: CONFIG_DIR, huntRoot: HUNT_ROOT });
 
 /**
  * Where this installation records the OS processes it owns.
  *
- * Derived from {@link HUNT_ROOT} rather than fixed, which is the whole of the scoping
- * property: two servers on two fleet roots record into two directories, so neither
+ * Derived from {@link CONFIG_DIR} rather than fixed, which is the whole of the scoping
+ * property: two servers on two config folders record into two directories, so neither
  * installation's startup sweep can see — let alone kill — the other's children.
  */
-const OWNED_PROCESSES = ownedProcessDirectory(HUNT_ROOT);
+const OWNED_PROCESSES = ownedProcessDirectory(CONFIG_DIR);
 
 /**
  * Every Pi scope this installation starts is named `bit-pi-<id>-…`, and every Claude Code
  * scope `bit-cc-<id>-…`, `<id>` a hash of the fleet root (`harness/userScopes.ts`): the
  * reaper below stops only these, never another bit server's on this machine.
  */
-const SERVER_SCOPE_ID = serverScopeId(HUNT_ROOT);
+const SERVER_SCOPE_ID = serverScopeId(CONFIG_DIR);
 const PI_SCOPES = piScopePrefix(SERVER_SCOPE_ID);
 const CLAUDE_CODE_SCOPES = claudeCodeScopePrefix(SERVER_SCOPE_ID);
 
@@ -481,7 +488,10 @@ const prepareFleet = Effect.gen(function* () {
 });
 
 /** Where bit's skills live: one copy for the fleet (`FleetPaths.skillsDirectory`). */
-const SKILLS_DIRECTORY = fleetPaths(HUNT_ROOT).skillsDirectory;
+const SKILLS_DIRECTORY = fleetPaths({
+  configDir: CONFIG_DIR,
+  huntRoot: HUNT_ROOT,
+}).skillsDirectory;
 
 /**
  * bit's skills written out before anything is served (thin briefing D6), so the folder an
@@ -627,7 +637,7 @@ const claudeCodeCandidate = (
           ? {}
           : { maxRetries: config.maxRetries }),
         learnedModelNamesFile: learnedModelNamesFile(
-          HUNT_ROOT,
+          CONFIG_DIR,
           config.instanceId,
         ),
         // The only place the real CLI is asked for its models (fun fix 1, H1).

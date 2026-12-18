@@ -90,7 +90,7 @@ import {
   type RecordedModelSwitch,
 } from "../harness/stubHarness";
 import { McpCredentials } from "../mcp/credentials";
-import { FleetStore } from "../persistence/fleet";
+import { FleetStore, fleetRootsAt } from "../persistence/fleet";
 import { ObservationStore, operatorScope } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { RunNarrations } from "../run/narration";
@@ -526,7 +526,7 @@ const world = (options?: {
   const workspace = join(scratch, "work");
   mkdirSync(workspace, { recursive: true });
 
-  const fleet = FleetStore.layer(root);
+  const fleet = FleetStore.layer(fleetRootsAt(root));
   const stores = TargetStores.layer.pipe(Layer.provide(fleet));
   /** The same stores, with {@link storeHold} in front of the facts read: the service's alone. */
   const serviceStores =
@@ -3140,7 +3140,7 @@ describe("what the replay says when there is nothing to show", () => {
     await first.runtime.dispose();
     void workspace;
 
-    const fleet = FleetStore.layer(root);
+    const fleet = FleetStore.layer(fleetRootsAt(root));
     const bare = ManagedRuntime.make(
       GoalConversations.unavailable.pipe(
         Layer.provide(TargetStores.layer.pipe(Layer.provide(fleet))),

@@ -27,7 +27,7 @@ import { join } from "node:path";
 
 import { Effect, Layer, ManagedRuntime } from "effect";
 
-import { FleetStore } from "../persistence/fleet";
+import { FleetStore, fleetRootsAt } from "../persistence/fleet";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { agentDefinitionsFor } from "./promptTexts";
 import { scanEveryTargetsAgents } from "./agentSets";
@@ -56,7 +56,7 @@ describe.skipIf(FIXTURE === undefined || !existsSync(FIXTURE ?? ""))(
       }
       control.close();
 
-      const fleet = FleetStore.layer(fleetRoot);
+      const fleet = FleetStore.layer(fleetRootsAt(fleetRoot));
       const runtime = ManagedRuntime.make(
         Layer.mergeAll(fleet, TargetStores.layer.pipe(Layer.provide(fleet))),
       );

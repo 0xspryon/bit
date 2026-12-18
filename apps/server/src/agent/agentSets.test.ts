@@ -35,7 +35,7 @@ import {
 } from "@bit/prompts";
 import { Effect, Layer, ManagedRuntime } from "effect";
 
-import { FleetStore } from "../persistence/fleet";
+import { FleetStore, fleetRootsAt } from "../persistence/fleet";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { readAgentFolder } from "./agentFiles";
 import {
@@ -67,7 +67,7 @@ const world = async (workspace: boolean, targets = ["acme"]) => {
   roots.push(root);
   const work = join(root, "work");
   mkdirSync(work, { recursive: true });
-  const fleet = FleetStore.layer(join(root, "fleet"));
+  const fleet = FleetStore.layer(fleetRootsAt(join(root, "fleet")));
   const runtime = ManagedRuntime.make(
     Layer.mergeAll(fleet, TargetStores.layer.pipe(Layer.provide(fleet))),
   );

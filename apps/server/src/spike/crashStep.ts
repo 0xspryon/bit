@@ -30,7 +30,7 @@
 import { Effect, Layer } from "effect";
 import { SqlClient } from "effect/sql";
 
-import { FleetStore } from "../persistence/fleet";
+import { FleetStore, fleetRootsAt } from "../persistence/fleet";
 import { sqliteLayer } from "../persistence/sql";
 import { ObservationStore, type CallerContext } from "../persistence/store";
 import { runMain } from "./main";
@@ -212,6 +212,6 @@ const layer = Layer.unwrap(
       Layer.provideMerge(sqliteLayer(file)),
     );
   }),
-).pipe(Layer.provide(FleetStore.layer(root as string)));
+).pipe(Layer.provide(FleetStore.layer(fleetRootsAt(root as string))));
 
 runMain(Effect.scoped(program.pipe(Effect.provide(layer))));

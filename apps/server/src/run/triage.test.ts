@@ -32,7 +32,7 @@ import { PI_DRIVER, type DriverKind } from "../harness/identity";
 import { STUB_INSTANCE, stubHarness } from "../harness/stubHarness";
 import { HarnessResolver } from "../harness/resolver";
 import { McpCredentials } from "../mcp/credentials";
-import { FleetStore } from "../persistence/fleet";
+import { FleetStore, fleetRootsAt } from "../persistence/fleet";
 import { multiCaseInput, openStartedGoal } from "../persistence/fixtures";
 import {
   callerScopeOf,
@@ -236,7 +236,7 @@ const world = (options?: {
       }),
   });
 
-  const fleet = FleetStore.layer(root);
+  const fleet = FleetStore.layer(fleetRootsAt(root));
   const stores = TargetStores.layer.pipe(Layer.provide(fleet));
   const hubs = Layer.mergeAll(
     LoopSignals.layer,

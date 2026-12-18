@@ -321,7 +321,11 @@ const seed = Effect.gen(function* () {
   // `TargetStores` resolves a store per target id and needs the registry to do it, so the
   // fleet layer is provided to it as well as being merged in for this script's own use.
   Effect.provide(
-    TargetStores.layer.pipe(Layer.provideMerge(FleetStore.layer(CONFIG_DIR))),
+    TargetStores.layer.pipe(
+      Layer.provideMerge(
+        FleetStore.layer({ configDir: CONFIG_DIR, huntRoot: HUNT_ROOT }),
+      ),
+    ),
   ),
 );
 

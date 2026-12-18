@@ -347,8 +347,11 @@ export const SessionProbe = Schema.Struct({
   expiresAt: EpochMillis,
   /** The only directory the folder picker will look inside. */
   workspaceRoot: Schema.String,
-  /** Where `control.sqlite` and every target's directory live. */
-  fleetRoot: Schema.String,
+  /**
+   * Where every target's directory lives (`HUNT_ROOT`): a target's database is
+   * `<huntRoot>/<id>/hunt.sqlite`. `control.sqlite` is elsewhere, under `BIT_CONFIG_DIR`.
+   */
+  huntRoot: Schema.String,
 });
 export type SessionProbe = typeof SessionProbe.Type;
 

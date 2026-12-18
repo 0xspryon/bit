@@ -9,7 +9,7 @@ import { join } from "node:path";
 
 import { Effect, Layer, ManagedRuntime } from "effect";
 
-import { FleetStore } from "../persistence/fleet";
+import { FleetStore, fleetRootsAt } from "../persistence/fleet";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import type { ObservationStore } from "../persistence/store";
 import {
@@ -30,7 +30,7 @@ const withStore = async <A>(
 ): Promise<A> => {
   const root = mkdtempSync(join(tmpdir(), "bit-prompt-texts-"));
   roots.push(root);
-  const fleet = FleetStore.layer(root);
+  const fleet = FleetStore.layer(fleetRootsAt(root));
   const runtime = ManagedRuntime.make(
     Layer.mergeAll(fleet, TargetStores.layer.pipe(Layer.provide(fleet))),
   );

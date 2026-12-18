@@ -30,7 +30,7 @@ import { join } from "node:path";
 
 import { Duration, Effect, Layer, ManagedRuntime } from "effect";
 
-import { FleetStore, HUNT_FILE } from "./fleet";
+import { FleetStore, HUNT_FILE, fleetRootsAt } from "./fleet";
 import { ObservationStore } from "./store";
 import { TargetStores } from "./targetStores";
 
@@ -41,7 +41,7 @@ const fleetRoot = join(realpathSync(scratch), "fleet");
 const IDLE_TTL = Duration.millis(80);
 const PAST_TTL = Duration.millis(240);
 
-const fleet = FleetStore.layer(fleetRoot);
+const fleet = FleetStore.layer(fleetRootsAt(fleetRoot));
 const runtime = ManagedRuntime.make(
   Layer.mergeAll(
     fleet,
