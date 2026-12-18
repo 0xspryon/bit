@@ -12,7 +12,9 @@
  * `worker-today.*.txt` holds today's task unchanged, so the test can say exactly what moved.
  * The planner stages' golden files say, where they told the stage to read "the briefing and
  * the drafts below", to read its task with `bit_read_task` (goal port slice F fix 1): the
- * record reaches a stage through that tool now, not its first message.
+ * record reaches a stage through that tool now, not its first message. The round's golden
+ * files and the challenger's also say that an intent's question and a draft point one way
+ * (fuq, R1-L5).
  */
 import { describe, expect, test } from "bun:test";
 

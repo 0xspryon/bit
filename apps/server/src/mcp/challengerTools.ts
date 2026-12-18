@@ -64,7 +64,7 @@ export const SaveDraftArgs = Schema.Struct({
   }),
   thesis: Schema.NonEmptyString.annotate({
     description:
-      "What a bounded test would confirm or refute, as one claim under one condition where you can; a claim may span a flow of several requests.",
+      "What a bounded test would confirm or refute, as one claim under one condition where you can; a claim may span a flow of several requests. One way: never which of two alternatives holds — two alternatives are two drafts.",
   }),
   conditions: Schema.NonEmptyString.annotate({
     description:

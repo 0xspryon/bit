@@ -545,10 +545,20 @@ const NODES_PARAMETER = Schema.Array(Schema.String).annotate({
     "The surface-tree nodes this intent is about, by path as the API structure prints them (a host is a node). At least one; each read in this round. Empty only while the tree has no node yet.",
 });
 
+/**
+ * An intent's question points one way (fuq, R1-L5): a worker records whether the intent's
+ * claim held, so a question that asks which of two alternatives is true has no claim for a
+ * positive to assert. Said where a planner writes a question; nothing checks it.
+ */
+export const ONE_WAY_QUESTION =
+  "One claim, asked one way: its yes is what a positive observation asserts. Never ask which of two alternatives holds (does it do A, or B?): two alternatives are two intents.";
+
 export const CREATE_EXPLORATION_INTENT_DESCRIPTION = [
   "Create one EXPLORATION intent: a specific direction to investigate under the goal",
   "you are planning. An intent is a question a bounded test could speak to, not a task",
-  "list. Its workers answer it with observations, which are knowledge; it has no",
+  "list. Its question points one way: one claim, whose yes is what a positive",
+  "observation asserts; never which of two alternatives holds, since two alternatives",
+  "are two intents. Its workers answer it with observations, which are knowledge; it has no",
   "result of its own. This is the ordinary intent. For a claim you want confirmed",
   "against markers you declare up front, use create_finding_intent; to have one",
   "statement about the target checked, use create_fact_check_intent.",
@@ -625,7 +635,7 @@ export const CreateExplorationIntentArgs = Schema.Struct({
   }),
   question: Schema.NonEmptyString.annotate({
     description:
-      "The direction, as a question a bounded test could speak to. Not a task list.",
+      `The direction, as a question a bounded test could speak to. Not a task list. ${ONE_WAY_QUESTION}`,
   }),
   anchor_observation_ids: Schema.Array(Schema.String).annotate({
     description:
@@ -799,7 +809,7 @@ export const ProposeIntentArgs = Schema.Struct({
   }),
   question: Schema.NonEmptyString.annotate({
     description:
-      "The side-quest, as a question a bounded test could speak to. Not a task list.",
+      `The side-quest, as a question a bounded test could speak to. Not a task list. ${ONE_WAY_QUESTION}`,
   }),
   why: Schema.NonEmptyString.annotate({
     description:
@@ -884,7 +894,7 @@ export const CreateFindingIntentArgs = Schema.Struct({
   ...createdIntentFields,
   question: Schema.NonEmptyString.annotate({
     description:
-      "The claim to confirm, in one sentence: which request, as whom, produces what it should not.",
+      `The claim to confirm, in one sentence: which request, as whom, produces what it should not. ${ONE_WAY_QUESTION}`,
   }),
   present_markers: Schema.Array(Schema.NonEmptyString).annotate({
     description:
