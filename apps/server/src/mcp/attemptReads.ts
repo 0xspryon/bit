@@ -646,8 +646,11 @@ const readScope = Effect.fnUntraced(function* () {
   });
 });
 
-/** An attempt's transcript, as far as the harness that ran it can give it. */
-const transcriptOf = Effect.fnUntraced(function* (
+/**
+ * An attempt's transcript, as far as the harness that ran it can give it. Exported so the
+ * model it asks under — the row's stored choice — is held by a test (fur review R1-L3).
+ */
+export const transcriptOf = Effect.fnUntraced(function* (
   row: AttemptRow,
   resolver: HarnessResolver["Service"] | undefined,
   intentAttempts: readonly AttemptRow[] = [row],
