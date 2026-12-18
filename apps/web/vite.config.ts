@@ -142,4 +142,10 @@ export default defineConfig({
    * one IIFE, which would put every grammar into one file fetched with the first fence.
    */
   worker: { format: "es" },
+  /**
+   * Never minified (release design §6): the release serves this build itself, and readable
+   * code gives readable browser stack traces with no source-map upload. Always, not only in
+   * a release, so what is tested is what ships.
+   */
+  build: { minify: false },
 });

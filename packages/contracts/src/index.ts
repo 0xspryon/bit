@@ -1,6 +1,13 @@
 import { Schema } from "effect";
 
-export const Health = Schema.Struct({ status: Schema.Literal("ok") });
+/**
+ * The health route's answer. `version` is the release this server is (release design §2),
+ * `null` when it runs from source: `bit status` and `bit start` read it.
+ */
+export const Health = Schema.Struct({
+  status: Schema.Literal("ok"),
+  version: Schema.NullOr(Schema.String),
+});
 export type Health = typeof Health.Type;
 
 export * from "./http";

@@ -95,7 +95,7 @@
  * so until something does, every MCP request to this process is a `401`. An empty
  * credential registry is a closed door, not an open one.
  */
-import { chmodSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { SessionTasks } from "./agent/sessionTasks";
@@ -105,12 +105,17 @@ import {
 } from "./agent/agentSets";
 import { API_PREFIX } from "@bit/contracts";
 import { ALL_KEYS, CATALOGUE, ignoredSettings, settingsOrExit } from "@bit/env";
-import { FIRST_PASSWORD_FILE, RELEASE_VERSION } from "./release";
+import {
+  FIRST_PASSWORD_FILE,
+  RELEASE_VERSION,
+  WEB_APP_DIRECTORY,
+} from "./release";
 import { Cause, Context, Effect, Exit, Latch, Layer } from "effect";
 
 import { browserApiRoutes } from "./http/browserApi";
 import { BrowserSessions, ensureServerPassword } from "./http/browserSessions";
 import { ControlPlaneEndpoint } from "./http/controlPlane";
+import { webAppRoutes } from "./http/webApp";
 import { resolveRoot } from "./http/folders";
 import {
   CLAUDE_CODE_DEFAULT_ROW,
@@ -1205,25 +1210,32 @@ const endpoint = Layer.unwrap(
         // built inside the router's memo map would hold no session, so every gate would be
         // open and every `bit_read_task` would find nothing.
         tasks: Layer.succeed(SessionTasks, Context.get(shared, SessionTasks)),
-        extraRoutes: browserApiRoutes({
-          workspaceRoot: WORKSPACE_ROOT,
-          goalBriefingMaxChars: GOAL_BRIEFING_MAX_CHARS,
-          uploadMaxBytes: UPLOAD_MAX_BYTES,
-          uploadMaxFiles: UPLOAD_MAX_FILES,
-          uploadMaxImageBytes: UPLOAD_MAX_IMAGE_BYTES,
-          uploadMaxTotalBytes: UPLOAD_MAX_TOTAL_BYTES,
-        }).pipe(
-          // The stored password, always: `prepareFleet` has stored `BIT_PASSWORD` when it
-          // was set (release design §3).
-          Layer.provide(BrowserSessions.layer),
-          Layer.provide(Layer.succeedContext(shared)),
-          // `Layer.orDie` rather than a failure that propagates, and the reason is the
-          // ordering below: `prepareFleet` has already opened and migrated
-          // `control.sqlite` by the time this is built, so a `DatabaseError` here is not
-          // "the control database is unmigratable" — that case has already failed startup
-          // with its own message. It is the same file failing to open a second time, which
-          // nothing in this process can report more usefully than a defect.
-          Layer.orDie,
+        extraRoutes: Layer.mergeAll(
+          // A release serves its web build on this port too (release design §2); from
+          // source the folder does not exist, nothing is added, and Vite serves the app.
+          existsSync(join(WEB_APP_DIRECTORY, "index.html"))
+            ? webAppRoutes(WEB_APP_DIRECTORY)
+            : Layer.empty,
+          browserApiRoutes({
+            workspaceRoot: WORKSPACE_ROOT,
+            goalBriefingMaxChars: GOAL_BRIEFING_MAX_CHARS,
+            uploadMaxBytes: UPLOAD_MAX_BYTES,
+            uploadMaxFiles: UPLOAD_MAX_FILES,
+            uploadMaxImageBytes: UPLOAD_MAX_IMAGE_BYTES,
+            uploadMaxTotalBytes: UPLOAD_MAX_TOTAL_BYTES,
+          }).pipe(
+            // The stored password, always: `prepareFleet` has stored `BIT_PASSWORD` when it
+            // was set (release design §3).
+            Layer.provide(BrowserSessions.layer),
+            Layer.provide(Layer.succeedContext(shared)),
+            // `Layer.orDie` rather than a failure that propagates, and the reason is the
+            // ordering below: `prepareFleet` has already opened and migrated
+            // `control.sqlite` by the time this is built, so a `DatabaseError` here is not
+            // "the control database is unmigratable" — that case has already failed startup
+            // with its own message. It is the same file failing to open a second time, which
+            // nothing in this process can report more usefully than a defect.
+            Layer.orDie,
+          ),
         ),
       }),
   ),

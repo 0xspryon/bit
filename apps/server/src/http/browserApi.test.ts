@@ -933,7 +933,7 @@ describe("two registries, not one", () => {
   test("health is still unauthenticated and still says one word", async () => {
     const response = await fetch(healthUrl);
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ status: "ok" });
+    expect(await response.json()).toEqual({ status: "ok", version: null });
   });
 });
 
