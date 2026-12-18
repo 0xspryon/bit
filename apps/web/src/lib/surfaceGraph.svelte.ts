@@ -96,7 +96,8 @@ export class SurfaceGraphState {
   refreshFailure = $state<SurfaceFailure | undefined>(undefined);
   /**
    * Why the last goal switch failed: the goal it was for, and the read's failure. The page
-   * is back on the goal it showed before, under that goal's own name.
+   * is back on a goal whose tree is in hand — the one it showed before, as a rule — under
+   * that goal's own name.
    */
   switchFailure = $state<
     { readonly goalTitle: string; readonly failure: SurfaceFailure } | undefined
@@ -333,7 +334,8 @@ export class SurfaceGraphState {
    * tree is read, its name is in the header and its count cells (and the sheet's records)
    * show the loading state ({@link countsPending}). If the read fails, the page goes back to
    * the goal it showed before, under that goal's own name, and says the switch failed
-   * ({@link switchFailure}).
+   * ({@link switchFailure}) — unless the tree in hand is no longer that goal's
+   * (see {@link #switchFailed}).
    */
   async chooseGoal(goal: string): Promise<void> {
     const ticket = (this.#switchTicket += 1);
@@ -349,15 +351,37 @@ export class SurfaceGraphState {
     if (this.selected !== "") this.recordsState = "loading";
     const failed = await this.#readGoalTree(goal);
     if (ticket !== this.#switchTicket || this.targetId !== targetId) return;
-    if (failed !== undefined) {
-      this.goal = before;
-      this.switchFailure = {
-        goalTitle:
-          this.goals.find((each) => each.goalId === goal)?.title ?? goal,
-        failure: failed,
-      };
-    } else this.#settledGoal = goal;
+    if (failed !== undefined) this.#switchFailed(goal, before, failed);
+    else this.#settledGoal = goal;
     if (this.selected !== "") void this.loadRecords();
+  }
+
+  /**
+   * A switch's read failed. The page settles on a goal whose tree is in hand, never on one
+   * whose cells would stay loading for good (fuq, L1).
+   *
+   * Another read may have brought the new goal's tree in the meantime — a Refresh during the
+   * switch, or an earlier switch to the same goal (A → B → A → B) that landed — and then the
+   * page is simply on that goal, with its own figures and no bar. Otherwise it goes back to
+   * the goal it showed before when that one's tree is still the one in hand (or it is the
+   * whole target, which needs none); failing that, to the goal whose tree is in hand. The
+   * bar names the switch that failed and the goal it went back to.
+   */
+  #switchFailed(goal: string, before: string, failed: SurfaceFailure): void {
+    const inHand = this.goalTree?.goalId;
+    if (inHand === goal) {
+      this.#settledGoal = goal;
+      return;
+    }
+    this.goal =
+      before === WHOLE_TARGET || inHand === before
+        ? before
+        : (inHand ?? WHOLE_TARGET);
+    this.#settledGoal = this.goal;
+    this.switchFailure = {
+      goalTitle: this.goals.find((each) => each.goalId === goal)?.title ?? goal,
+      failure: failed,
+    };
   }
 
   /** Reads the open node's records for the chosen goal. */
