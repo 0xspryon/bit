@@ -902,7 +902,8 @@ describe("the guard", () => {
     expect(response.status).toBe(200);
     expect(response.body).toMatchObject({
       workspaceRoot,
-      fleetRoot,
+      // Where target folders live (`HUNT_ROOT`): the one-root layout's `targets/`.
+      huntRoot: `${fleetRoot}/targets`,
     });
     expect(String(response.body["sessionId"])).toStartWith("ses_");
   });
