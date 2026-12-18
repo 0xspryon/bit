@@ -253,12 +253,15 @@ import {
 } from "./processExit";
 
 /**
- * The model a Claude Code worker runs on when nothing names one.
- *
- * The *default*, now that an operator can pick: what a run gets when it names no model.
- * Checked against the installed build's own catalogue rather than taken from a document.
+ * What a Claude Code run names when nothing names a model: **the CLI's own `default`**
+ * (fuq, R1-L6), the value of the row its model list gives for its own pick, which the CLI
+ * resolves to whatever it recommends for the folder's account. Not a model of bit's: bit
+ * wrote one down (`claude-sonnet-5`) until this round, and a provider that did not list it
+ * (z.ai) showed it unlisted with no levels. The row's levels and name are the CLI's, read
+ * with the rest of its list; while the CLI cannot be asked it is offered with nothing known
+ * of it, and a run on it is still the CLI's choice.
  */
-export const CLAUDE_CODE_DEFAULT_MODEL = "claude-sonnet-5";
+export const CLAUDE_CODE_DEFAULT_ROW = "default";
 
 /**
  * The option id a run carries for Claude Code's reasoning choice: the SDK's own word.
@@ -333,11 +336,27 @@ export const CLAUDE_CODE_MODELS_REUSE = Duration.seconds(5);
 export const claudeCodeEffortDescriptor = (
   id: string,
   rows: readonly ModelInfo[],
-): { readonly descriptor: ModelOptionDescriptor | undefined } | undefined => {
+):
+  | {
+      readonly descriptor: ModelOptionDescriptor | undefined;
+      /**
+       * The model the row named by its own value resolves to (fuq, item 7); absent when
+       * the row was found another way, which says nothing of what `id` resolves to.
+       */
+      readonly resolvedModel?: string | undefined;
+    }
+  | undefined => {
   const dated = (value: string): boolean =>
     value.startsWith(`${id}-`) && /^\d{8}$/u.test(value.slice(id.length + 1));
+  const own = rows.find((each) => each.value === id);
+  if (own !== undefined)
+    return {
+      descriptor: effortOfRow(own),
+      ...(own.resolvedModel === undefined
+        ? {}
+        : { resolvedModel: own.resolvedModel }),
+    };
   const row =
-    rows.find((each) => each.value === id) ??
     rows.find((each) => each.resolvedModel === id) ??
     rows.find((each) => dated(each.value));
   if (row === undefined) return undefined;
@@ -369,8 +388,9 @@ const effortOfRow = (row: ModelInfo): ModelOptionDescriptor | undefined => {
  * the operator, 2026-12-16: "bit doesn't even have an internal list of models").
  *
  * - The CLI's rows, in its order, each under its own value — `opus`, `claude-fable-5-2`,
- *   what a run passes back to the CLI. The `default` row is the CLI's pick, not a model,
- *   and is left out; a value two rows give is offered once.
+ *   what a run passes back to the CLI. The `default` row is the CLI's pick, not a model:
+ *   left out here, and offered first as the instance's default where nothing else is
+ *   ({@link claudeCodeDefaultEntry}); a value two rows give is offered once.
  * - An alias carries the model it resolves to as `reportedAs` (`opus` is
  *   `claude-opus-5-5`, which the CLI's frames name), so a goal saved under that full id on
  *   an earlier picker still finds the row and its levels ({@link listedModelOf}).
@@ -382,6 +402,28 @@ const effortOfRow = (row: ModelInfo): ModelOptionDescriptor | undefined => {
  * CLI's to change. An instance with a catalogue of its own (an aliasing provider's
  * `opus`/`sonnet`) keeps it, and takes only the levels from the rows.
  */
+/**
+ * The CLI's `default` row as the instance's default (fuq, R1-L6): its value, its name and its
+ * levels, as the CLI gives them. **No `reportedAs`**: the model it resolves to today is also
+ * an alias's (`opus` → `claude-opus-5-5`), and a stored `claude-opus-5-5` must keep finding
+ * that one row ({@link listedModelOf} takes only a unique match), as the browser's
+ * `catalogueEntryOf` must keep naming a frame by it. `undefined` when the CLI gave no such
+ * row.
+ */
+export const claudeCodeDefaultEntry = (
+  rows: readonly ModelInfo[],
+): HarnessModelView | undefined => {
+  const row = rows.find((each) => each.value === CLAUDE_CODE_DEFAULT_ROW);
+  if (row === undefined) return undefined;
+  const descriptor = effortOfRow(row);
+  const label = row.displayName.trim();
+  return {
+    id: CLAUDE_CODE_DEFAULT_ROW,
+    ...(label === "" || label === row.value ? {} : { label }),
+    ...(descriptor === undefined ? {} : { optionDescriptors: [descriptor] }),
+  };
+};
+
 export const claudeCodeOfferedModels = (
   rows: readonly ModelInfo[],
 ): readonly HarnessModelView[] => {
@@ -1455,15 +1497,13 @@ interface SessionRecord {
 /**
  * The CLI process one session runs in, spawned by this harness in a process group of its
  * own, so the tool processes it starts can be stopped with it.
+ *
+ * Its `tree` is **kept current while the CLI lives**, re-read every `cliTreeRefresh`, not
+ * only when a stop starts (A6 F5's fourth review): a tool the CLI starts in a session of its
+ * own is reparented the moment the CLI dies, and a tree read only after that — a crash, an
+ * OOM kill — could no longer find it. What the last read saw is stopped at the exit.
  */
 interface OwnedCli extends ContainedCli {
-  /*
-   * Its `tree` is **kept current while the CLI lives**, re-read every `cliTreeRefresh`, not
-   * only when a stop starts (A6 F5's fourth review): a tool the CLI starts in a session of
-   * its own is reparented the moment the CLI dies, and a tree read only after that — a
-   * crash, an OOM kill — could no longer find it. What the last read saw is stopped at the
-   * exit.
-   */
   /**
    * The stop under way, if one is. A second asker — `endSession` arriving while the exit
    * handler stops what a dead CLI left — waits for it rather than starting another, so
@@ -4231,10 +4271,9 @@ export const claudeCodeHarness = (
             ? {}
             : { reportedAs: model.reportedAs }),
         }));
+      // The operator's, else the CLI's own pick (fuq, R1-L6): never a model of bit's.
       const defaultModel =
-        options.defaultModel ??
-        configured?.[0]?.id ??
-        CLAUDE_CODE_DEFAULT_MODEL;
+        options.defaultModel ?? configured?.[0]?.id ?? CLAUDE_CODE_DEFAULT_ROW;
       /**
        * Frame spellings back to catalogue ids; see `modelSpellings.ts`. What earlier runs
        * learned live is read back first, and what this one learns is kept for the next
@@ -4356,6 +4395,17 @@ export const claudeCodeHarness = (
           (latest) =>
             Effect.sync(() => {
               modelAnswer = latest;
+              // Which model each value resolves to, as the CLI says it (fuq, item 7): a
+              // frame naming `glm-5.3` is matched back to `opus` before any session has run.
+              if (latest.rows !== undefined)
+                spellings.declare(
+                  latest.rows.flatMap((row) =>
+                    row.value === CLAUDE_CODE_DEFAULT_ROW ||
+                    row.resolvedModel === undefined
+                      ? []
+                      : [{ id: row.value, reportedAs: row.resolvedModel }],
+                  ),
+                );
             }),
         ),
       );
@@ -4366,8 +4416,21 @@ export const claudeCodeHarness = (
       ): HarnessModelView => {
         const said = claudeCodeEffortDescriptor(model.id, rows);
         // A model the CLI did not name: nothing is known of its levels.
-        if (said?.descriptor === undefined) return model;
-        return { ...model, optionDescriptors: [said.descriptor] };
+        if (said === undefined) return model;
+        // The model a value resolves to, from the CLI's own row where the instance file
+        // gives none (fuq, item 7): z.ai's `opus` is `glm-5.3`.
+        const resolved = said.resolvedModel?.trim() ?? "";
+        return {
+          ...model,
+          ...(model.reportedAs !== undefined ||
+          resolved === "" ||
+          resolved === model.id
+            ? {}
+            : { reportedAs: resolved }),
+          ...(said.descriptor === undefined
+            ? {}
+            : { optionDescriptors: [said.descriptor] }),
+        };
       };
       const listed = (): readonly HarnessModelView[] => {
         const rows = modelAnswer.rows;
@@ -4386,7 +4449,9 @@ export const claudeCodeHarness = (
           offered.find((model) => model.id === defaultModel) ??
             (rows === undefined
               ? { id: defaultModel }
-              : efforted({ id: defaultModel }, rows)),
+              : defaultModel === CLAUDE_CODE_DEFAULT_ROW
+                ? (claudeCodeDefaultEntry(rows) ?? { id: defaultModel })
+                : efforted({ id: defaultModel }, rows)),
           ...offered.filter((model) => model.id !== defaultModel),
         ];
       };
@@ -4418,7 +4483,14 @@ export const claudeCodeHarness = (
         // once a session has said it (follow-ups A).
         get models(): readonly HarnessModelView[] {
           return listed().map((model) => {
-            if (model.reportedAs !== undefined) return model;
+            // The CLI's own pick names no model of its own (fuq, R1-L6): what a session on
+            // it reported is an alias's model too, and naming it here would make a stored
+            // full id match two entries.
+            if (
+              model.reportedAs !== undefined ||
+              model.id === CLAUDE_CODE_DEFAULT_ROW
+            )
+              return model;
             const reported = spellings.providerName(model.id);
             return reported === undefined
               ? model

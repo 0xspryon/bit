@@ -79,12 +79,11 @@
  * changing harness mid-engagement is a new attempt rather than a retarget
  * (DECISIONS.md §15). Nothing here offers a way to move one.
  */
-import { Context, Effect, Layer, Schema } from "effect";
+import { Context, Duration, Effect, Fiber, Layer, Option, Schema } from "effect";
 
 import { AgentHarness } from "./agentHarness";
 import type { HarnessProcessError } from "./errors";
 import type { DriverKind, HarnessInstance, InstanceId } from "./identity";
-import { withModelLabels } from "./instanceConfig";
 
 /**
  * Whether this process is holding a usable harness for one configured instance.
@@ -359,55 +358,91 @@ const nothingReady = (listings: readonly HarnessListing[]): string =>
         .join("; ")}`;
 
 /**
+ * How long a read waits for one instance's answer before it goes on without it (fuq,
+ * R1-L7). A cold Claude Code list takes about 1.6 s on the operator's folder, z.ai's and Pi's
+ * about 0.3 s; a hung probe takes its own timeout (30 s), which no read should wait out.
+ */
+export const HARNESS_ANSWER_WAIT = Duration.seconds(5);
+
+/**
+ * Asks instances for their models now (fup, item 1), so that what is read off
+ * {@link HarnessInstance.models} next is each harness's answer of the last few seconds and
+ * not one kept from the start. Never fails: an instance that cannot be asked says so in its
+ * notice.
+ *
+ * **Only the instances that matter** (fuq, R1-L7): `which` names them by id, `null` for the
+ * instance a pill naming none runs on (`defaultPillInstance`: the first configured). A
+ * settings read asks the instances its pills name, a triager the one its pill names; only
+ * the picker's list asks `"all"`. Unknown and unready ids are skipped.
+ *
+ * **Each answer stands on its own.** Every ask is forked off the caller and waited for at
+ * most `wait`; one that has not answered by then goes on in the background, and its
+ * instance keeps what it said last. So one slow or hung harness never holds another's
+ * answer, nor the read, past `wait`. The ask is not interrupted at the deadline: a cached
+ * ask whose last waiter goes is abandoned (`Effect.cachedWithTTL`), and the next read would
+ * start the same slow probe again. Answers the ids that had not answered in time.
+ */
+export const askHarnessModels = (
+  resolver: HarnessResolver["Service"],
+  which: "all" | readonly (string | null)[],
+  wait: Duration.Input = HARNESS_ANSWER_WAIT,
+): Effect.Effect<ReadonlySet<string>> =>
+  Effect.gen(function* () {
+    const named =
+      which === "all"
+        ? resolver.instances
+        : [
+            ...new Set(
+              which.map(
+                (id) => id ?? resolver.instances[0]?.instance.instanceId,
+              ),
+            ),
+          ].flatMap((id) => {
+            const found = resolver.instances.find(
+              (listing) => listing.instance.instanceId === id,
+            );
+            return found === undefined ? [] : [found];
+          });
+    return yield* askListings(named, wait);
+  });
+
+/**
+ * {@link askHarnessModels} over listings already chosen: each ready one asked on its own,
+ * waited for at most `wait`. For a caller that holds listings rather than the resolver (the
+ * planner's harness list).
+ */
+export const askListings = (
+  listings: readonly HarnessListing[],
+  wait: Duration.Input = HARNESS_ANSWER_WAIT,
+): Effect.Effect<ReadonlySet<string>> =>
+  Effect.gen(function* () {
+    const unanswered = new Set<string>();
+    yield* Effect.forEach(
+      listings.filter(isReady),
+      (listing) =>
+        Effect.gen(function* () {
+          const ask = listing.instance.refreshModels;
+          if (ask === undefined) return;
+          const asking = yield* Effect.forkDetach(ask);
+          const answered = yield* Effect.timeoutOption(
+            Fiber.join(asking),
+            wait,
+          );
+          if (Option.isNone(answered))
+            unanswered.add(listing.instance.instanceId);
+        }),
+      { concurrency: "unbounded", discard: true },
+    );
+    return unanswered;
+  });
+
+/**
  * One harness this process will try to bring up.
  *
  * `layer` is already provided with whatever that driver needs — Pi's containment check,
  * for instance — so this module never knows what a driver depends on, only that building
  * it may fail with a {@link HarnessProcessError}.
  */
-/**
- * An instance with the instance file's model labels applied (goal port D1).
- *
- * **Read through, never copied** (fuo, N-L1): an instance's `models`, `notice` and
- * `catalogueRead` are getters, which every ask of the harness moves (fup, item 1). A spread
- * read them once, so an instance with labels kept its start's list for good; these getters
- * ask the driver's instance on every read and label what it says now.
- */
-const labelled = (
-  instance: HarnessInstance,
-  labels: Readonly<Record<string, string>> | undefined,
-): HarnessInstance =>
-  labels === undefined
-    ? instance
-    : {
-        ...instance,
-        get models() {
-          return withModelLabels(instance.models, labels);
-        },
-        get notice() {
-          return instance.notice;
-        },
-        get catalogueRead() {
-          return instance.catalogueRead;
-        },
-      };
-
-/**
- * Asks every ready instance for its models now (fup, item 1), together, so that what is
- * read off {@link HarnessInstance.models} next is each harness's answer of the last few
- * seconds and not one kept from the start. Never fails: an instance that cannot be asked
- * says so in its notice. Where bit needs the list — the picker's and the settings' reads, a
- * settings save — this runs first.
- */
-export const askHarnessModels = (
-  resolver: HarnessResolver["Service"],
-): Effect.Effect<void> =>
-  Effect.forEach(
-    resolver.instances.filter(isReady),
-    (listing) => listing.instance.refreshModels ?? Effect.void,
-    { concurrency: "unbounded", discard: true },
-  );
-
 export interface HarnessCandidate {
   readonly driver: DriverKind;
   /** For the log line and for the refusal, before the instance exists to ask. */
@@ -431,11 +466,6 @@ export interface HarnessCandidate {
    * reads, and a run against it is refused before it is used for anything.
    */
   readonly placeholder: HarnessInstance;
-  /**
-   * Labels by model id the instance file gives it (`modelLabels`, goal port D1): applied to
-   * the instance's catalogue once it is known, whichever way it came. Absent: none.
-   */
-  readonly modelLabels?: Readonly<Record<string, string>> | undefined;
 }
 
 /**
@@ -485,22 +515,14 @@ export const harnessResolverLayer = (
             },
           );
           entries.push({
-            instance: labelled(candidate.placeholder, candidate.modelLabels),
+            instance: candidate.placeholder,
             harness: undefined,
             reason: built.failure.message,
             setup: candidate.setup,
           });
           continue;
         }
-        const reported = Context.get(built.success, AgentHarness);
-        // The instance file's labels over the catalogue the driver reported (goal port D1).
-        const harness =
-          candidate.modelLabels === undefined
-            ? reported
-            : AgentHarness.of({
-                ...reported,
-                instance: labelled(reported.instance, candidate.modelLabels),
-              });
+        const harness = Context.get(built.success, AgentHarness);
         yield* Effect.logInfo("a harness instance is ready", {
           instanceId: harness.instance.instanceId,
           driver: harness.instance.driver,

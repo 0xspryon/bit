@@ -1421,6 +1421,13 @@ export const HarnessInstanceView = Schema.Struct({
    * older answers, and read as true.
    */
   catalogueKnown: Schema.optional(Schema.Boolean),
+  /**
+   * True when this instance was asked for this answer and had not answered in time (fuq,
+   * R1-L7): its {@link models} are what it said last, {@link notice} says so, and
+   * {@link catalogueKnown} is false. The ask goes on, so asking again shortly gets its
+   * answer. Absent: it answered, or was not asked.
+   */
+  answering: Schema.optional(Schema.Boolean),
 });
 export type HarnessInstanceView = typeof HarnessInstanceView.Type;
 

@@ -17,7 +17,7 @@
  *    disagree.
  */
 import { describe, expect, test } from "bun:test";
-import { Effect, Layer, ManagedRuntime } from "effect";
+import { Duration, Effect, Layer, ManagedRuntime } from "effect";
 
 import { AgentHarness } from "./agentHarness";
 import { HarnessProcessError } from "./errors";
@@ -27,6 +27,7 @@ import {
   type HarnessInstance,
 } from "./identity";
 import {
+  askHarnessModels,
   HarnessResolver,
   harnessResolverLayer,
   isReady,
@@ -358,92 +359,76 @@ describe("resolution", () => {
   });
 });
 
-describe("the instance file's model labels (goal port D1)", () => {
-  test("label the catalogue the driver reported, and the placeholder of one that would not build; nothing is added or dropped", async () => {
+describe("asking instances for their models (fuq, R1-L7)", () => {
+  const GAMMA = DriverKind.make("gamma");
+  /** A candidate whose ask records itself, and takes `takes` to answer. */
+  const asking = (
+    driver: DriverKind,
+    asked: string[],
+    answered: string[],
+    takes: Duration.Input = Duration.zero,
+  ): HarnessCandidate => ({
+    ...working(driver),
+    layer: Layer.succeed(
+      AgentHarness,
+      stubHarness({
+        instance: instanceFor(driver, {
+          displayName: `${driver} harness`,
+          refreshModels: Effect.sync(() => asked.push(driver)).pipe(
+            Effect.andThen(Effect.sleep(takes)),
+            Effect.andThen(Effect.sync(() => answered.push(driver))),
+          ),
+        }),
+      }),
+    ),
+  });
+
+  test("only the instances named are asked; null is the first configured; \"all\" asks every ready one", async () => {
+    const asked: string[] = [];
     await withResolver(
       [
-        {
-          ...working(ALPHA, ["claude-haiku-4-5", "claude-sonnet-5"]),
-          modelLabels: {
-            "claude-haiku-4-5": "Claude Haiku 4.5",
-            "not-listed": "Never shown",
-          },
-        },
-        {
-          ...broken(BETA, "no binary"),
-          placeholder: instanceFor(BETA, {
-            models: [{ id: "zai/glm-5.3-flash" }],
-          }),
-          modelLabels: { "zai/glm-5.3-flash": "GLM-5.3 Flash" },
-        },
+        asking(ALPHA, asked, []),
+        asking(BETA, asked, []),
+        broken(GAMMA, "no binary"),
       ],
-      (resolver) => {
-        const [alpha, beta] = resolver.instances;
-        expect(alpha?.instance.models).toEqual([
-          { id: "claude-haiku-4-5", label: "Claude Haiku 4.5" },
-          { id: "claude-sonnet-5" },
-        ]);
-        expect(beta?.instance.models).toEqual([
-          { id: "zai/glm-5.3-flash", label: "GLM-5.3 Flash" },
-        ]);
+      async (resolver) => {
+        const ask = async (which: "all" | readonly (string | null)[]) => {
+          asked.length = 0;
+          await Effect.runPromise(askHarnessModels(resolver, which));
+          return [...asked].sort().join(",");
+        };
+        expect(await ask(["beta"])).toBe("beta");
+        expect(await ask([null])).toBe("alpha");
+        expect(await ask([null, "alpha", "beta", "beta"])).toBe("alpha,beta");
+        // Unknown and unready ids are skipped.
+        expect(await ask(["gamma", "nowhere"])).toBe("");
+        expect(await ask([])).toBe("");
+        expect(await ask("all")).toBe("alpha,beta");
       },
     );
   });
 
-  test("labels read the driver's instance on every read, so a list and a notice that move after the start reach a labelled instance too (fuo, N-L1)", async () => {
-    // A Claude Code instance's `models` and `notice` are getters a session's CLI moves.
-    let models: readonly string[] = ["claude-haiku-4-5"];
-    let notice: string | undefined = "bit's own list";
-    const moving: HarnessInstance = {
-      ...instanceFor(ALPHA),
-      defaultModel: "claude-haiku-4-5",
-      get models() {
-        return models.map((id) => ({ id }));
-      },
-      get notice() {
-        return notice;
-      },
-    };
+  test("a hung instance holds neither the others' answers nor the read past the wait, and its ask goes on", async () => {
+    const asked: string[] = [];
+    const answered: string[] = [];
     await withResolver(
       [
-        {
-          ...working(ALPHA),
-          layer: Layer.succeed(AgentHarness, stubHarness({ instance: moving })),
-          modelLabels: { "claude-opus-4-8": "Opus 4.8" },
-        },
+        asking(ALPHA, asked, answered),
+        asking(BETA, asked, answered, "1500 millis"),
       ],
       async (resolver) => {
-        const read = async (): Promise<string> => {
-          const resolved = await Effect.runPromise(resolver.resolve("alpha"));
-          return JSON.stringify({
-            listed: resolver.instances[0]?.instance.models,
-            listedNotice: resolver.instances[0]?.instance.notice ?? null,
-            resolved: resolved.instance.models,
-            harness: resolved.harness.instance.models,
-          });
-        };
-        expect(await read()).toBe(
-          JSON.stringify({
-            listed: [{ id: "claude-haiku-4-5" }],
-            listedNotice: "bit's own list",
-            resolved: [{ id: "claude-haiku-4-5" }],
-            harness: [{ id: "claude-haiku-4-5" }],
-          }),
+        const started = Date.now();
+        const late = await Effect.runPromise(
+          askHarnessModels(resolver, "all", "200 millis"),
         );
-        models = ["claude-haiku-4-5", "claude-opus-4-8"];
-        notice = undefined;
-        const moved = [
-          { id: "claude-haiku-4-5" },
-          { id: "claude-opus-4-8", label: "Opus 4.8" },
-        ];
-        expect(await read()).toBe(
-          JSON.stringify({
-            listed: moved,
-            listedNotice: null,
-            resolved: moved,
-            harness: moved,
-          }),
-        );
+        const took = Date.now() - started;
+        expect([...late]).toEqual(["beta"]);
+        expect(answered).toEqual(["alpha"]);
+        expect(took).toBeLessThan(1000);
+        // Not interrupted at the wait: the slow ask still answers.
+        await new Promise((resolve) => setTimeout(resolve, 1600));
+        expect(answered).toEqual(["alpha", "beta"]);
+        expect(asked).toEqual(["alpha", "beta"]);
       },
     );
   });

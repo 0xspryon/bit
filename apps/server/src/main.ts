@@ -109,7 +109,7 @@ import { BrowserSessions, ensureServerPassword } from "./http/browserSessions";
 import { ControlPlaneEndpoint } from "./http/controlPlane";
 import { resolveRoot } from "./http/folders";
 import {
-  CLAUDE_CODE_DEFAULT_MODEL,
+  CLAUDE_CODE_DEFAULT_ROW,
   claudeCodeHarness,
   liveClaudeCodeModelLister,
 } from "./harness/claudeCodeClient";
@@ -121,17 +121,12 @@ import {
 } from "./harness/identity";
 import {
   HARNESS_INSTANCES_SETTING,
-  modelLabelsOf,
-  modelsWithoutSpelling,
   readInstanceConfig,
   type ClaudeCodeInstanceConfig,
   type InstanceConfig,
   type PiInstanceConfig,
 } from "./harness/instanceConfig";
-import {
-  learnedModelNamesFile,
-  readLearnedModelNames,
-} from "./harness/learnedModelNames";
+import { learnedModelNamesFile } from "./harness/learnedModelNames";
 import {
   claudeCodeContainment,
   piContainment,
@@ -611,7 +606,7 @@ const claudeCodeCandidate = (
   },
 ): HarnessCandidate => {
   const defaultModel =
-    config.defaultModel ?? config.models?.[0]?.id ?? CLAUDE_CODE_DEFAULT_MODEL;
+    config.defaultModel ?? config.models?.[0]?.id ?? CLAUDE_CODE_DEFAULT_ROW;
   return {
     driver: CLAUDE_CODE_DRIVER,
     displayName: config.displayName,
@@ -644,7 +639,6 @@ const claudeCodeCandidate = (
         }),
       }),
     ),
-    modelLabels: modelLabelsOf(config),
     setup:
       config.configDir === undefined
         ? "Install or upgrade `@anthropic-ai/claude-agent-sdk` in this server, and log in with `claude` once so it has a session to read."
@@ -694,7 +688,6 @@ const piCandidate = (config: PiInstanceConfig): HarnessCandidate => {
         ...(defaultModel === undefined ? {} : { defaultModel }),
       }),
     ),
-    modelLabels: modelLabelsOf(config),
     setup:
       config.agentDir === undefined
         ? "Install pi-coding-agent so `pi` is on this server's PATH (or name it in the instance's `binary`), and log into a provider once with `pi` and `/login`, or add one to ~/.pi/agent/models.json."
@@ -1686,23 +1679,6 @@ const program = Effect.gen(function* () {
             .join("")
         }`,
   );
-  // A model with no `reportedAs` is named by what its sessions report, which is kept in
-  // the instance's learned-names file across restarts (follow-ups A review, M2), so only a
-  // model no session has reported yet is warned about (follow-ups B review, finding 2).
-  for (const { id, models } of modelsWithoutSpelling(
-    INSTANCE_CONFIG ?? [],
-    (instanceId) =>
-      readLearnedModelNames(learnedModelNamesFile(HUNT_ROOT, instanceId)),
-  )) {
-    const which =
-      models.length === 0
-        ? "lists no models, so it runs the models its CLI lists, with no reportedAs"
-        : `has no reportedAs for ${models.join(", ")}`;
-    const them = models.length === 1 ? "it" : "them";
-    console.log(
-      `    ${id} ${which}; if its settings map ${them} to other names, the web shows the catalogue name until a session reports the provider's name, which is then kept`,
-    );
-  }
   // What an operator actually gets, which is not the same list: a configured instance that
   // would not start is reported here with its reason rather than left to be discovered by
   // a refused run.

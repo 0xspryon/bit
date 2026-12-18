@@ -8,10 +8,8 @@ import { describe, expect, test } from "bun:test";
 
 import {
   decodeInstanceConfig,
-  modelsWithoutSpelling,
   readInstanceConfig,
-  modelLabelsOf,
-  withModelLabels,
+  MODEL_LABELS_REMOVED,
   type FolderCheck,
   type InstanceConfigResult,
 } from "./instanceConfig";
@@ -241,83 +239,6 @@ describe("each bad field is named", () => {
   });
 });
 
-describe("modelsWithoutSpelling", () => {
-  test("names the models of a configured folder that declare no reportedAs", () => {
-    const result = decode({
-      instances: [
-        { id: "claude-code", driver: "claude-code" },
-        {
-          id: "cc-zai",
-          driver: "claude-code",
-          configDir: ZAI,
-          models: [
-            { id: "opus", reportedAs: "glm-5.3" },
-            { id: "sonnet" },
-            { id: "haiku" },
-          ],
-        },
-        // Models without a folder run on the operator's own login: nothing to say.
-        { id: "cc-plain", driver: "claude-code", models: [{ id: "sonnet" }] },
-      ],
-    });
-    if (result._tag !== "configured")
-      throw new Error(`not configured: ${result._tag}`);
-    expect(modelsWithoutSpelling(result.instances)).toEqual([
-      { id: "cc-zai", models: ["sonnet", "haiku"] },
-    ]);
-  });
-
-  test("a folder with no models list is named with an empty list", () => {
-    const result = decode({
-      instances: [{ id: "cc-zai", driver: "claude-code", configDir: ZAI }],
-    });
-    if (result._tag !== "configured")
-      throw new Error(`not configured: ${result._tag}`);
-    expect(modelsWithoutSpelling(result.instances)).toEqual([
-      { id: "cc-zai", models: [] },
-    ]);
-  });
-
-  test("says nothing when every model of a folder is spelled", () => {
-    const result = decode({
-      instances: [
-        {
-          id: "cc-zai",
-          driver: "claude-code",
-          configDir: ZAI,
-          models: [{ id: "opus", reportedAs: "glm-5.3" }],
-        },
-      ],
-    });
-    if (result._tag !== "configured")
-      throw new Error(`not configured: ${result._tag}`);
-    expect(modelsWithoutSpelling(result.instances)).toEqual([]);
-  });
-
-  test("a model a session already reported a name for is not named again", () => {
-    const result = decode({
-      instances: [
-        {
-          id: "cc-zai",
-          driver: "claude-code",
-          configDir: ZAI,
-          models: [{ id: "opus" }, { id: "sonnet" }],
-        },
-        { id: "cc-stock", driver: "claude-code", configDir: ZAI },
-      ],
-    });
-    if (result._tag !== "configured")
-      throw new Error(`not configured: ${result._tag}`);
-    const learned = (instanceId: string): ReadonlyMap<string, string> =>
-      instanceId === "cc-zai"
-        ? new Map([["opus", "glm-5.3"]])
-        : new Map([["sonnet", "glm-5.3-flash"]]);
-    expect(modelsWithoutSpelling(result.instances, learned)).toEqual([
-      { id: "cc-zai", models: ["sonnet"] },
-    ]);
-  });
-});
-
 describe("a Pi instance", () => {
   test("is read with its agent folder, binary and labelled models, the first model the default", () => {
     const result = decode({
@@ -438,65 +359,22 @@ describe("a Pi instance", () => {
   });
 });
 
-describe("model labels (goal port D1)", () => {
-  test("are read for either driver, and only label: a model's own label wins, nothing is added", () => {
-    const result = decode({
-      instances: [
-        {
-          id: "claude-code",
-          driver: "claude-code",
-          modelLabels: { "claude-haiku-4-5": "Claude Haiku 4.5" },
-        },
-        {
-          id: "pi",
-          driver: "pi",
-          modelLabels: { "openai/gpt-5.6-luna": "Luna" },
-        },
-      ],
-    });
-    expect(result._tag).toBe("configured");
-    if (result._tag !== "configured") return;
-    expect(result.instances.map((each) => each.modelLabels)).toEqual([
-      { "claude-haiku-4-5": "Claude Haiku 4.5" },
-      { "openai/gpt-5.6-luna": "Luna" },
-    ]);
-    // A label the driver reported (Pi names every model it lists) loses to the file's
-    // (goal port G1, D1 review L1); a model the map does not name keeps its own.
-    expect(
-      withModelLabels(
-        [
-          { id: "claude-haiku-4-5" },
-          { id: "fake/fake-1", label: "Fake One" },
-          { id: "fake/fake-2", label: "Fake Two" },
-        ],
-        {
-          "claude-haiku-4-5": "Claude Haiku 4.5",
-          "fake/fake-1": "Scripted One",
-          gone: "X",
-        },
-      ),
-    ).toEqual([
-      { id: "claude-haiku-4-5", label: "Claude Haiku 4.5" },
-      { id: "fake/fake-1", label: "Scripted One" },
-      { id: "fake/fake-2", label: "Fake Two" },
-    ]);
-    // A `models` entry's own label wins: its id is left out of the map applied.
-    expect(
-      modelLabelsOf({
-        models: [{ id: "opus", label: "Own" }, { id: "haiku" }],
-        modelLabels: { opus: "Other", haiku: "Haiku" },
-      }),
-    ).toEqual({ haiku: "Haiku" });
-    expect(modelLabelsOf({ models: undefined })).toBeUndefined();
-  });
-
-  test("a label that is not text is refused naming the field", () => {
-    expect(
-      refusal({
-        instances: [
-          { id: "claude-code", driver: "claude-code", modelLabels: { a: 1 } },
-        ],
-      }),
-    ).toContain("modelLabels");
+describe("model labels are the harness's (fuq, item 7)", () => {
+  test("a file that still names `modelLabels` is refused, for either driver, saying what replaced it", () => {
+    for (const driver of ["claude-code", "pi"]) {
+      expect(
+        refusal({
+          instances: [
+            {
+              id: driver,
+              driver,
+              modelLabels: { "claude-haiku-4-5": "Claude Haiku 4.5" },
+            },
+          ],
+        }),
+      ).toBe(
+        `HARNESS_INSTANCES names /etc/bit/instances.json, which is not a usable instance file: instances[0].modelLabels${MODEL_LABELS_REMOVED}`,
+      );
+    }
   });
 });

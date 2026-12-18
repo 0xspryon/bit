@@ -136,7 +136,7 @@ import {
   CLOSURE_REASON_LINE_MAX,
   observationRecord,
 } from "../briefing/goalBriefing";
-import { isReady, type HarnessListing } from "../harness/resolver";
+import { askListings, isReady, type HarnessListing } from "../harness/resolver";
 import type { ChannelRoundWriter } from "../persistence/plannerChannelsStore";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import type { ObservationStore } from "../persistence/store";
@@ -413,12 +413,10 @@ export class PlannerHarnesses extends Context.Service<
     Layer.succeed(
       PlannerHarnesses,
       PlannerHarnesses.of({
+        // Each instance on its own, a slow one waited for no longer than a read waits
+        // (fuq, R1-L7): it keeps what it said last.
         listed: Effect.andThen(
-          Effect.forEach(
-            listings.filter(isReady),
-            (listing) => listing.instance.refreshModels ?? Effect.void,
-            { concurrency: "unbounded", discard: true },
-          ),
+          askListings(listings),
           Effect.sync(() => plannerHarnessesOf(listings)),
         ),
         optionsOf: (instanceId, model) => {

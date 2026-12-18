@@ -31,7 +31,7 @@ import { Effect, Layer } from "effect";
 
 import { AgentHarness } from "../harness/agentHarness";
 import {
-  CLAUDE_CODE_DEFAULT_MODEL,
+  CLAUDE_CODE_DEFAULT_ROW,
   claudeCodeHarness,
 } from "../harness/claudeCodeClient";
 import { HarnessResolver } from "../harness/resolver";
@@ -45,7 +45,7 @@ const argument = (name: string): string | undefined => {
   return index === -1 ? undefined : process.argv[index + 1];
 };
 
-const MODEL = argument("model") ?? CLAUDE_CODE_DEFAULT_MODEL;
+const MODEL = argument("model") ?? CLAUDE_CODE_DEFAULT_ROW;
 const WORKSPACE = join(RUNTIME_DIR, "claude-abandoned-probe");
 
 const line = (label: string, value: unknown) =>

@@ -263,13 +263,18 @@ export const catalogueEntryOf = (
   const exact = models.find((entry) => entry.id === model);
   if (exact !== undefined) return exact;
   const key = modelKey(model);
+  // By the model an alias resolves to only when one entry does (fuq, R1-n1), as
+  // {@link listedModelOf} matches: z.ai's `sonnet` and `haiku` are both `glm-5.3-flash`,
+  // and a frame naming it is neither one for sure.
+  const resolved = models.filter(
+    (entry) =>
+      entry.reportedAs !== undefined && modelKey(entry.reportedAs) === key,
+  );
   const found =
     models.find((entry) => modelKey(entry.id) === key) ??
-    models.find(
-      (entry) =>
-        entry.reportedAs !== undefined && modelKey(entry.reportedAs) === key,
-    );
+    (resolved.length === 1 ? resolved[0] : undefined);
   if (found !== undefined) return found;
+  if (resolved.length > 1) return undefined;
   // A row that records `provider/model` (a planner stage's, a worker's) against a catalogue
   // that names models without their provider — Claude Code's `claude-haiku-4-5` — is the
   // model after the provider (goal port D1). Pi's ids carry the provider and matched above.

@@ -278,7 +278,7 @@ const HARNESS_INSTANCES = entry<string, false>({
   type: path,
   default: undefined,
   description:
-    'A JSON file of harness instances, in preference order: ids, names, folders, models and labels ({"modelLabels":{"claude-haiku-4-5":"Claude Haiku 4.5"}}). Set: HARNESS is ignored.',
+    'A JSON file of harness instances, in preference order: ids, names, folders and models ({"instances":[{"id":"claude-code","driver":"claude-code"}]}). Set: HARNESS is ignored.',
   secret: false,
   bitOnly: true,
 });

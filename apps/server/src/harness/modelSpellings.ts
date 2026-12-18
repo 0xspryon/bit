@@ -28,9 +28,11 @@
  *
  * Two sources, and the second is the one that cannot be wrong for a live session:
  *
- * 1. **Declared**: a configured model's `reportedAs` (`harness/instanceConfig.ts`). The only
- *    source before a session has said anything, which is what a replay or a context read
- *    after a restart needs.
+ * 1. **Declared**: the CLI's own model list, whose rows say which model each value resolves
+ *    to (`opus` → `glm-5.3` on z.ai; fuq, item 7), fed in on every answer ({@link
+ *    ModelSpellings.declare}), and a configured model's `reportedAs`
+ *    (`harness/instanceConfig.ts`). The source before a session has said anything, which is
+ *    what a replay or a context read after a restart needs.
  * 2. **Learned**: the CLI's own answer for the model the session was asked for — its
  *    `system/init` frame, and the context read right after a switch. Both name the model the
  *    session is on, in the provider's spelling, at a moment the harness knows which
@@ -51,6 +53,18 @@
 import { modelKey } from "@bit/contracts";
 
 export interface ModelSpellings {
+  /**
+   * Pairings the CLI's model list states (fuq, item 7): each entry's `reportedAs` is the
+   * provider's spelling of its `id`. A pairing already known is left where it is, so what a
+   * session reported more recently keeps its place among several matches. Not kept for the
+   * next run: the next run asks the CLI again.
+   */
+  readonly declare: (
+    entries: readonly {
+      readonly id: string;
+      readonly reportedAs?: string | undefined;
+    }[],
+  ) => void;
   /** The CLI answered `reported` for a session asked to run `asked`. */
   readonly learn: (
     reported: string | undefined,
@@ -124,7 +138,17 @@ export const modelSpellings = (
   for (const [id, name] of kept?.names ?? []) take(name, id);
   for (const entry of catalogue) take(entry.reportedAs, entry.id);
 
+  const declare: ModelSpellings["declare"] = (entries) => {
+    for (const entry of entries) {
+      if (entry.reportedAs === undefined) continue;
+      const known = learned.get(modelKey(entry.reportedAs));
+      if (known?.includes(entry.id) === true) continue;
+      take(entry.reportedAs, entry.id);
+    }
+  };
+
   return {
+    declare,
     learn,
     toCatalogue: (reported, current) => {
       if (reported === undefined || reported === "") return reported;
