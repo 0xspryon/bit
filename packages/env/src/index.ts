@@ -5,4 +5,5 @@
  */
 export * from "./catalogue";
 export * from "./load";
+export { resolveSettingPath } from "./paths";
 export { renderEnvExample } from "./envExample";

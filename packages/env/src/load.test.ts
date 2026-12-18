@@ -178,6 +178,64 @@ describe("BIT_CONFIG_DIR and the released build (release design §1)", () => {
     ).toEqual({ configDir: "/x", huntRoot: "/y" });
   });
 
+  test("a relative or ~/ path is one folder wherever the reader runs (release review M1)", () => {
+    for (const cwd of ["/srv/bit", "/somewhere/else"]) {
+      expect(
+        loadSettingsSync(
+          ["configDir", "huntRoot", "workspaceRoot", "harnessInstances"],
+          {
+            environment: {
+              HOME: "/h",
+              BIT_CONFIG_DIR: "/x",
+              HUNT_ROOT: "targets-elsewhere",
+              WORKSPACE_ROOT: "~/work",
+              HARNESS_INSTANCES: "./instances.json",
+            },
+            cwd,
+            released: true,
+          },
+        ),
+      ).toEqual({
+        configDir: "/x",
+        huntRoot: "/x/targets-elsewhere",
+        workspaceRoot: "/h/work",
+        harnessInstances: "/x/instances.json",
+      });
+    }
+    // BIT_CONFIG_DIR names the folder bit.env is in: against the working directory, or ~.
+    expect(
+      loadSettingsSync(["configDir", "huntRoot"], {
+        environment: { BIT_CONFIG_DIR: "cfg/", HUNT_ROOT: "~", HOME: "/h" },
+        cwd: "/srv/bit",
+      }),
+    ).toEqual({ configDir: "/srv/bit/cfg", huntRoot: "/h" });
+    expect(
+      loadSettingsSync(["configDir"], {
+        environment: { BIT_CONFIG_DIR: "~/.bit-test", HOME: "/h" },
+      }).configDir,
+    ).toBe("/h/.bit-test");
+    // An absolute one is itself, normalised.
+    expect(
+      loadSettingsSync(["huntRoot"], {
+        environment: { BIT_CONFIG_DIR: "/x", HUNT_ROOT: "/y/./z/" },
+      }).huntRoot,
+    ).toBe("/y/z");
+  });
+
+  test("a leading ~ with no HOME is refused, naming the variable", () => {
+    const r = Effect.runSync(
+      Effect.result(
+        loadSettings(["huntRoot"], {
+          environment: { BIT_CONFIG_DIR: "/x", HUNT_ROOT: "~/t" },
+        }),
+      ),
+    );
+    if (r._tag === "Success") throw new Error("loaded, but should not have");
+    expect(r.failure.message).toContain(
+      "HUNT_ROOT='~/t': expected a path; a leading ~ needs HOME to be set.",
+    );
+  });
+
   test("a source run with BIT_CONFIG_DIR set loads", () => {
     expect(
       loadSettingsSync(["configDir", "huntRoot"], {

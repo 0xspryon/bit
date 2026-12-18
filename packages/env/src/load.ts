@@ -30,6 +30,7 @@ import {
   type SettingKey,
   type Settings,
 } from "./catalogue";
+import { resolveSettingPath } from "./paths";
 
 /**
  * One malformed variable, or one that has no default here and is unset (`missing`).
@@ -244,12 +245,30 @@ export const loadSettings = <const K extends SettingKey>(
             },
           };
         }
-        if (Option.isSome(result.success)) {
-          return { _tag: "value" as const, value: result.success.value };
-        }
-        const fallback = defaultValue(entry, context);
-        if (fallback !== undefined || !isComputed(entry.default)) {
-          return { _tag: "value" as const, value: fallback };
+        const set = Option.isSome(result.success);
+        const value = set ? result.success.value : defaultValue(entry, context);
+        if (set || value !== undefined || !isComputed(entry.default)) {
+          if (entry.type.kind !== "path" || typeof value !== "string") {
+            return { _tag: "value" as const, value };
+          }
+          // One folder whoever reads it (`paths.ts`): `BIT_CONFIG_DIR` against the working
+          // directory, every other path against `BIT_CONFIG_DIR`.
+          const resolved = resolveSettingPath(value, {
+            base: context.configDir ?? context.cwd,
+            home: context.home,
+          });
+          if (resolved !== undefined) {
+            return { _tag: "value" as const, value: resolved };
+          }
+          return {
+            _tag: "problem" as const,
+            problem: {
+              name: entry.name,
+              value: snapshot[entry.name],
+              expected: "a path; a leading ~ needs HOME to be set",
+              fallback: shownDefault(entry),
+            },
+          };
         }
         return {
           _tag: "missing" as const,
