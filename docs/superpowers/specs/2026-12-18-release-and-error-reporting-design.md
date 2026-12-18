@@ -1,6 +1,6 @@
 # Stable local release and error reporting — design
 
-Date: 2026-12-18. Status: **draft for the operator's review.** Nothing is built until it is approved.
+Date: 2026-12-18. Status: **approved by the operator, 2026-12-18.**
 
 ## Why
 
