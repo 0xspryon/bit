@@ -21,7 +21,7 @@ import {
   PASSWORD_SETTING_KEY,
   ensureServerPassword,
 } from "./browserSessions";
-import { FleetStore } from "../persistence/fleet";
+import { FleetStore, fleetRootsAt } from "../persistence/fleet";
 
 const directories: string[] = [];
 
@@ -54,7 +54,7 @@ const withRoot = <A, E>(
       use.pipe(
         Effect.provide(
           (options?.sessions ?? BrowserSessions.layer).pipe(
-            Layer.provideMerge(FleetStore.layer(root)),
+            Layer.provideMerge(FleetStore.layer(fleetRootsAt(root))),
           ),
         ),
         Effect.provide(
@@ -102,24 +102,65 @@ describe("the server password", () => {
     expect(second.stored).toBe(first.stored);
   });
 
-  test("a configured password wins and is never stored", async () => {
+  test("a configured password becomes the stored one, and a later boot without it keeps it", async () => {
     const root = newRoot();
-    // Configuration, not state: the environment is the authority on every boot, so
-    // writing a hash here would leave something to shadow it the day the variable is
-    // unset — and would also mean generating a password nothing is going to check.
-    const state = await withRoot(
+    // Release design §3: `BIT_PASSWORD`, when set, replaces the stored hash, so setting it
+    // once on the first start is enough.
+    const first = await withRoot(
       root,
       Effect.gen(function* () {
         const result = yield* ensureServerPassword("set-by-the-operator");
+        const sessions = yield* BrowserSessions;
         const fleet = yield* FleetStore;
         return {
           generated: result.generated,
           stored: yield* fleet.setting(PASSWORD_SETTING_KEY),
+          opened: (yield* Effect.result(sessions.open("set-by-the-operator")))
+            ._tag,
         };
       }),
     );
-    expect(state.generated).toBeUndefined();
-    expect(state.stored).toBeUndefined();
+    expect(first.generated).toBeUndefined();
+    expect(first.stored).toStartWith("$argon2id$");
+    expect(first.stored).not.toContain("set-by-the-operator");
+    expect(first.opened).toBe("Success");
+
+    const later = await withRoot(
+      root,
+      Effect.gen(function* () {
+        const result = yield* ensureServerPassword();
+        const sessions = yield* BrowserSessions;
+        return {
+          generated: result.generated,
+          opened: (yield* Effect.result(sessions.open("set-by-the-operator")))
+            ._tag,
+        };
+      }),
+    );
+    expect(later.generated).toBeUndefined();
+    expect(later.opened).toBe("Success");
+  });
+
+  test("a configured password replaces a generated one: the old fails, the new opens", async () => {
+    const root = newRoot();
+    const generated = await withRoot(
+      root,
+      Effect.map(ensureServerPassword(), (state) => state.generated ?? ""),
+    );
+    expect(generated).not.toBe("");
+    const observed = await withRoot(
+      root,
+      Effect.gen(function* () {
+        yield* ensureServerPassword("reset-by-the-operator");
+        const sessions = yield* BrowserSessions;
+        return {
+          old: (yield* Effect.result(sessions.open(generated)))._tag,
+          fresh: (yield* Effect.result(sessions.open("reset-by-the-operator")))
+            ._tag,
+        };
+      }),
+    );
+    expect(observed).toEqual({ old: "Failure", fresh: "Success" });
   });
 
   test("a configured password opens a session and a wrong one is refused", async () => {

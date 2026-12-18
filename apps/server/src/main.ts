@@ -95,6 +95,9 @@
  * so until something does, every MCP request to this process is a `401`. An empty
  * credential registry is a closed door, not an open one.
  */
+import { chmodSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { SessionTasks } from "./agent/sessionTasks";
 import {
   LAUNCH_SCAN_DELAY_MS,
@@ -102,7 +105,7 @@ import {
 } from "./agent/agentSets";
 import { API_PREFIX } from "@bit/contracts";
 import { ALL_KEYS, CATALOGUE, ignoredSettings, settingsOrExit } from "@bit/env";
-import { RELEASE_VERSION } from "./release";
+import { FIRST_PASSWORD_FILE, RELEASE_VERSION } from "./release";
 import { Cause, Context, Effect, Exit, Latch, Layer } from "effect";
 
 import { browserApiRoutes } from "./http/browserApi";
@@ -436,16 +439,32 @@ const checkAgentContainment = Effect.gen(function* () {
 const prepareFleet = Effect.gen(function* () {
   const store = yield* FleetStore;
 
-  // The server password, before anything is served. `BIT_PASSWORD` wins if it is set;
-  // otherwise one is generated on the first boot against this fleet root, stored in
-  // `control.sqlite` as an argon2id hash, and printed here exactly once — nothing keeps
-  // the plaintext, so nothing can print it again. Why the variable is read and deleted
-  // before anything spawns a child is on the catalogue's `BIT_PASSWORD` entry (`@bit/env`).
+  // The server password, before anything is served. `BIT_PASSWORD`, when set, becomes the
+  // stored password (release design §3): its argon2id hash replaces whatever
+  // `control.sqlite` holds, and later boots without it keep it. Unset with nothing stored,
+  // one is generated, stored as a hash and shown exactly once — nothing keeps the
+  // plaintext. Why the variable is read and deleted before anything spawns a child is on
+  // the catalogue's `BIT_PASSWORD` entry (`@bit/env`).
   const password = yield* ensureServerPassword(CONFIGURED_PASSWORD);
   if (CONFIGURED_PASSWORD !== undefined) {
-    console.log(`server password: taken from ${CATALOGUE.password.name}`);
+    console.log(
+      `server password: set from ${CATALOGUE.password.name} and stored; later starts without it keep it`,
+    );
   }
-  if (password.generated !== undefined) {
+  if (password.generated !== undefined && RELEASE_VERSION !== undefined) {
+    // A release runs as a service whose output is the journal, so the password goes to a
+    // 0600 file instead, which `bit start` prints once and deletes (release design §3).
+    const file = join(CONFIG_DIR, FIRST_PASSWORD_FILE);
+    yield* Effect.sync(() => {
+      writeFileSync(file, `${password.generated ?? ""}\n`, {
+        mode: 0o600,
+        flag: "w",
+      });
+      // `mode` applies only when the file is created; a leftover file keeps its own.
+      chmodSync(file, 0o600);
+    });
+    console.log(`server password: generated, written to ${file}`);
+  } else if (password.generated !== undefined) {
     console.log("");
     console.log(
       "  a server password has been generated for this installation:",
@@ -1194,11 +1213,9 @@ const endpoint = Layer.unwrap(
           uploadMaxImageBytes: UPLOAD_MAX_IMAGE_BYTES,
           uploadMaxTotalBytes: UPLOAD_MAX_TOTAL_BYTES,
         }).pipe(
-          Layer.provide(
-            CONFIGURED_PASSWORD === undefined
-              ? BrowserSessions.layer
-              : BrowserSessions.layerWithPassword(CONFIGURED_PASSWORD),
-          ),
+          // The stored password, always: `prepareFleet` has stored `BIT_PASSWORD` when it
+          // was set (release design §3).
+          Layer.provide(BrowserSessions.layer),
           Layer.provide(Layer.succeedContext(shared)),
           // `Layer.orDie` rather than a failure that propagates, and the reason is the
           // ordering below: `prepareFleet` has already opened and migrated

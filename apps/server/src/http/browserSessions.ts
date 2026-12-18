@@ -106,30 +106,32 @@ export interface ServerPasswordState {
 }
 
 /**
- * Makes sure a password is in play, generating one on first boot if none is configured.
+ * Makes sure a password is in play.
  *
- * **A configured password wins and is never stored.** It is configuration, so the
- * environment is the authority on every boot and a hash written on some earlier run must
- * not shadow it. Nothing is written to `settings`, which also means unsetting the
- * variable falls back to whatever the installation generated rather than to a stale copy
- * of a password the operator has since changed.
+ * **A configured password becomes the stored one** (release design §3, 2026-12-18; until
+ * then it won on every boot and was never stored). Set: its argon2id hash replaces whatever
+ * `control.sqlite` holds, so `BIT_PASSWORD=… bit start` once is enough and later starts
+ * without it keep that password — and the same is how a forgotten password is reset.
+ * Unset: the stored hash stays. Nothing stored and nothing set: one is generated, stored as
+ * a hash and handed back once.
  *
- * Without one: idempotent as before. A second call finds the row and generates nothing.
- * There is deliberately no reset path here — regenerating a password has consequences for
- * anybody holding a session, and belongs on a settings screen rather than in a startup
+ * Without one, idempotent: a second call finds the row and generates nothing. There is
+ * deliberately no reset path but the variable — regenerating a password has consequences
+ * for anybody holding a session, and belongs on a settings screen rather than in a startup
  * helper that could be called twice.
  */
 export const ensureServerPassword = (
   configured?: string | undefined,
 ): Effect.Effect<ServerPasswordState, DatabaseError, FleetStore> =>
   Effect.gen(function* () {
-    // Configured wins, and nothing is written: the environment is the authority on every
-    // boot, so generating a password nothing will check would leave a stored hash to
-    // shadow it the day the variable is unset.
+    const fleet = yield* FleetStore;
     if (configured !== undefined) {
+      const hash = yield* Effect.promise(() =>
+        Bun.password.hash(configured, { algorithm: "argon2id" }),
+      );
+      yield* fleet.setSetting(PASSWORD_SETTING_KEY, hash);
       return { generated: undefined } satisfies ServerPasswordState;
     }
-    const fleet = yield* FleetStore;
     const existing = yield* fleet.setting(PASSWORD_SETTING_KEY);
     if (existing !== undefined && existing.length > 0) {
       return { generated: undefined } satisfies ServerPasswordState;
@@ -271,7 +273,9 @@ export class BrowserSessions extends Context.Service<
     Layer.effect(BrowserSessions, makeSessions());
 
   /**
-   * The registry over a password supplied by configuration rather than generated.
+   * The registry over a fixed password rather than the stored one. Tests only since the
+   * release: `main.ts` stores `BIT_PASSWORD` ({@link ensureServerPassword}) and reads it
+   * through {@link layer} like a generated one.
    *
    * Hashes once here, at layer construction, and holds only the hash — so the plaintext
    * `@bit/env` read stops being reachable as soon as the graph is built,

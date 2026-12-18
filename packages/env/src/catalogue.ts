@@ -160,17 +160,23 @@ export type ContinuationSetting = "unset" | "on" | "off";
  * that does not, and `load.test.ts` pins the Bun behaviour so a release that changes it is
  * noticed.
  *
+ * **Set, it becomes the stored password** (release design §3, 2026-12-18): its argon2id
+ * hash replaces whatever `control.sqlite` holds, so setting it once is enough and later
+ * boots without it keep it — which is also how a forgotten password is reset. Until the
+ * release it won on every boot and was never stored. **Unset keeps the stored one**;
+ * nothing stored and unset generates one, stored as a hash and shown once (a released
+ * build writes it to `<BIT_CONFIG_DIR>/first-password`, mode 0600, for `bit start` to print
+ * and delete, so it does not sit in the journal).
+ *
  * **An empty value is not a password**: it would be one that opens everything, so it
- * reads as unset, and is deleted all the same. Unset means one is generated on the first
- * boot against a fleet root, stored in `control.sqlite` as an argon2id hash, and printed
- * once.
+ * reads as unset, and is deleted all the same.
  */
 const BIT_PASSWORD = entry<string, false>({
   name: "BIT_PASSWORD",
   type: string,
   default: undefined,
   description:
-    "The browser password. Unset: one is generated on first boot and printed once.",
+    "Sets the browser password: stored, so later starts without it keep it. Unset: the stored one stays; with none stored, one is generated and shown once.",
   secret: true,
   bitOnly: true,
 });
