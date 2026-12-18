@@ -115,6 +115,27 @@ describe("the web build on the control plane's port", () => {
     }
   });
 
+  test("a missing asset is a 404, not the page; a client route with a dot still gets the page (review n1)", async () => {
+    for (const path of [
+      "/_app/immutable/chunks/from-an-older-build.js",
+      "/_app/version.json",
+      "/robots.txt",
+      "/apple-touch-icon.png",
+    ]) {
+      const response = await fetch(`${origin}${path}`);
+      expect(response.status, path).toBe(404);
+      expect(await response.text(), path).not.toContain("<!doctype html>");
+    }
+    for (const path of [
+      "/t/shop/goals/goal_1",
+      "/t/shop/settings/agents/a.b",
+    ]) {
+      const response = await fetch(`${origin}${path}`);
+      expect(response.status, path).toBe(200);
+      expect(await response.text(), path).toBe(INDEX);
+    }
+  });
+
   test("an immutable asset is served as itself, cacheable for a year", async () => {
     const response = await fetch(`${origin}/_app/immutable/a.js`);
     expect(response.status).toBe(200);
@@ -210,7 +231,12 @@ describe("resolveWebFile, the path check on its own", () => {
       _tag: "file",
       immutable: true,
     });
-    expect(resolveWebFile(build, "/_app")._tag).toBe("index");
+    expect(resolveWebFile(build, "/_app")._tag).toBe("missing");
+    expect(resolveWebFile(build, "/_app/immutable/gone.js")._tag).toBe(
+      "missing",
+    );
+    expect(resolveWebFile(build, "/favicon.ico")._tag).toBe("missing");
+    expect(resolveWebFile(build, "/t/x.y")._tag).toBe("index");
     expect(resolveWebFile(build, "/")._tag).toBe("index");
   });
 });
