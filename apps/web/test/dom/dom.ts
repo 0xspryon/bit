@@ -30,9 +30,14 @@ export interface Mounted {
 export const mountInto = <Props extends Record<string, unknown>>(
   component: Component<Props>,
   props: Props,
+  context?: Map<unknown, unknown>,
 ): Mounted => {
   const target = document.body.appendChild(document.createElement("div"));
-  const instance = mount(component, { target, props });
+  const instance = mount(component, {
+    target,
+    props,
+    ...(context === undefined ? {} : { context }),
+  });
   flushSync();
   return {
     target,

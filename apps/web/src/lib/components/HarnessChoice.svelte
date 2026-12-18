@@ -64,6 +64,7 @@
     active,
     role,
     model,
+    asking = false,
     query = $bindable(""),
     onPickInstance,
     onPickModel,
@@ -82,6 +83,11 @@
     role: PromptRole;
     /** The model id a run or an import would use, resolved through the caller's defaults. */
     model: string;
+    /**
+     * The harnesses are being asked which models they offer (fuq, R1-L1): the list waits for
+     * their answer rather than showing one that may be about to change.
+     */
+    asking?: boolean;
     /** What the model list is filtered by. Owned by the caller so it survives a close. */
     query?: string;
     onPickInstance: (instanceId: string) => void;
@@ -370,8 +376,19 @@
         </p>
       {/if}
 
-      <ul class="model-list">
-        {#each shown as entry (entry.id)}
+      {#if asking}
+        <!--
+          The harnesses are asked each time the picker opens (fuq, R1-L1); a cold Claude Code
+          list takes a second or two. Said once, politely, and the list is held back until
+          the answer is in, so nothing is picked from a list about to change.
+        -->
+        <p class="models-asking" role="status" aria-live="polite">
+          Asking {active?.displayName ?? "the harnesses"} which models it offers…
+        </p>
+      {/if}
+
+      <ul class="model-list" aria-busy={asking ? "true" : undefined}>
+        {#each asking ? [] : shown as entry (entry.id)}
           <li>
             <button
               class="model-row"
@@ -401,12 +418,12 @@
             </button>
           </li>
         {/each}
-        {#if active !== undefined && shown.length === 0}
+        {#if !asking && active !== undefined && shown.length === 0}
           <li class="no-results">
             <p>
-              No model here matches that. This list is what the harness reported
-              when this server started it, and an operator may still name one
-              that is not on it — whether a model runs is the harness's answer.
+              No model here matches that. This list is what the harness said when
+              the picker opened, and an operator may still name one that is not on
+              it — whether a model runs is the harness's answer.
             </p>
           </li>
         {/if}
@@ -552,6 +569,14 @@
   .rail-note {
     color: var(--state-fg-warning);
     font-size: 10px;
+    line-height: var(--lh-compact);
+  }
+  .models-asking {
+    flex: none;
+    margin: 6px 0 0;
+    padding: 6px 8px;
+    color: var(--text-secondary);
+    font-size: 12px;
     line-height: var(--lh-compact);
   }
   .models-notice {

@@ -19,8 +19,9 @@
     ModelOptionSelection,
     PromptRole,
   } from "@bit/contracts";
-  import type { Snippet } from "svelte";
+  import { untrack, type Snippet } from "svelte";
 
+  import { harnessAsk } from "../harnessAsk";
   import { instanceOf, modelDescriptorsIn, modelNameIn } from "../modelNames";
 
   import HarnessChoice from "./HarnessChoice.svelte";
@@ -154,6 +155,17 @@
   const leaves = () => () => {
     onLeave?.();
   };
+
+  /**
+   * The harnesses asked again each time the dialog opens (fuq, R1-L1): the list it shows is
+   * their answer of the last few seconds, not the one read at sign-in. While the answer is
+   * on its way the model list says so rather than showing a list about to change.
+   */
+  const ask = harnessAsk();
+  $effect(() => {
+    if (open) untrack(() => void ask?.ask());
+  });
+  let asking = $derived(open && (ask?.asking ?? false));
 </script>
 
 <div class="picker" {@attach leaves}>
@@ -188,6 +200,7 @@
         {active}
         {role}
         {model}
+        {asking}
         bind:query
         {onPickInstance}
         {onPickModel}
