@@ -64,21 +64,24 @@ problems found in real use come back to development.
 ## Approaches considered
 
 **Packaging.**
-- *Chosen:* a package tarball built by a release script and installed with `bun add -g`. Bun is present; this keeps
+
+- _Chosen:_ a package tarball built by a release script and installed with `bun add -g`. Bun is present; this keeps
   the shipped code readable and the install one command.
-- *Rejected:* `bun build --compile` single binary (the operator said Bun is present; a binary would also have to carry
-  the Claude Agent SDK's bundled CLI). *Rejected:* npm registry (local only).
+- _Rejected:_ `bun build --compile` single binary (the operator said Bun is present; a binary would also have to carry
+  the Claude Agent SDK's bundled CLI). _Rejected:_ npm registry (local only).
 
 **Running in the background.**
-- *Chosen:* a transient user service, `systemd-run --user --unit=<name> …`. bit already relies on the user manager for
+
+- _Chosen:_ a transient user service, `systemd-run --user --unit=<name> …`. bit already relies on the user manager for
   Pi's scopes; the service gets restart-on-failure and journal logs, and nothing is installed outside bit.
-- *Rejected:* a detached child with a pid file (no restart, own log rotation, stale pid files). *Rejected:* a permanent
+- _Rejected:_ a detached child with a pid file (no restart, own log rotation, stale pid files). _Rejected:_ a permanent
   unit file in `~/.config/systemd/user` (autostart was not asked for; can be added later as `bit enable`).
 
 **Error reporting.**
-- *Chosen:* the official Sentry SDKs (Rustrak speaks the Sentry protocol): `@sentry/bun` on the server, `@sentry/svelte`
+
+- _Chosen:_ the official Sentry SDKs (Rustrak speaks the Sentry protocol): `@sentry/bun` on the server, `@sentry/svelte`
   in the web app, the browser's events tunnelled through bit's own server.
-- *Rejected:* hand-written envelope posting (more code for the same result). *Rejected:* OpenTelemetry (Rustrak does
+- _Rejected:_ hand-written envelope posting (more code for the same result). _Rejected:_ OpenTelemetry (Rustrak does
   not take it).
 
 ## Design
@@ -107,6 +110,7 @@ The server's scope id (`serverScopeId`, which keeps two bit servers' Pi scopes a
 instead of `HUNT_ROOT`.
 
 **Defaults and the source-run guard.**
+
 - `BIT_CONFIG_DIR` default `~/.bit`; `PORT` default 9292 (was 3000).
 - **A server started from source refuses to start when `BIT_CONFIG_DIR` is unset**, with a sentence naming it. Only
   the released build may fall back to `~/.bit`. This is what stops a delegate's or a test's server from writing into
@@ -133,18 +137,18 @@ The health route reports the version (`{ status, version }`) so `bit status` can
 
 A small CLI (new workspace `apps/cli`, TypeScript, run by Bun) shipped in the package as its `bin`.
 
-| command | what it does |
-|---|---|
-| `bit start` | Creates `BIT_CONFIG_DIR` if missing (mode 0700). Builds the service environment (below). Starts the server as a transient user service, `Restart=on-failure`. Waits for the health route, then prints the URL — and, on first boot, the generated browser password (below). Already running: says so. |
-| `bit stop` | Says how many goals and agents are running, and asks to confirm when any are (`--yes` skips). Stops the service; bit's own shutdown winds them down, and continuation picks them up after the next start, as after any restart today. |
-| `bit status` | Running or not, version, URL, `BIT_CONFIG_DIR`, `HUNT_ROOT`, uptime, last backup. |
-| `bit logs [-f]` | `journalctl --user -u <unit>`. |
-| `bit open` | Opens the URL with `xdg-open` (prints it when that fails). |
-| `bit serve` | Runs the server in the foreground (what the service runs; also for debugging). |
-| `bit backup` | Takes a backup now (§4). Works with the server running. |
-| `bit restore <backup>` | Server must be stopped. Puts the backup's databases back (§4). |
-| `bit upgrade <file.tgz>` | `stop` (same confirmation), `bun add -g <file>`, `start`. |
-| `bit --version` | The installed version. |
+| command                  | what it does                                                                                                                                                                                                                                                                                          |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bit start`              | Creates `BIT_CONFIG_DIR` if missing (mode 0700). Builds the service environment (below). Starts the server as a transient user service, `Restart=on-failure`. Waits for the health route, then prints the URL — and, on first boot, the generated browser password (below). Already running: says so. |
+| `bit stop`               | Says how many goals and agents are running, and asks to confirm when any are (`--yes` skips). Stops the service; bit's own shutdown winds them down, and continuation picks them up after the next start, as after any restart today.                                                                 |
+| `bit status`             | Running or not, version, URL, `BIT_CONFIG_DIR`, `HUNT_ROOT`, uptime, last backup.                                                                                                                                                                                                                     |
+| `bit logs [-f]`          | `journalctl --user -u <unit>`.                                                                                                                                                                                                                                                                        |
+| `bit open`               | Opens the URL with `xdg-open` (prints it when that fails).                                                                                                                                                                                                                                            |
+| `bit serve`              | Runs the server in the foreground (what the service runs; also for debugging).                                                                                                                                                                                                                        |
+| `bit backup`             | Takes a backup now (§4). Works with the server running.                                                                                                                                                                                                                                               |
+| `bit restore <backup>`   | Server must be stopped. Puts the backup's databases back (§4).                                                                                                                                                                                                                                        |
+| `bit upgrade <file.tgz>` | `stop` (same confirmation), `bun add -g <file>`, `start`.                                                                                                                                                                                                                                             |
+| `bit --version`          | The installed version.                                                                                                                                                                                                                                                                                |
 
 **Which installation:** the CLI takes `BIT_CONFIG_DIR` from the shell — the **one** catalogue variable it does, since
 it names which installation a command is about (and `bit.env` lives inside it) — defaulting to `~/.bit`. Every command
@@ -157,6 +161,7 @@ default would signal the whole cgroup at once). Pi children live in their own sc
 
 **The first-boot password.** Overridable by environment variable (operator, 2026-12-18): `BIT_PASSWORD`, the existing
 catalogue entry, set either in `bit.env` or in the shell that runs `bit start` (`BIT_PASSWORD=… bit start`).
+
 - **Its rule changes from "wins on every boot, never stored" to "when set, it becomes the stored password".** Set:
   its argon2id hash replaces whatever `control.sqlite` holds, so setting it once on the first start is enough and
   later starts without it keep that password. Unset: the stored password stays. Nothing stored and unset: one is
@@ -173,6 +178,7 @@ catalogue entry, set either in `bit.env` or in the shell that runs `bit start` (
 matching how `serverScopeId` already namespaces scopes.
 
 **The service environment.** A user service does not inherit the shell, so the CLI composes it:
+
 - **bit's own variables** (every name in `@bit/env`'s catalogue) come **only from `~/.bit/bit.env` and the
   defaults**, never from the shell (the two exceptions are `BIT_CONFIG_DIR` and `BIT_PASSWORD`, above) — the release must not move because a shell exports `PORT` (anti-goal 2).
   `bit.env` is `KEY=VALUE` lines; the CLI writes a commented template on first start listing every variable from the
@@ -183,7 +189,7 @@ matching how `serverScopeId` already namespaces scopes.
 - Passed to `systemd-run` by name (`--setenv=NAME`, which takes the value from `systemd-run`'s own environment), so no
   value appears on a command line and the shell's logins are not written to a file. If that proves unworkable, a
   0600 environment file rewritten on each start is the fallback.
-- **What "agents cannot see it" means here:** the requirement is the agents' *environment* — `BIT_ERROR_DSN` and
+- **What "agents cannot see it" means here:** the requirement is the agents' _environment_ — `BIT_ERROR_DSN` and
   `BIT_PASSWORD` are deleted from the server's environment once read and are on the scrub list. Agents run as the
   operator's user with no file sandbox, so files under `~/.bit` (mode 0600) are not hidden from them, exactly as the
   harness config folders are not today (accepted earlier as operator settings).
@@ -251,6 +257,7 @@ build, `development` from source) lets a deliberate dev run report under its own
 
 **Server (`@sentry/bun`).** Initialised first thing at startup (before the layer graph), with `release: bit@<version>`
 and `environment`.
+
 - **Effect failures:** bit's failures mostly never become uncaught exceptions — Effect catches them and the code logs
   them (≈150 catch/log sites). So bit adds **one Effect logger** that forwards every log at **Warning and above** that
   carries a cause or an error to Rustrak as an event: Error/Fatal as `error`/`fatal`, Warning as `warning`. Each event
@@ -266,6 +273,7 @@ and `environment`.
 **Web (`@sentry/svelte`).** Initialised at app start only when the server says reporting is on: a new authenticated
 route returns `{ dsn, release, environment }` or nothing. Uncaught errors and rejections, Svelte errors, and failed API
 calls the app shows the operator are reported, with the route and the request that failed.
+
 - **Tunnel:** the browser posts envelopes to bit (`POST /api/errors`, behind the session guard). The server checks the
   envelope's DSN is the configured one and forwards the body to the DSN's host at `/api/<project>/envelope/`, without
   cookies. So only the server needs to reach Rustrak over the VPN, and a tablet that reaches bit can report.
@@ -278,6 +286,7 @@ calls the app shows the operator are reported, with the route and the request th
 creates a monitor from the `monitor_config` the first check-in carries, and raises missed, timed-out and failed
 statuses; not yet tried against the operator's instance. If creating from the check-in does not work there, the
 fallback is the operator creating the monitor once in Rustrak's UI with the settings below.
+
 - Monitor **`goal-loop`**, interval 10 minutes, margin 5 minutes, max runtime 10 minutes. Each 10-minute window, the
   server sends one check-in summing up that window's heartbeat ticks: `ok`, or `error` if any tick failed (the failure
   itself is also an error event). **When no goal is running it still checks in `ok`**, so a missed check-in means the
