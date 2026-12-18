@@ -41,6 +41,7 @@
     dropped,
     onPick,
     subject = "A run",
+    asking = false,
   }: {
     /** The instance whose model this is, or `undefined` when there is none to choose from. */
     instance: HarnessInstanceView | undefined;
@@ -57,12 +58,22 @@
     onPick: (descriptorId: string, value: string) => void;
     /** What the model would carry the options into, for the sentences: "A run", "A session". */
     subject?: string;
+    /**
+     * The instance is being asked for its list (fuq, R1-L1): the levels shown now are the
+     * last answer's and may be about to change, so none is offered until the answer is in
+     * (fuq review 1, Q1-n1), as the model list offers no model.
+     */
+    asking?: boolean;
   } = $props();
 </script>
 
 <p class="rail-label">Thinking effort</p>
 
-{#if instance === undefined}
+{#if asking}
+  <p class="models-empty options-asking" role="status" aria-busy="true">
+    The levels come with its answer.
+  </p>
+{:else if instance === undefined}
   <p class="models-empty">Nothing to choose from.</p>
 {:else if modelView === undefined}
   <!--

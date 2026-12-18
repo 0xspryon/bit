@@ -223,6 +223,7 @@
             {dropped}
             onPick={onPickOption}
             {subject}
+            {asking}
           />
         {/snippet}
       </HarnessChoice>

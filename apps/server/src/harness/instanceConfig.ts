@@ -215,9 +215,17 @@ const liveFolderCheck: FolderCheck = (path) => {
 export const OPENCODE_REMOVED =
   ". OpenCode was removed from bit; configure a Claude Code instance (driver 'claude-code') or Pi (driver 'pi') instead. Attempts, rounds and sessions that ran on it stay readable";
 
-/** Said after a model's `reportedAs` in an instance file is refused (fuq, item 7). */
-export const REPORTED_AS_REMOVED =
-  ": bit no longer reads it. The Claude Code CLI's own model list says which model each entry resolves to; remove the field";
+/**
+ * Said after a model's `reportedAs` in an instance file is refused (fuq, item 7), for the
+ * driver the entry names (fuq review 1, Q1-n4): each harness says in its own way which model
+ * an entry is.
+ */
+export const REPORTED_AS_REMOVED: Readonly<Record<"claude-code" | "pi", string>> =
+  {
+    "claude-code":
+      ": bit no longer reads it. The Claude Code CLI's own model list says which model each entry resolves to; remove the field",
+    pi: ": bit no longer reads it. Pi names each model in full, as its own model list gives it; remove the field",
+  };
 
 /** Said after an instance file's `modelLabels` is refused (fuq, item 7). */
 export const MODEL_LABELS_REMOVED =
@@ -296,6 +304,19 @@ export const decodeInstanceConfig = (
       typeof raw === "object" && raw !== null && "driver" in raw
         ? (raw as { driver: unknown }).driver
         : undefined;
+    // A driver this build does not have is said first (fuq review 1, Q1-n4): an OpenCode
+    // entry is told OpenCode went, before anything about its fields.
+    if (driver !== CLAUDE_CODE_DRIVER && driver !== PI_DRIVER) {
+      return invalid(
+        `${at}.driver: ${
+          typeof driver === "string"
+            ? `'${driver}' is not a driver this build has`
+            : "missing"
+        } (it has ${[...DRIVER_NAMES.keys()].join(", ")})${
+          driver === "opencode" ? OPENCODE_REMOVED : ""
+        }`,
+      );
+    }
     // Named rather than refused as any unknown key (fuq, item 7): it was a field, and the
     // operator is told what replaced it.
     if (typeof raw === "object" && raw !== null && "modelLabels" in raw) {
@@ -312,7 +333,7 @@ export const decodeInstanceConfig = (
       );
       if (named !== -1)
         return invalid(
-          `${at}.models[${String(named)}].reportedAs${REPORTED_AS_REMOVED}`,
+          `${at}.models[${String(named)}].reportedAs${REPORTED_AS_REMOVED[driver]}`,
         );
     }
     if (driver === CLAUDE_CODE_DRIVER) {
@@ -364,7 +385,7 @@ export const decodeInstanceConfig = (
         maxRetries: entry.maxRetries,
         memoryMax: entry.memoryMax,
       });
-    } else if (driver === PI_DRIVER) {
+    } else {
       let entry: typeof PiEntry.Type;
       try {
         entry = decodePi(raw, STRICT);
@@ -412,16 +433,6 @@ export const decodeInstanceConfig = (
         defaultModel: entry.defaultModel ?? models?.[0]?.id,
         memoryMax: entry.memoryMax,
       });
-    } else {
-      return invalid(
-        `${at}.driver: ${
-          typeof driver === "string"
-            ? `'${driver}' is not a driver this build has`
-            : "missing"
-        } (it has ${[...DRIVER_NAMES.keys()].join(", ")})${
-          driver === "opencode" ? OPENCODE_REMOVED : ""
-        }`,
-      );
     }
   }
 

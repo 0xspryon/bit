@@ -1185,8 +1185,12 @@ describe("the check while a harness is down", () => {
     expect(check(opus5).problems).toEqual([
       "Challenger 1 names the model 'claude-opus-5', which Claude Code does not list.",
     ]);
+    // Only its level changed: the sentence says the level is what made it a change (Q1-n3).
     expect(check(opus5, { ...opus5, thinking: "low" }).problems).toEqual([
-      "Challenger 1 names the model 'claude-opus-5', which Claude Code does not list.",
+      "Challenger 1 changes the thinking level of 'claude-opus-5', which Claude Code does not list now: a model it no longer lists is kept only as it was saved, so its level cannot be changed. Put the level back to 'low', or pick a model Claude Code lists.",
+    ]);
+    expect(check(opus5, { ...opus5, thinking: null }).problems).toEqual([
+      "Challenger 1 changes the thinking level of 'claude-opus-5', which Claude Code does not list now: a model it no longer lists is kept only as it was saved, so its level cannot be changed. Put the level back to none, or pick a model Claude Code lists.",
     ]);
     expect(check(sonnet45, opus5).problems).toEqual([
       "Challenger 1 names the model 'claude-sonnet-4-5', which Claude Code does not list.",

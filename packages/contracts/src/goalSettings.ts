@@ -533,6 +533,16 @@ const pillProblems = (
      * what the harness says today. Its runs name the model as stored, and go without a
      * level, which nothing listed vouches for. A model picked in this save must be listed.
      */
+    /*
+     * Only its level changed (fuq review 1, Q1-n3): the model is the stored one and would be
+     * kept, so the sentence says that the level change is what makes it a change.
+     */
+    const before = previous === undefined ? undefined : normalizedPill(previous);
+    const levelOnly =
+      !unchanged &&
+      before !== undefined &&
+      before.harness === pill.harness &&
+      before.model === pill.model;
     return [
       unchanged
         ? {
@@ -540,10 +550,15 @@ const pillProblems = (
             message: `${name} names the model ${quoted(pill.model)}, which ${who} does not list now; it is kept, and runs on it name it as stored${pill.thinking === null ? "" : " and go without a thinking level"} until it is changed.`,
             warning: true,
           }
-        : {
-            path,
-            message: `${name} names the model ${quoted(pill.model)}, which ${who} does not list.`,
-          },
+        : levelOnly
+          ? {
+              path,
+              message: `${name} changes the thinking level of ${quoted(pill.model)}, which ${who} does not list now: a model it no longer lists is kept only as it was saved, so its level cannot be changed. Put the level back to ${before.thinking === null ? "none" : quoted(before.thinking)}, or pick a model ${who} lists.`,
+            }
+          : {
+              path,
+              message: `${name} names the model ${quoted(pill.model)}, which ${who} does not list.`,
+            },
     ];
   }
   if (pill.thinking === null) return [];

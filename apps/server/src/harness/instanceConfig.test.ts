@@ -377,7 +377,40 @@ describe("model labels and spellings are the harness's (fuq, item 7)", () => {
         ],
       }),
     ).toBe(
-      `HARNESS_INSTANCES names /etc/bit/instances.json, which is not a usable instance file: instances[0].models[1].reportedAs${REPORTED_AS_REMOVED}`,
+      `HARNESS_INSTANCES names /etc/bit/instances.json, which is not a usable instance file: instances[0].models[1].reportedAs${REPORTED_AS_REMOVED["claude-code"]}`,
+    );
+  });
+
+  test("a Pi model that names `reportedAs` is told what Pi does, not what Claude Code's CLI does (fuq review 1, Q1-n4)", () => {
+    const said = refusal({
+      instances: [
+        {
+          id: "pi-zai",
+          driver: "pi",
+          models: [{ id: "zai/glm-5.3-flash", reportedAs: "glm-5.3-flash" }],
+        },
+      ],
+    });
+    expect(said).toBe(
+      `HARNESS_INSTANCES names /etc/bit/instances.json, which is not a usable instance file: instances[0].models[0].reportedAs${REPORTED_AS_REMOVED.pi}`,
+    );
+    expect(said).not.toContain("Claude Code");
+  });
+
+  test("an OpenCode entry that still names the removed fields is told OpenCode went, first (fuq review 1, Q1-n4)", () => {
+    expect(
+      refusal({
+        instances: [
+          {
+            id: "oc",
+            driver: "opencode",
+            modelLabels: { "glm-5.3": "GLM" },
+            models: [{ id: "glm-5.3", reportedAs: "glm-5.3" }],
+          },
+        ],
+      }),
+    ).toBe(
+      "HARNESS_INSTANCES names /etc/bit/instances.json, which is not a usable instance file: instances[0].driver: 'opencode' is not a driver this build has (it has claude-code, pi). OpenCode was removed from bit; configure a Claude Code instance (driver 'claude-code') or Pi (driver 'pi') instead. Attempts, rounds and sessions that ran on it stay readable",
     );
   });
 

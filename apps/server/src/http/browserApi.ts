@@ -1707,8 +1707,15 @@ const fleetHandlers = HttpApiBuilder.group(
     ): HarnessInstanceView[] =>
       harnesses.instances.map((listing): HarnessInstanceView => {
         const late = unanswered.has(listing.instance.instanceId);
+        /*
+         * Not led by the instance's name (fuq review 1, Q1-n2): the picker heads every notice
+         * with it. And "what it said last" only where its last ask was answered: after one
+         * that failed, what is shown is the failed ask's, which is not a list of its own.
+         */
         const notice = late
-          ? `${listing.instance.displayName} has not answered yet which models it offers, so what it said last is shown and nothing is checked against it; open the picker again in a moment.`
+          ? listing.instance.catalogueRead === false
+            ? "It has not answered yet which models it offers, and it could not be asked the time before either, so no list of its own is shown and nothing is checked against it; open the picker again in a moment."
+            : "It has not answered yet which models it offers, so what it said last is shown and nothing is checked against it; open the picker again in a moment."
           : listing.instance.notice;
         return {
           instanceId: listing.instance.instanceId,
