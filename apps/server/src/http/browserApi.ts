@@ -2096,7 +2096,7 @@ const fleetHandlers = HttpApiBuilder.group(
           issuedAt: actor.issuedAt,
           expiresAt: actor.expiresAt,
           workspaceRoot: config.workspaceRoot,
-          fleetRoot: fleet.paths.root,
+          huntRoot: fleet.paths.huntRoot,
         })),
 
       /** Every registered target, archived ones included, with real availability. */
@@ -2333,7 +2333,7 @@ const fleetHandlers = HttpApiBuilder.group(
           return yield* new TargetRefused({
             reason: "workspace_contains_fleet_root",
             targetId,
-            detail: `${workspacePath} is ${dataDirectory} — the directory this server would record this target in — or one of the folders above it, so that directory would sit inside the very folder where this target's workers run. Every planner, goal and import session runs in a directory under ${dataDirectory}, and one that sits inside the workspace is refused, so the target could be created and then do nothing. Pick a folder that is neither ${dataDirectory} nor one of the folders above it — a folder elsewhere inside ${fleet.paths.root}, such as ${fleet.paths.root}/workspaces/${targetId}, is fine — or restart this server with HUNT_ROOT set outside the folder you want to use`,
+            detail: `${workspacePath} is ${dataDirectory} — the directory this server would record this target in — or one of the folders above it, so that directory would sit inside the very folder where this target's workers run. Every planner, goal and import session runs in a directory under ${dataDirectory}, and one that sits inside the workspace is refused, so the target could be created and then do nothing. Pick a folder that is neither ${dataDirectory} nor one of the folders above it — a folder elsewhere, such as ${fleet.paths.configDir}/workspaces/${targetId}, is fine — or restart this server with HUNT_ROOT set outside the folder you want to use`,
           });
         }
 

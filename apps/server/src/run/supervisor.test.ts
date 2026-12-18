@@ -90,7 +90,7 @@ import { stubHarness, STUB_INSTANCE } from "../harness/stubHarness";
 import { ControlPlaneEndpoint } from "../http/controlPlane";
 import { McpCredentials } from "../mcp/credentials";
 import { McpCallCounter } from "../mcp/server";
-import { FleetStore } from "../persistence/fleet";
+import { FleetStore, fleetRootsAt } from "../persistence/fleet";
 import { operatorScope, type ObservationStore } from "../persistence/store";
 import * as identifier from "../persistence/identifier";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
@@ -362,7 +362,7 @@ const world = (
   },
 ) => {
   const root = newRoot();
-  const fleet = FleetStore.layer(root);
+  const fleet = FleetStore.layer(fleetRootsAt(root));
   const stores = TargetStores.layer.pipe(Layer.provide(fleet));
   const supervisor =
     options?.askTimeout === undefined
@@ -923,7 +923,7 @@ describe("starting a run", () => {
       status: "succeeded",
     });
     const root = newRoot();
-    const fleet = FleetStore.layer(root);
+    const fleet = FleetStore.layer(fleetRootsAt(root));
     const stores = TargetStores.layer.pipe(Layer.provide(fleet));
     const credentials = McpCredentials.layer;
     const stubborn = Layer.succeed(
@@ -1017,7 +1017,7 @@ describe("starting a run", () => {
       status: "succeeded",
     });
     const root = newRoot();
-    const fleet = FleetStore.layer(root);
+    const fleet = FleetStore.layer(fleetRootsAt(root));
     const stores = TargetStores.layer.pipe(Layer.provide(fleet));
     const stubborn = Layer.succeed(
       AgentHarness,
@@ -1730,7 +1730,7 @@ describe("when the harness stops being readable", () => {
       statusUnreachable: true,
     });
     const root = newRoot();
-    const fleet = FleetStore.layer(root);
+    const fleet = FleetStore.layer(fleetRootsAt(root));
     const stores = TargetStores.layer.pipe(Layer.provide(fleet));
     const refusing = Layer.succeed(
       AgentHarness,
@@ -2291,7 +2291,7 @@ describe("one supervisor, two harnesses", () => {
     },
   ) => {
     const root = newRoot();
-    const fleet = FleetStore.layer(root);
+    const fleet = FleetStore.layer(fleetRootsAt(root));
     const stores = TargetStores.layer.pipe(Layer.provide(fleet));
     const credentials = McpCredentials.layer;
     const endpoint = ControlPlaneEndpoint.layer({}).pipe(
@@ -2909,7 +2909,7 @@ describe("two configured instances", () => {
     options?: { readonly betaBroken?: string },
   ) => {
     const root = newRoot();
-    const fleet = FleetStore.layer(root);
+    const fleet = FleetStore.layer(fleetRootsAt(root));
     const stores = TargetStores.layer.pipe(Layer.provide(fleet));
     const credentials = McpCredentials.layer;
     const alpha = harnessFor(ALPHA_HARNESS, scriptFor, recorder, routed);
@@ -3469,7 +3469,7 @@ describe("two configured instances", () => {
 describe("settlement keeps no transcript", () => {
   const settledWorld = (messages: AgentHarness["Service"]["messages"]) => {
     const root = newRoot();
-    const fleet = FleetStore.layer(root);
+    const fleet = FleetStore.layer(fleetRootsAt(root));
     const stores = TargetStores.layer.pipe(Layer.provide(fleet));
     const credentials = McpCredentials.layer;
     const recorder = emptyRecorder();

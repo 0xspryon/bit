@@ -45,7 +45,7 @@ import { PI_DRIVER, type DriverKind } from "../harness/identity";
 import { STUB_INSTANCE, stubHarness } from "../harness/stubHarness";
 import { HarnessResolver } from "../harness/resolver";
 import { McpCredentials } from "../mcp/credentials";
-import { FleetStore, HUNT_FILE } from "../persistence/fleet";
+import { FleetStore, HUNT_FILE, fleetRootsAt } from "../persistence/fleet";
 import { multiCaseInput, openStartedGoal } from "../persistence/fixtures";
 import {
   callerScopeOf,
@@ -498,7 +498,7 @@ const world = (options?: {
         recorder.ended.push(session.id);
       }),
   });
-  const fleet = FleetStore.layer(fleetRoot);
+  const fleet = FleetStore.layer(fleetRootsAt(fleetRoot));
   const stores = TargetStores.layer.pipe(Layer.provide(fleet));
   const layer = reportReviewLayer({
     holdMs: options?.holdMs ?? 3_000,

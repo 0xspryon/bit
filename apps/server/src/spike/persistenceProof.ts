@@ -48,6 +48,7 @@ import {
   fleetPaths,
   targetStoreLayer,
   type FleetMigrationOutcome,
+  fleetRootsAt,
 } from "../persistence/fleet";
 import { ObservationStore, type AttemptCaller } from "../persistence/store";
 import { HarnessSessionStatus } from "../recovery/harnessStatus";
@@ -109,7 +110,7 @@ const withFleet = <A, E>(
   Effect.runPromise(
     Effect.scoped(
       Effect.flatMap(FleetStore, use).pipe(
-        Effect.provide(FleetStore.layer(ROOT)),
+        Effect.provide(FleetStore.layer(fleetRootsAt(ROOT))),
       ),
     ),
   );
@@ -123,7 +124,7 @@ const withTarget = <A, E>(
     Effect.scoped(
       Effect.flatMap(ObservationStore, use).pipe(
         Effect.provide(targetStoreLayer(targetId)),
-        Effect.provide(FleetStore.layer(ROOT)),
+        Effect.provide(FleetStore.layer(fleetRootsAt(ROOT))),
       ),
     ),
   );
@@ -222,7 +223,7 @@ const phaseOne = async () => {
   banner(
     "Phase 1 — two tiers: a registry in control.sqlite, a file per target",
   );
-  const paths = fleetPaths(ROOT);
+  const paths = fleetPaths(fleetRootsAt(ROOT));
   const swept = await withFleet((fleet) =>
     Effect.gen(function* () {
       yield* fleet.register({
@@ -505,7 +506,7 @@ const phaseFour = async () => {
             // No harness to ask, so every unsettled attempt reconciles to `uncertain`:
             // the honest answer, never `failed`, and never "it did nothing".
             HarnessSessionStatus.fromAnswers({}),
-          ).pipe(Layer.provide(FleetStore.layer(ROOT))),
+          ).pipe(Layer.provide(FleetStore.layer(fleetRootsAt(ROOT)))),
         ),
       ),
     ),

@@ -66,7 +66,7 @@ import {
   type NarrationDetail,
 } from "../harness/agentHarness";
 import { exitNarration, withExits } from "../harness/processExit";
-import { FleetStore } from "../persistence/fleet";
+import { FleetStore, fleetRootsAt } from "../persistence/fleet";
 import { AWKWARD_TEXT, multiCaseInput } from "../persistence/fixtures";
 import { TargetStores } from "../persistence/targetStores";
 import {
@@ -2822,7 +2822,7 @@ describe("what a live connection borrows", () => {
   ): Promise<A> => {
     const root = join(mkdtempSync(join(tmpdir(), "bit-live-fleet-")), "fleet");
     directories.push(root);
-    const fleet = FleetStore.layer(root);
+    const fleet = FleetStore.layer(fleetRootsAt(root));
     return Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {

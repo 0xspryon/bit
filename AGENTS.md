@@ -14,6 +14,18 @@
 - Commands from this root: `bun run dev`, `bun run build`, `bun run typecheck`,
   `bun run test`, `bun run test:persistence`, `bun run lint`, `bun run format:check`,
   `bun run format`. `test:persistence` is the real-SQLite subset; `test` includes it.
+- Data folders: bit keeps control data (`control.sqlite`, skills, harness records, backups)
+  in `BIT_CONFIG_DIR` and one folder per target under `HUNT_ROOT` (default
+  `<BIT_CONFIG_DIR>/targets`). Run from source, the server refuses to start without
+  `BIT_CONFIG_DIR`; only a released build falls back to `~/.bit`. `bun run dev` sets it to
+  the dev data, `apps/server/.runtime/hunt` (targets in its `targets/`), port 3000. A
+  recipe that sets `HUNT_ROOT` sets `BIT_CONFIG_DIR` too (`bun run dev` alone reads a lone
+  `HUNT_ROOT` as both). **Never let a test, recipe or live check reach `~/.bit`** or the
+  real Bun global prefix: use `--config-dir <throwaway>` and `BUN_INSTALL=<throwaway>`.
+- Release routine (`docs/release.md`): from a clean, merged develop,
+  `bun run release <version>` builds, smoke-tests and tags `releases/bit-<version>.tgz`;
+  first install `bun add -g releases/bit-<version>.tgz && bit start`, later
+  `bit upgrade releases/bit-<version>.tgz`. Tags stay local; nothing is pushed.
 - Keep TypeScript strict and ESM. Verify Effect v4 APIs against installed types;
   v3 examples are not reliable. Use Effect Schema, not a direct Zod dependency.
 - The Effect devtools are advisory and sit beside the gates, not inside them.

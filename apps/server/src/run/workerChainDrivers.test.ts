@@ -86,7 +86,7 @@ import {
   type ScopeAvailability,
 } from "../harness/userScopes";
 import { McpCredentials } from "../mcp/credentials";
-import { FleetStore } from "../persistence/fleet";
+import { FleetStore, fleetRootsAt } from "../persistence/fleet";
 import { multiCaseInput, openStartedGoal } from "../persistence/fixtures";
 import { callerScopeOf, type ObservationStore } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
@@ -718,7 +718,7 @@ const newWorld = async (options: {
       : { instance: pi.instance, harness: pi },
     { instance: cc.instance, harness: cc },
   ]);
-  const fleet = FleetStore.layer(join(base, "fleet"));
+  const fleet = FleetStore.layer(fleetRootsAt(join(base, "fleet")));
   const stores = TargetStores.layer.pipe(Layer.provide(fleet));
   const mcp = `http://127.0.0.1:${String(endpoint?.port ?? 9)}/api/v1/mcp`;
   const workspace = join(base, "work");

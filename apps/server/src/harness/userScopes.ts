@@ -102,16 +102,18 @@ const COMMAND_TIMEOUT: Duration.Input = "15 seconds";
 
 /**
  * A short, stable id for one installation: the first 12 hex digits of the SHA-256 of its
- * fleet root, resolved. Two servers on two `HUNT_ROOT`s get two ids; the same root after a
- * restart gets the same one, which is what lets the reaper find what a killed run left.
+ * config folder (`BIT_CONFIG_DIR`), resolved. Two servers on two config folders get two ids;
+ * the same folder after a restart gets the same one, which is what lets the reaper find what
+ * a killed run left. (It was the fleet root before the release split the two; with
+ * `BIT_CONFIG_DIR` set to the old fleet root the id is unchanged.)
  */
-export const serverScopeId = (huntRoot: string): string => {
+export const serverScopeId = (configDir: string): string => {
   let path: string;
   try {
-    path = realpathSync(huntRoot);
+    path = realpathSync(configDir);
   } catch {
     // Not created yet: the resolved spelling is what the first boot will create.
-    path = resolve(huntRoot);
+    path = resolve(configDir);
   }
   return createHash("sha256").update(path).digest("hex").slice(0, 12);
 };

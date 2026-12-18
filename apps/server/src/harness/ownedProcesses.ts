@@ -40,7 +40,7 @@
  *    and nothing is signalled unless the stamp still matches. {@link processIdentity} is
  *    that check; a pid whose stamp has changed is reported `recycled` and left alone.
  * 2. **It must not kill another installation's child.** The directory lives under the
- *    fleet root ({@link ownedProcessDirectory}), so two servers on two `HUNT_ROOT`s record
+ *    config folder ({@link ownedProcessDirectory}), so two servers on two `BIT_CONFIG_DIR`s record
  *    into two places and neither can see the other's processes.
  * 3. **It must not refuse to boot.** Every filesystem and signalling step is fallible and
  *    every one of them is contained: a missing directory reaps nothing, an unreadable
@@ -67,12 +67,12 @@ import { Effect, Schema } from "effect";
 /**
  * Where an installation's owned-process records live.
  *
- * Under the fleet root, which is what scopes the reap: a server on another `HUNT_ROOT`
- * records elsewhere and so cannot be reaped by this one. The fleet root is also already
- * gitignored and already the place this installation's mutable state goes.
+ * Under the installation's own folder (`BIT_CONFIG_DIR`), which is what scopes the reap: a
+ * server on another config folder records elsewhere and so cannot be reaped by this one.
+ * That folder is also already the place this installation's mutable state goes.
  */
-export const ownedProcessDirectory = (huntRoot: string): string =>
-  join(huntRoot, "harness", "owned-processes");
+export const ownedProcessDirectory = (configDir: string): string =>
+  join(configDir, "harness", "owned-processes");
 
 /**
  * The numeric fields of `/proc/<pid>/stat`, counted from after `comm`.

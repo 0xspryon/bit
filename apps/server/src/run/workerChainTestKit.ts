@@ -39,7 +39,7 @@ import { intentViewsOf } from "../http/intentViews";
 import { HarnessResolver } from "../harness/resolver";
 import { stubHarness } from "../harness/stubHarness";
 import { McpCredentials } from "../mcp/credentials";
-import { FleetStore } from "../persistence/fleet";
+import { FleetStore, fleetRootsAt } from "../persistence/fleet";
 import { multiCaseInput, openStartedGoal } from "../persistence/fixtures";
 import { callerScopeOf, ObservationStore } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
@@ -543,7 +543,7 @@ export const newWorld = (
       directories.push(directory);
       return directory;
     })();
-  const fleet = FleetStore.layer(join(base, "fleet"));
+  const fleet = FleetStore.layer(fleetRootsAt(join(base, "fleet")));
   const stores = TargetStores.layer.pipe(Layer.provide(fleet));
   const fake = fakeHarness();
   const layer = Layer.mergeAll(

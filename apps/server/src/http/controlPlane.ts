@@ -71,6 +71,7 @@ import type { ScopeImportProgress } from "../import/progress";
 import type { GoalBriefingCeiling, GoalPlanning } from "../mcp/goalTools";
 import type { PlannerHarnesses } from "../mcp/plannerTools";
 import { TargetStores } from "../persistence/targetStores";
+import { RELEASE_VERSION } from "../release";
 import { logServerFaults } from "./serverFaults";
 
 /** The one path the health route answers on, under the shared API prefix. */
@@ -89,7 +90,11 @@ const healthRoutes = Layer.effectDiscard(
       "GET",
       HEALTH_PATH,
       Effect.sync(() =>
-        HttpServerResponse.jsonUnsafe({ status: "ok" } satisfies Health),
+        HttpServerResponse.jsonUnsafe({
+          status: "ok",
+          // The release's version, for `bit status` (release design §2); `null` from source.
+          version: RELEASE_VERSION ?? null,
+        } satisfies Health),
       ),
     );
   }),

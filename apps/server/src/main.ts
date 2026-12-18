@@ -8,8 +8,8 @@
  * demos bring up. The health route is a route on the control plane now, so there is one
  * router, one port and one shutdown path in this process too.
  *
- * **Two tiers, from here down** (DECISIONS.md §3). `<HUNT_ROOT>/control.sqlite` holds the
- * settings and the target registry; each target's graph is `targets/<id>/hunt.sqlite`.
+ * **Two tiers, from here down** (DECISIONS.md §3). `<BIT_CONFIG_DIR>/control.sqlite` holds
+ * the settings and the target registry; each target's graph is `<HUNT_ROOT>/<id>/hunt.sqlite`.
  * Startup migrates the control database, then **iterates the registry** and migrates
  * every unarchived target's own file. A target whose file does not migrate is marked
  * unavailable and refused by name; its neighbours are served. The reasoning for that
@@ -95,6 +95,9 @@
  * so until something does, every MCP request to this process is a `401`. An empty
  * credential registry is a closed door, not an open one.
  */
+import { chmodSync, existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { SessionTasks } from "./agent/sessionTasks";
 import {
   LAUNCH_SCAN_DELAY_MS,
@@ -102,11 +105,18 @@ import {
 } from "./agent/agentSets";
 import { API_PREFIX } from "@bit/contracts";
 import { ALL_KEYS, CATALOGUE, ignoredSettings, settingsOrExit } from "@bit/env";
+import {
+  FINAL_EXIT_STATUS,
+  FIRST_PASSWORD_FILE,
+  RELEASE_VERSION,
+  WEB_APP_DIRECTORY,
+} from "./release";
 import { Cause, Context, Effect, Exit, Latch, Layer } from "effect";
 
 import { browserApiRoutes } from "./http/browserApi";
 import { BrowserSessions, ensureServerPassword } from "./http/browserSessions";
 import { ControlPlaneEndpoint } from "./http/controlPlane";
+import { webAppRoutes } from "./http/webApp";
 import { resolveRoot } from "./http/folders";
 import {
   CLAUDE_CODE_DEFAULT_ROW,
@@ -161,7 +171,13 @@ import { GoalCriticalActions } from "./plan/criticalActions";
 import { PlanSupervisor } from "./plan/planSupervisor";
 import { RoundOpener } from "./plan/roundOpener";
 import { McpCallCounter } from "./mcp/server";
-import { FleetStore, fleetPaths, startupRefusal } from "./persistence/fleet";
+import {
+  FleetStore,
+  finalStartupFailure,
+  fleetPaths,
+  startupRefusal,
+} from "./persistence/fleet";
+import { listBackups, writeRunVersion } from "./persistence/backups";
 import { ObservationStore } from "./persistence/store";
 import { TargetStores } from "./persistence/targetStores";
 import { harnessSelection, renderSelection, KNOWN_DRIVERS } from "./run/model";
@@ -226,7 +242,9 @@ import {
  * short version is that the child here is an agent running model-chosen shell commands,
  * and `env` is a command. Deliberately not inside an effect, for the same reason.
  */
-const SETTINGS = settingsOrExit(ALL_KEYS);
+const SETTINGS = settingsOrExit(ALL_KEYS, {
+  released: RELEASE_VERSION !== undefined,
+});
 
 /**
  * Opened when this process is asked to stop. Armed **at module scope**, before any of the
@@ -267,8 +285,15 @@ process.on("SIGINT", requestShutdown);
 process.on("SIGTERM", requestShutdown);
 
 /**
- * Where the fleet lives: a directory holding the control database and every target's
- * directory. Default and reasons on the catalogue's `HUNT_ROOT` entry.
+ * This installation's own folder (`BIT_CONFIG_DIR`): the control database, bit's skills, the
+ * records of the processes it owns, its backups. From source it must be set; only a
+ * released build falls back to `~/.bit` (the catalogue entry says why).
+ */
+const CONFIG_DIR = SETTINGS.configDir;
+
+/**
+ * Where the target folders live (`HUNT_ROOT`), one per target. Default
+ * `<BIT_CONFIG_DIR>/targets`; reasons on the catalogue entry.
  */
 const HUNT_ROOT = SETTINGS.huntRoot;
 const PORT = SETTINGS.port;
@@ -320,23 +345,52 @@ const CONFIGURED_PASSWORD = SETTINGS.password;
  */
 const WORKSPACE_ROOT = resolveRoot(SETTINGS.workspaceRoot);
 
-const fleet = FleetStore.layer(HUNT_ROOT);
+/**
+ * The fleet, which in a release backs every database up before it migrates any (release
+ * design §4): `backups.ts`. A source run takes none — its data is a developer's.
+ */
+const fleet = FleetStore.layer(
+  { configDir: CONFIG_DIR, huntRoot: HUNT_ROOT },
+  {
+    upgradeBackup:
+      RELEASE_VERSION === undefined
+        ? undefined
+        : { toVersion: RELEASE_VERSION },
+  },
+);
+
+/**
+ * The newest backup of this installation as a sentence's tail, or `""` when there is none.
+ * A release names it beside every database that did not open, so the way back is on the
+ * same line as the problem (`bit restore <folder>`).
+ */
+const newestBackupHint = (): string => {
+  const newest = Effect.runSync(
+    listBackups(CONFIG_DIR).pipe(
+      Effect.map((all) => all[0]),
+      Effect.orElseSucceed(() => undefined),
+    ),
+  );
+  return newest === undefined
+    ? ""
+    : ` The newest backup is ${newest.directory} (taken by ${newest.manifest.version} before ${newest.manifest.fromVersion} → ${newest.manifest.toVersion}); \`bit restore ${newest.directory}\` puts it back.`;
+};
 
 /**
  * Where this installation records the OS processes it owns.
  *
- * Derived from {@link HUNT_ROOT} rather than fixed, which is the whole of the scoping
- * property: two servers on two fleet roots record into two directories, so neither
+ * Derived from {@link CONFIG_DIR} rather than fixed, which is the whole of the scoping
+ * property: two servers on two config folders record into two directories, so neither
  * installation's startup sweep can see — let alone kill — the other's children.
  */
-const OWNED_PROCESSES = ownedProcessDirectory(HUNT_ROOT);
+const OWNED_PROCESSES = ownedProcessDirectory(CONFIG_DIR);
 
 /**
  * Every Pi scope this installation starts is named `bit-pi-<id>-…`, and every Claude Code
  * scope `bit-cc-<id>-…`, `<id>` a hash of the fleet root (`harness/userScopes.ts`): the
  * reaper below stops only these, never another bit server's on this machine.
  */
-const SERVER_SCOPE_ID = serverScopeId(HUNT_ROOT);
+const SERVER_SCOPE_ID = serverScopeId(CONFIG_DIR);
 const PI_SCOPES = piScopePrefix(SERVER_SCOPE_ID);
 const CLAUDE_CODE_SCOPES = claudeCodeScopePrefix(SERVER_SCOPE_ID);
 
@@ -426,16 +480,32 @@ const checkAgentContainment = Effect.gen(function* () {
 const prepareFleet = Effect.gen(function* () {
   const store = yield* FleetStore;
 
-  // The server password, before anything is served. `BIT_PASSWORD` wins if it is set;
-  // otherwise one is generated on the first boot against this fleet root, stored in
-  // `control.sqlite` as an argon2id hash, and printed here exactly once — nothing keeps
-  // the plaintext, so nothing can print it again. Why the variable is read and deleted
-  // before anything spawns a child is on the catalogue's `BIT_PASSWORD` entry (`@bit/env`).
+  // The server password, before anything is served. `BIT_PASSWORD`, when set, becomes the
+  // stored password (release design §3): its argon2id hash replaces whatever
+  // `control.sqlite` holds, and later boots without it keep it. Unset with nothing stored,
+  // one is generated, stored as a hash and shown exactly once — nothing keeps the
+  // plaintext. Why the variable is read and deleted before anything spawns a child is on
+  // the catalogue's `BIT_PASSWORD` entry (`@bit/env`).
   const password = yield* ensureServerPassword(CONFIGURED_PASSWORD);
   if (CONFIGURED_PASSWORD !== undefined) {
-    console.log(`server password: taken from ${CATALOGUE.password.name}`);
+    console.log(
+      `server password: set from ${CATALOGUE.password.name} and stored; later starts without it keep it`,
+    );
   }
-  if (password.generated !== undefined) {
+  if (password.generated !== undefined && RELEASE_VERSION !== undefined) {
+    // A release runs as a service whose output is the journal, so the password goes to a
+    // 0600 file instead, which `bit start` prints once and deletes (release design §3).
+    const file = join(CONFIG_DIR, FIRST_PASSWORD_FILE);
+    yield* Effect.sync(() => {
+      writeFileSync(file, `${password.generated ?? ""}\n`, {
+        mode: 0o600,
+        flag: "w",
+      });
+      // `mode` applies only when the file is created; a leftover file keeps its own.
+      chmodSync(file, 0o600);
+    });
+    console.log(`server password: generated, written to ${file}`);
+  } else if (password.generated !== undefined) {
     console.log("");
     console.log(
       "  a server password has been generated for this installation:",
@@ -472,13 +542,29 @@ const prepareFleet = Effect.gen(function* () {
     console.error(
       `fleet: ${String(unavailable.length)} target(s) unavailable, each for the reason on its line above, and refused by name until that is fixed: ${unavailable
         .map((outcome) => outcome.targetId)
-        .join(", ")}`,
+        .join(
+          ", ",
+        )}.${RELEASE_VERSION === undefined ? "" : newestBackupHint()}`,
+    );
+  }
+  // The version that ran here, for the next start's backup (`backups.ts`): written only
+  // after the fleet migrated, so a start that failed leaves the previous one in place.
+  if (RELEASE_VERSION !== undefined) {
+    yield* writeRunVersion(CONFIG_DIR, RELEASE_VERSION).pipe(
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          console.error(`fleet: ${error.reason}`);
+        }),
+      ),
     );
   }
 });
 
 /** Where bit's skills live: one copy for the fleet (`FleetPaths.skillsDirectory`). */
-const SKILLS_DIRECTORY = fleetPaths(HUNT_ROOT).skillsDirectory;
+const SKILLS_DIRECTORY = fleetPaths({
+  configDir: CONFIG_DIR,
+  huntRoot: HUNT_ROOT,
+}).skillsDirectory;
 
 /**
  * bit's skills written out before anything is served (thin briefing D6), so the folder an
@@ -624,7 +710,7 @@ const claudeCodeCandidate = (
           ? {}
           : { maxRetries: config.maxRetries }),
         learnedModelNamesFile: learnedModelNamesFile(
-          HUNT_ROOT,
+          CONFIG_DIR,
           config.instanceId,
         ),
         // The only place the real CLI is asked for its models (fun fix 1, H1).
@@ -1173,27 +1259,32 @@ const endpoint = Layer.unwrap(
         // built inside the router's memo map would hold no session, so every gate would be
         // open and every `bit_read_task` would find nothing.
         tasks: Layer.succeed(SessionTasks, Context.get(shared, SessionTasks)),
-        extraRoutes: browserApiRoutes({
-          workspaceRoot: WORKSPACE_ROOT,
-          goalBriefingMaxChars: GOAL_BRIEFING_MAX_CHARS,
-          uploadMaxBytes: UPLOAD_MAX_BYTES,
-          uploadMaxFiles: UPLOAD_MAX_FILES,
-          uploadMaxImageBytes: UPLOAD_MAX_IMAGE_BYTES,
-          uploadMaxTotalBytes: UPLOAD_MAX_TOTAL_BYTES,
-        }).pipe(
-          Layer.provide(
-            CONFIGURED_PASSWORD === undefined
-              ? BrowserSessions.layer
-              : BrowserSessions.layerWithPassword(CONFIGURED_PASSWORD),
+        extraRoutes: Layer.mergeAll(
+          // A release serves its web build on this port too (release design §2); from
+          // source the folder does not exist, nothing is added, and Vite serves the app.
+          existsSync(join(WEB_APP_DIRECTORY, "index.html"))
+            ? webAppRoutes(WEB_APP_DIRECTORY)
+            : Layer.empty,
+          browserApiRoutes({
+            workspaceRoot: WORKSPACE_ROOT,
+            goalBriefingMaxChars: GOAL_BRIEFING_MAX_CHARS,
+            uploadMaxBytes: UPLOAD_MAX_BYTES,
+            uploadMaxFiles: UPLOAD_MAX_FILES,
+            uploadMaxImageBytes: UPLOAD_MAX_IMAGE_BYTES,
+            uploadMaxTotalBytes: UPLOAD_MAX_TOTAL_BYTES,
+          }).pipe(
+            // The stored password, always: `prepareFleet` has stored `BIT_PASSWORD` when it
+            // was set (release design §3).
+            Layer.provide(BrowserSessions.layer),
+            Layer.provide(Layer.succeedContext(shared)),
+            // `Layer.orDie` rather than a failure that propagates, and the reason is the
+            // ordering below: `prepareFleet` has already opened and migrated
+            // `control.sqlite` by the time this is built, so a `DatabaseError` here is not
+            // "the control database is unmigratable" — that case has already failed startup
+            // with its own message. It is the same file failing to open a second time, which
+            // nothing in this process can report more usefully than a defect.
+            Layer.orDie,
           ),
-          Layer.provide(Layer.succeedContext(shared)),
-          // `Layer.orDie` rather than a failure that propagates, and the reason is the
-          // ordering below: `prepareFleet` has already opened and migrated
-          // `control.sqlite` by the time this is built, so a `DatabaseError` here is not
-          // "the control database is unmigratable" — that case has already failed startup
-          // with its own message. It is the same file failing to open a second time, which
-          // nothing in this process can report more usefully than a defect.
-          Layer.orDie,
         ),
       }),
   ),
@@ -1794,11 +1885,30 @@ const booted = await Effect.runPromiseExit(
 );
 // A data folder this build must not write is refused in one sentence, like the other
 // unusable startup inputs (goal port P2 review); any other failed boot is thrown as before.
+//
+// In a release, a start that no restart can fix exits with `FINAL_EXIT_STATUS`, which the
+// service's `RestartPreventExitStatus` does not restart (release design §4): a backup due
+// before a migration that could not be taken, a control database that did not migrate, and
+// a folder another build wrote. Restarting into each would loop on the same sentence.
 if (Exit.isFailure(booted)) {
+  const final = finalStartupFailure(booted.cause);
+  if (final !== undefined) {
+    console.error(
+      final.kind === "control-migration" && RELEASE_VERSION !== undefined
+        ? `${final.sentence}.${newestBackupHint()}`
+        : final.sentence,
+    );
+    process.exit(RELEASE_VERSION === undefined ? 1 : FINAL_EXIT_STATUS);
+  }
   const refusal = startupRefusal(booted.cause);
   if (refusal !== undefined) {
-    console.error(refusal);
-    process.exit(1);
+    // In a release the likely cause is a downgrade, and the way back is a backup: named.
+    console.error(
+      RELEASE_VERSION === undefined
+        ? refusal
+        : `${refusal}.${newestBackupHint()}`,
+    );
+    process.exit(RELEASE_VERSION === undefined ? 1 : FINAL_EXIT_STATUS);
   }
   throw Cause.squash(booted.cause);
 }

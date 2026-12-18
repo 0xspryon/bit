@@ -79,7 +79,7 @@ import { ScopeImporter } from "../import/scopeImporter";
 import { ControlPlaneEndpoint } from "./controlPlane";
 import { McpCredentials } from "../mcp/credentials";
 import { McpCallCounter } from "../mcp/server";
-import { FleetStore, HUNT_FILE } from "../persistence/fleet";
+import { FleetStore, HUNT_FILE, fleetRootsAt } from "../persistence/fleet";
 import { multiCaseInput } from "../persistence/fixtures";
 import type { StoredReport } from "../persistence/reportStore";
 import {
@@ -174,7 +174,7 @@ class TestCredential extends Context.Service<
   );
 }
 
-const fleet = FleetStore.layer(fleetRoot);
+const fleet = FleetStore.layer(fleetRootsAt(fleetRoot));
 
 /** A session one attempt opened and a second reopened (bug-forge C4 fix 1, L1). */
 const REOPENED_SESSION = "ses_reopened";
@@ -902,7 +902,8 @@ describe("the guard", () => {
     expect(response.status).toBe(200);
     expect(response.body).toMatchObject({
       workspaceRoot,
-      fleetRoot,
+      // Where target folders live (`HUNT_ROOT`): the one-root layout's `targets/`.
+      huntRoot: `${fleetRoot}/targets`,
     });
     expect(String(response.body["sessionId"])).toStartWith("ses_");
   });
@@ -932,7 +933,7 @@ describe("two registries, not one", () => {
   test("health is still unauthenticated and still says one word", async () => {
     const response = await fetch(healthUrl);
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ status: "ok" });
+    expect(await response.json()).toEqual({ status: "ok", version: null });
   });
 });
 
@@ -1324,7 +1325,7 @@ describe("creating a target", () => {
 describe("only the instances a goal's pills name are asked, and a slow one holds nothing (fuq, R1-L7)", () => {
   const ownBase = realpathSync(mkdtempSync(join(tmpdir(), "bit-asked-")));
   const ownWorkspaceRoot = join(ownBase, "ws");
-  const ownFleet = FleetStore.layer(join(ownBase, "hunt"));
+  const ownFleet = FleetStore.layer(fleetRootsAt(join(ownBase, "hunt")));
   const asked = { alpha: 0, beta: 0 };
   let betaTakes: Duration.Input = Duration.zero;
   /** Whether beta's last ask was answered: `false` after one that failed. */
@@ -1555,7 +1556,7 @@ describe("a workspace that would contain the target's own fleet directory", () =
   const ownFleetRoot = join(ownWorkspaceRoot, ".runtime", "hunt");
   /** The fixture's layout, which must keep working: a workspace *inside* the fleet root. */
   const beside = join(ownFleetRoot, "workspaces", "bit-demo");
-  const ownFleet = FleetStore.layer(ownFleetRoot);
+  const ownFleet = FleetStore.layer(fleetRootsAt(ownFleetRoot));
 
   let ownApi = "";
   let ownToken = "";
@@ -7355,7 +7356,9 @@ describe("a live connection that has nothing to say", () => {
     readonly heartbeat: Duration.Duration;
   }): Promise<Endpoint> => {
     const password = `${options.name}-pass`;
-    const ownFleet = FleetStore.layer(join(base, `${options.name}-fleet`));
+    const ownFleet = FleetStore.layer(
+      fleetRootsAt(join(base, `${options.name}-fleet`)),
+    );
     const layer = Layer.unwrap(
       Effect.map(Effect.context<RunNarrations>(), (shared) =>
         ControlPlaneEndpoint.layer({

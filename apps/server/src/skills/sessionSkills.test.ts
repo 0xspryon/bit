@@ -30,7 +30,7 @@ import type { PromptRole } from "@bit/contracts";
 import { Effect, Layer, ManagedRuntime } from "effect";
 
 import { refreshAgents } from "../agent/agentSets";
-import { FleetStore } from "../persistence/fleet";
+import { FleetStore, fleetRootsAt } from "../persistence/fleet";
 import { TargetStores } from "../persistence/targetStores";
 import { isBitWorkerSkill } from "./catalogue";
 import { operatorSkillRole, sessionSkills } from "./sessionSkills";
@@ -60,7 +60,7 @@ const world = async (targets = ["acme"]) => {
   const root = mkdtempSync(join(tmpdir(), "bit-session-skills-"));
   roots.push(root);
   const fleetRoot = join(root, "fleet");
-  const fleet = FleetStore.layer(fleetRoot);
+  const fleet = FleetStore.layer(fleetRootsAt(fleetRoot));
   const runtime = ManagedRuntime.make(
     Layer.mergeAll(fleet, TargetStores.layer.pipe(Layer.provide(fleet))),
   );

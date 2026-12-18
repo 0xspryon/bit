@@ -23,7 +23,7 @@ import { join } from "node:path";
 import type { SkillFolderView } from "@bit/contracts";
 import { Effect, Layer, ManagedRuntime } from "effect";
 
-import { FleetStore } from "../persistence/fleet";
+import { FleetStore, fleetRootsAt } from "../persistence/fleet";
 import { TargetStores } from "../persistence/targetStores";
 import { refreshAgents, setAgentFolder } from "./agentSets";
 import {
@@ -56,7 +56,7 @@ const world = async (targets = ["acme"]) => {
   roots.push(root);
   const work = join(root, "work");
   mkdirSync(work, { recursive: true });
-  const fleet = FleetStore.layer(join(root, "fleet"));
+  const fleet = FleetStore.layer(fleetRootsAt(join(root, "fleet")));
   const runtime = ManagedRuntime.make(
     Layer.mergeAll(fleet, TargetStores.layer.pipe(Layer.provide(fleet))),
   );

@@ -36,7 +36,7 @@ import {
 import { recordModelSwitches, recordPrompts, stubHarness } from "./stubHarness";
 import { turnStopped } from "./turnStop";
 import { McpCredentials } from "../mcp/credentials";
-import { FleetStore } from "../persistence/fleet";
+import { FleetStore, fleetRootsAt } from "../persistence/fleet";
 import { BitSkills } from "../skills/skillStore";
 import type { WorkerUrls } from "../run/supervisor";
 
@@ -315,7 +315,7 @@ const withImporterSessions = async <A>(
       Effect.scoped,
       Effect.provide(
         Layer.mergeAll(
-          FleetStore.layer(join(scratch, "fleet")),
+          FleetStore.layer(fleetRootsAt(join(scratch, "fleet"))),
           McpCredentials.layer,
           options?.skills === undefined
             ? Layer.empty

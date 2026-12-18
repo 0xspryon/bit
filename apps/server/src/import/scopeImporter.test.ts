@@ -108,7 +108,7 @@ import { SESSION_NOT_FOUND_TAG } from "../harness/agentHarness";
 import { ControlPlaneEndpoint } from "../http/controlPlane";
 import { McpCredentials } from "../mcp/credentials";
 import { McpCallCounter } from "../mcp/server";
-import { FleetStore, HUNT_FILE } from "../persistence/fleet";
+import { FleetStore, HUNT_FILE, fleetRootsAt } from "../persistence/fleet";
 import type { DatabaseError } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { projectNarration } from "../run/liveTranscript";
@@ -835,7 +835,7 @@ const world = (readable: readonly string[]) => {
    * nothing erroring anywhere.
    */
   const base = Layer.mergeAll(
-    FleetStore.layer(root),
+    FleetStore.layer(fleetRootsAt(root)),
     heldSettle(script),
     McpCredentials.layer,
     McpCallCounter.layer,

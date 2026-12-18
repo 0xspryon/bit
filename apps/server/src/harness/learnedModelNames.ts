@@ -38,15 +38,15 @@ import { dirname, join } from "node:path";
 
 import { Schema } from "effect";
 
-/** Where one installation keeps its instances' learned names. */
-export const learnedModelNamesDirectory = (huntRoot: string): string =>
-  join(huntRoot, "harness", "model-names");
+/** Where one installation keeps its instances' learned names, under `BIT_CONFIG_DIR`. */
+export const learnedModelNamesDirectory = (configDir: string): string =>
+  join(configDir, "harness", "model-names");
 
 /** One instance's file. Instance ids are slugs (`identity.ts`), so safe as a file name. */
 export const learnedModelNamesFile = (
-  huntRoot: string,
+  configDir: string,
   instanceId: string,
-): string => join(learnedModelNamesDirectory(huntRoot), `${instanceId}.json`);
+): string => join(learnedModelNamesDirectory(configDir), `${instanceId}.json`);
 
 const StoredNames = Schema.Struct({
   /** Catalogue id → the provider's name for it, as a session last reported it. */

@@ -2103,7 +2103,7 @@ export class App {
    * `HUNT_ROOT` is the server's environment and the browser cannot see it — and `""` until
    * the answer arrives, which the form words around rather than filling with a placeholder.
    */
-  fleetRoot = $state("");
+  huntRoot = $state("");
   /** Server-fed: the parent, or `null` at the root. */
   dialogParent = $state<string | null>(null);
   /** Server-fed: the immediate subdirectories of `dialogPath`. */
@@ -2439,7 +2439,7 @@ export class App {
     const call = await this.client.probe(this.serverUrl);
     if (call._tag === "Ok") {
       this.dialogRoot = call.value.workspaceRoot;
-      this.fleetRoot = call.value.fleetRoot;
+      this.huntRoot = call.value.huntRoot;
       this.screen = "welcome";
       await this.loadTargets();
       await this.loadHarnesses();
@@ -6435,7 +6435,7 @@ export class App {
   async loadFleetRoot() {
     const call = await this.client.probe(this.serverUrl);
     if (call._tag === "Ok") {
-      this.fleetRoot = call.value.fleetRoot;
+      this.huntRoot = call.value.huntRoot;
       return;
     }
     if (call._tag === "Refused" && call.error._tag === "Unauthenticated") {

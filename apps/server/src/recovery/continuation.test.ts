@@ -22,7 +22,7 @@ import { Effect } from "effect";
 import { HarnessTransportError } from "../harness/errors";
 import { HarnessResolver } from "../harness/resolver";
 import { STUB_INSTANCE, stubHarness } from "../harness/stubHarness";
-import { FleetStore } from "../persistence/fleet";
+import { FleetStore, fleetRootsAt } from "../persistence/fleet";
 import {
   CONTINUATION_CHAIN_MAX,
   CONTINUATION_CHAIN_WINDOW,
@@ -321,7 +321,10 @@ describe("whether the operator has switched continuation off", () => {
           yield* fleet.setSetting(key, value);
         }
         return yield* continuationAllowed({ fleet, targetId: TARGET });
-      }).pipe(Effect.provide(FleetStore.layer(newRoot())), Effect.orDie),
+      }).pipe(
+        Effect.provide(FleetStore.layer(fleetRootsAt(newRoot()))),
+        Effect.orDie,
+      ),
     );
 
   /** T3 Code's default, and the one that matches what the feature is for. */

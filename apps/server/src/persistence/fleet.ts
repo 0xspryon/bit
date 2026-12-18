@@ -2,11 +2,16 @@
  * Two tiers on disk, and the migration runner that iterates the registry
  * (DECISIONS.md §3 "two tiers", §13 step 2).
  *
+ * Two roots since the release (release design §1): the installation's own folder,
+ * `BIT_CONFIG_DIR`, and `HUNT_ROOT`, which holds one folder per target and nothing else.
+ * `HUNT_ROOT` defaults to `<BIT_CONFIG_DIR>/targets`, which is exactly the one-root layout
+ * this module had before ({@link fleetRootsAt}).
+ *
  * ```
- * <root>/
+ * <configDir>/
  *   control.sqlite                 settings and the target registry
  *   skills/                        bit's own skills, one global read-only copy (`skills/skillStore.ts`)
- *   targets/
+ * <huntRoot>/                      default <configDir>/targets
  *     <target-id>/
  *       hunt.sqlite                the graph, its events and its outbox
  *       evidence/                  content-hashed blobs, deliberately not in SQLite
@@ -79,6 +84,7 @@ import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { Cause, Clock, Context, Effect, Layer, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 
+import { BackupError, ensureUpgradeBackup } from "./backups";
 import { migrateControl } from "./controlMigrations";
 import { foreignJournal, migrate, migrationLoader } from "./migrations";
 import { ObservationStore } from "./store";
@@ -89,10 +95,33 @@ import {
   sqliteLayer,
 } from "./sql";
 
-/** The control database's file name under the fleet root. */
+/** The control database's file name under the config folder. */
 export const CONTROL_FILE = "control.sqlite";
-/** Every target's directory sits under this one. */
+/**
+ * `HUNT_ROOT`'s default folder name under `BIT_CONFIG_DIR` (`@bit/env`'s catalogue), and
+ * the one-root layout's target folder ({@link fleetRootsAt}).
+ */
 export const TARGETS_DIRECTORY = "targets";
+
+/**
+ * The fleet's two roots (release design §1): the installation's own folder
+ * (`BIT_CONFIG_DIR`: `control.sqlite`, `skills/`) and the folder holding one folder per
+ * target (`HUNT_ROOT`).
+ */
+export interface FleetRoots {
+  readonly configDir: string;
+  readonly huntRoot: string;
+}
+
+/**
+ * The one-root layout at `root`: control data at `root`, targets under `root/targets`.
+ * What `BIT_CONFIG_DIR=root` with `HUNT_ROOT` unset gives, and what a fleet root was before
+ * the two were split — so a test that built a fleet at one folder keeps its layout.
+ */
+export const fleetRootsAt = (root: string): FleetRoots => ({
+  configDir: root,
+  huntRoot: `${root}/${TARGETS_DIRECTORY}`,
+});
 /** One target's graph file, inside its own directory. */
 export const HUNT_FILE = "hunt.sqlite";
 /** Where content-hashed evidence blobs go. Out of SQLite, by §3. */
@@ -172,7 +201,10 @@ export class UncheckedRoleDirectory {
 
 /** Every path the fleet layout defines, built from a validated id. */
 export interface FleetPaths {
-  readonly root: string;
+  /** `BIT_CONFIG_DIR`: `control.sqlite` and `skills/` are here. */
+  readonly configDir: string;
+  /** `HUNT_ROOT`: one folder per target, and nothing else. */
+  readonly huntRoot: string;
   readonly controlFile: string;
   /**
    * bit's skills (thin briefing D6): one copy for the whole fleet, beside `control.sqlite`.
@@ -248,7 +280,7 @@ export interface FleetPaths {
 }
 
 /**
- * The layout for one root.
+ * The layout for one pair of roots.
  *
  * Joined with `/` rather than through `node:path` so the shape is identical regardless
  * of platform separators, which is what the registry's stored ids assume. The guard is
@@ -256,7 +288,8 @@ export interface FleetPaths {
  * built from an unvalidated id is the one defect in this module that would not surface
  * as a failed query.
  */
-export const fleetPaths = (root: string): FleetPaths => {
+export const fleetPaths = (roots: FleetRoots): FleetPaths => {
+  const { configDir, huntRoot } = roots;
   const checked = (targetId: string): string => {
     if (!isTargetId(targetId)) {
       throw new Error(`refusing to build a path from target id '${targetId}'`);
@@ -270,21 +303,20 @@ export const fleetPaths = (root: string): FleetPaths => {
     return id;
   };
   return {
-    root,
-    controlFile: `${root}/${CONTROL_FILE}`,
-    skillsDirectory: `${root}/${SKILLS_DIRECTORY}`,
-    targetDirectory: (targetId) =>
-      `${root}/${TARGETS_DIRECTORY}/${checked(targetId)}`,
-    huntFile: (targetId) =>
-      `${root}/${TARGETS_DIRECTORY}/${checked(targetId)}/${HUNT_FILE}`,
+    configDir,
+    huntRoot,
+    controlFile: `${configDir}/${CONTROL_FILE}`,
+    skillsDirectory: `${configDir}/${SKILLS_DIRECTORY}`,
+    targetDirectory: (targetId) => `${huntRoot}/${checked(targetId)}`,
+    huntFile: (targetId) => `${huntRoot}/${checked(targetId)}/${HUNT_FILE}`,
     evidenceDirectory: (targetId) =>
-      `${root}/${TARGETS_DIRECTORY}/${checked(targetId)}/${EVIDENCE_DIRECTORY}`,
+      `${huntRoot}/${checked(targetId)}/${EVIDENCE_DIRECTORY}`,
     planningDirectory: (targetId, roundId) =>
-      `${root}/${TARGETS_DIRECTORY}/${checked(targetId)}/${PLANNING_DIRECTORY}/${checkedRole("round", roundId)}`,
+      `${huntRoot}/${checked(targetId)}/${PLANNING_DIRECTORY}/${checkedRole("round", roundId)}`,
     goalDirectory: (targetId, goalId) =>
-      `${root}/${TARGETS_DIRECTORY}/${checked(targetId)}/${GOAL_DIRECTORY}/${checkedRole("goal", goalId)}`,
+      `${huntRoot}/${checked(targetId)}/${GOAL_DIRECTORY}/${checkedRole("goal", goalId)}`,
     importDirectory: (targetId, importId) =>
-      `${root}/${TARGETS_DIRECTORY}/${checked(targetId)}/${IMPORT_DIRECTORY}/${checkedRole("import", importId)}`,
+      `${huntRoot}/${checked(targetId)}/${IMPORT_DIRECTORY}/${checkedRole("import", importId)}`,
   };
 };
 
@@ -407,6 +439,52 @@ export class ForeignDataFolder {
 }
 
 /**
+ * What a control-migration failure carries as its cause, so the entrypoint can tell it from
+ * any other failure and exit with the status the service does not restart on
+ * ({@link finalStartupFailure}).
+ */
+export class ControlMigrationFailure {
+  readonly _tag = "ControlMigrationFailure";
+  constructor(readonly failure: DatabaseError) {}
+}
+
+/**
+ * The sentence for a boot failure that restarting cannot help (release design §4): a backup
+ * that could not be taken before a due migration, or a control database that did not
+ * migrate. The entrypoint exits with `FINAL_EXIT_STATUS` on it, which the service's
+ * `RestartPreventExitStatus` does not restart. `undefined` for anything else.
+ */
+export const finalStartupFailure = (
+  cause: Cause.Cause<unknown>,
+):
+  | { readonly kind: "backup" | "control-migration"; readonly sentence: string }
+  | undefined => {
+  for (const reason of cause.reasons) {
+    const value = Cause.isFailReason(reason)
+      ? reason.error
+      : Cause.isDieReason(reason)
+        ? reason.defect
+        : undefined;
+    if (value instanceof DatabaseError && value.cause instanceof BackupError) {
+      return {
+        kind: "backup",
+        sentence: `bit did not start: the backup due before migrating could not be taken, so nothing was migrated: ${value.reason}`,
+      };
+    }
+    if (
+      value instanceof DatabaseError &&
+      value.cause instanceof ControlMigrationFailure
+    ) {
+      return {
+        kind: "control-migration",
+        sentence: `bit did not start: ${CONTROL_FILE} did not migrate: ${value.reason}`,
+      };
+    }
+  }
+  return undefined;
+};
+
+/**
  * The one sentence a boot failure should exit with, when it is a refusal of the data folder
  * rather than a crash (goal port P2 review): the operator pointed the server at a folder it
  * must not write, which is an unusable startup input like a malformed `HARNESS_INSTANCES`,
@@ -448,8 +526,8 @@ export const startupRefusal = (
  * target's own failure, as it always has. A folder with no target files yet cannot be told
  * apart from this build's, and nothing in it differs: its control file is this chain's.
  */
-const refuseForeignFolder = Effect.fnUntraced(function* (root: string) {
-  const targetsDirectory = `${root}/${TARGETS_DIRECTORY}`;
+const refuseForeignFolder = Effect.fnUntraced(function* (roots: FleetRoots) {
+  const targetsDirectory = roots.huntRoot;
   if (!existsSync(targetsDirectory)) return;
   const entries = yield* Effect.try({
     try: () => readdirSync(targetsDirectory, { withFileTypes: true }),
@@ -472,7 +550,7 @@ const refuseForeignFolder = Effect.fnUntraced(function* (root: string) {
     if (refusal !== undefined) {
       return yield* new DatabaseError({
         operation: "open",
-        reason: `${root} is a data folder another build of bit wrote, so nothing in it is opened for writing, ${CONTROL_FILE} included: ${refusal.reason}`,
+        reason: `${targetsDirectory} holds data another build of bit wrote, so nothing in it is opened for writing, ${roots.configDir}/${CONTROL_FILE} included: ${refusal.reason}`,
         cause: new ForeignDataFolder(refusal),
       });
     }
@@ -490,32 +568,79 @@ const refuseForeignFolder = Effect.fnUntraced(function* (root: string) {
  * settles on. The folder check ({@link refuseForeignFolder}) sits between the two for
  * the same reason: it must have passed before the control file is opened.
  */
-const controlClientLayer = (root: string) =>
+/** What the fleet does before it opens anything for writing. */
+export interface FleetOptions {
+  /**
+   * A released build's version: when starting it would migrate any database, every
+   * database is backed up first (`backups.ts`, once per from→to pair), and a backup that
+   * cannot be taken fails the layer with a `BackupError` before anything is written.
+   * Absent from source, which takes no backups.
+   */
+  readonly upgradeBackup?: { readonly toVersion: string } | undefined;
+}
+
+const controlClientLayer = (roots: FleetRoots, options: FleetOptions) =>
   Layer.unwrap(
-    Effect.try({
-      try: () => mkdirSync(root, { recursive: true }),
-      catch: (cause) =>
-        new DatabaseError({
-          operation: "open",
-          reason: `could not create the fleet root ${root}`,
-          cause,
-        }),
-    }).pipe(
+    Effect.forEach([roots.configDir, roots.huntRoot], (directory) =>
+      Effect.try({
+        try: () => mkdirSync(directory, { recursive: true }),
+        catch: (cause) =>
+          new DatabaseError({
+            operation: "open",
+            reason: `could not create the folder ${directory}`,
+            cause,
+          }),
+      }),
+    ).pipe(
       // A folder another build wrote is refused before its control file is opened.
-      Effect.andThen(refuseForeignFolder(root)),
-      Effect.as(sqliteLayer(`${root}/${CONTROL_FILE}`)),
+      Effect.andThen(refuseForeignFolder(roots)),
+      // Then, in a release, the backup a due migration needs — before anything is opened
+      // for writing, so a failed backup leaves every file as it was.
+      Effect.andThen(
+        options.upgradeBackup === undefined
+          ? Effect.void
+          : ensureUpgradeBackup(roots, options.upgradeBackup.toVersion).pipe(
+              Effect.tap(({ outcome, backup }) =>
+                outcome === "taken"
+                  ? Effect.logInfo(
+                      `a migration is due: every database backed up into ${backup?.directory ?? ""}`,
+                    )
+                  : Effect.void,
+              ),
+              // Carried as the cause of an `open` failure, so the layer's error stays the
+              // one every caller already handles; `finalStartupFailure` finds it there.
+              Effect.mapError(
+                (error) =>
+                  new DatabaseError({
+                    operation: "open",
+                    reason: error.reason,
+                    cause: error,
+                  }),
+              ),
+            ),
+      ),
+      Effect.as(sqliteLayer(`${roots.configDir}/${CONTROL_FILE}`)),
     ),
   );
 
-const makeFleet = Effect.fnUntraced(function* (root: string) {
+const makeFleet = Effect.fnUntraced(function* (roots: FleetRoots) {
   const sql = yield* SqlClient.SqlClient;
-  const paths = fleetPaths(root);
+  const paths = fleetPaths(roots);
 
   // The control chain, before the service is published. A control database that did not
   // migrate means there is no registry, so there is nothing to serve and nothing to
   // degrade to: this is the one failure in this module that is fatal. (A folder another
   // build wrote was refused before the control file was opened: `controlClientLayer`.)
-  const appliedControl = yield* migrateControl;
+  const appliedControl = yield* migrateControl.pipe(
+    Effect.mapError(
+      (failure) =>
+        new DatabaseError({
+          operation: failure.operation,
+          reason: failure.reason,
+          cause: new ControlMigrationFailure(failure),
+        }),
+    ),
+  );
   if (appliedControl.length > 0) {
     yield* Effect.logInfo(
       `control migrations applied: ${appliedControl
@@ -1024,15 +1149,15 @@ export class FleetStore extends Context.Service<
   }
 >()("bit/persistence/FleetStore") {
   /**
-   * Opens and migrates `<root>/control.sqlite` before publishing the service.
+   * Opens and migrates `<configDir>/control.sqlite` before publishing the service.
    *
    * It does **not** sweep the fleet: migrating N target files at layer construction
    * would make every consumer of the registry pay for it, and the sweep is a startup
    * step a caller decides to take. `main.ts` takes it.
    */
-  static readonly layer = (root: string) =>
-    Layer.effect(FleetStore, makeFleet(root)).pipe(
-      Layer.provide(controlClientLayer(root)),
+  static readonly layer = (roots: FleetRoots, options: FleetOptions = {}) =>
+    Layer.effect(FleetStore, makeFleet(roots)).pipe(
+      Layer.provide(controlClientLayer(roots, options)),
     );
 }
 

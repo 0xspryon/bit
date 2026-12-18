@@ -27,8 +27,8 @@ describe("main.ts provides bit's skills (thin briefing D review L3)", () => {
   });
 
   test("the skills root is the fleet's skills directory", () => {
-    expect(main).toContain(
-      "const SKILLS_DIRECTORY = fleetPaths(HUNT_ROOT).skillsDirectory;",
+    expect(main).toMatch(
+      /const SKILLS_DIRECTORY = fleetPaths\(\{\s*configDir: CONFIG_DIR,\s*huntRoot: HUNT_ROOT,\s*\}\)\.skillsDirectory;/u,
     );
   });
 });

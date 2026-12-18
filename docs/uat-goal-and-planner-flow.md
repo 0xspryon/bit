@@ -48,7 +48,8 @@ printf 'hello from uat\n' > /tmp/uat/notes.txt
 **0.3** Start the app with every knob set explicitly, so later steps can change one.
 
 ```sh
-HUNT_ROOT=/tmp/uat/hunt \
+BIT_CONFIG_DIR=/tmp/uat/hunt \
+HUNT_ROOT=/tmp/uat/hunt/targets \
 WORKSPACE_ROOT=/tmp/uat \
 BIT_PASSWORD=uat \
 GOAL_BRIEFING_MAX_CHARS=320000 \

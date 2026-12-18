@@ -2,6 +2,12 @@
   "name": "@bit/server",
   "private": true,
   "type": "module",
+  "exports": {
+    "./backups": "./src/persistence/backups.ts",
+    "./fleet": "./src/persistence/fleet.ts",
+    "./release": "./src/release.ts",
+    "./sql": "./src/persistence/sql.ts"
+  },
   "scripts": {
     "dev": "bun --watch src/main.ts",
     "build": "bun build src/main.ts src/harness/claudeHistoryWorker.ts src/harness/piBitTools.extension.ts --target=bun --packages=external --outdir=dist --entry-naming=[name].[ext]",

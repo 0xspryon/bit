@@ -12,7 +12,8 @@
   ],
   "scripts": {
     "prepare": "effect-tsgo patch --no-typescript --oxlint",
-    "dev": "turbo run dev",
+    "dev": "bun scripts/dev.ts",
+    "release": "bun scripts/release.ts",
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",

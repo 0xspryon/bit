@@ -54,7 +54,7 @@ import {
   stubHarness,
 } from "../harness/stubHarness";
 import { McpCredentials, type IssuedCredential } from "../mcp/credentials";
-import { FleetStore } from "../persistence/fleet";
+import { FleetStore, fleetRootsAt } from "../persistence/fleet";
 import { RunNarrations, type RunNarration } from "../run/narration";
 
 const base = mkdtempSync(join(tmpdir(), "bit-conversations-"));
@@ -159,7 +159,7 @@ const world = (options: WorldOptions = {}) =>
     const scope = yield* Scope.make();
     const context = yield* Layer.buildWithScope(
       Layer.mergeAll(
-        FleetStore.layer(fleetRoot),
+        FleetStore.layer(fleetRootsAt(fleetRoot)),
         McpCredentials.layer,
         RunNarrations.layer,
       ),

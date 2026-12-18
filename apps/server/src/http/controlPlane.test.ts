@@ -162,7 +162,8 @@ describe("the health route", () => {
     const response = await fetch(healthUrl);
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toContain("application/json");
-    expect(await response.json()).toEqual({ status: "ok" });
+    // `version` is the release's; from source there is none.
+    expect(await response.json()).toEqual({ status: "ok", version: null });
   });
 
   test("a bearer token is neither required nor rejected", async () => {
@@ -180,10 +181,13 @@ describe("the health route", () => {
 
   test("health says nothing about the store, the harness or any attempt", async () => {
     // A liveness answer that reports internal state is a reconnaissance surface, and
-    // one that fails when a subsystem is slow cannot be used for liveness at all.
+    // one that fails when a subsystem is slow cannot be used for liveness at all. The
+    // release's version is the one other key (release design §2): what is installed, not
+    // what state anything is in.
     const body = await (await fetch(healthUrl)).text();
     expect(Object.keys(JSON.parse(body) as Record<string, unknown>)).toEqual([
       "status",
+      "version",
     ]);
   });
 });

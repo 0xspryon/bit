@@ -50,7 +50,7 @@ import { RunNarrations } from "../run/narration";
 import { RunSupervisor, WorkerEndpoints } from "../run/supervisor";
 
 import { multiCaseWireArgs, openStartedGoal } from "../persistence/fixtures";
-import { FleetStore } from "../persistence/fleet";
+import { FleetStore, fleetRootsAt } from "../persistence/fleet";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { ControlPlaneEndpoint } from "../http/controlPlane";
 import {
@@ -83,7 +83,7 @@ const bindingFor = (targetId: string): AttemptBinding => ({
   attemptFence: 0,
 });
 
-const fleet = FleetStore.layer(fleetRoot);
+const fleet = FleetStore.layer(fleetRootsAt(fleetRoot));
 const stores = TargetStores.layer.pipe(Layer.provide(fleet));
 
 /**

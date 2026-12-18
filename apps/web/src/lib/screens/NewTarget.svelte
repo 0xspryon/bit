@@ -43,7 +43,7 @@
    * The directory the hunt database actually goes in, which is **not** the chosen folder.
    *
    * This line used to preview `<chosen folder>/<name>-<id>/hunt.sqlite`, and no such file
-   * has ever been written: `fleet.paths.huntFile` is `<fleet root>/targets/<id>/hunt.sqlite`
+   * has ever been written: `fleet.paths.huntFile` is `<HUNT_ROOT>/<id>/hunt.sqlite`
    * (`persistence/fleet.ts`), so the folder the operator nominates is left empty. The claim
    * was load-bearing rather than cosmetic. An operator who reads "the database is written
    * here" has no reason to suspect that the folder they choose has anything to do with
@@ -54,12 +54,12 @@
    * It names the directory and not the file. The id is `toTargetId(name)`, derived on the
    * server, and the layout constants are in `persistence/fleet.ts`; spelling the whole
    * path here would mean a second implementation of both, and a second implementation of
-   * this path is exactly how the first wrong preview came about. The fleet root is the
-   * server's own answer (`SessionProbe.fleetRoot`), and until it arrives the sentence is
+   * this path is exactly how the first wrong preview came about. `HUNT_ROOT` is the
+   * server's own answer (`SessionProbe.huntRoot`), and until it arrives the sentence is
    * told without a path rather than with a guessed one.
    */
   let databaseDirectory = $derived(
-    app.fleetRoot === "" ? "" : `${app.fleetRoot}/targets/`,
+    app.huntRoot === "" ? "" : `${app.huntRoot}/`,
   );
 </script>
 
