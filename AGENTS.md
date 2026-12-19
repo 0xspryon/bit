@@ -80,9 +80,16 @@
   `systemd-run --user --scope -q -p MemoryMax=1G -p MemorySwapMax=0 timeout 900 <command>`
   (e.g. `… bun run test`). The operator's machine has little memory to spare, and a test
   that runs away takes the machine and every agent on it down; under the limit only that
-  test process dies. The whole of `bun run test` fits (measured peak: server suite 386 MB,
-  web DOM suite 294 MB), so a run killed at 1 GB is a bug to investigate, not a reason to
-  raise the limit. Typecheck, build and install are not tests and do not fit in 1 GB
+  test process dies. `bun run test` runs one package at a time (`--concurrency=1` in the
+  root script), and the whole of it fits: under one 1 GB scope, with `TMPDIR` off `/tmp`
+  and `timeout 2400`, the scope's `memory.peak` was 960 MB (945 s) against 980 MB
+  (1149 s) when turbo ran the packages side by side (round lan, 2026-12-19). That
+  `memory.peak` counts page cache as well as the processes, which is why it sits near
+  the limit without anything being killed; the kernel reclaims the cache first. Running
+  one package at a time also ended the two failures that came only from load (an ST3c
+  briefing test past its 5 s timeout, the Pi SIGKILL containment test). A run killed at
+  1 GB is a bug to investigate, not a reason to raise the limit. Give it
+  `timeout 2400`, not 900: the server suite alone takes about 15 minutes. Typecheck, build and install are not tests and do not fit in 1 GB
   (measured: the server's `tsc` alone peaks at 1.12 GB, `vite build` at 1.1 GB), so run
   them one package at a time under a 2 GB limit instead:
   `systemd-run --user --scope -q -p MemoryMax=2G -p MemorySwapMax=0 timeout 900 bun run typecheck --concurrency=1`,
