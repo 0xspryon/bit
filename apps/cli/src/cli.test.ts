@@ -56,7 +56,13 @@ import {
   handOffPassword,
   readHandedOffPassword,
 } from "./passwordHandoff";
-import { networkLines, networkUrls, PLAIN_HTTP_WARNING } from "./network";
+import {
+  listeningLines,
+  networkLines,
+  networkUrls,
+  PLAIN_HTTP_WARNING,
+} from "./network";
+import { missingAddress, type Listening } from "@bit/server/listening";
 import { boundAddresses, checkBind, portInUse } from "./port";
 import { systemdRunArguments, timeoutStopSeconds, unitName } from "./unit";
 
@@ -380,15 +386,26 @@ describe("BIT_HOST in the CLI (round lan)", () => {
     expect(await checkBind(port, "127.0.0.2")).toBe("free");
   });
 
-  test("bit start refuses an address this machine does not have, by name", async () => {
+  test("bit start starts with an address this machine does not have, and says so from the server (lan review L3)", async () => {
     // 192.0.2.0/24 is TEST-NET-1: never a local address.
     const configDir = await configFolder(["BIT_HOST=192.0.2.7"]);
-    const fake = fakeHost();
-    const refusal = await rejection(start(configDir, fake.host));
-    expect(refusal.message).toContain(
-      "BIT_HOST=192.0.2.7 is not an address of this machine, so bit was not started.",
+    const port = Number(
+      /PORT=(\d+)/u.exec(readFileSync(join(configDir, "bit.env"), "utf8"))?.[1],
     );
-    expect(fake.runs).toEqual([]);
+    const missing = missingAddress("192.0.2.7", port, "EADDRNOTAVAIL", 30);
+    const fake = fakeHost({
+      listening: () =>
+        Promise.resolve({
+          port,
+          configured: "192.0.2.7",
+          bound: ["127.0.0.1"],
+          missing,
+        }),
+    });
+    await start(configDir, fake.host);
+    expect(fake.runs).toHaveLength(1);
+    expect(fake.out).toContain(`  ${missing.sentence}`);
+    expect(fake.out.join("\n")).not.toContain("http://192.0.2.7");
   });
 
   test("bit start refuses a port taken on the exposed address", async () => {
@@ -456,14 +473,84 @@ describe("BIT_HOST in the CLI (round lan)", () => {
 
   test("bit status says where bit is reachable, and that it is plain HTTP", async () => {
     const configDir = await configFolder(["BIT_HOST=192.168.1.20"]);
+    const port = Number(
+      /PORT=(\d+)/u.exec(readFileSync(join(configDir, "bit.env"), "utf8"))?.[1],
+    );
+    const fake = fakeHost({
+      unitStatus: () => RUNNING,
+      health: () => Promise.resolve({ status: "ok", version: null }),
+      listening: () =>
+        Promise.resolve({
+          port,
+          configured: "192.168.1.20",
+          bound: ["127.0.0.1", "192.168.1.20"],
+          missing: null,
+        }),
+    });
+    await status(configDir, fake.host);
+    expect(fake.out.join("\n")).toContain(
+      `  on the network (BIT_HOST=192.168.1.20): http://192.168.1.20:${String(port)}\n${PLAIN_HTTP_WARNING}`,
+    );
+  });
+
+  test("bit status reports what the server bound, not what bit.env says (lan review L4)", async () => {
+    // bit.env was edited to every interface while the server runs on an address it could
+    // not bind: nothing answers on the network, and status must not list URLs.
+    const configDir = await configFolder(["BIT_HOST=0.0.0.0"]);
+    const port = Number(
+      /PORT=(\d+)/u.exec(readFileSync(join(configDir, "bit.env"), "utf8"))?.[1],
+    );
+    const missing = missingAddress("192.168.0.186", port, "EADDRNOTAVAIL", 30);
+    const fake = fakeHost({
+      unitStatus: () => RUNNING,
+      health: () => Promise.resolve({ status: "ok", version: null }),
+      listening: () =>
+        Promise.resolve({
+          port,
+          configured: "192.168.0.186",
+          bound: ["127.0.0.1"],
+          missing,
+        }),
+    });
+    await status(configDir, fake.host);
+    const said = fake.out.join("\n");
+    expect(said).not.toContain("on the network (");
+    expect(said).not.toContain("http://192.168.");
+    expect(said).toContain(`  ${missing.sentence}`);
+    expect(said).toContain(
+      "  bit.env now says BIT_HOST=0.0.0.0; that applies at the next start: bit stop, then bit start",
+    );
+  });
+
+  test("not running, bit status names BIT_HOST as bit.env's, for the next start", async () => {
+    const configDir = await configFolder(["BIT_HOST=192.168.1.20"]);
     const fake = fakeHost();
     await status(configDir, fake.host);
-    const port = /PORT=(\d+)/u.exec(
-      readFileSync(join(configDir, "bit.env"), "utf8"),
-    )?.[1];
-    expect(fake.out.join("\n")).toContain(
-      `  on the network (BIT_HOST=192.168.1.20): http://192.168.1.20:${port ?? ""}\n${PLAIN_HTTP_WARNING}`,
+    const said = fake.out.join("\n");
+    expect(said).toContain(
+      "  on the network: BIT_HOST=192.168.1.20 in bit.env, from the next start; bit is not running",
     );
+    expect(said).not.toContain("http://192.168.1.20");
+  });
+
+  test("the lines from a server's answer: bound URLs, a missing address, a changed bit.env", () => {
+    const answer: Listening = {
+      port: 9292,
+      configured: "::",
+      bound: ["::"],
+      missing: null,
+    };
+    expect(listeningLines(answer, "::", interfaces)).toEqual([
+      "  on the network (BIT_HOST=::): http://192.168.1.20:9292, http://[fd00::20]:9292",
+      PLAIN_HTTP_WARNING,
+    ]);
+    expect(
+      listeningLines(
+        { port: 9292, configured: null, bound: ["127.0.0.1"], missing: null },
+        undefined,
+        interfaces,
+      ),
+    ).toEqual([]);
   });
 
   test("unset, bit status says nothing about the network", async () => {
@@ -578,6 +665,8 @@ const fakeHost = (overrides: Partial<Host> = {}) => {
     // Up as soon as systemd-run has started it.
     health: () =>
       Promise.resolve(launched ? { status: "ok", version: null } : undefined),
+    // A server that gives no listening answer: the lines fall back to bit.env.
+    listening: () => Promise.resolve(undefined),
     journal: () => "(the journal)",
     confirm: (question) => {
       questions.push(question);

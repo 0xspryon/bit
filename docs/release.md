@@ -141,15 +141,39 @@ bit stop && bit start
   refused, before anything starts. The setting is `BIT_HOST`, not `HOST`: zsh sets `HOST`
   to the machine's name in every shell.
 - `bit start`, `bit status` and `bit open` print the network address(es) to open, such as
-  `http://192.168.1.20:9292`. `bit start` checks that the port is free on every address the
-  server will bind, and refuses an address this machine does not have.
+  `http://192.168.1.20:9292`. They ask the running server what it actually bound, over
+  loopback, so after an edit to `bit.env` they still describe the running server, and say
+  that the edit applies at the next start. `bit start` checks that the port is free on
+  every address the server will bind.
+- **A single address must be on this machine when bit starts, or bit serves loopback only
+  until it is.** If Wi-Fi is not up yet, or the network handed this machine a different
+  address, the server still starts on `127.0.0.1` (agents and this machine's browser keep
+  working), says so in one sentence in its log, in `bit start` and in `bit status`, and
+  tries the address again every 30 seconds: when it comes back, bit answers on it without
+  a restart. An address that changed for good is never served until `BIT_HOST` names the
+  new one. **So give this machine a fixed address on the home network:** a DHCP
+  reservation in the router for its MAC address, or a static address. `0.0.0.0` avoids the
+  question but also opens bit on every VPN interface (above).
 
 **What the network reaches:** the web app, the browser API (after signing in with the
 server password) and `/api/v1/health`. **What it does not:** every route an agent calls.
 The MCP endpoints answer only peers on this machine, whatever `BIT_HOST` says; a peer on the
-network gets `404` before the route runs. This is checked against the browser contract
-(`BitApi`), not a list of agent paths, so a route added later is refused to the network
-unless it is declared there. The URLs bit hands its agents stay `http://127.0.0.1:<port>/…`.
+network gets `404` before the route runs. The network reaches only the routes bit
+registers as the browser's — the browser contract (`BitApi`), the web app's one route and
+health — so any route added later, under `/api` or not, is refused to the network unless
+it is registered with them. The decision is made on the route the server's own router
+matches for the request, so no spelling of a path (`%61pi`, mixed case, `%2F`, `..`) reaches
+a different route than the one checked. The URLs bit hands its agents stay
+`http://127.0.0.1:<port>/…`.
+
+**Wrong passwords are slowed down.** Five wrong passwords from one address, then that
+address is refused for 30 seconds, doubling up to 5 minutes; the password is not even
+checked while it is refused, and parallel guesses count before they are checked. An IPv6
+device is counted by its /64, so changing its address does not reset the count. On this
+machine the refusal never lasts more than 30 seconds, so your own typos never lock you out
+for long — but a program on this machine that keeps guessing can keep re-arming it, and a
+browser already signed in is not affected either way. If you choose your own password with
+`BIT_PASSWORD`, make it long: the generated one is out of reach of guessing at any rate.
 
 **It is plain HTTP.** The page, the server password and the session token cross the network
 unencrypted. Turn it on only on a network you trust, and unset `BIT_HOST` again when you no

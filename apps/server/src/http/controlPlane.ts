@@ -78,6 +78,12 @@ import {
   makeNetworkReach,
   rememberPeer,
 } from "./networkReach";
+import {
+  LISTENING_PATH,
+  missingAddress,
+  type Listening,
+  type MissingAddress,
+} from "./listening";
 import { logServerFaults } from "./serverFaults";
 
 /** The one path the health route answers on, under the shared API prefix. */
@@ -159,6 +165,13 @@ export const CONTROL_PLANE_IDLE_TIMEOUT = Math.min(
 /** The address every agent URL names, and the listener's unless `BIT_HOST` says more. */
 export const LOOPBACK_HOST = "127.0.0.1";
 
+/**
+ * How often a `BIT_HOST` address bit could not bind is tried again (lan review L3): Wi-Fi
+ * that comes up after bit, or a DHCP lease that comes back with the same address, is then
+ * served without a restart.
+ */
+export const REBIND_INTERVAL_MS = 30 * 1000;
+
 export type ControlPlaneRoutes = Layer.Layer<
   never,
   never,
@@ -175,10 +188,12 @@ export interface ControlPlaneHandle {
   /** The port the listener took: {@link origin}'s, and the exposed address's too. */
   readonly port: number;
   /**
-   * The addresses listened on, loopback first: `["127.0.0.1"]` unless `BIT_HOST` says
-   * more (round "lan").
+   * The addresses listened on right now, loopback first: `["127.0.0.1"]` unless `BIT_HOST`
+   * says more (round "lan"), and without a `BIT_HOST` address bit could not bind yet.
    */
   readonly hosts: readonly string[];
+  /** What is bound and what is missing, as `GET /api/v1/listening` tells the CLI. */
+  readonly listening: Effect.Effect<Listening>;
   /** Where a **worker attempt**'s MCP client connects. `record_observation` is here. */
   readonly mcpUrl: string;
   /**
@@ -325,6 +340,8 @@ export class ControlPlaneEndpoint extends Context.Service<
      * the server's own sentence could be.
      */
     readonly maxRequestBodySize?: number | undefined;
+    /** How often a missing `BIT_HOST` address is tried again; tests only. */
+    readonly rebindIntervalMs?: number | undefined;
   }) =>
     Layer.effect(
       ControlPlaneEndpoint,
@@ -346,6 +363,30 @@ export class ControlPlaneEndpoint extends Context.Service<
         // health. The rest — the MCP endpoints, `extraRoutes`, anything added later — are
         // loopback only without a line of their own (`networkReach.ts`).
         const reach = yield* makeNetworkReach;
+
+        // What is bound, for `GET /api/v1/listening` and the startup log (lan review L3, L4).
+        const configuredHost = options.host;
+        const bound: string[] = [];
+        let missing: MissingAddress | undefined;
+        let boundPort = 0;
+        const listeningNow = (): Listening => ({
+          port: boundPort,
+          configured: configuredHost ?? null,
+          bound: [...bound],
+          missing: missing ?? null,
+        });
+        // Loopback only, like every route not passed as the network's: a peer on the
+        // network does not learn this machine's addresses from it.
+        const listeningRoute = Layer.effectDiscard(
+          Effect.gen(function* () {
+            const router = yield* HttpRouter.HttpRouter;
+            yield* router.add(
+              "GET",
+              LISTENING_PATH,
+              Effect.sync(() => HttpServerResponse.jsonUnsafe(listeningNow())),
+            );
+          }),
+        );
         const application = Layer.mergeAll(
           Layer.mergeAll(
             mcpApplicationLayer({
@@ -366,6 +407,7 @@ export class ControlPlaneEndpoint extends Context.Service<
                 : { workers: options.workers }),
               ...(options.tasks === undefined ? {} : { tasks: options.tasks }),
             }),
+            listeningRoute,
             options.extraRoutes ?? Layer.empty,
           ).pipe(Layer.provide(reach.loopbackOnly)),
           Layer.mergeAll(
@@ -414,41 +456,91 @@ export class ControlPlaneEndpoint extends Context.Service<
 
         const listen = (hostname: string, port: number) =>
           Effect.acquireRelease(
-            Effect.sync(() =>
-              Bun.serve({
-                hostname,
-                port,
-                // See `CONTROL_PLANE_IDLE_TIMEOUT`. Unset, Bun's ten-second default closes
-                // every idle live-transcript connection before its heartbeat can fire.
-                idleTimeout: options.idleTimeout ?? CONTROL_PLANE_IDLE_TIMEOUT,
-                ...(options.maxRequestBodySize === undefined
-                  ? {}
-                  : { maxRequestBodySize: options.maxRequestBodySize }),
-                fetch: serveRequest,
-              }),
-            ),
+            Effect.try({
+              try: () =>
+                Bun.serve({
+                  hostname,
+                  port,
+                  // See `CONTROL_PLANE_IDLE_TIMEOUT`. Unset, Bun's ten-second default closes
+                  // every idle live-transcript connection before its heartbeat can fire.
+                  idleTimeout:
+                    options.idleTimeout ?? CONTROL_PLANE_IDLE_TIMEOUT,
+                  ...(options.maxRequestBodySize === undefined
+                    ? {}
+                    : { maxRequestBodySize: options.maxRequestBodySize }),
+                  fetch: serveRequest,
+                }),
+              catch: (cause) => cause,
+            }),
             (running) => Effect.promise(() => running.stop(true)),
           );
 
         const host = options.host ?? LOOPBACK_HOST;
         const everyInterface = host === "0.0.0.0" || host === "::";
         // Loopback first, always — unless every interface includes it — so the port is
-        // known before an exposed address is bound beside it.
-        const server = yield* listen(
-          everyInterface ? host : LOOPBACK_HOST,
-          options.port ?? 0,
+        // known before an exposed address is bound beside it. Loopback failing to bind is
+        // fatal: nothing, not even an agent, could reach this server.
+        const server = yield* Effect.orDie(
+          listen(everyInterface ? host : LOOPBACK_HOST, options.port ?? 0),
         );
-        const hosts = [everyInterface ? host : LOOPBACK_HOST];
+        boundPort = server.port ?? 0;
+        bound.push(everyInterface ? host : LOOPBACK_HOST);
         if (!everyInterface && host !== LOOPBACK_HOST) {
-          yield* listen(host, server.port ?? 0);
-          hosts.push(host);
+          /**
+           * **An exposed address that cannot be bound does not take loopback down** (lan
+           * review L3). A `BIT_HOST` address missing at a (re)start — Wi-Fi not up yet, a
+           * DHCP lease that changed — used to end the process with a raw `EADDRNOTAVAIL`,
+           * and the agents and the local browser went with it. Now loopback is served, the
+           * reason is said in one sentence, and the address is tried again every
+           * {@link REBIND_INTERVAL_MS} until it binds.
+           */
+          const interval = options.rebindIntervalMs ?? REBIND_INTERVAL_MS;
+          const codeOf = (cause: unknown) => {
+            const code = (cause as { readonly code?: unknown } | undefined)
+              ?.code;
+            return typeof code === "string" ? code : undefined;
+          };
+          const bindExposed = Effect.gen(function* () {
+            const attempt = yield* Effect.result(listen(host, boundPort));
+            if (attempt._tag === "Success") {
+              bound.push(host);
+              missing = undefined;
+              return true;
+            }
+            missing = missingAddress(
+              host,
+              boundPort,
+              codeOf(attempt.failure),
+              Math.max(1, Math.round(interval / 1000)),
+            );
+            return false;
+          });
+          if (!(yield* bindExposed)) {
+            yield* Effect.logWarning(missing?.sentence ?? "");
+            yield* Effect.forkScoped(
+              Effect.gen(function* () {
+                while (true) {
+                  yield* Effect.sleep(interval);
+                  if (yield* bindExposed) {
+                    yield* Effect.logInfo(
+                      `listening on ${host} again (BIT_HOST): the network reaches the web app, the browser API and health`,
+                    );
+                    return;
+                  }
+                }
+              }),
+            );
+          }
         }
 
         const origin = `http://${LOOPBACK_HOST}:${String(server.port)}`;
         return ControlPlaneEndpoint.of({
           origin,
-          port: server.port ?? 0,
-          hosts,
+          port: boundPort,
+          get hosts() {
+            return [...bound];
+          },
+          listening: Effect.sync(listeningNow),
           mcpUrl: `${origin}${MCP_PATH}`,
           plannerMcpUrl: `${origin}${PLANNER_MCP_PATH}`,
           challengerMcpUrl: `${origin}${CHALLENGER_MCP_PATH}`,

@@ -118,6 +118,7 @@ import { Cause, Context, Effect, Exit, Latch, Layer } from "effect";
 import { browserApiRoutes } from "./http/browserApi";
 import { BrowserSessions, ensureServerPassword } from "./http/browserSessions";
 import { ControlPlaneEndpoint } from "./http/controlPlane";
+import { hostPort } from "./http/listening";
 import { webAppRoutes } from "./http/webApp";
 import { resolveRoot } from "./http/folders";
 import {
@@ -1771,10 +1772,17 @@ const program = Effect.gen(function* () {
     ),
   );
   console.log(`bit control plane: ${control.healthUrl}`);
-  if (HOST !== undefined && HOST !== "127.0.0.1") {
-    // Said at every start, since it is the one setting that puts bit on the network.
+  // Said at every start, since it is the one setting that puts bit on the network. An
+  // address that could not be bound was said by the listener already, in one sentence,
+  // and is tried again (lan review L3).
+  const listening = yield* control.listening;
+  if (
+    HOST !== undefined &&
+    HOST !== "127.0.0.1" &&
+    listening.missing === null
+  ) {
     console.log(
-      `  listening on ${HOST}:${String(control.port)} as well as loopback (BIT_HOST): the web app, the browser API and health answer the network over plain HTTP; every agent route answers loopback only`,
+      `  listening on ${hostPort(HOST, control.port)}${HOST === "0.0.0.0" || HOST === "::" ? ", every interface" : " as well as loopback"} (BIT_HOST): the web app, the browser API and health answer the network over plain HTTP; every agent route answers loopback only`,
     );
   }
   console.log(`  mcp, worker tools (bearer required):  ${control.mcpUrl}`);

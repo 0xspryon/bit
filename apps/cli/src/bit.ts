@@ -69,7 +69,7 @@ import {
   leftoverHandOff,
   readHandedOffPassword,
 } from "./passwordHandoff";
-import { networkLines } from "./network";
+import { listeningLines, networkLines } from "./network";
 import { checkBind } from "./port";
 import { systemdRunArguments, unitName } from "./unit";
 
@@ -328,13 +328,11 @@ export const start = async (
     host.out(running);
     return;
   }
-  // The addresses the server will bind, BIT_HOST's included (round "lan").
+  // The addresses the server will bind, BIT_HOST's included (round "lan"). An address this
+  // machine does not have is no reason not to start (lan review L3): the server listens on
+  // loopback, says so, and binds the address when it appears; the lines after the start say
+  // it from the server's own answer.
   const bind = await checkBind(install.settings.port, install.settings.host);
-  if (bind === "no-such-address") {
-    throw new Refusal(
-      `BIT_HOST=${install.settings.host ?? ""} is not an address of this machine, so bit was not started. Set BIT_HOST in ${join(configDir, BIT_ENV_FILE)} to one of its addresses, or 0.0.0.0 for every interface.`,
-    );
-  }
   if (bind === "in-use") {
     throw new Refusal(
       `port ${String(install.settings.port)} is in use${install.settings.host === undefined ? "" : ` on ${install.settings.host} or loopback`}, so bit was not started. Stop what holds it, or set PORT in ${join(configDir, BIT_ENV_FILE)}.`,
@@ -416,8 +414,7 @@ export const start = async (
     throw new Refusal(`see: journalctl --user -u ${install.unit}${lost}`);
   }
   host.out(`bit ${answer.version ?? VERSION} is running at ${install.url}`);
-  for (const line of networkLines(install.settings.host, install.settings.port))
-    host.out(line);
+  for (const line of await boundLines(install, host)) host.out(line);
   host.out(`  service ${install.unit}; data in ${configDir}`);
   const passwordFile = join(configDir, FIRST_PASSWORD_FILE);
   if (existsSync(passwordFile)) {
@@ -432,6 +429,31 @@ export const start = async (
       "  it is shown once and not kept. To set another: BIT_PASSWORD=… bit stop && bit start",
     );
   }
+};
+
+/**
+ * The network lines for a running server, from what it bound (lan review L4): its own
+ * loopback-only answer. A server too old to give one is described from `bit.env`, as
+ * before.
+ */
+const boundLines = async (
+  install: Installation,
+  host: Host,
+): Promise<readonly string[]> => {
+  const listening = await host.listening(install.url);
+  return listening === undefined
+    ? networkLines(install.settings.host, install.settings.port)
+    : listeningLines(listening, install.settings.host);
+};
+
+/** What `status` says of the network when bit is not running: only what `bit.env` asks for. */
+const configuredLines = (install: Installation): readonly string[] => {
+  const configured = install.settings.host;
+  return configured === undefined || configured === "127.0.0.1"
+    ? []
+    : [
+        `  on the network: BIT_HOST=${configured} in bit.env, from the next start; bit is not running`,
+      ];
 };
 
 /** Says what a stop would interrupt and asks, unless `--yes`. `false`: not confirmed. */
@@ -516,7 +538,9 @@ export const status = async (
     `bit: ${state === "active" ? "running" : state}${answer === undefined ? "" : answer.status === "ok" ? ", healthy" : ""} (${install.unit})`,
     `  version:   ${answer?.version ?? `${VERSION} installed`}${state === "active" ? "" : `; last ran here: ${lastRunVersion(configDir).version}`}`,
     `  url:       ${install.url}`,
-    ...networkLines(install.settings.host, install.settings.port),
+    ...(answer === undefined
+      ? configuredLines(install)
+      : await boundLines(install, host)),
     `  config:    ${configDir}`,
     `  targets:   ${install.roots.huntRoot}`,
     `  up since:  ${state === "active" && unit.since !== "" ? unit.since : "-"}`,
@@ -541,10 +565,12 @@ const logs = (configDir: string, follow: boolean): number => {
   return shown.exitCode;
 };
 
-const open = (configDir: string): void => {
-  const install = installation(configDir, false);
-  for (const line of networkLines(install.settings.host, install.settings.port))
-    console.log(line);
+const open = async (
+  configDir: string,
+  host: Host = liveHost,
+): Promise<void> => {
+  const install = installation(configDir, false, host.shell);
+  for (const line of await boundLines(install, host)) host.out(line);
   try {
     const opened = Bun.spawnSync(["xdg-open", install.url], {
       env: process.env,
@@ -765,7 +791,7 @@ export const main = async (
     case "logs":
       return logs(configDir, options.follow);
     case "open":
-      open(configDir);
+      await open(configDir, host);
       return 0;
     case "serve":
       await serve(configDir);

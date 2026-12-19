@@ -6,6 +6,8 @@
  */
 import { networkInterfaces } from "node:os";
 
+import type { Listening } from "@bit/server/listening";
+
 /** One line of warning, said wherever a network address is. */
 export const PLAIN_HTTP_WARNING =
   "  over plain HTTP: the page and the password travel unencrypted on that network. Agents' routes answer this machine only.";
@@ -60,4 +62,38 @@ export const networkLines = (
       : `  on the network (BIT_HOST=${host}): ${urls.join(", ")}`,
     PLAIN_HTTP_WARNING,
   ];
+};
+
+/**
+ * The network lines from what the running server **bound** (lan review L4), not from
+ * `bit.env`: the URLs of every non-loopback address it listens on, the sentence for a
+ * `BIT_HOST` address it could not bind (L3), and a note when `bit.env` has changed since
+ * it started. `listening` is the server's own answer (`GET /api/v1/listening`, loopback
+ * only); `configured` is what `bit.env` says now.
+ */
+export const listeningLines = (
+  listening: Listening,
+  configured: string | undefined,
+  interfaces?: ReturnType<typeof networkInterfaces>,
+): readonly string[] => {
+  const urls = listening.bound
+    .filter((address) => !isLoopback(address))
+    .flatMap((address) => networkUrls(address, listening.port, interfaces));
+  const exposed = listening.bound.some((address) => !isLoopback(address));
+  const lines: string[] = [];
+  if (exposed) {
+    lines.push(
+      urls.length === 0
+        ? `  on the network (BIT_HOST=${listening.configured ?? ""}): this machine has no network address right now`
+        : `  on the network (BIT_HOST=${listening.configured ?? ""}): ${urls.join(", ")}`,
+      PLAIN_HTTP_WARNING,
+    );
+  }
+  if (listening.missing !== null) lines.push(`  ${listening.missing.sentence}`);
+  if ((listening.configured ?? undefined) !== configured) {
+    lines.push(
+      `  bit.env now says ${configured === undefined ? "nothing about BIT_HOST (loopback only)" : `BIT_HOST=${configured}`}; that applies at the next start: bit stop, then bit start`,
+    );
+  }
+  return lines;
 };

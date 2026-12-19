@@ -22,6 +22,7 @@ import { Context, Effect, Layer, ManagedRuntime, Redacted } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import { ControlPlaneEndpoint } from "./controlPlane";
+import { LISTENING_PATH, parseListening } from "./listening";
 import { isLoopbackAddress, peerOf } from "./networkReach";
 import { webAppRoutes } from "./webApp";
 import { McpCredentials } from "../mcp/credentials";
@@ -501,5 +502,109 @@ describe("where it listens", () => {
     expect(seen.hosts).toEqual(["127.0.0.1", "127.0.0.2"]);
     expect(seen.loopback).toBe(200);
     expect(seen.exposed).toBe(200);
+  });
+});
+
+describe("an exposed address bit cannot bind (lan review L3, L4)", () => {
+  const endpointOver = (
+    options: Parameters<typeof ControlPlaneEndpoint.layer>[0],
+  ) =>
+    ControlPlaneEndpoint.layer(options).pipe(
+      Layer.provide(McpCredentials.layer),
+      Layer.provide(McpCallCounter.layer),
+      Layer.provide(
+        TargetStores.ofStore("t").pipe(
+          Layer.provide(ObservationStore.layer(join(directory, "nr.sqlite"))),
+        ),
+      ),
+    );
+
+  test("missing at start: loopback is served anyway, and the address is said in one sentence", async () => {
+    const seen = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const context = yield* Layer.build(
+            // TEST-NET-1: never an address of this machine.
+            endpointOver({ host: "192.0.2.7" }),
+          );
+          const endpoint = Context.get(context, ControlPlaneEndpoint);
+          const base = `http://127.0.0.1:${String(endpoint.port)}`;
+          const health = yield* Effect.promise(() =>
+            fetch(`${base}/api/v1/health`),
+          );
+          // An agent's route still answers over loopback (401: its bearer check ran).
+          const mcp = yield* Effect.promise(() =>
+            fetch(`${base}${MCP_PATH}`, { method: "POST" }),
+          );
+          const answer = yield* Effect.promise(() =>
+            fetch(`${base}${LISTENING_PATH}`).then((response) =>
+              response.json(),
+            ),
+          );
+          return {
+            hosts: endpoint.hosts,
+            health: health.status,
+            mcp: mcp.status,
+            listening: parseListening(answer),
+            handle: yield* endpoint.listening,
+          };
+        }),
+      ),
+    );
+    expect(seen.hosts).toEqual(["127.0.0.1"]);
+    expect(seen.health).toBe(200);
+    expect(seen.mcp).toBe(401);
+    expect(seen.listening).toEqual(seen.handle);
+    expect(seen.listening?.bound).toEqual(["127.0.0.1"]);
+    expect(seen.listening?.configured).toBe("192.0.2.7");
+    expect(seen.listening?.missing?.reason).toBe("not-on-this-machine");
+    expect(seen.listening?.missing?.sentence).toBe(
+      `BIT_HOST=192.0.2.7 is not an address of this machine right now, so bit listens on loopback only (127.0.0.1:${String(seen.listening?.port)}): agents and this machine's browser keep working, and bit tries 192.0.2.7 again every 30 s.`,
+    );
+  });
+
+  test("held at start, then free: bound on the next try, without a restart", async () => {
+    const holder = Bun.serve({
+      hostname: "127.0.0.2",
+      port: 0,
+      fetch: () => new Response("someone else"),
+    });
+    const port = holder.port ?? 0;
+    const seen = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const context = yield* Layer.build(
+            endpointOver({ host: "127.0.0.2", port, rebindIntervalMs: 50 }),
+          );
+          const endpoint = Context.get(context, ControlPlaneEndpoint);
+          const before = yield* endpoint.listening;
+          yield* Effect.promise(() => holder.stop(true));
+          yield* Effect.sleep("400 millis");
+          const after = yield* endpoint.listening;
+          const exposed = yield* Effect.promise(() =>
+            fetch(`http://127.0.0.2:${String(port)}/api/v1/health`),
+          );
+          return { before, after, exposed: exposed.status };
+        }),
+      ),
+    );
+    expect(seen.before.bound).toEqual(["127.0.0.1"]);
+    expect(seen.before.missing?.reason).toBe("in-use");
+    expect(seen.after.bound).toEqual(["127.0.0.1", "127.0.0.2"]);
+    expect(seen.after.missing).toBeNull();
+    expect(seen.exposed).toBe(200);
+  });
+
+  test("what is bound answers loopback only: the network learns no address from it", async () => {
+    const lan = await raw("127.0.0.2", "GET", LISTENING_PATH, {
+      [PEER_HEADER]: LAN,
+    });
+    expect(lan.status).toBe(404);
+    const local = await raw("127.0.0.1", "GET", LISTENING_PATH);
+    expect(local.status).toBe(200);
+    expect(parseListening(JSON.parse(local.body))?.bound).toEqual([
+      "127.0.0.1",
+      "127.0.0.2",
+    ]);
   });
 });

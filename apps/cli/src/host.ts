@@ -5,6 +5,11 @@
  * L9) — the hand-off at the `systemd-run` call, the confirmation at the restore — rather than
  * only as the helper functions they call.
  */
+import {
+  LISTENING_PATH,
+  parseListening,
+  type Listening,
+} from "@bit/server/listening";
 
 /** What `systemctl --user show` says of a unit, in the fields `bit` reads. */
 export interface UnitStatus {
@@ -44,6 +49,11 @@ export interface Host {
    */
   readonly exitStatus: (unit: string, sinceMs: number) => number | undefined;
   readonly health: (url: string) => Promise<HealthAnswer | undefined>;
+  /**
+   * What the running server bound, from its loopback-only answer (lan review L4);
+   * `undefined` when it did not answer.
+   */
+  readonly listening: (url: string) => Promise<Listening | undefined>;
   /**
    * The unit's last `lines` journal lines, from `sinceMs` on when given: a failed start
    * shows its own run's lines, not the end of the run before it (fus review n4).
@@ -181,6 +191,17 @@ export const liveHost: Host = {
       });
       if (!response.ok) return undefined;
       return (await response.json()) as HealthAnswer;
+    } catch {
+      return undefined;
+    }
+  },
+  listening: async (url) => {
+    try {
+      const response = await fetch(`${url}${LISTENING_PATH}`, {
+        signal: AbortSignal.timeout(2000),
+      });
+      if (!response.ok) return undefined;
+      return parseListening(await response.json());
     } catch {
       return undefined;
     }
