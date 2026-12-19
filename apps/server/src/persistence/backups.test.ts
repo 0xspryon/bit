@@ -5,6 +5,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -17,7 +18,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 
 import { Cause, Effect } from "effect";
 import { SqliteMigrator } from "@effect/sql-sqlite-bun";
@@ -473,6 +474,25 @@ describe("a start no restart can fix (release design §4: exit status 3)", () =>
     expect(final?.sentence).toContain(
       "bit did not start: the backup due before migrating could not be taken, so nothing was migrated",
     );
+  });
+
+  test("a database that cannot be read for the due check says so, not that a backup failed (fus review n6)", async () => {
+    const roots = newRoots();
+    await makeFleet(roots, ["alpha"]);
+    await oneBehind(huntFile(roots, "alpha"));
+    const folder = dirname(huntFile(roots, "alpha"));
+    chmodSync(folder, 0o555);
+    try {
+      const final = finalStartupFailure(await openCause(roots));
+      expect(final?.kind).toBe("backup");
+      expect(final?.sentence).toContain(
+        "bit did not start: it could not read its databases to tell whether a migration is due, so nothing was backed up or migrated: could not read",
+      );
+      expect(final?.sentence).not.toContain("could not be taken");
+    } finally {
+      chmodSync(folder, 0o755);
+    }
+    expect(backupFolders(roots)).toEqual([]);
   });
 
   test("a control database that does not migrate is final", async () => {

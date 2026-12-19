@@ -120,6 +120,12 @@ const ManifestSchema = Schema.Struct({
 export class BackupError extends Data.TaggedError("BackupError")<{
   readonly reason: string;
   readonly cause?: unknown;
+  /**
+   * `"check"` when the failure was in deciding whether a backup is due — reading the
+   * databases' journals — rather than in taking one (fus review n6): no backup was
+   * attempted, and the sentence must not say one failed.
+   */
+  readonly stage?: "check";
 }> {
   override get message(): string {
     return this.reason;
@@ -283,7 +289,16 @@ export const dueDatabases = (
       if (lacks(yield* journalIds(file.source), huntIds)) due.push(file.path);
     }
     return due;
-  });
+  }).pipe(
+    Effect.mapError(
+      (error) =>
+        new BackupError({
+          reason: error.reason,
+          cause: error.cause,
+          stage: "check",
+        }),
+    ),
+  );
 
 /** Whether starting this build would migrate any database ({@link dueDatabases}). */
 export const migrationDue = (

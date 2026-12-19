@@ -465,6 +465,19 @@ export const finalStartupFailure = (
       : Cause.isDieReason(reason)
         ? reason.defect
         : undefined;
+    if (
+      value instanceof DatabaseError &&
+      value.cause instanceof BackupError &&
+      value.cause.stage === "check"
+    ) {
+      // Nothing was backed up because nothing could be read: say that, not that a backup
+      // failed (fus review n6). A folder SQLite cannot write is the usual cause, since it
+      // opens a WAL database's `-shm` beside it even to read.
+      return {
+        kind: "backup",
+        sentence: `bit did not start: it could not read its databases to tell whether a migration is due, so nothing was backed up or migrated: ${value.reason}. Check that bit can read that file and write in its folder: SQLite needs the folder even to read the database.`,
+      };
+    }
     if (value instanceof DatabaseError && value.cause instanceof BackupError) {
       return {
         kind: "backup",
