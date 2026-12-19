@@ -30,6 +30,7 @@ import {
   DECLINED_STATUS,
   Refusal,
   backup,
+  backupFrom,
   installation,
   main,
   parseArguments,
@@ -39,8 +40,16 @@ import {
   status,
 } from "./bit";
 import { bitEnvTemplate, parseBitEnv } from "./bitEnv";
-import { composeServiceEnvironment } from "./environment";
-import type { Host, UnitStatus } from "./host";
+import {
+  CLAUDE_CODE_LOGIN_NAMES,
+  composeServiceEnvironment,
+} from "./environment";
+import {
+  journalArguments,
+  lastExitStatus,
+  type Host,
+  type UnitStatus,
+} from "./host";
 import {
   PASSWORD_HANDOFF_FILE,
   handOffPassword,
@@ -589,6 +598,14 @@ describe("what the service never inherits (review L4, L5)", () => {
         AI_AGENT: "claude-code_2-1-351_agent",
         NoDefaultCurrentDirectoryInExePath: "1",
         CLAUDE_CODE_SESSION_ID: "s",
+        CLAUDE_CODE_SESSION_ATTENDED: "1",
+        CLAUDE_CODE_EXECPATH: "/x/claude",
+        CLAUDE_CODE_CHILD_SESSION: "1",
+        CLAUDE_CODE_CHILD_NOTES_DIR: "/x/notes",
+        CLAUDE_CODE_MESSAGING_SOCKET: "/x/sock",
+        CLAUDE_CODE_MESSAGING_TOKEN: "m",
+        CLAUDE_CODE_PERSONS_COREDUMP_FILTER: "1",
+        CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS: "1",
         T3CODE_THREAD_ID: "t",
       },
       bitEnv: {},
@@ -605,6 +622,30 @@ describe("what the service never inherits (review L4, L5)", () => {
       "PATH",
       "ZAI_API_KEY",
     ]);
+  });
+});
+
+describe("Claude Code's login variables (fus review L4)", () => {
+  test("pass on to the service, as from source, while the session markers do not", () => {
+    const logins = Object.fromEntries(
+      CLAUDE_CODE_LOGIN_NAMES.map((name) => [name, `${name}-value`]),
+    );
+    const composed = composeServiceEnvironment({
+      shell: {
+        PATH: "/bin",
+        ...logins,
+        CLAUDE_CODE_SESSION_ID: "s",
+        CLAUDE_CODE_ENTRYPOINT: "cli",
+      },
+      bitEnv: {},
+      configDir: "/cfg",
+      passPassword: false,
+    });
+    for (const name of CLAUDE_CODE_LOGIN_NAMES) {
+      expect(composed[name]).toBe(`${name}-value`);
+    }
+    expect(composed["CLAUDE_CODE_SESSION_ID"]).toBeUndefined();
+    expect(composed["CLAUDE_CODE_ENTRYPOINT"]).toBeUndefined();
   });
 });
 
@@ -701,8 +742,9 @@ describe("bit start (review L2, L9, n3)", () => {
     const refusal = await rejection(start(configDir, fake.host));
     expect(fake.clock()).toBe(60_000);
     expect(fake.err[0]).toContain("within 60 s and is still starting");
+    // Said, so the operator knows the password may still be applied (fus review n3).
     expect(refusal.message).toBe(
-      `see: journalctl --user -u ${unitName(configDir)}`,
+      `see: journalctl --user -u ${unitName(configDir)}\nThe password you set is waiting in the hand-off file: bit stores it if it comes up, and it then replaces the stored one.`,
     );
     expect(existsSync(join(configDir, PASSWORD_HANDOFF_FILE))).toBe(true);
   });
@@ -830,5 +872,122 @@ describe("bit restore (review L3, n5, n6, n7)", () => {
     expect(refusal.message).toContain(
       `${configDir} belongs to an installed bit`,
     );
+  });
+});
+
+describe("Follow-ups S review leftovers (round lan)", () => {
+  test("a password typed while bit runs is refused out loud, not dropped (fus review L5)", async () => {
+    const configDir = await configFolder();
+    const typed = fakeHost({
+      shell: { PATH: "/bin", HOME: "/h", BIT_PASSWORD: "typed-too-late" },
+      unitStatus: () => RUNNING,
+      health: () => Promise.resolve({ status: "ok", version: null }),
+    });
+    const refusal = await rejection(
+      main(["start", "--config-dir", configDir], typed.host),
+    );
+    expect(refusal.status).toBe(1);
+    expect(refusal.message).toContain(
+      "so the password in BIT_PASSWORD was not applied: bit reads it only when it starts. To apply it: bit stop, then BIT_PASSWORD=… bit start",
+    );
+    expect(typed.runs).toEqual([]);
+    expect(existsSync(join(configDir, PASSWORD_HANDOFF_FILE))).toBe(false);
+    // Without a typed password, a running bit is only reported.
+    const plain = fakeHost({ unitStatus: () => RUNNING });
+    expect(
+      await main(["start", "--config-dir", configDir], plain.host),
+    ).toBe(0);
+    expect(plain.out[0]).toStartWith("bit is already running");
+  });
+
+  test("a failed start shows only its own run's log lines (fus review n4)", async () => {
+    const configDir = await configFolder();
+    let launched = false;
+    const asked: (number | undefined)[] = [];
+    const fake = fakeHost({
+      systemdRun: () => {
+        launched = true;
+        return { status: 0, stderr: "" };
+      },
+      health: () => Promise.resolve(undefined),
+      unitStatus: () => (launched ? STOPPED : STOPPED),
+      exitStatus: () => 3,
+      journal: (_unit, _lines, sinceMs) => {
+        asked.push(sinceMs);
+        return "(this run)";
+      },
+    });
+    await rejection(start(configDir, fake.host));
+    expect(asked).toEqual([0]);
+    expect(journalArguments("bit-x", { lines: 30, sinceMs: 1_766_100_000_999 })).toEqual([
+      "journalctl",
+      "--user",
+      "-u",
+      "bit-x",
+      "--since=@1766100000",
+      "-n",
+      "30",
+    ]);
+  });
+
+  test("the journal's exit status is the last one logged, not the first (fus review n1, O5)", () => {
+    const json = [
+      JSON.stringify({ MESSAGE: "started" }),
+      JSON.stringify({ EXIT_STATUS: "1", MESSAGE: "failed" }),
+      "not json",
+      JSON.stringify({ EXIT_STATUS: "3", MESSAGE: "failed again" }),
+      "",
+    ].join("\n");
+    expect(lastExitStatus(json)).toBe(3);
+    expect(lastExitStatus(JSON.stringify({ MESSAGE: "clean" }))).toBeUndefined();
+  });
+
+  test("bit status on a malformed bit.env names the line, and does not say bit did not start (fus review n5)", async () => {
+    const configDir = await configFolder(["# a comment", "PLANNER_ROUND_BUDGET=lots"]);
+    const fake = fakeHost();
+    const refusal = await rejection(
+      main(["status", "--config-dir", configDir], fake.host),
+    );
+    expect(refusal.message).toStartWith(
+      `nothing was done: ${join(configDir, "bit.env")} holds a value bit cannot read.\n  PLANNER_ROUND_BUDGET='lots': expected a positive whole number.`,
+    );
+    expect(refusal.message).toEndWith("(bit.env line 3)");
+    expect(refusal.message).not.toContain("did not start");
+    const starting = await rejection(start(configDir, fakeHost().host));
+    expect(starting.message).toStartWith("bit did not start: ");
+  });
+
+  test("restore says what a manual and a pre-release backup hold, with no vunknown (fus review n2)", () => {
+    const of = (
+      reason: "manual" | "upgrade",
+      fromVersion: string,
+      toVersion: string,
+    ) =>
+      backupFrom({
+        directory: "/x",
+        manifest: {
+          reason,
+          fromVersion,
+          toVersion,
+          createdAt: "2026-12-19T00:00:00.000Z",
+          files: [],
+        },
+      } as unknown as Parameters<typeof backupFrom>[0]);
+    expect(of("upgrade", "1.0.0", "1.1.0")).toBe(
+      "before v1.1.0 ran on data from v1.0.0",
+    );
+    expect(of("manual", "1.1.0", "1.1.0")).toBe(
+      "a copy of data from v1.1.0, taken by v1.1.0",
+    );
+    expect(of("manual", "unknown", "source")).toBe(
+      "a copy of data from before any release ran here, taken by bit run from source",
+    );
+    for (const said of [
+      of("manual", "unknown", "source"),
+      of("upgrade", "unknown", "1.0.0"),
+    ]) {
+      expect(said).not.toContain("vunknown");
+      expect(said).not.toContain("vsource");
+    }
   });
 });

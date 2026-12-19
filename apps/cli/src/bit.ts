@@ -30,11 +30,14 @@ import { dirname, join, resolve } from "node:path";
 import {
   ALL_KEYS,
   loadSettings,
+  renderProblems,
   resolveSettingPath,
+  type EnvironmentProblem,
   type Settings,
 } from "@bit/env";
 import {
   BACKUPS_DIRECTORY,
+  UNKNOWN_VERSION,
   changedSinceBackup,
   lastRunVersion,
   listBackups,
@@ -52,7 +55,12 @@ import {
 import { Effect } from "effect";
 
 import { runningActivity } from "./activity";
-import { BIT_ENV_FILE, bitEnvTemplate, parseBitEnv } from "./bitEnv";
+import {
+  BIT_ENV_FILE,
+  bitEnvTemplate,
+  lineSetting,
+  parseBitEnv,
+} from "./bitEnv";
 import { composeServiceEnvironment } from "./environment";
 import { isRunning, liveHost, type HealthAnswer, type Host } from "./host";
 import {
@@ -207,6 +215,8 @@ export const installation = (
   configDir: string,
   passPassword: boolean,
   shell: Record<string, string | undefined> = process.env,
+  /** `start`'s refusal says bit did not start; every other command's says nothing was done. */
+  starting = passPassword,
 ): Installation & { readonly environment: Record<string, string> } => {
   const bitEnv = readBitEnv(configDir);
   const environment = composeServiceEnvironment({
@@ -228,7 +238,7 @@ export const installation = (
   );
   if (loaded._tag === "Failure") {
     throw new Refusal(
-      `${loaded.failure.message}\n  (the values come from ${join(configDir, BIT_ENV_FILE)})`,
+      settingsRefusal(loaded.failure.problems, configDir, starting),
     );
   }
   const settings = loaded.success;
@@ -241,6 +251,32 @@ export const installation = (
     url: `http://127.0.0.1:${String(settings.port)}`,
     environment,
   };
+};
+
+/**
+ * A malformed `bit.env` value, said for the command that met it (fus review n5): `bit
+ * status` used to say "bit did not start", which it never tries to. Each problem keeps the
+ * server's own words and gains the line of `bit.env` that set it.
+ */
+const settingsRefusal = (
+  problems: readonly EnvironmentProblem[],
+  configDir: string,
+  starting: boolean,
+): string => {
+  const file = join(configDir, BIT_ENV_FILE);
+  const text = existsSync(file) ? readFileSync(file, "utf8") : "";
+  const lines = renderProblems(problems)
+    .split("\n")
+    .slice(1)
+    .map((line, index) => {
+      const name = problems[index]?.name;
+      const at = name === undefined ? undefined : lineSetting(text, name);
+      return at === undefined ? line : `${line} (bit.env line ${String(at)})`;
+    });
+  return [
+    `${starting ? "bit did not start" : "nothing was done"}: ${file} holds a value bit cannot read.`,
+    ...lines,
+  ].join("\n");
 };
 
 /** This file, as the service should run it: the installed `dist/bit.js`, resolved. */
@@ -279,9 +315,16 @@ export const start = async (
   const install = installation(configDir, true, host.shell);
   if (isRunning(host.unitStatus(install.unit))) {
     const answer = await host.health(install.url);
-    host.out(
-      `bit is already running (${install.unit}) at ${install.url}${answer?.version === undefined || answer.version === null ? "" : `, version ${answer.version}`}`,
-    );
+    const running = `bit is already running (${install.unit}) at ${install.url}${answer?.version === undefined || answer.version === null ? "" : `, version ${answer.version}`}`;
+    // A password typed for this start would otherwise be dropped without a word (fus
+    // review L5): a running server reads BIT_PASSWORD only as it starts.
+    const typed = host.shell["BIT_PASSWORD"];
+    if (typed !== undefined && typed !== "") {
+      throw new Refusal(
+        `${running}, so the password in BIT_PASSWORD was not applied: bit reads it only when it starts. To apply it: bit stop, then BIT_PASSWORD=… bit start`,
+      );
+    }
+    host.out(running);
     return;
   }
   if (await portInUse(install.settings.port)) {
@@ -354,9 +397,14 @@ export const start = async (
         `bit did not answer on ${install.url} within ${String(HEALTH_WAIT_MS / 1000)} s and is still starting (${install.unit}: ${host.unitStatus(install.unit).active}). The last lines of its log:`,
       );
     }
-    host.err(host.journal(install.unit, 30));
-    // Still starting, the service may yet store the password, and deletes the file then.
-    const lost = exited ? notStored() : "";
+    host.err(host.journal(install.unit, 30, startedAt));
+    // Still starting, the service may yet store the password, and deletes the file then
+    // (fus review n3): said, so the operator knows which password to expect.
+    const pending =
+      !exited && settingPassword
+        ? "\nThe password you set is waiting in the hand-off file: bit stores it if it comes up, and it then replaces the stored one."
+        : "";
+    const lost = exited ? notStored() : pending;
     throw new Refusal(`see: journalctl --user -u ${install.unit}${lost}`);
   }
   host.out(`bit ${answer.version ?? VERSION} is running at ${install.url}`);
@@ -416,6 +464,30 @@ export const stop = async (
 };
 
 const newest = (backups: readonly Backup[]): Backup | undefined => backups[0];
+
+/**
+ * A version as a sentence says it (fus review n2): `v1.2.0`; `unknown` is the data of a
+ * folder no release had run in, and `source` the CLI run from source — neither is a
+ * version, and "vunknown" read as one.
+ */
+const versionLabel = (version: string): string =>
+  version === UNKNOWN_VERSION
+    ? "data from before any release ran here"
+    : version === "source"
+      ? "bit run from source"
+      : `v${version}`;
+
+/** What a backup holds, for its kind: an upgrade's from→to, a manual copy's data. */
+export const backupFrom = (backup: Backup): string => {
+  const { reason, fromVersion, toVersion } = backup.manifest;
+  const from =
+    fromVersion === UNKNOWN_VERSION
+      ? versionLabel(fromVersion)
+      : `data from v${fromVersion}`;
+  return reason === "upgrade"
+    ? `before ${versionLabel(toVersion)} ran on ${from}`
+    : `a copy of ${from}, taken by ${versionLabel(toVersion)}`;
+};
 
 /** Running or not, and where: every folder as the service resolves it (review M1). */
 export const status = async (
@@ -524,7 +596,7 @@ export const restore = async (
     throw new Refusal(
       backups.length === 0
         ? `name a backup to restore; ${join(configDir, BACKUPS_DIRECTORY)} holds none`
-        : `name a backup to restore, one of:\n${backups.map((one) => `  ${one.directory.split("/").at(-1) ?? ""}  (${one.manifest.reason}, from v${one.manifest.fromVersion} to v${one.manifest.toVersion}, ${one.manifest.createdAt})`).join("\n")}`,
+        : `name a backup to restore, one of:\n${backups.map((one) => `  ${one.directory.split("/").at(-1) ?? ""}  (${one.manifest.reason}, ${backupFrom(one)}, ${one.manifest.createdAt})`).join("\n")}`,
     );
   }
   if (isRunning(host.unitStatus(install.unit))) {
@@ -541,7 +613,7 @@ export const restore = async (
     changedSinceBackup(install.roots, found.manifest),
   );
   host.out(
-    `restoring ${found.directory}: taken ${found.manifest.createdAt} (${found.manifest.reason}), before v${found.manifest.toVersion} ran on data from v${found.manifest.fromVersion}`,
+    `restoring ${found.directory}: taken ${found.manifest.createdAt} (${found.manifest.reason}), ${backupFrom(found)}`,
   );
   if (changed.length > 0) {
     host.out(
@@ -549,9 +621,12 @@ export const restore = async (
     );
     for (const path of changed) host.out(`  ${path}`);
   }
-  if (found.manifest.fromVersion !== VERSION) {
+  const from = found.manifest.fromVersion;
+  if (from !== VERSION) {
     host.out(
-      `the backup holds data from v${found.manifest.fromVersion}; v${VERSION} is installed, so the next start migrates it forward again (taking a fresh backup first). To go back to v${found.manifest.fromVersion} instead: bit upgrade releases/bit-${found.manifest.fromVersion}.tgz after this restore.`,
+      from === UNKNOWN_VERSION
+        ? `the backup holds data from before any release ran here; ${versionLabel(VERSION)} is installed, so the next start migrates it forward again if it needs to (taking a fresh backup first).`
+        : `the backup holds data from v${from}; ${versionLabel(VERSION)} is installed, so the next start migrates it forward again (taking a fresh backup first). To go back to v${from} instead: bit upgrade releases/bit-${from}.tgz after this restore.`,
     );
   }
   if (!yes && !(await host.confirm("restore it?"))) {
