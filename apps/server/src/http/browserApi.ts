@@ -42,6 +42,7 @@ import {
 } from "../persistence/goalSettingsStore";
 import {
   AttemptNotFound,
+  AuthBodyLimit,
   BitApi,
   dimensionsOf,
   GoalBriefingRefused,
@@ -526,6 +527,50 @@ export const sessionGuardLayer: Layer.Layer<
       }),
     });
   }),
+);
+
+/**
+ * The largest body a `/session` route takes: 0.5 MiB (round "lan"). A sign-in is a few
+ * dozen bytes; the probe and sign-out carry none.
+ */
+export const AUTH_BODY_LIMIT_BYTES = 512 * 1024;
+
+/**
+ * {@link AuthBodyLimit}, decided on the request's headers before anything reads the body.
+ *
+ * - A `Content-Length` over {@link AUTH_BODY_LIMIT_BYTES}, or one that is not a number, is
+ *   `413`; at or under it the endpoint runs as usual.
+ * - A body without a `Content-Length` (`Transfer-Encoding: chunked`) is `411`, whatever its
+ *   size: its length is only known by reading it, and no browser sends a sign-in that way.
+ * - No body at all (no `Content-Length`, no `Transfer-Encoding`) runs the endpoint.
+ *
+ * The refusal says `Connection: close`, as `HttpApiBuilder`'s own `413` does: the unread body
+ * is still on the socket.
+ */
+export const authBodyLimitLayer: Layer.Layer<AuthBodyLimit> = Layer.succeed(
+  AuthBodyLimit,
+  (httpEffect) =>
+    Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => {
+      const declared = request.headers["content-length"];
+      if (declared === undefined) {
+        return request.headers["transfer-encoding"] === undefined
+          ? httpEffect
+          : Effect.succeed(
+              HttpServerResponse.empty({
+                status: 411,
+                headers: { connection: "close" },
+              }),
+            );
+      }
+      return Number(declared) <= AUTH_BODY_LIMIT_BYTES
+        ? httpEffect
+        : Effect.succeed(
+            HttpServerResponse.empty({
+              status: 413,
+              headers: { connection: "close" },
+            }),
+          );
+    }),
 );
 
 /* ── Describing a target ─────────────────────────────────────────────────────── */
@@ -1630,6 +1675,7 @@ const fleetHandlers = HttpApiBuilder.group(
   Effect.fn(function* (handlers) {
     const fleet = yield* FleetStore;
     const config = yield* BrowserApiSettings;
+    const sessions = yield* BrowserSessions;
     // Yielded once, here, where the group is built — not inside a handler. A requirement
     // resolved per request becomes a per-request requirement of the route; resolved here
     // it is a layer requirement, which is what the caller provides once at startup.
@@ -2086,7 +2132,7 @@ const fleetHandlers = HttpApiBuilder.group(
        *
        * The guard has already resolved the bearer by the time this runs, so reaching
        * the body at all is the answer. It exists because the web app keeps its token in
-       * `sessionStorage` and has to distinguish "still signed in" from "this token is
+       * `localStorage` and has to distinguish "still signed in" from "this token is
        * stale" on a reload, and guessing from a cached screen is how an app shows an
        * operator a target list that is no longer theirs.
        */
@@ -2098,6 +2144,14 @@ const fleetHandlers = HttpApiBuilder.group(
           workspaceRoot: config.workspaceRoot,
           huntRoot: fleet.paths.huntRoot,
         })),
+
+      /** Signing out ends the request's own session: its stored row goes (round "lan"). */
+      signOut: () =>
+        Effect.flatMap(SessionActor, (actor) =>
+          sessions
+            .end(actor.sessionId)
+            .pipe(Effect.as({ signedOut: true } as const)),
+        ),
 
       /** Every registered target, archived ones included, with real availability. */
       targets: () => summaries().pipe(Effect.orDie),
@@ -6227,7 +6281,7 @@ const fleetHandlers = HttpApiBuilder.group(
 export const browserApiRoutes = (options: BrowserApiConfig) =>
   HttpApiBuilder.layer(BitApi).pipe(
     Layer.provide([sessionHandlers, fleetHandlers]),
-    Layer.provide(sessionGuardLayer),
+    Layer.provide([sessionGuardLayer, authBodyLimitLayer]),
     Layer.provide(Layer.succeed(BrowserApiSettings, options)),
     Layer.provide(HttpServer.layerServices),
   );

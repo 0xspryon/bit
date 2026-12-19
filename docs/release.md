@@ -43,6 +43,20 @@ deletes it and says the password was not stored. If a `bit start` without a pass
 the file left over, it refuses and names it. Then either set the password again or delete
 the file to keep the stored one.
 
+**Staying signed in.** A browser that signs in stays signed in across a closed tab, a new
+tab, `bit stop`/`bit start` and `bit upgrade`. The server keeps each session in
+`control.sqlite` (only a hash of its token, never the token) and the browser keeps the
+token in `localStorage`. A session ends after 30 days without use, 90 days after sign-in
+in any case, when you press **Sign out** in the title bar (on the server too, so the token
+stops working everywhere), or when the password changes: storing a new password signs
+every browser out. Starting with the same `BIT_PASSWORD` as the stored one changes nothing.
+`bit restore` also ends the sessions the backup held, so every browser signs in again
+after a restore.
+
+The server reads `BIT_PASSWORD` only as it starts. `BIT_PASSWORD=… bit start` while bit is
+already running is refused, says the password was not applied, and exits 1: run `bit stop`,
+then `BIT_PASSWORD=… bit start`.
+
 | Command                          | What it does                                                   |
 | -------------------------------- | -------------------------------------------------------------- |
 | `bit start`                      | start the service; prints the URL (and the first password)     |
@@ -63,7 +77,10 @@ done. A refusal also exits 1.
 
 `bit start` waits up to a minute for the server to answer. If the service exits first, it
 reports at once with the exit status and the end of the log. If systemd was restarting
-it, those restarts are stopped.
+it, those restarts are stopped. The log lines shown are this start's only, never an
+earlier run's. If the minute passes while the service is still starting, `bit start` says
+so and leaves it running; a password you set is then still waiting in `password-to-store`,
+and the server stores it, replacing the stored one, if it comes up.
 
 ### `bit.env`
 
@@ -73,20 +90,80 @@ so harness logins and `PATH` work "as if you launched it". bit's own settings co
 the release. Two kinds of variables describe another process rather than your settings, and
 they are never passed on:
 
-- a parent Claude Code session's markers (`CLAUDECODE`, `CLAUDE_CODE_*`,
-  `CLAUDE_AGENT_SDK_VERSION`, `CLAUDE_EFFORT`, `CLAUDE_PID`, `AI_AGENT`) and the T3 Code
-  host's (`T3CODE_*`);
+- a parent Claude Code session's markers, by name: `CLAUDECODE`, `CLAUDE_AGENT_SDK_VERSION`,
+  `CLAUDE_EFFORT`, `CLAUDE_PID`, `AI_AGENT`, `CLAUDE_CODE_ENTRYPOINT`,
+  `CLAUDE_CODE_EXECPATH`, `CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_SESSION_ATTENDED`,
+  `CLAUDE_CODE_PERSONS_COREDUMP_FILTER`, `CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS`,
+  `CLAUDE_CODE_SSE_PORT`, and every `CLAUDE_CODE_CHILD_*` and `CLAUDE_CODE_MESSAGING_*`;
+  and the T3 Code host's (`T3CODE_*`);
 - systemd's per-unit variables (`INVOCATION_ID`, `JOURNAL_STREAM`, `MEMORY_PRESSURE_*` and
   the rest that `systemd.exec(5)` lists).
 
-Logins such as `ANTHROPIC_*` and `CLAUDE_CONFIG_DIR` are passed on. A malformed value is
-refused by `bit start` with the server's own sentence, before anything starts.
+Logins are passed on, so a release started from a shell sees the same ones a source run
+started there does: `ANTHROPIC_*`, `CLAUDE_CONFIG_DIR`, and Claude Code's login and
+provider switches `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK`,
+`CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_SKIP_BEDROCK_AUTH` and `CLAUDE_CODE_SKIP_VERTEX_AUTH`.
+Any other `CLAUDE_CODE_*` variable you export is passed on too; only the markers above are
+dropped.
+
+A malformed value is refused with the server's own sentence and the `bit.env` line that
+set it: by `bit start` before anything starts ("bit did not start"), and by every other
+command before it does anything ("nothing was done").
 
 **Paths in `bit.env`** (`HUNT_ROOT`, `WORKSPACE_ROOT`, `HARNESS_INSTANCES`) mean the same
 folder from every shell. A relative path is under the config folder, so `HUNT_ROOT=targets`
 is `~/.bit/targets`. A leading `~/` is your home. `bit status` shows the resolved folder.
 
-The server listens on `127.0.0.1` only.
+### Opening bit from another computer (`BIT_HOST`)
+
+By default the server listens on `127.0.0.1` only, and nothing else on the network can
+reach it. To open bit from a tablet on the same network, set `BIT_HOST` in `bit.env` and
+restart:
+
+```sh
+echo 'BIT_HOST=0.0.0.0' >> ~/.bit/bit.env
+bit stop && bit start
+```
+
+- `0.0.0.0` listens on every IPv4 interface, `::` on every interface (IPv6 too). Every
+  interface includes a VPN's (ZeroTier, WireGuard, Tailscale), not only the home network:
+  `bit start` lists each address it can be reached on.
+- A single address, such as `192.168.1.20`, listens on that one interface and on
+  `127.0.0.1` beside it. To reach bit from the home network and nowhere else, give the
+  address this machine has there.
+- Only an IP address is accepted. A name such as `localhost` or the machine's hostname is
+  refused, before anything starts. The setting is `BIT_HOST`, not `HOST`: zsh sets `HOST`
+  to the machine's name in every shell.
+- `bit start`, `bit status` and `bit open` print the network address(es) to open, such as
+  `http://192.168.1.20:9292`. They ask the running server what it actually bound, over
+  loopback, so after an edit to `bit.env` they still describe the running server, and say
+  that the edit applies at the next start. `bit start` checks that the port is free on
+  every address the server will bind.
+- **A single address must be on this machine when bit starts, or bit serves loopback only
+  until it is.** If Wi-Fi is not up yet, or the network handed this machine a different
+  address, the server still starts on `127.0.0.1` (agents and this machine's browser keep
+  working), says so in one sentence in its log, in `bit start` and in `bit status`, and
+  tries the address again every 30 seconds: when it comes back, bit answers on it without
+  a restart. An address that changed for good is never served until `BIT_HOST` names the
+  new one. **So give this machine a fixed address on the home network:** a DHCP
+  reservation in the router for its MAC address, or a static address. `0.0.0.0` avoids the
+  question but also opens bit on every VPN interface (above).
+
+**What the network reaches:** the web app, the browser API (after signing in with the
+server password) and `/api/v1/health`. **What it does not:** every route an agent calls.
+The MCP endpoints answer only peers on this machine, whatever `BIT_HOST` says; a peer on the
+network gets `404` before the route runs. The network reaches only the routes bit
+registers as the browser's — the browser contract (`BitApi`), the web app's one route and
+health — so any route added later, under `/api` or not, is refused to the network unless
+it is registered with them. The decision is made on the route the server's own router
+matches for the request, so no spelling of a path (`%61pi`, mixed case, `%2F`, `..`) reaches
+a different route than the one checked. The URLs bit hands its agents stay
+`http://127.0.0.1:<port>/…`.
+
+**It is plain HTTP.** The page, the server password and the session token cross the network
+unencrypted. Turn it on only on a network you trust, and unset `BIT_HOST` again when you no
+longer need it. A page opened from a network address is not a secure context for the
+browser; bit's Copy buttons fall back to a plain selection copy there.
 
 ## Upgrading
 
@@ -103,7 +180,9 @@ backups of each kind and the newest backup of every from-version.
 When an upgrade cannot proceed, bit exits with **status 3**, and the service does not
 restart on it. That happens when the backup cannot be taken (nothing was migrated), when
 `control.sqlite` does not migrate, or when the folder holds data another build of bit
-wrote. `bit logs` shows the sentence and names the newest backup. A target whose own
+wrote. It also happens when bit cannot even read a database to tell whether a migration is
+due, and it then says that rather than that a backup failed. SQLite needs to write in a
+database's folder even to read it, so a target folder made read-only is the usual cause. `bit logs` shows the sentence and names the newest backup. A target whose own
 database does not migrate is refused by name, and the others are served.
 
 ## Restoring
@@ -138,7 +217,9 @@ From source, nothing falls back to `~/.bit`. The server refuses to start without
 on its own also proxies to port 3000 when `PORT` is unset, never to the release's 9292.
 
 **A source run refuses an installed bit's folder.** A config folder that holds a `version`
-file belongs to a release, and a server or `bit` command run from source refuses it by name.
+file belongs to a release, and a server, `bit` command or the scope fixture
+(`apps/server/src/fixture/scopeFixture.ts`) run from source refuses it by name. A release
+uses its own folder: the refusal is for source runs only.
 This covers an exported `BIT_CONFIG_DIR=~/.bit` reaching a test, `bun run dev` or a script.
 Only a release writes `version`. A restore writes it too, but only when the backup came from
 a release.

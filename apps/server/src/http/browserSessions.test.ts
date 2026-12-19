@@ -3,12 +3,20 @@
  *
  * None of this uses an in-memory database: the password hash is a row in
  * `control.sqlite`, "generated once" is a claim about what a second boot against the same
- * file does, and a decoder cannot be trusted to prove either. The expiry test drives
- * `TestClock` rather than sleeping, because the lifetime is twelve hours and a test that
- * waited for it would not be a test.
+ * file does, and a decoder cannot be trusted to prove either. The expiry tests drive
+ * `TestClock` rather than sleeping, because the lifetimes are days and a test that waited
+ * for them would not be a test. Sessions are stored (round "lan"): what reaches the file,
+ * and what a new registry over the same file sees, is read back from the file itself.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { Database } from "bun:sqlite";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -17,9 +25,12 @@ import { TestClock } from "effect/testing";
 
 import {
   BrowserSessions,
-  DEFAULT_SESSION_LIFETIME_MS,
+  LAST_USE_WRITE_INTERVAL_MS,
   PASSWORD_SETTING_KEY,
+  SESSION_IDLE_LIFETIME_MS,
+  SESSION_MAX_LIFETIME_MS,
   ensureServerPassword,
+  hashToken,
 } from "./browserSessions";
 import { FleetStore, fleetRootsAt } from "../persistence/fleet";
 import { DatabaseError } from "../persistence/sql";
@@ -266,8 +277,9 @@ describe("opening a session", () => {
     expect(outcome.afterRefusal).toBe(0);
     expect(outcome.size).toBe(1);
     expect(outcome.token).toMatch(/^[0-9a-f]{64}$/);
+    // Unused, a session ends thirty days on: the earlier of the idle and the hard limit.
     expect(outcome.session.expiresAt - outcome.session.issuedAt).toBe(
-      DEFAULT_SESSION_LIFETIME_MS,
+      SESSION_IDLE_LIFETIME_MS,
     );
     expect(outcome.lookup).toMatchObject({ _tag: "Active" });
   });
@@ -309,6 +321,56 @@ describe("opening a session", () => {
     expect(outcome.refusal).toMatchObject({ reason: "invalid_password" });
     expect(outcome.size).toBe(0);
   });
+
+  test("every wrong password is refused alike, and the right one after them opens a session", async () => {
+    const root = newRoot();
+    const outcome = await withRoot(
+      root,
+      Effect.gen(function* () {
+        const sessions = yield* BrowserSessions;
+        const password = (yield* ensureServerPassword()).generated ?? "";
+        const refusals: string[] = [];
+        for (let attempt = 0; attempt < 12; attempt += 1) {
+          const refused = yield* Effect.flip(sessions.open(`wrong-${attempt}`));
+          refusals.push(refused.reason);
+        }
+        const opened = yield* Effect.result(sessions.open(password));
+        return { refusals, opened: opened._tag, size: yield* sessions.size };
+      }),
+    );
+    expect(outcome).toEqual({
+      refusals: Array.from({ length: 12 }, () => "invalid_password"),
+      opened: "Success",
+      size: 1,
+    });
+  });
+
+  test("two sign-ins with the right password at once both open a session, beside a wrong one", async () => {
+    const root = newRoot();
+    const outcome = await withRoot(
+      root,
+      Effect.gen(function* () {
+        const sessions = yield* BrowserSessions;
+        const password = (yield* ensureServerPassword()).generated ?? "";
+        // Three checks at once and no more: each is argon2id at 64 MiB, and this suite runs
+        // under a 1 GB cap beside the rest of the server's tests.
+        const opened = yield* Effect.forEach(
+          [password, password, "wrong"],
+          (attempt) =>
+            Effect.map(
+              Effect.result(sessions.open(attempt)),
+              (result): string => result._tag,
+            ),
+          { concurrency: "unbounded" },
+        );
+        return { opened, size: yield* sessions.size };
+      }),
+    );
+    expect(outcome).toEqual({
+      opened: ["Success", "Success", "Failure"],
+      size: 2,
+    });
+  });
 });
 
 describe("a session's lifetime", () => {
@@ -322,7 +384,7 @@ describe("a session's lifetime", () => {
         const issued = yield* sessions.open(password);
         const token = Redacted.value(issued.token);
         const fresh = yield* sessions.resolve(token);
-        yield* TestClock.adjust(DEFAULT_SESSION_LIFETIME_MS);
+        yield* TestClock.adjust(SESSION_IDLE_LIFETIME_MS);
         const stale = yield* sessions.resolve(token);
         // A second lookup of the same token: the first one removed it, so the registry
         // does not keep a list of everybody who has ever timed out.
@@ -375,5 +437,343 @@ describe("a session's lifetime", () => {
     expect(outcome.distinct).toBe(true);
     expect(outcome.closed._tag).toBe("Unknown");
     expect(outcome.open._tag).toBe("Active");
+  });
+});
+
+/** The stored rows, read from the file itself after the registry has closed it. */
+const storedRows = (root: string) => {
+  const database = new Database(join(root, "control.sqlite"), {
+    readonly: true,
+  });
+  try {
+    return database
+      .query(
+        "SELECT token_hash, session_id, issued_at, expires_at, last_used_at FROM browser_sessions ORDER BY issued_at",
+      )
+      .all() as {
+      token_hash: string;
+      session_id: string;
+      issued_at: number;
+      expires_at: number;
+      last_used_at: number;
+    }[];
+  } finally {
+    database.close();
+  }
+};
+
+/** Every byte the control database has on disk, its WAL included. */
+const controlBytes = (root: string): string =>
+  ["control.sqlite", "control.sqlite-wal"]
+    .map((name) => join(root, name))
+    .filter((file) => existsSync(file))
+    .map((file) => readFileSync(file).toString("latin1"))
+    .join("");
+
+describe("stored sessions (round lan)", () => {
+  test("a session survives a restart: a new registry over the same file resolves it", async () => {
+    const root = newRoot();
+    const token = await withRoot(
+      root,
+      Effect.gen(function* () {
+        const password = (yield* ensureServerPassword()).generated ?? "";
+        const issued = yield* (yield* BrowserSessions).open(password);
+        return Redacted.value(issued.token);
+      }),
+    );
+    const after = await withRoot(
+      root,
+      Effect.gen(function* () {
+        yield* ensureServerPassword();
+        return yield* (yield* BrowserSessions).resolve(token);
+      }),
+    );
+    expect(after._tag).toBe("Active");
+  });
+
+  test("only the token's hash reaches the file, never the token", async () => {
+    const root = newRoot();
+    const token = await withRoot(
+      root,
+      Effect.gen(function* () {
+        const password = (yield* ensureServerPassword()).generated ?? "";
+        const issued = yield* (yield* BrowserSessions).open(password);
+        return Redacted.value(issued.token);
+      }),
+    );
+    const rows = storedRows(root);
+    expect(rows.map((row) => row.token_hash)).toEqual([hashToken(token)]);
+    expect(rows[0]?.token_hash).toMatch(/^[0-9a-f]{64}$/u);
+    expect(rows[0]?.token_hash).not.toBe(token);
+    // The session id is its own random value, not derived from the token.
+    expect(rows[0]?.session_id).toMatch(/^ses_[0-9a-f]{16}$/u);
+    expect(controlBytes(root)).not.toContain(token);
+  });
+
+  test("a password change ends every session; the same password again ends none", async () => {
+    const root = newRoot();
+    const tokens = await withRoot(
+      root,
+      Effect.gen(function* () {
+        yield* ensureServerPassword("first-password");
+        const sessions = yield* BrowserSessions;
+        const one = yield* sessions.open("first-password");
+        const two = yield* sessions.open("first-password");
+        return [Redacted.value(one.token), Redacted.value(two.token)];
+      }),
+    );
+    // BIT_PASSWORD kept in bit.env is read on every start: unchanged, nobody is signed out.
+    const kept = await withRoot(
+      root,
+      Effect.gen(function* () {
+        const state = yield* ensureServerPassword("first-password");
+        const sessions = yield* BrowserSessions;
+        return {
+          changed: state.changed,
+          lookups: [
+            (yield* sessions.resolve(tokens[0] ?? ""))._tag,
+            (yield* sessions.resolve(tokens[1] ?? ""))._tag,
+          ],
+        };
+      }),
+    );
+    expect(kept).toEqual({ changed: false, lookups: ["Active", "Active"] });
+    const changed = await withRoot(
+      root,
+      Effect.gen(function* () {
+        const state = yield* ensureServerPassword("second-password");
+        const sessions = yield* BrowserSessions;
+        return {
+          changed: state.changed,
+          lookups: [
+            (yield* sessions.resolve(tokens[0] ?? ""))._tag,
+            (yield* sessions.resolve(tokens[1] ?? ""))._tag,
+          ],
+          size: yield* sessions.size,
+        };
+      }),
+    );
+    expect(changed).toEqual({
+      changed: true,
+      lookups: ["Unknown", "Unknown"],
+      size: 0,
+    });
+  });
+
+  test("any write of the password's hash ends every session, not only BIT_PASSWORD's", async () => {
+    const root = newRoot();
+    const outcome = await withRoot(
+      root,
+      Effect.gen(function* () {
+        const password = (yield* ensureServerPassword()).generated ?? "";
+        const sessions = yield* BrowserSessions;
+        const issued = yield* sessions.open(password);
+        const fleet = yield* FleetStore;
+        yield* fleet.setSetting(
+          PASSWORD_SETTING_KEY,
+          yield* Effect.promise(() => Bun.password.hash("another")),
+        );
+        // Another setting does not.
+        const again = yield* sessions.open("another");
+        yield* fleet.setSetting("some.other.setting", "x");
+        return {
+          first: (yield* sessions.resolve(Redacted.value(issued.token)))._tag,
+          second: (yield* sessions.resolve(Redacted.value(again.token)))._tag,
+        };
+      }),
+    );
+    expect(outcome).toEqual({ first: "Unknown", second: "Active" });
+  });
+
+  test("the last use is written at most once an hour", async () => {
+    const root = newRoot();
+    const token = await withRoot(
+      root,
+      Effect.gen(function* () {
+        const password = (yield* ensureServerPassword()).generated ?? "";
+        const sessions = yield* BrowserSessions;
+        const issued = yield* sessions.open(password);
+        const token = Redacted.value(issued.token);
+        for (let minute = 1; minute < 60; minute += 1) {
+          yield* TestClock.adjust(60 * 1000);
+          yield* sessions.resolve(token);
+        }
+        return token;
+      }),
+      { testClock: true },
+    );
+    // Fifty-nine requests in the first hour: the row still says it was last used at issue.
+    expect(storedRows(root).map((row) => row.last_used_at)).toEqual([0]);
+    await withRoot(
+      root,
+      Effect.gen(function* () {
+        yield* TestClock.adjust(LAST_USE_WRITE_INTERVAL_MS);
+        yield* (yield* BrowserSessions).resolve(token);
+      }),
+      { testClock: true },
+    );
+    expect(storedRows(root).map((row) => row.last_used_at)).toEqual([
+      LAST_USE_WRITE_INTERVAL_MS,
+    ]);
+  });
+
+  test("used, a session lives past thirty days but never past ninety", async () => {
+    const root = newRoot();
+    const outcome = await withRoot(
+      root,
+      Effect.gen(function* () {
+        const password = (yield* ensureServerPassword()).generated ?? "";
+        const sessions = yield* BrowserSessions;
+        const token = Redacted.value((yield* sessions.open(password)).token);
+        const seen: string[] = [];
+        // Used every 29 days: the idle limit never passes.
+        const day = 24 * 60 * 60 * 1000;
+        for (let used = 0; used < 3; used += 1) {
+          yield* TestClock.adjust(29 * day);
+          seen.push((yield* sessions.resolve(token))._tag);
+        }
+        // Day 87, then day 90: the hard end, however recently it was used.
+        yield* TestClock.adjust(3 * day);
+        seen.push((yield* sessions.resolve(token))._tag);
+        return { seen, max: SESSION_MAX_LIFETIME_MS / day };
+      }),
+      { testClock: true },
+    );
+    expect(outcome).toEqual({
+      seen: ["Active", "Active", "Active", "Expired"],
+      max: 90,
+    });
+  });
+
+  test("an expired row is never accepted, and expired rows are deleted when a registry starts", async () => {
+    const root = newRoot();
+    await withRoot(
+      root,
+      Effect.gen(function* () {
+        yield* ensureServerPassword();
+        const fleet = yield* FleetStore;
+        // Rows as a server that stopped long ago left them: one past its hard end, one idle
+        // for thirty days, one still good.
+        yield* fleet.browserSessions.insert({
+          tokenHash: hashToken("past-its-end"),
+          sessionId: "ses_past",
+          issuedAt: -SESSION_MAX_LIFETIME_MS - 1,
+          expiresAt: -1,
+          lastUsedAt: -2,
+        });
+        yield* fleet.browserSessions.insert({
+          tokenHash: hashToken("idle-too-long"),
+          sessionId: "ses_idle",
+          issuedAt: -SESSION_IDLE_LIFETIME_MS,
+          expiresAt: SESSION_MAX_LIFETIME_MS,
+          lastUsedAt: -SESSION_IDLE_LIFETIME_MS,
+        });
+        yield* fleet.browserSessions.insert({
+          tokenHash: hashToken("still-good"),
+          sessionId: "ses_good",
+          issuedAt: 0,
+          expiresAt: SESSION_MAX_LIFETIME_MS,
+          lastUsedAt: 0,
+        });
+      }),
+      { testClock: true },
+    );
+    const outcome = await withRoot(
+      root,
+      Effect.gen(function* () {
+        const sessions = yield* BrowserSessions;
+        return {
+          size: yield* sessions.size,
+          past: (yield* sessions.resolve("past-its-end"))._tag,
+          idle: (yield* sessions.resolve("idle-too-long"))._tag,
+          good: (yield* sessions.resolve("still-good"))._tag,
+        };
+      }),
+      { testClock: true },
+    );
+    expect(outcome).toEqual({
+      size: 1,
+      past: "Unknown",
+      idle: "Unknown",
+      good: "Active",
+    });
+  });
+
+  test("the start sweep runs at the current time, not at the epoch (lan review R15)", async () => {
+    const root = newRoot();
+    // Real time, not TestClock's zero: a sweep run at 0 would find nothing expired here.
+    const now = Date.now();
+    await withRoot(
+      root,
+      Effect.gen(function* () {
+        yield* ensureServerPassword();
+        const fleet = yield* FleetStore;
+        yield* fleet.browserSessions.insert({
+          tokenHash: hashToken("ended-an-hour-ago"),
+          sessionId: "ses_ended",
+          issuedAt: now - SESSION_MAX_LIFETIME_MS,
+          expiresAt: now - 60 * 60 * 1000,
+          lastUsedAt: now - 2 * 60 * 60 * 1000,
+        });
+        yield* fleet.browserSessions.insert({
+          tokenHash: hashToken("idle-since-last-month"),
+          sessionId: "ses_idle_month",
+          issuedAt: now - SESSION_IDLE_LIFETIME_MS - 1000,
+          expiresAt: now + SESSION_MAX_LIFETIME_MS,
+          lastUsedAt: now - SESSION_IDLE_LIFETIME_MS - 1000,
+        });
+      }),
+    );
+    // Only a registry starting, no resolve: the rows must already be gone.
+    const left = await withRoot(
+      root,
+      Effect.flatMap(BrowserSessions, (sessions) => sessions.size),
+    );
+    expect(left).toBe(0);
+  });
+
+  test("an expired row met by a request is refused as expired, and deleted", async () => {
+    const root = newRoot();
+    const outcome = await withRoot(
+      root,
+      Effect.gen(function* () {
+        const password = (yield* ensureServerPassword()).generated ?? "";
+        const sessions = yield* BrowserSessions;
+        const token = Redacted.value((yield* sessions.open(password)).token);
+        yield* TestClock.adjust(SESSION_IDLE_LIFETIME_MS - 1);
+        const justBefore = (yield* sessions.resolve(token))._tag;
+        const fleet = yield* FleetStore;
+        // Push its stored last use back, as if unused for thirty days.
+        yield* fleet.browserSessions.touch(hashToken(token), -1);
+        const after = (yield* sessions.resolve(token))._tag;
+        return { justBefore, after, size: yield* sessions.size };
+      }),
+      { testClock: true },
+    );
+    expect(outcome).toEqual({
+      justBefore: "Active",
+      after: "Expired",
+      size: 0,
+    });
+  });
+
+  test("signing out deletes the session's row", async () => {
+    const root = newRoot();
+    const outcome = await withRoot(
+      root,
+      Effect.gen(function* () {
+        const password = (yield* ensureServerPassword()).generated ?? "";
+        const sessions = yield* BrowserSessions;
+        const kept = yield* sessions.open(password);
+        const issued = yield* sessions.open(password);
+        yield* sessions.end(issued.session.sessionId);
+        return {
+          ended: (yield* sessions.resolve(Redacted.value(issued.token)))._tag,
+          kept: (yield* sessions.resolve(Redacted.value(kept.token)))._tag,
+        };
+      }),
+    );
+    expect(outcome).toEqual({ ended: "Unknown", kept: "Active" });
+    expect(storedRows(root)).toHaveLength(1);
   });
 });

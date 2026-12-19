@@ -5,6 +5,7 @@
   "exports": {
     "./backups": "./src/persistence/backups.ts",
     "./fleet": "./src/persistence/fleet.ts",
+    "./listening": "./src/http/listening.ts",
     "./release": "./src/release.ts",
     "./sql": "./src/persistence/sql.ts"
   },

@@ -19,44 +19,15 @@
  * before the split (`HUNT_ROOT=/tmp/uat/hunt bun run dev`) would put its throwaway targets
  * beside the operator's own dev `control.sqlite`, registering them there.
  *
+ * The resolution is `devEnvironment` (`packages/env/src/devEnvironment.ts`), tested there.
  * Then `turbo run dev` with inherited stdio, and its exit status is this one's.
  */
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 
-import { DEV_PORT } from "../packages/env/src/devPort";
+import { devEnvironment } from "../packages/env/src/devEnvironment";
 
 const repositoryRoot = join(import.meta.dir, "..");
-
-const environment: Record<string, string | undefined> = { ...process.env };
-const unset = (name: string): boolean =>
-  environment[name] === undefined || environment[name] === "";
-
-// A relative folder means the one under this shell's folder, as typed: turbo runs the
-// server in `apps/server`, where it would name another one. (A relative `HUNT_ROOT` set
-// beside it is under `BIT_CONFIG_DIR`, as everywhere: `@bit/env`'s `paths.ts`.)
-if (unset("BIT_CONFIG_DIR") && !unset("HUNT_ROOT")) {
-  environment["BIT_CONFIG_DIR"] = resolve(environment["HUNT_ROOT"] ?? "");
-  environment["HUNT_ROOT"] = join(environment["BIT_CONFIG_DIR"], "targets");
-}
-if (!unset("BIT_CONFIG_DIR")) {
-  environment["BIT_CONFIG_DIR"] = resolve(environment["BIT_CONFIG_DIR"] ?? "");
-}
-if (unset("BIT_CONFIG_DIR")) {
-  environment["BIT_CONFIG_DIR"] = join(
-    repositoryRoot,
-    "apps",
-    "server",
-    ".runtime",
-    "hunt",
-  );
-}
-if (unset("HUNT_ROOT")) {
-  environment["HUNT_ROOT"] = join(
-    environment["BIT_CONFIG_DIR"] ?? "",
-    "targets",
-  );
-}
-if (unset("PORT")) environment["PORT"] = String(DEV_PORT);
+const environment = devEnvironment(process.env, repositoryRoot, process.cwd());
 
 const turbo = Bun.spawn(["turbo", "run", "dev", ...process.argv.slice(2)], {
   cwd: repositoryRoot,

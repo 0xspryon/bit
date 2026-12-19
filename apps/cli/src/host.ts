@@ -5,6 +5,11 @@
  * L9) — the hand-off at the `systemd-run` call, the confirmation at the restore — rather than
  * only as the helper functions they call.
  */
+import {
+  LISTENING_PATH,
+  parseListening,
+  type Listening,
+} from "@bit/server/listening";
 
 /** What `systemctl --user show` says of a unit, in the fields `bit` reads. */
 export interface UnitStatus {
@@ -44,7 +49,16 @@ export interface Host {
    */
   readonly exitStatus: (unit: string, sinceMs: number) => number | undefined;
   readonly health: (url: string) => Promise<HealthAnswer | undefined>;
-  readonly journal: (unit: string, lines: number) => string;
+  /**
+   * What the running server bound, from its loopback-only answer (lan review L4);
+   * `undefined` when it did not answer.
+   */
+  readonly listening: (url: string) => Promise<Listening | undefined>;
+  /**
+   * The unit's last `lines` journal lines, from `sinceMs` on when given: a failed start
+   * shows its own run's lines, not the end of the run before it (fus review n4).
+   */
+  readonly journal: (unit: string, lines: number, sinceMs?: number) => string;
   /** Asks `question [y/N]`; anything but y/yes is no, and so is a closed stdin. */
   readonly confirm: (question: string) => Promise<boolean>;
   readonly out: (line: string) => void;
@@ -52,6 +66,49 @@ export interface Host {
   readonly sleep: (ms: number) => Promise<void>;
   readonly now: () => number;
 }
+
+/**
+ * `journalctl` for one user unit: its last `lines`, and only what it logged from `sinceMs`
+ * on, to the millisecond. Whole seconds are not enough: `bit stop` then `bit start`, or the
+ * stop inside `bit upgrade`, often fall in the same second, and the excerpt then opened
+ * with the previous run's "Stopping", "stopped" and "Consumed" lines (lan live check).
+ * `journalctl` reads a fractional `@` epoch.
+ */
+export const journalArguments = (
+  unit: string,
+  options: { readonly lines?: number; readonly sinceMs?: number | undefined },
+): string[] => [
+  "journalctl",
+  "--user",
+  "-u",
+  unit,
+  ...(options.sinceMs === undefined
+    ? []
+    : [`--since=@${(Math.floor(options.sinceMs) / 1000).toFixed(3)}`]),
+  ...(options.lines === undefined ? [] : ["-n", String(options.lines)]),
+];
+
+/**
+ * The exit status in `journalctl -o json` output: the **last** `EXIT_STATUS` logged, since
+ * the journal is oldest first and a run that failed and was restarted logs one per exit
+ * (fus review n1, mutant O5). `undefined` when none was logged.
+ */
+export const lastExitStatus = (json: string): number | undefined => {
+  let status: number | undefined;
+  for (const line of json.split("\n")) {
+    if (line.trim() === "") continue;
+    try {
+      const entry = JSON.parse(line) as { EXIT_STATUS?: unknown };
+      const value = Number(entry.EXIT_STATUS);
+      if (entry.EXIT_STATUS !== undefined && Number.isInteger(value)) {
+        status = value;
+      }
+    } catch {
+      // Not a JSON line: skipped.
+    }
+  }
+  return status;
+};
 
 /** A command's result, captured. */
 const capture = (command: readonly string[]) => {
@@ -118,32 +175,15 @@ export const liveHost: Host = {
     const stopped = capture(["systemctl", "--user", "stop", unit]);
     return { status: stopped.status, stderr: stopped.stderr.trim() };
   },
-  exitStatus: (unit, sinceMs) => {
-    const logged = capture([
-      "journalctl",
-      "--user",
-      "-u",
-      unit,
-      `--since=@${String(Math.floor(sinceMs / 1000))}`,
-      "-o",
-      "json",
-      "--no-pager",
-    ]).stdout;
-    let status: number | undefined;
-    for (const line of logged.split("\n")) {
-      if (line.trim() === "") continue;
-      try {
-        const entry = JSON.parse(line) as { EXIT_STATUS?: unknown };
-        const value = Number(entry.EXIT_STATUS);
-        if (entry.EXIT_STATUS !== undefined && Number.isInteger(value)) {
-          status = value;
-        }
-      } catch {
-        // Not a JSON line: skipped.
-      }
-    }
-    return status;
-  },
+  exitStatus: (unit, sinceMs) =>
+    lastExitStatus(
+      capture([
+        ...journalArguments(unit, { sinceMs }),
+        "-o",
+        "json",
+        "--no-pager",
+      ]).stdout,
+    ),
   health: async (url) => {
     try {
       const response = await fetch(`${url}/api/v1/health`, {
@@ -155,16 +195,20 @@ export const liveHost: Host = {
       return undefined;
     }
   },
-  journal: (unit, lines) =>
-    capture([
-      "journalctl",
-      "--user",
-      "-u",
-      unit,
-      "-n",
-      String(lines),
-      "--no-pager",
-    ]).stdout,
+  listening: async (url) => {
+    try {
+      const response = await fetch(`${url}${LISTENING_PATH}`, {
+        signal: AbortSignal.timeout(2000),
+      });
+      if (!response.ok) return undefined;
+      return parseListening(await response.json());
+    } catch {
+      return undefined;
+    }
+  },
+  journal: (unit, lines, sinceMs) =>
+    capture([...journalArguments(unit, { lines, sinceMs }), "--no-pager"])
+      .stdout,
   confirm: async (question) => {
     process.stdout.write(`${question} [y/N] `);
     const answer = (await readLine())?.trim().toLowerCase();

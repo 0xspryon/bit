@@ -5,6 +5,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -17,7 +18,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 
 import { Cause, Effect } from "effect";
 import { SqliteMigrator } from "@effect/sql-sqlite-bun";
@@ -475,6 +476,25 @@ describe("a start no restart can fix (release design §4: exit status 3)", () =>
     );
   });
 
+  test("a database that cannot be read for the due check says so, not that a backup failed (fus review n6)", async () => {
+    const roots = newRoots();
+    await makeFleet(roots, ["alpha"]);
+    await oneBehind(huntFile(roots, "alpha"));
+    const folder = dirname(huntFile(roots, "alpha"));
+    chmodSync(folder, 0o555);
+    try {
+      const final = finalStartupFailure(await openCause(roots));
+      expect(final?.kind).toBe("backup");
+      expect(final?.sentence).toContain(
+        "bit did not start: it could not read its databases to tell whether a migration is due, so nothing was backed up or migrated: could not read",
+      );
+      expect(final?.sentence).not.toContain("could not be taken");
+    } finally {
+      chmodSync(folder, 0o755);
+    }
+    expect(backupFolders(roots)).toEqual([]);
+  });
+
   test("a control database that does not migrate is final", async () => {
     const roots = newRoots();
     mkdirSync(roots.configDir, { recursive: true });
@@ -660,6 +680,59 @@ describe("restore", () => {
       `${huntFile(roots, "gamma")} (created after the backup)`,
     );
     expect(directory).toBe(backup.directory);
+  });
+
+  test("the backup's browser sessions are not brought back (round lan)", async () => {
+    const roots = newRoots();
+    await makeFleet(roots, ["alpha"]);
+    // A session stored before the backup: a device signed in at the time.
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.flatMap(FleetStore, (fleet) =>
+          fleet.browserSessions.insert({
+            tokenHash: "a".repeat(64),
+            sessionId: "ses_from_before",
+            issuedAt: 1,
+            expiresAt: Number.MAX_SAFE_INTEGER,
+            lastUsedAt: Number.MAX_SAFE_INTEGER - 1,
+          }),
+        ).pipe(Effect.provide(FleetStore.layer(roots))),
+      ),
+    );
+    const taken = await run(
+      takeBackup({
+        roots,
+        reason: "manual",
+        fromVersion: "0.1.0",
+        toVersion: "0.1.0",
+        now: new Date(),
+      }),
+    );
+    const result = await run(
+      restoreBackup({
+        roots,
+        backupDirectory: taken.directory,
+        now: new Date(),
+      }),
+    );
+    expect(result.sessionsEnded).toBe(1);
+    const control = new Database(join(roots.configDir, "control.sqlite"), {
+      readonly: true,
+    });
+    const rows = control
+      .query("SELECT count(*) AS n FROM browser_sessions")
+      .get();
+    control.close();
+    expect(rows).toEqual({ n: 0 });
+    // The backup itself still holds it: a restore takes nothing out of a backup.
+    const kept = new Database(join(taken.directory, "control.sqlite"), {
+      readonly: true,
+    });
+    const inBackup = kept
+      .query("SELECT count(*) AS n FROM browser_sessions")
+      .get();
+    kept.close();
+    expect(inBackup).toEqual({ n: 1 });
   });
 
   test("a target created after the backup keeps its folder and database", async () => {

@@ -53,13 +53,18 @@ import { Data, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import type { SqliteMigrator } from "@effect/sql-sqlite-bun";
 
-import { CONTROL_FILE, HUNT_FILE, TARGETS_DIRECTORY } from "./fleet";
+import {
+  CONTROL_FILE,
+  HUNT_FILE,
+  PASSWORD_SETTING_KEY,
+  TARGETS_DIRECTORY,
+} from "./fleet";
 import type { FleetRoots } from "./fleet";
 
 export type { FleetRoots };
 import { controlMigrationLoader } from "./controlMigrations";
 import { migrationLoader } from "./migrations";
-import { readOnlySqliteLayer } from "./sql";
+import { readOnlySqliteLayer, sqliteLayer } from "./sql";
 import { VERSION_FILE } from "../release";
 
 /** Under `BIT_CONFIG_DIR`. */
@@ -120,6 +125,12 @@ const ManifestSchema = Schema.Struct({
 export class BackupError extends Data.TaggedError("BackupError")<{
   readonly reason: string;
   readonly cause?: unknown;
+  /**
+   * `"check"` when the failure was in deciding whether a backup is due — reading the
+   * databases' journals — rather than in taking one (fus review n6): no backup was
+   * attempted, and the sentence must not say one failed.
+   */
+  readonly stage?: "check";
 }> {
   override get message(): string {
     return this.reason;
@@ -199,6 +210,31 @@ const readOnly = <A, E>(
         }),
     ),
   );
+
+/**
+ * The server password's stored hash in one control file, read only (lan review n1, n2):
+ * `bit start` while running compares a typed `BIT_PASSWORD` with it, and `bit restore` says
+ * when a backup would bring back a different one. `undefined` when the file holds none or
+ * cannot be read.
+ */
+export const storedPasswordHash = (
+  file: string,
+): Effect.Effect<string | undefined> =>
+  existsSync(file)
+    ? readOnly(
+        file,
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const tables = yield* sql<{ readonly name: string }>`
+            SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'settings'`;
+          if (tables.length === 0) return undefined;
+          const rows = yield* sql<{ readonly value: string }>`
+            SELECT value FROM settings WHERE key = ${PASSWORD_SETTING_KEY}`;
+          const value = rows[0]?.value;
+          return value === undefined || value === "" ? undefined : value;
+        }),
+      ).pipe(Effect.orElseSucceed(() => undefined))
+    : Effect.succeed(undefined);
 
 /** The migration ids a database's journal holds; none when it has no journal yet. */
 const journalIds = (file: string) =>
@@ -283,7 +319,16 @@ export const dueDatabases = (
       if (lacks(yield* journalIds(file.source), huntIds)) due.push(file.path);
     }
     return due;
-  });
+  }).pipe(
+    Effect.mapError(
+      (error) =>
+        new BackupError({
+          reason: error.reason,
+          cause: error.cause,
+          stage: "check",
+        }),
+    ),
+  );
 
 /** Whether starting this build would migrate any database ({@link dueDatabases}). */
 export const migrationDue = (
@@ -659,12 +704,51 @@ export const readBackup = (
  * and takes a fresh backup first. A target created after the backup keeps its folder and
  * database: only the databases in the manifest are replaced.
  */
+/**
+ * Ends every browser session in a restored `control.sqlite` (round "lan"), and says how
+ * many there were; `0` for data from before sessions were stored.
+ *
+ * A restore puts back the backup's password hash and the sessions that were valid under
+ * it, which may include a device the operator signed out or locked out since, by signing
+ * out or by changing the password. Bringing those back unasked would undo that. The
+ * browser in use is signed out by the restore anyway — its session was made after the
+ * backup — so ending the rest costs one sign-in.
+ */
+const endRestoredSessions = (
+  file: string,
+): Effect.Effect<number, BackupError> =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const tables = yield* sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'browser_sessions'`;
+      if (tables.length === 0) return 0;
+      const rows = yield* sql<{ readonly count: number }>`
+        SELECT count(*) AS count FROM browser_sessions`;
+      yield* sql`DELETE FROM browser_sessions`;
+      return rows[0]?.count ?? 0;
+    }).pipe(Effect.provide(sqliteLayer(file))),
+  ).pipe(
+    Effect.mapError(
+      (error) =>
+        new BackupError({
+          reason: `restored, but the browser sessions in ${file} could not be ended: ${error instanceof Error ? error.message : String(error)}`,
+          cause: error,
+        }),
+    ),
+  );
+
 export const restoreBackup = (input: {
   readonly roots: FleetRoots;
   readonly backupDirectory: string;
   readonly now: Date;
 }): Effect.Effect<
-  { readonly movedAsideTo: string; readonly changedSince: readonly string[] },
+  {
+    readonly movedAsideTo: string;
+    readonly changedSince: readonly string[];
+    /** Browser sessions the restored control file held, now ended; `undefined` when it was not restored. */
+    readonly sessionsEnded: number | undefined;
+  },
   BackupError
 > =>
   Effect.gen(function* () {
@@ -716,6 +800,10 @@ export const restoreBackup = (input: {
         copyFileSync(copy, live);
       });
     }
+    const control = join(roots.configDir, CONTROL_FILE);
+    const sessionsEnded = plan.some(({ live }) => live === control)
+      ? yield* endRestoredSessions(control)
+      : undefined;
     // A backup from before any release ran here (`unknown`) leaves no `version` at all:
     // writing the word would mark a source run's folder as a release's (`release.ts`).
     if (manifest.fromVersion === UNKNOWN_VERSION) {
@@ -726,7 +814,7 @@ export const restoreBackup = (input: {
     } else {
       yield* writeRunVersion(roots.configDir, manifest.fromVersion);
     }
-    return { movedAsideTo: aside, changedSince };
+    return { movedAsideTo: aside, changedSince, sessionsEnded };
   });
 
 /** The advice a refusal of a newer or foreign data folder ends with, without the backup. */

@@ -118,6 +118,7 @@ import { Cause, Context, Effect, Exit, Latch, Layer } from "effect";
 import { browserApiRoutes } from "./http/browserApi";
 import { BrowserSessions, ensureServerPassword } from "./http/browserSessions";
 import { ControlPlaneEndpoint } from "./http/controlPlane";
+import { hostPort } from "./http/listening";
 import { webAppRoutes } from "./http/webApp";
 import { resolveRoot } from "./http/folders";
 import {
@@ -313,6 +314,11 @@ if (releaseFolder !== undefined) {
  */
 const HUNT_ROOT = SETTINGS.huntRoot;
 const PORT = SETTINGS.port;
+/**
+ * Where the listener is bound (`BIT_HOST`, round "lan"): unset, loopback only. Exposed, a
+ * peer on the network still reaches only the web app, the browser API and health.
+ */
+const HOST = SETTINGS.host;
 
 /**
  * The ceiling on how many intents one planner round may add, from `PLANNER_ROUND_BUDGET`:
@@ -510,8 +516,12 @@ const prepareFleet = Effect.gen(function* () {
     handedOff: join(CONFIG_DIR, PASSWORD_HANDOFF_FILE),
   });
   if (CONFIGURED_PASSWORD !== undefined) {
+    // A changed password ends every browser session (round "lan"); one that is already
+    // the stored password — BIT_PASSWORD kept in bit.env — ends none.
     console.log(
-      `server password: set from ${CATALOGUE.password.name} and stored; later starts without it keep it`,
+      password.changed
+        ? `server password: set from ${CATALOGUE.password.name} and stored; every browser was signed out; later starts without it keep it`
+        : `server password: ${CATALOGUE.password.name} is already the stored password; browsers stay signed in`,
     );
   }
   if (password.generated !== undefined && RELEASE_VERSION !== undefined) {
@@ -1178,6 +1188,7 @@ const endpoint = Layer.unwrap(
     (shared) =>
       ControlPlaneEndpoint.layer({
         port: PORT,
+        host: HOST,
         // Bun's 128 MiB, or the upload total and 8 MiB for the message and the form's own
         // framing when an operator raised the total past it.
         maxRequestBodySize: Math.max(
@@ -1281,7 +1292,10 @@ const endpoint = Layer.unwrap(
         // built inside the router's memo map would hold no session, so every gate would be
         // open and every `bit_read_task` would find nothing.
         tasks: Layer.succeed(SessionTasks, Context.get(shared, SessionTasks)),
-        extraRoutes: Layer.mergeAll(
+        // The browser's routes, and the only ones a peer on the network reaches when
+        // `BIT_HOST` exposes the listener (`networkReach.ts`). Any other route set belongs
+        // in `extraRoutes`, which answers loopback only.
+        networkRoutes: Layer.mergeAll(
           // A release serves its web build on this port too (release design §2); from
           // source the folder does not exist, nothing is added, and Vite serves the app.
           existsSync(join(WEB_APP_DIRECTORY, "index.html"))
@@ -1758,6 +1772,19 @@ const program = Effect.gen(function* () {
     ),
   );
   console.log(`bit control plane: ${control.healthUrl}`);
+  // Said at every start, since it is the one setting that puts bit on the network. An
+  // address that could not be bound was said by the listener already, in one sentence,
+  // and is tried again (lan review L3).
+  const listening = yield* control.listening;
+  if (
+    HOST !== undefined &&
+    HOST !== "127.0.0.1" &&
+    listening.missing === null
+  ) {
+    console.log(
+      `  listening on ${hostPort(HOST, control.port)}${HOST === "0.0.0.0" || HOST === "::" ? ", every interface" : " as well as loopback"} (BIT_HOST): the web app, the browser API and health answer the network over plain HTTP; every agent route answers loopback only`,
+    );
+  }
   console.log(`  mcp, worker tools (bearer required):  ${control.mcpUrl}`);
   console.log(
     `  mcp, planner tools (bearer required): ${control.plannerMcpUrl}`,

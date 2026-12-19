@@ -326,6 +326,46 @@ describe("a set variable is read as its type", () => {
   });
 });
 
+describe("BIT_HOST: where the server listens (round lan)", () => {
+  test("unset, nothing is exposed: the server falls back to loopback", () => {
+    expect(load({}).host).toBeUndefined();
+    expect(load({ BIT_HOST: "" }).host).toBeUndefined();
+  });
+
+  test("zsh's HOST is never read as the listener's address", () => {
+    // zsh sets HOST to the machine's name in every shell; read here, a dev run would
+    // listen on the network (or refuse to start, a name not being an address).
+    expect(load({ HOST: "0.0.0.0" }).host).toBeUndefined();
+    expect(load({ HOST: "tablet-desk" }).host).toBeUndefined();
+  });
+
+  test("IPv4 and IPv6 addresses, every interface included, trimmed", () => {
+    expect(load({ BIT_HOST: "0.0.0.0" }).host).toBe("0.0.0.0");
+    expect(load({ BIT_HOST: " 192.168.1.20 " }).host).toBe("192.168.1.20");
+    expect(load({ BIT_HOST: "::" }).host).toBe("::");
+    expect(load({ BIT_HOST: "fe80::1" }).host).toBe("fe80::1");
+  });
+
+  test("a name or anything else that is not an IP address is refused, with what was expected", () => {
+    for (const value of [
+      "localhost",
+      "my-laptop.lan",
+      "192.168.1",
+      "0.0.0.0:9292",
+      "*",
+    ]) {
+      const error = refusal({ BIT_HOST: value });
+      expect(
+        error.problems.map((problem) => problem.name),
+        value,
+      ).toEqual(["BIT_HOST"]);
+      expect(error.message).toContain(
+        `BIT_HOST='${value}': expected an IP address to listen on, such as 0.0.0.0 (every interface) or 192.168.1.20; not a host name.`,
+      );
+    }
+  });
+});
+
 describe("a malformed variable stops startup", () => {
   test("the sentence names the variable, the value and what was expected", () => {
     const error = refusal({ GOAL_BRIEFING_MAX_CHARS: "abc" });

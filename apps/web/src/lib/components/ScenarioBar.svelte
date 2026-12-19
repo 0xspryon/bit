@@ -12,6 +12,7 @@
    * corner toggle.
    */
   import { scenarios, type App } from "../app.svelte";
+  import { PROTOTYPE_STATES_LABEL } from "../prototypeStates";
 
   let { app, docked = false }: { app: App; docked?: boolean } = $props();
 
@@ -30,7 +31,10 @@
 </script>
 
 {#snippet list()}
-  <div class={["groups", docked && "inline"]} aria-label="Prototype states">
+  <div
+    class={["groups", docked && "inline"]}
+    aria-label={PROTOTYPE_STATES_LABEL}
+  >
     {#each groups as group (group)}
       <div class="group">
         <span class="label">{group}</span>
@@ -48,7 +52,7 @@
 {#if docked}
   {@render list()}
 {:else}
-  <aside class="dock">
+  <aside class="dock" aria-label={PROTOTYPE_STATES_LABEL}>
     <button class="toggle" onclick={() => (app.statesOpen = !app.statesOpen)}>
       <span class="dot" aria-hidden="true"></span>
       States

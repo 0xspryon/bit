@@ -31,11 +31,15 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 import { smokeFailureSentence } from "../apps/cli/src/smoke";
+import { PROTOTYPE_STATES_LABEL } from "../apps/web/src/lib/prototypeStates";
 
 const repositoryRoot = join(import.meta.dir, "..");
 const releases = join(repositoryRoot, "releases");
@@ -100,10 +104,27 @@ mkdirSync(dist, { recursive: true });
 /* ── 2. The web app ──────────────────────────────────────────────────────────── */
 
 step("building the web app");
-run(["bunx", "turbo", "run", "build", "--filter=@bit/web", "--concurrency=1"]);
 const webBuild = join(repositoryRoot, "apps", "web", "build");
+// Emptied first: neither the web build nor turbo's cache restore removes what an earlier
+// build left in the folder, and everything in it is copied into the package — a stale
+// chunk would ship, and would trip the picker check below (lan fix 1).
+rmSync(webBuild, { recursive: true, force: true });
+run(["bunx", "turbo", "run", "build", "--filter=@bit/web", "--concurrency=1"]);
 if (!existsSync(join(webBuild, "index.html"))) {
   fail(`${webBuild}/index.html is missing after the build`);
+}
+// The prototype's state picker is `bun run dev`'s only (lan review L6): a release shows
+// it to anyone on the network who opens bit, so a build that still carries it is refused.
+const carryingPicker = (readdirSync(webBuild, { recursive: true }) as string[])
+  .map((name) => join(webBuild, name))
+  .filter((path) => statSync(path).isFile())
+  .filter((path) =>
+    readFileSync(path, "utf8").includes(PROTOTYPE_STATES_LABEL),
+  );
+if (carryingPicker.length > 0) {
+  fail(
+    `the web build carries the prototype's state picker ("${PROTOTYPE_STATES_LABEL}", in ${carryingPicker.map((path) => basename(path)).join(", ")}); it is for bun run dev only`,
+  );
 }
 
 /* ── 3. The bundle ───────────────────────────────────────────────────────────── */

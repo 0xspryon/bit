@@ -47,6 +47,7 @@ import { Effect, Layer } from "effect";
 import { FleetStore } from "../persistence/fleet";
 import { operatorScope } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
+import { sourceRunRefusal } from "../release";
 import { runMain } from "../spike/main";
 
 /**
@@ -56,6 +57,17 @@ import { runMain } from "../spike/main";
 const SETTINGS = settingsOrExit(["configDir", "huntRoot"]);
 const HUNT_ROOT = SETTINGS.huntRoot;
 const CONFIG_DIR = SETTINGS.configDir;
+
+/**
+ * Like `main.ts`, the fixture runs from source and writes through the real stores, so it
+ * refuses an installed bit's folder before it opens anything (fus review S-L1): run with
+ * `BIT_CONFIG_DIR=~/.bit` it would register a demo target in the operator's own data.
+ */
+const releaseFolder = sourceRunRefusal(CONFIG_DIR);
+if (releaseFolder !== undefined) {
+  console.error(`the scope fixture did not run: ${releaseFolder}`);
+  process.exit(1);
+}
 
 const TARGET_ID = "scope-demo";
 const GOAL_ID = "goal_scope_demo";

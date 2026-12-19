@@ -204,22 +204,35 @@ describe("restore", () => {
   });
 
   /**
-   * The server holds its session registry in memory, so a restart invalidates every
-   * token and nothing in the browser can know that without asking. The answer is a
-   * refusal, and it has to end as "your session ended" rather than as a silent Connect
-   * screen.
+   * A stored token says only that this browser once had a session (round "lan": kept in
+   * `localStorage`, and stored by the server across restarts). It may have been signed
+   * out elsewhere or ended by a password change, which the server answers `unknown`, or
+   * have run out, `expired`. Either clears it and lands on Connect with its own sentence,
+   * never a silent form.
    */
-  test("a probe that is refused returns to Connect as expired", async () => {
+  test("a probe refused as unknown clears the token and returns to Connect as revoked", async () => {
     const { app, fake } = open();
-    fake.stored = "a-token-from-before-the-restart";
+    fake.stored = "a-token-signed-out-elsewhere";
     fake.onProbe = () => refused(new Unauthenticated({ reason: "unknown" }));
+
+    await app.restore();
+
+    expect(app.screen).toBe("connect");
+    expect(app.connectError).toBe("revoked");
+    expect(fake.token).toBeUndefined();
+    expect(fake.countOf("targets")).toBe(0);
+  });
+
+  test("a probe refused as expired clears the token and returns to Connect as expired", async () => {
+    const { app, fake } = open();
+    fake.stored = "a-token-thirty-days-unused";
+    fake.onProbe = () => refused(new Unauthenticated({ reason: "expired" }));
 
     await app.restore();
 
     expect(app.screen).toBe("connect");
     expect(app.connectError).toBe("expired");
     expect(fake.token).toBeUndefined();
-    expect(fake.countOf("targets")).toBe(0);
   });
 
   /**
@@ -238,6 +251,21 @@ describe("restore", () => {
     expect(app.connectError).toBe("unreachable");
     expect(app.connectDetail).toBe("ECONNREFUSED");
     expect(fake.token).toBe("still-good-for-all-we-know");
+  });
+
+  test("signing out ends the session on the server, then forgets the token here (round lan)", async () => {
+    const { app, fake } = open();
+    fake.stored = "a-live-token";
+    fake.onProbe = () => ok(sessionProbe());
+    await app.restore();
+    expect(app.screen).not.toBe("connect");
+
+    await app.signOutNow();
+
+    expect(fake.countOf("signOut")).toBe(1);
+    expect(app.screen).toBe("connect");
+    expect(app.connectError).toBe("none");
+    expect(fake.token).toBeUndefined();
   });
 
   test("nothing stored asks the server nothing", async () => {

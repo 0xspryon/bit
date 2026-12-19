@@ -276,7 +276,13 @@ export type ImporterPhase = "form" | "importing";
 export type TargetViewState =
   "empty" | "loading" | "ready" | "unavailable" | "unreachable";
 export type Theme = "dark" | "light";
-export type ConnectError = "none" | "password" | "unreachable" | "expired";
+/**
+ * Why the Connect screen is showing. `expired` is a session that ran out (or went while
+ * the app was looking); `revoked` a stored one the server no longer knows — signed out
+ * elsewhere, or ended by a password change (round "lan").
+ */
+export type ConnectError =
+  "none" | "password" | "unreachable" | "expired" | "revoked";
 /**
  * What the create-target form is showing, which is mostly which refusal.
  *
@@ -2423,9 +2429,9 @@ export class App {
    * Tries the token a reload left behind, exactly once, at startup.
    *
    * It asks the server rather than trusting the stored string. A token in
-   * `sessionStorage` says only that this tab once had a session — the server holds its
-   * registry in memory, so a restart has invalidated it and nothing in the browser can
-   * know that without asking. Rendering the Welcome screen on the strength of a stored
+   * `localStorage` says only that this browser once had a session — it may have run out,
+   * been signed out from another tab, or been ended by a password change, and nothing in
+   * the browser can know that without asking. Rendering the Welcome screen on the strength of a stored
    * token would show the operator a target list that is no longer theirs.
    *
    * An `Unauthenticated` answer is a refusal and clears the token. An unreachable server
@@ -2449,14 +2455,28 @@ export class App {
       return;
     }
     if (call._tag === "Refused") {
+      // Which sentence: a session that ran out, or one the server no longer holds.
+      const expired =
+        call.error._tag === "Unauthenticated" &&
+        call.error.reason === "expired";
       this.client.setToken(undefined);
       this.screen = "connect";
-      this.connectError = "expired";
+      this.connectError = expired ? "expired" : "revoked";
       return;
     }
     this.screen = "connect";
     this.connectError = "unreachable";
     this.connectDetail = call.detail;
+  }
+
+  /**
+   * **Sign out**, the operator's own (round "lan"): the server deletes the session's row,
+   * so the token stops working in every tab, then this tab forgets it. A server that cannot
+   * be reached still signs this tab out; the row then ends on its own clock.
+   */
+  async signOutNow() {
+    await this.client.signOut(this.serverUrl);
+    this.signOut("none");
   }
 
   signOut(reason: ConnectError = "none") {

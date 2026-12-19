@@ -42,6 +42,7 @@ export type EnvType =
   | { readonly kind: "string" }
   | { readonly kind: "path" }
   | { readonly kind: "port" }
+  | { readonly kind: "address" }
   | { readonly kind: "positiveInteger" }
   | { readonly kind: "flag" }
   | {
@@ -119,6 +120,7 @@ const entry = <T, const D extends boolean>(
 const string = { kind: "string" } as const satisfies EnvType;
 const path = { kind: "path" } as const satisfies EnvType;
 const port = { kind: "port" } as const satisfies EnvType;
+const address = { kind: "address" } as const satisfies EnvType;
 const positiveInteger = { kind: "positiveInteger" } as const satisfies EnvType;
 const flag = { kind: "flag" } as const satisfies EnvType;
 const continuation = { kind: "continuation" } as const satisfies EnvType;
@@ -284,6 +286,36 @@ const PORT = entry<number, true>({
   type: port,
   default: 9292,
   description: "The control plane's port; the Vite dev proxy follows it.",
+  secret: false,
+  bitOnly: true,
+});
+
+/**
+ * Where the control plane listens (round "lan", 2026-12-19). **Unset: `127.0.0.1` only**,
+ * which is the release's default and `bun run dev`'s, so nothing on the network can reach
+ * bit unless the operator asks.
+ *
+ * - `0.0.0.0` listens on every IPv4 interface, `::` on every interface; either lets the
+ *   operator's tablet on the home network open the web app.
+ * - Another address listens on that one interface, **and on `127.0.0.1` beside it**.
+ *
+ * An IP address only: a name such as `localhost` or the machine's hostname is refused,
+ * since what it resolves to can change under the operator and an address is what is
+ * bound. Named `BIT_HOST` rather than `HOST` because zsh sets `HOST` to the machine's name
+ * in every shell: read as the listener's address, that would expose a dev run to the
+ * network without anyone having asked.
+ *
+ * Exposed, the listener serves a peer on the network the web app, the browser API and
+ * health only; every route an agent calls answers loopback alone (`apps/server/src/http/
+ * networkReach.ts`). It is plain HTTP: the page and the password cross the network
+ * unencrypted (`docs/release.md`).
+ */
+const BIT_HOST = entry<string, false>({
+  name: "BIT_HOST",
+  type: address,
+  default: undefined,
+  description:
+    "Where the server listens. Unset: 127.0.0.1 only. 0.0.0.0 (or ::) lets other computers on the network open the web app; plain HTTP.",
   secret: false,
   bitOnly: true,
 });
@@ -596,6 +628,7 @@ export const CATALOGUE = {
   huntRoot: HUNT_ROOT,
   workspaceRoot: WORKSPACE_ROOT,
   port: PORT,
+  host: BIT_HOST,
   harness: HARNESS,
   harnessInstances: HARNESS_INSTANCES,
   reconcileOnStart: RECONCILE_ON_START,

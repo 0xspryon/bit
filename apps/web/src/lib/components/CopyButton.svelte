@@ -3,11 +3,13 @@
    * D3/D4's copy glyph beside "You · 18:02" and under a finished turn: copies one piece of
    * the conversation's text as it stands.
    *
-   * The clipboard API needs a secure context, which bit's localhost is; where it is missing
-   * or refused, the button says so rather than claiming a copy (`Markdown`'s fence Copy
-   * does the same). What happened is said in the button's title and in a polite status
+   * The clipboard API needs a secure context, which bit's localhost is and a LAN address
+   * is not; `copyText` falls back to a selection copy there (`clipboard.ts`). Where neither
+   * works, the button says so rather than claiming a copy (`Markdown`'s fence Copy does
+   * the same). What happened is said in the button's title and in a polite status
    * beside it, for a reader who cannot see the glyph change.
    */
+  import { copyText } from "../clipboard";
   import { IconCheck, IconCopy, IconLink } from "../icons";
 
   let {
@@ -34,20 +36,13 @@
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   function copy(): void {
-    const clipboard =
-      typeof navigator === "undefined" ? undefined : navigator.clipboard;
     const done = (word: "Copied" | "Copy failed"): void => {
       said = word;
       clearTimeout(timer);
       timer = setTimeout(() => (said = ""), SAID_FOR_MS);
     };
-    if (clipboard === undefined) {
-      done("Copy failed");
-      return;
-    }
-    clipboard.writeText(text).then(
-      () => done("Copied"),
-      () => done("Copy failed"),
+    void copyText(text).then((copied) =>
+      done(copied ? "Copied" : "Copy failed"),
     );
   }
 

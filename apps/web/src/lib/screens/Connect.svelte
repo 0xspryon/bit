@@ -37,6 +37,11 @@
       <div class="notice" role="status">
         Your session ended. Sign in again to carry on where you left off.
       </div>
+    {:else if app.connectError === "revoked"}
+      <div class="notice" role="status">
+        This browser is no longer signed in: it was signed out, or the server's
+        password changed. Sign in again to carry on where you left off.
+      </div>
     {/if}
 
     <form

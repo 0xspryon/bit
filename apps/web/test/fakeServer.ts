@@ -1418,6 +1418,9 @@ export class FakeServer implements ServerClient {
 
   onProbe: (baseUrl: string) => Answer<"probe"> = () => ok(sessionProbe());
 
+  onSignOut: (baseUrl: string) => Answer<"signOut"> = () =>
+    ok({ signedOut: true } as const);
+
   onTargets: (baseUrl: string) => Answer<"targets"> = () => ok([]);
 
   onTarget: (baseUrl: string, targetId: string) => Answer<"target"> = (
@@ -2447,6 +2450,9 @@ export class FakeServer implements ServerClient {
 
   probe = (baseUrl: string) =>
     this.record("probe", [baseUrl], () => this.onProbe(baseUrl));
+
+  signOut = (baseUrl: string) =>
+    this.record("signOut", [baseUrl], () => this.onSignOut(baseUrl));
 
   targets = (baseUrl: string) =>
     this.record("targets", [baseUrl], () => this.onTargets(baseUrl));

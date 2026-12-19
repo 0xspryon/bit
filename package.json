@@ -16,7 +16,7 @@
     "release": "bun scripts/release.ts",
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
-    "test": "turbo run test",
+    "test": "turbo run test --concurrency=1",
     "test:persistence": "turbo run test:persistence",
     "lint": "eslint .",
     "lint:oxlint": "oxlint --threads=2 .",

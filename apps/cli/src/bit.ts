@@ -30,20 +30,25 @@ import { dirname, join, resolve } from "node:path";
 import {
   ALL_KEYS,
   loadSettings,
+  renderProblems,
   resolveSettingPath,
+  type EnvironmentProblem,
   type Settings,
 } from "@bit/env";
 import {
   BACKUPS_DIRECTORY,
+  UNKNOWN_VERSION,
   changedSinceBackup,
   lastRunVersion,
   listBackups,
   readBackup,
   restoreBackup,
+  storedPasswordHash,
   takeBackup,
   type Backup,
   type FleetRoots,
 } from "@bit/server/backups";
+import { CONTROL_FILE } from "@bit/server/fleet";
 import {
   FIRST_PASSWORD_FILE,
   RELEASE_VERSION,
@@ -52,7 +57,12 @@ import {
 import { Effect } from "effect";
 
 import { runningActivity } from "./activity";
-import { BIT_ENV_FILE, bitEnvTemplate, parseBitEnv } from "./bitEnv";
+import {
+  BIT_ENV_FILE,
+  bitEnvTemplate,
+  lineSetting,
+  parseBitEnv,
+} from "./bitEnv";
 import { composeServiceEnvironment } from "./environment";
 import { isRunning, liveHost, type HealthAnswer, type Host } from "./host";
 import {
@@ -61,7 +71,8 @@ import {
   leftoverHandOff,
   readHandedOffPassword,
 } from "./passwordHandoff";
-import { portInUse } from "./port";
+import { listeningLines, networkLines } from "./network";
+import { checkBind } from "./port";
 import { systemdRunArguments, unitName } from "./unit";
 
 /** What `--version` says, and what a backup is labelled with, from source. */
@@ -183,7 +194,7 @@ interface Installation {
   readonly configDir: string;
   readonly unit: string;
   readonly bitEnv: Record<string, string>;
-  readonly settings: Settings<"port" | "windDownMs" | "huntRoot">;
+  readonly settings: Settings<"port" | "windDownMs" | "huntRoot" | "host">;
   readonly roots: FleetRoots;
   readonly url: string;
 }
@@ -207,6 +218,8 @@ export const installation = (
   configDir: string,
   passPassword: boolean,
   shell: Record<string, string | undefined> = process.env,
+  /** `start`'s refusal says bit did not start; every other command's says nothing was done. */
+  starting = passPassword,
 ): Installation & { readonly environment: Record<string, string> } => {
   const bitEnv = readBitEnv(configDir);
   const environment = composeServiceEnvironment({
@@ -228,7 +241,7 @@ export const installation = (
   );
   if (loaded._tag === "Failure") {
     throw new Refusal(
-      `${loaded.failure.message}\n  (the values come from ${join(configDir, BIT_ENV_FILE)})`,
+      settingsRefusal(loaded.failure.problems, configDir, starting),
     );
   }
   const settings = loaded.success;
@@ -241,6 +254,32 @@ export const installation = (
     url: `http://127.0.0.1:${String(settings.port)}`,
     environment,
   };
+};
+
+/**
+ * A malformed `bit.env` value, said for the command that met it (fus review n5): `bit
+ * status` used to say "bit did not start", which it never tries to. Each problem keeps the
+ * server's own words and gains the line of `bit.env` that set it.
+ */
+const settingsRefusal = (
+  problems: readonly EnvironmentProblem[],
+  configDir: string,
+  starting: boolean,
+): string => {
+  const file = join(configDir, BIT_ENV_FILE);
+  const text = existsSync(file) ? readFileSync(file, "utf8") : "";
+  const lines = renderProblems(problems)
+    .split("\n")
+    .slice(1)
+    .map((line, index) => {
+      const name = problems[index]?.name;
+      const at = name === undefined ? undefined : lineSetting(text, name);
+      return at === undefined ? line : `${line} (bit.env line ${String(at)})`;
+    });
+  return [
+    `${starting ? "bit did not start" : "nothing was done"}: ${file} holds a value bit cannot read.`,
+    ...lines,
+  ].join("\n");
 };
 
 /** This file, as the service should run it: the installed `dist/bit.js`, resolved. */
@@ -279,14 +318,40 @@ export const start = async (
   const install = installation(configDir, true, host.shell);
   if (isRunning(host.unitStatus(install.unit))) {
     const answer = await host.health(install.url);
-    host.out(
-      `bit is already running (${install.unit}) at ${install.url}${answer?.version === undefined || answer.version === null ? "" : `, version ${answer.version}`}`,
-    );
+    const running = `bit is already running (${install.unit}) at ${install.url}${answer?.version === undefined || answer.version === null ? "" : `, version ${answer.version}`}`;
+    // A password typed for this start would otherwise be dropped without a word (fus
+    // review L5): a running server reads BIT_PASSWORD only as it starts.
+    const typed = host.shell["BIT_PASSWORD"];
+    if (typed !== undefined && typed !== "") {
+      // The password already stored changes nothing, so there is nothing to refuse (lan
+      // review n1).
+      const stored = await Effect.runPromise(
+        storedPasswordHash(join(configDir, CONTROL_FILE)),
+      );
+      if (
+        stored !== undefined &&
+        (await Bun.password.verify(typed, stored).catch(() => false))
+      ) {
+        host.out(
+          `${running}; BIT_PASSWORD is the password it already has, so nothing changes`,
+        );
+        return;
+      }
+      throw new Refusal(
+        `${running}, so the password in BIT_PASSWORD was not applied: bit reads it only when it starts. To apply it: bit stop, then BIT_PASSWORD=… bit start`,
+      );
+    }
+    host.out(running);
     return;
   }
-  if (await portInUse(install.settings.port)) {
+  // The addresses the server will bind, BIT_HOST's included (round "lan"). An address this
+  // machine does not have is no reason not to start (lan review L3): the server listens on
+  // loopback, says so, and binds the address when it appears; the lines after the start say
+  // it from the server's own answer.
+  const bind = await checkBind(install.settings.port, install.settings.host);
+  if (bind === "in-use") {
     throw new Refusal(
-      `port ${String(install.settings.port)} is in use, so bit was not started. Stop what holds it, or set PORT in ${join(configDir, BIT_ENV_FILE)}.`,
+      `port ${String(install.settings.port)} is in use${install.settings.host === undefined ? "" : ` on ${install.settings.host} or loopback`}, so bit was not started. Stop what holds it, or set PORT in ${join(configDir, BIT_ENV_FILE)}.`,
     );
   }
   const settingPassword = install.environment["BIT_PASSWORD"] !== undefined;
@@ -354,12 +419,18 @@ export const start = async (
         `bit did not answer on ${install.url} within ${String(HEALTH_WAIT_MS / 1000)} s and is still starting (${install.unit}: ${host.unitStatus(install.unit).active}). The last lines of its log:`,
       );
     }
-    host.err(host.journal(install.unit, 30));
-    // Still starting, the service may yet store the password, and deletes the file then.
-    const lost = exited ? notStored() : "";
+    host.err(host.journal(install.unit, 30, startedAt));
+    // Still starting, the service may yet store the password, and deletes the file then
+    // (fus review n3): said, so the operator knows which password to expect.
+    const pending =
+      !exited && settingPassword
+        ? "\nThe password you set is waiting in the hand-off file: bit stores it if it comes up, and it then replaces the stored one."
+        : "";
+    const lost = exited ? notStored() : pending;
     throw new Refusal(`see: journalctl --user -u ${install.unit}${lost}`);
   }
   host.out(`bit ${answer.version ?? VERSION} is running at ${install.url}`);
+  for (const line of await boundLines(install, host)) host.out(line);
   host.out(`  service ${install.unit}; data in ${configDir}`);
   const passwordFile = join(configDir, FIRST_PASSWORD_FILE);
   if (existsSync(passwordFile)) {
@@ -374,6 +445,31 @@ export const start = async (
       "  it is shown once and not kept. To set another: BIT_PASSWORD=… bit stop && bit start",
     );
   }
+};
+
+/**
+ * The network lines for a running server, from what it bound (lan review L4): its own
+ * loopback-only answer. A server too old to give one is described from `bit.env`, as
+ * before.
+ */
+const boundLines = async (
+  install: Installation,
+  host: Host,
+): Promise<readonly string[]> => {
+  const listening = await host.listening(install.url);
+  return listening === undefined
+    ? networkLines(install.settings.host, install.settings.port)
+    : listeningLines(listening, install.settings.host);
+};
+
+/** What `status` says of the network when bit is not running: only what `bit.env` asks for. */
+const configuredLines = (install: Installation): readonly string[] => {
+  const configured = install.settings.host;
+  return configured === undefined || configured === "127.0.0.1"
+    ? []
+    : [
+        `  on the network: BIT_HOST=${configured} in bit.env, from the next start; bit is not running`,
+      ];
 };
 
 /** Says what a stop would interrupt and asks, unless `--yes`. `false`: not confirmed. */
@@ -417,6 +513,30 @@ export const stop = async (
 
 const newest = (backups: readonly Backup[]): Backup | undefined => backups[0];
 
+/**
+ * A version as a sentence says it (fus review n2): `v1.2.0`; `unknown` is the data of a
+ * folder no release had run in, and `source` the CLI run from source — neither is a
+ * version, and "vunknown" read as one.
+ */
+const versionLabel = (version: string): string =>
+  version === UNKNOWN_VERSION
+    ? "data from before any release ran here"
+    : version === "source"
+      ? "bit run from source"
+      : `v${version}`;
+
+/** What a backup holds, for its kind: an upgrade's from→to, a manual copy's data. */
+export const backupFrom = (backup: Backup): string => {
+  const { reason, fromVersion, toVersion } = backup.manifest;
+  const from =
+    fromVersion === UNKNOWN_VERSION
+      ? versionLabel(fromVersion)
+      : `data from v${fromVersion}`;
+  return reason === "upgrade"
+    ? `before ${versionLabel(toVersion)} ran on ${from}`
+    : `a copy of ${from}, taken by ${versionLabel(toVersion)}`;
+};
+
 /** Running or not, and where: every folder as the service resolves it (review M1). */
 export const status = async (
   configDir: string,
@@ -434,6 +554,9 @@ export const status = async (
     `bit: ${state === "active" ? "running" : state}${answer === undefined ? "" : answer.status === "ok" ? ", healthy" : ""} (${install.unit})`,
     `  version:   ${answer?.version ?? `${VERSION} installed`}${state === "active" ? "" : `; last ran here: ${lastRunVersion(configDir).version}`}`,
     `  url:       ${install.url}`,
+    ...(answer === undefined
+      ? configuredLines(install)
+      : await boundLines(install, host)),
     `  config:    ${configDir}`,
     `  targets:   ${install.roots.huntRoot}`,
     `  up since:  ${state === "active" && unit.since !== "" ? unit.since : "-"}`,
@@ -458,8 +581,12 @@ const logs = (configDir: string, follow: boolean): number => {
   return shown.exitCode;
 };
 
-const open = (configDir: string): void => {
-  const install = installation(configDir, false);
+const open = async (
+  configDir: string,
+  host: Host = liveHost,
+): Promise<void> => {
+  const install = installation(configDir, false, host.shell);
+  for (const line of await boundLines(install, host)) host.out(line);
   try {
     const opened = Bun.spawnSync(["xdg-open", install.url], {
       env: process.env,
@@ -524,7 +651,7 @@ export const restore = async (
     throw new Refusal(
       backups.length === 0
         ? `name a backup to restore; ${join(configDir, BACKUPS_DIRECTORY)} holds none`
-        : `name a backup to restore, one of:\n${backups.map((one) => `  ${one.directory.split("/").at(-1) ?? ""}  (${one.manifest.reason}, from v${one.manifest.fromVersion} to v${one.manifest.toVersion}, ${one.manifest.createdAt})`).join("\n")}`,
+        : `name a backup to restore, one of:\n${backups.map((one) => `  ${one.directory.split("/").at(-1) ?? ""}  (${one.manifest.reason}, ${backupFrom(one)}, ${one.manifest.createdAt})`).join("\n")}`,
     );
   }
   if (isRunning(host.unitStatus(install.unit))) {
@@ -541,7 +668,7 @@ export const restore = async (
     changedSinceBackup(install.roots, found.manifest),
   );
   host.out(
-    `restoring ${found.directory}: taken ${found.manifest.createdAt} (${found.manifest.reason}), before v${found.manifest.toVersion} ran on data from v${found.manifest.fromVersion}`,
+    `restoring ${found.directory}: taken ${found.manifest.createdAt} (${found.manifest.reason}), ${backupFrom(found)}`,
   );
   if (changed.length > 0) {
     host.out(
@@ -549,10 +676,32 @@ export const restore = async (
     );
     for (const path of changed) host.out(`  ${path}`);
   }
-  if (found.manifest.fromVersion !== VERSION) {
+  const from = found.manifest.fromVersion;
+  if (from !== VERSION) {
     host.out(
-      `the backup holds data from v${found.manifest.fromVersion}; v${VERSION} is installed, so the next start migrates it forward again (taking a fresh backup first). To go back to v${found.manifest.fromVersion} instead: bit upgrade releases/bit-${found.manifest.fromVersion}.tgz after this restore.`,
+      from === UNKNOWN_VERSION
+        ? `the backup holds data from before any release ran here; ${versionLabel(VERSION)} is installed, so the next start migrates it forward again if it needs to (taking a fresh backup first).`
+        : `the backup holds data from v${from}; ${versionLabel(VERSION)} is installed, so the next start migrates it forward again (taking a fresh backup first). To go back to v${from} instead: bit upgrade releases/bit-${from}.tgz after this restore.`,
     );
+  }
+  // A password change is how the operator throws out a device; a restore that brings an
+  // older password back undoes it, so it is said before the question (lan review n2).
+  if (found.manifest.files.some((file) => file.path === CONTROL_FILE)) {
+    const [now, then] = await Promise.all([
+      Effect.runPromise(storedPasswordHash(join(configDir, CONTROL_FILE))),
+      Effect.runPromise(
+        storedPasswordHash(join(found.directory, CONTROL_FILE)),
+      ),
+    ]);
+    if (now !== undefined && then === undefined) {
+      host.out(
+        "the backup holds no server password: the next start generates a new one and prints it once.",
+      );
+    } else if (now !== undefined && then !== now) {
+      host.out(
+        "the backup holds a different server password from the one in use now: after the restore, the password from the time of the backup applies again. To keep today's instead: BIT_PASSWORD=… bit start after the restore.",
+      );
+    }
   }
   if (!yes && !(await host.confirm("restore it?"))) {
     host.out("nothing was restored");
@@ -571,6 +720,12 @@ export const restore = async (
   host.out(
     `restored. The databases it replaced are in ${restored.success.movedAsideTo}`,
   );
+  if (restored.success.sessionsEnded !== undefined) {
+    // Round "lan": the backup's own sessions are not brought back (`backups.ts`).
+    host.out(
+      `every browser signs in again: the ${String(restored.success.sessionsEnded)} browser session(s) the backup held were ended, and sessions made since are not in it`,
+    );
+  }
   return "restored";
 };
 
@@ -610,7 +765,11 @@ const upgrade = async (
  * bundled server (`main.js` beside this file) is imported, and runs until it is stopped.
  * From source, the server's `main.ts`.
  */
-const serve = async (configDir: string): Promise<void> => {
+export const serve = async (
+  configDir: string,
+  /** The server module to run; tests pass their own (fus review S-L3). */
+  serverModule?: string,
+): Promise<void> => {
   mkdirSync(configDir, { recursive: true, mode: 0o700 });
   chmodSync(configDir, 0o700);
   const install = installation(configDir, true);
@@ -624,10 +783,14 @@ const serve = async (configDir: string): Promise<void> => {
   // deletes the file once the hash is stored (`passwordHandoff.ts`).
   const handedOff = readHandedOffPassword(configDir);
   if (handedOff !== undefined) process.env["BIT_PASSWORD"] = handedOff;
+  // Read, not taken: a start that fails before the hash is stored must leave the file
+  // for the next one, and `bit start` reports it as not stored (fus review S-L3).
   const bundled = join(dirname(entryPath()), "main.js");
-  const main = existsSync(bundled)
-    ? bundled
-    : join(import.meta.dir, "..", "..", "server", "src", "main.ts");
+  const main =
+    serverModule ??
+    (existsSync(bundled)
+      ? bundled
+      : join(import.meta.dir, "..", "..", "server", "src", "main.ts"));
   await import(main);
 };
 
@@ -663,7 +826,7 @@ export const main = async (
     case "logs":
       return logs(configDir, options.follow);
     case "open":
-      open(configDir);
+      await open(configDir, host);
       return 0;
     case "serve":
       await serve(configDir);

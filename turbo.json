@@ -20,6 +20,7 @@
         "HUNT_ROOT",
         "WORKSPACE_ROOT",
         "PORT",
+        "BIT_HOST",
         "HARNESS",
         "HARNESS_INSTANCES",
         "RECONCILE_ON_START",

@@ -112,12 +112,40 @@ const createRegistry = statements(
   )`,
 );
 
+/**
+ * `0002` — browser sessions that survive a restart (round "lan", 2026-12-19).
+ *
+ * The operator chose to stay signed in: a restart, an upgrade or a closed tab used to sign
+ * the browser out, because sessions lived in a map in memory. Each row is one session.
+ *
+ * - **`token_hash` is the token's SHA-256, and the token is never stored.** A copy of this
+ *   file — a backup, a stolen disk — holds no bearer a request could present.
+ * - `expires_at` is the hard end, ninety days after issue. Thirty days without use ends a
+ *   session sooner; that is computed from `last_used_at`, which is written at most once an
+ *   hour per session so a page load does not take the write lock.
+ * - **A password change deletes every row**, in the transaction that stores the new hash
+ *   (`FleetStore.setSetting`).
+ *
+ * `session_id` is unique because signing out deletes by it: it is the identity the guard
+ * hands a request, and the one a handler holds.
+ */
+const createBrowserSessions = statements(
+  `CREATE TABLE browser_sessions (
+    token_hash TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL UNIQUE,
+    issued_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    last_used_at INTEGER NOT NULL
+  )`,
+);
+
 /** The ordered control chain. Append only; ids must increase and a gap is permanent. */
 export const CONTROL_MIGRATIONS: Record<
   string,
   Effect.Effect<void, SqlError.SqlError, SqlClient.SqlClient>
 > = {
   "0001_control_baseline": createRegistry,
+  "0002_browser_sessions": createBrowserSessions,
 };
 
 export const controlMigrationLoader =

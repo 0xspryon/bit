@@ -1,7 +1,7 @@
 /**
  * Browser session tokens, and the server password they are exchanged for.
  *
- * **Two registries, not one with a flag.** This map and `mcp/credentials.ts`'s map are
+ * **Two registries, not one with a flag.** This registry and `mcp/credentials.ts`'s map are
  * separate services with separate token spaces and separate resolvers. An MCP bearer
  * cannot open a browser session and a session token cannot satisfy `/api/v1/mcp`, and
  * that is true by construction rather than by a `kind` column somebody could forget to
@@ -11,44 +11,53 @@
  * it at all. Giving them one table would mean every call site had to re-derive which of
  * those it was holding.
  *
- * **Sessions are in memory, deliberately.** Nothing here is written to `control.sqlite`.
- * Killing the server ends every session, which is the behaviour a local single-operator
- * tool should have — a token that survives a restart would outlive the process that
- * minted it and the operator who was at the keyboard. The web app treats an unknown
- * token as "sign in again", so the cost is one extra sign-in after a restart and the
- * benefit is that there is no durable credential to steal from the database file.
+ * **Sessions are stored, so a restart does not sign the operator out** (round "lan",
+ * 2026-12-19; they were in memory until then, and every restart, upgrade and closed tab
+ * meant signing in again — the operator chose to stay signed in). They live in
+ * `control.sqlite`'s `browser_sessions` (control migration `0002`), and what is stored is
+ * the token's **SHA-256 only**: the plaintext exists in the one response that delivers it
+ * and in the browser that keeps it, so a copy of the database file — a backup, a stolen
+ * disk — holds no bearer a request could present. A token is 256 random bits, so a plain
+ * hash is enough; a slow KDF guards low-entropy secrets, which this is not.
+ *
+ * A session ends {@link SESSION_IDLE_LIFETIME_MS} after its last use and
+ * {@link SESSION_MAX_LIFETIME_MS} after it was issued, whichever is first; signing out
+ * deletes its row; **a password change deletes every row** (`FleetStore.setSetting`), and
+ * so does `bit restore` for the restored file (`persistence/backups.ts`).
  *
  * **The password is generated, hashed and printed once.** On the first boot against a
  * fleet root, {@link ensureServerPassword} mints a high-entropy password, stores
  * `Bun.password`'s argon2id hash of it in the `settings` table, and hands the plaintext
  * back exactly once so the entrypoint can print it. Nothing can print it again, because
- * nothing keeps it: the hash is what is stored, and there is no reverse. It is not read
- * from an environment variable, because an env var is visible to every child process the
- * harness spawns and to anybody who can read `/proc`, and the agent this server launches
- * is precisely a child process running model-chosen commands.
+ * nothing keeps it: the hash is what is stored, and there is no reverse.
  *
- * Only the *hash* of a session token is held, for the same reason `credentials.ts` holds
- * only hashes: a heap dump or a log of this map should not be a set of live bearers.
+ * **A wrong password is refused, every time; the right one always opens a session.** bit
+ * is a home-lab app with one user, and sign-in is not defended against guessing or floods
+ * (round "lan", 2026-12-19).
  */
 import { rmSync } from "node:fs";
 
 import { SessionRefused } from "@bit/contracts";
 import { Clock, Context, Effect, Layer, Redacted } from "effect";
 
-import { FleetStore } from "../persistence/fleet";
+import { FleetStore, PASSWORD_SETTING_KEY } from "../persistence/fleet";
 import type { DatabaseError } from "../persistence/sql";
 
-/**
- * Where the password hash lives in `control.sqlite`'s `settings` table.
- *
- * The key names the algorithm because the value is self-describing only to
- * `Bun.password.verify`; a later move to a different KDF wants a different key so the
- * two cannot be confused for one another.
- */
-export const PASSWORD_SETTING_KEY = "server.password.argon2id";
+export { PASSWORD_SETTING_KEY };
 
-/** Twelve hours: long enough for a working day, short enough to not be a standing key. */
-export const DEFAULT_SESSION_LIFETIME_MS = 12 * 60 * 60 * 1000;
+/** Thirty days since the session was last used: a tablet left for a month signs in again. */
+export const SESSION_IDLE_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** Ninety days since it was issued, however often it is used: no session is for ever. */
+export const SESSION_MAX_LIFETIME_MS = 90 * 24 * 60 * 60 * 1000;
+
+/**
+ * How stale the stored last use may get before a request writes it again: an hour. Every
+ * browser request resolves its bearer, and a write per request would take the control
+ * file's write lock on every page load and every live-transcript reconnect. Against a
+ * thirty-day idle limit, an hour's lag is noise.
+ */
+export const LAST_USE_WRITE_INTERVAL_MS = 60 * 60 * 1000;
 
 /**
  * The alphabet a generated password is drawn from.
@@ -84,7 +93,13 @@ const generatePassword = (): string => {
   return groups.join("-");
 };
 
-const hashToken = (token: string): string =>
+const randomHex = (bytes: number): string =>
+  Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+
+/** A token's SHA-256, hex: the only form of it `control.sqlite` ever holds. */
+export const hashToken = (token: string): string =>
   new Bun.CryptoHasher("sha256").update(token).digest("hex");
 
 /*
@@ -105,22 +120,28 @@ export interface ServerPasswordState {
    * them a generated password after the fact cannot: nothing keeps it.
    */
   readonly generated: string | undefined;
+  /**
+   * Whether this call stored a new hash — and so ended every browser session. `false` when
+   * the configured password is the one already stored: a `BIT_PASSWORD` kept in `bit.env`
+   * is read on every start, and re-hashing it each time would sign the operator out on
+   * every restart (round "lan").
+   */
+  readonly changed: boolean;
 }
 
 /**
  * Makes sure a password is in play.
  *
  * **A configured password becomes the stored one** (release design §3, 2026-12-18; until
- * then it won on every boot and was never stored). Set: its argon2id hash replaces whatever
- * `control.sqlite` holds, so `BIT_PASSWORD=… bit start` once is enough and later starts
- * without it keep that password — and the same is how a forgotten password is reset.
- * Unset: the stored hash stays. Nothing stored and nothing set: one is generated, stored as
- * a hash and handed back once.
+ * then it won on every boot and was never stored). Set: unless it is the password already
+ * stored, its argon2id hash replaces whatever `control.sqlite` holds — which ends every
+ * browser session — so `BIT_PASSWORD=… bit start` once is enough and later starts without
+ * it keep that password; the same is how a forgotten password is reset. Unset: the stored
+ * hash stays. Nothing stored and nothing set: one is generated, stored as a hash and handed
+ * back once.
  *
  * Without one, idempotent: a second call finds the row and generates nothing. There is
- * deliberately no reset path but the variable — regenerating a password has consequences
- * for anybody holding a session, and belongs on a settings screen rather than in a startup
- * helper that could be called twice.
+ * deliberately no reset path but the variable.
  */
 export const ensureServerPassword = (
   configured?: string | undefined,
@@ -135,35 +156,50 @@ export const ensureServerPassword = (
 ): Effect.Effect<ServerPasswordState, DatabaseError, FleetStore> =>
   Effect.gen(function* () {
     const fleet = yield* FleetStore;
+    const existing = yield* fleet.setting(PASSWORD_SETTING_KEY);
+    const stored = existing !== undefined && existing.length > 0;
     if (configured !== undefined) {
-      const hash = yield* Effect.promise(() =>
-        Bun.password.hash(configured, { algorithm: "argon2id" }),
-      );
-      yield* fleet.setSetting(PASSWORD_SETTING_KEY, hash);
+      const same =
+        stored &&
+        (yield* Effect.promise(() =>
+          Bun.password.verify(configured, existing).catch(() => false),
+        ));
+      if (!same) {
+        const hash = yield* Effect.promise(() =>
+          Bun.password.hash(configured, { algorithm: "argon2id" }),
+        );
+        yield* fleet.setSetting(PASSWORD_SETTING_KEY, hash);
+      }
       const handedOff = options.handedOff;
       if (handedOff !== undefined) {
         yield* Effect.sync(() => {
           rmSync(handedOff, { force: true });
         });
       }
-      return { generated: undefined } satisfies ServerPasswordState;
+      return {
+        generated: undefined,
+        changed: !same,
+      } satisfies ServerPasswordState;
     }
-    const existing = yield* fleet.setting(PASSWORD_SETTING_KEY);
-    if (existing !== undefined && existing.length > 0) {
-      return { generated: undefined } satisfies ServerPasswordState;
+    if (stored) {
+      return {
+        generated: undefined,
+        changed: false,
+      } satisfies ServerPasswordState;
     }
     const password = generatePassword();
     const hash = yield* Effect.promise(() =>
       Bun.password.hash(password, { algorithm: "argon2id" }),
     );
     yield* fleet.setSetting(PASSWORD_SETTING_KEY, hash);
-    return { generated: password } satisfies ServerPasswordState;
+    return { generated: password, changed: true } satisfies ServerPasswordState;
   });
 
 /** One granted session. Holds no password and no secret beyond its own id. */
 export interface BrowserSession {
   readonly sessionId: string;
   readonly issuedAt: number;
+  /** When it ends if it is not used again: the idle limit or the hard end, the earlier. */
   readonly expiresAt: number;
 }
 
@@ -171,10 +207,9 @@ export interface BrowserSession {
  * What resolving a bearer found.
  *
  * `Expired` is distinguished from `Unknown` so the Connect screen can say "your session
- * ended" rather than showing a bare form, which is the difference between the design
- * brief's `expired` state and its idle one. An expired entry is removed when it is
- * resolved, so the second lookup of the same token reports `Unknown` — the registry does
- * not keep a list of everybody who has ever timed out.
+ * ended" rather than showing a bare form. An expired row is deleted when it is resolved,
+ * so the second lookup of the same token reports `Unknown` — the registry does not keep a
+ * list of everybody who has ever timed out.
  */
 export type SessionLookup =
   | { readonly _tag: "Active"; readonly session: BrowserSession }
@@ -187,21 +222,35 @@ export interface IssuedSession {
   readonly session: BrowserSession;
 }
 
+/** A stored row as the guard hands it on: its end is the earlier of the two limits. */
+const sessionOf = (row: {
+  readonly sessionId: string;
+  readonly issuedAt: number;
+  readonly expiresAt: number;
+  readonly lastUsedAt: number;
+}): BrowserSession => ({
+  sessionId: row.sessionId,
+  issuedAt: row.issuedAt,
+  expiresAt: Math.min(row.expiresAt, row.lastUsedAt + SESSION_IDLE_LIFETIME_MS),
+});
+
 const makeSessions = Effect.fnUntraced(function* (
   configuredHash?: string | undefined,
 ) {
   const fleet = yield* FleetStore;
-  const sessions = new Map<string, BrowserSession>();
+  const stored = fleet.browserSessions;
+
+  // Rows past their end go at start; the rest go as they are resolved.
+  yield* stored
+    .deleteExpired(yield* Clock.currentTimeMillis, SESSION_IDLE_LIFETIME_MS)
+    .pipe(Effect.orDie);
 
   /**
    * Verifies a password and mints a session, or refuses with a reason.
    *
-   * **A configured password is held here; a generated one is read fresh each time.** The
-   * difference follows from which is authoritative. `BIT_PASSWORD` is settled at startup
-   * and changing it means restarting, so caching its hash costs nothing and keeps the
-   * plaintext from living any longer than one hash call. The stored hash is state
-   * something else may change, so it is read from `settings` on every attempt and a
-   * change takes effect without a restart.
+   * **A configured password is held here; a stored one is read fresh each time.**
+   * `layerWithPassword` (tests) hashes once; the stored hash is state something else may
+   * change, so it is read from `settings` on every attempt.
    *
    * A missing or empty hash refuses every password rather than accepting any. That is
    * the fail-closed direction, and it is reachable — a fleet root whose `settings` row
@@ -228,45 +277,67 @@ const makeSessions = Effect.fnUntraced(function* (
         detail: "that password was refused and no session was created",
       });
     }
-    const issuedAt = yield* Clock.currentTimeMillis;
-    const bytes = crypto.getRandomValues(new Uint8Array(32));
-    const raw = Array.from(bytes, (byte) =>
-      byte.toString(16).padStart(2, "0"),
-    ).join("");
-    const session: BrowserSession = {
-      sessionId: `ses_${raw.slice(0, 16)}`,
-      issuedAt,
-      expiresAt: issuedAt + DEFAULT_SESSION_LIFETIME_MS,
+    const now = yield* Clock.currentTimeMillis;
+    const raw = randomHex(32);
+    const row = {
+      tokenHash: hashToken(raw),
+      // Its own random bytes, not derived from the token: the id is handed to handlers
+      // and may be logged, and must say nothing about the bearer.
+      sessionId: `ses_${randomHex(8)}`,
+      issuedAt: now,
+      expiresAt: now + SESSION_MAX_LIFETIME_MS,
+      lastUsedAt: now,
     };
-    sessions.set(hashToken(raw), session);
-    return { token: Redacted.make(raw), session } satisfies IssuedSession;
+    yield* stored.insert(row);
+    return {
+      token: Redacted.make(raw),
+      session: sessionOf(row),
+    } satisfies IssuedSession;
   });
 
-  const resolve: BrowserSessions["Service"]["resolve"] = Effect.fnUntraced(
-    function* (token: string) {
+  /**
+   * A bearer's session, from the stored row. The last use is written only when the stored
+   * one is {@link LAST_USE_WRITE_INTERVAL_MS} old or more; a row past either limit is
+   * deleted and reported `Expired` once.
+   */
+  const resolve: BrowserSessions["Service"]["resolve"] = (token: string) =>
+    Effect.gen(function* () {
       if (token.length === 0) return { _tag: "Unknown" } as const;
-      const key = hashToken(token);
-      const session = sessions.get(key);
-      if (session === undefined) return { _tag: "Unknown" } as const;
+      const tokenHash = hashToken(token);
+      const row = yield* stored.find(tokenHash);
+      if (row === undefined) return { _tag: "Unknown" } as const;
       const now = yield* Clock.currentTimeMillis;
-      if (session.expiresAt <= now) {
-        sessions.delete(key);
+      if (
+        row.expiresAt <= now ||
+        row.lastUsedAt + SESSION_IDLE_LIFETIME_MS <= now
+      ) {
+        yield* stored.delete({ tokenHash });
         return { _tag: "Expired" } as const;
       }
-      return { _tag: "Active", session } as const;
-    },
-  );
+      if (now - row.lastUsedAt >= LAST_USE_WRITE_INTERVAL_MS) {
+        yield* stored.touch(tokenHash, now);
+        return {
+          _tag: "Active",
+          session: sessionOf({ ...row, lastUsedAt: now }),
+        } as const;
+      }
+      return { _tag: "Active", session: sessionOf(row) } as const;
+    }).pipe(Effect.orDie);
 
   const close: BrowserSessions["Service"]["close"] = (token) =>
-    Effect.sync(() => {
-      sessions.delete(hashToken(Redacted.value(token)));
-    });
+    stored
+      .delete({ tokenHash: hashToken(Redacted.value(token)) })
+      .pipe(Effect.orDie);
+
+  const end: BrowserSessions["Service"]["end"] = (sessionId) =>
+    stored.delete({ sessionId }).pipe(Effect.orDie);
 
   return BrowserSessions.of({
     open,
     resolve,
     close,
-    size: Effect.sync(() => sessions.size),
+    end,
+    size: stored.count().pipe(Effect.orDie),
   });
 });
 
@@ -279,9 +350,11 @@ export class BrowserSessions extends Context.Service<
     ) => Effect.Effect<IssuedSession, SessionRefused | DatabaseError>;
     /** Resolves a bearer, distinguishing an expired session from an unknown one. */
     readonly resolve: (token: string) => Effect.Effect<SessionLookup>;
-    /** Ends one session early. Idempotent. */
+    /** Ends one session early by its token. Idempotent. */
     readonly close: (token: Redacted.Redacted<string>) => Effect.Effect<void>;
-    /** Live sessions. Used by tests to prove nothing outlived its welcome. */
+    /** Ends one session by its id: signing out, from the session's own request. */
+    readonly end: (sessionId: string) => Effect.Effect<void>;
+    /** Stored sessions. Used by tests to prove nothing outlived its welcome. */
     readonly size: Effect.Effect<number>;
   }
 >()("bit/http/BrowserSessions") {
@@ -291,11 +364,8 @@ export class BrowserSessions extends Context.Service<
   /**
    * The registry over a fixed password rather than the stored one. Tests only since the
    * release: `main.ts` stores `BIT_PASSWORD` ({@link ensureServerPassword}) and reads it
-   * through {@link layer} like a generated one.
-   *
-   * Hashes once here, at layer construction, and holds only the hash — so the plaintext
-   * `@bit/env` read stops being reachable as soon as the graph is built,
-   * and `open` has one verification path whatever the password's source.
+   * through {@link layer} like a generated one. Sessions are stored as {@link layer}
+   * stores them.
    */
   static readonly layerWithPassword = (
     password: string,

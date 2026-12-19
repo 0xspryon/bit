@@ -22,7 +22,11 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
 import { ENV_NAMES, renderEnvExample } from "@bit/env";
-import { FleetStore, fleetRootsAt } from "@bit/server/fleet";
+import {
+  FleetStore,
+  PASSWORD_SETTING_KEY,
+  fleetRootsAt,
+} from "@bit/server/fleet";
 import { Effect } from "effect";
 
 import { runningActivity } from "./activity";
@@ -30,23 +34,40 @@ import {
   DECLINED_STATUS,
   Refusal,
   backup,
+  backupFrom,
   installation,
   main,
   parseArguments,
   resolveConfigDir,
   restore,
+  serve,
   start,
   status,
 } from "./bit";
 import { bitEnvTemplate, parseBitEnv } from "./bitEnv";
-import { composeServiceEnvironment } from "./environment";
-import type { Host, UnitStatus } from "./host";
+import {
+  CLAUDE_CODE_LOGIN_NAMES,
+  composeServiceEnvironment,
+} from "./environment";
+import {
+  journalArguments,
+  lastExitStatus,
+  type Host,
+  type UnitStatus,
+} from "./host";
 import {
   PASSWORD_HANDOFF_FILE,
   handOffPassword,
   readHandedOffPassword,
 } from "./passwordHandoff";
-import { portInUse } from "./port";
+import {
+  listeningLines,
+  networkLines,
+  networkUrls,
+  PLAIN_HTTP_WARNING,
+} from "./network";
+import { missingAddress, type Listening } from "@bit/server/listening";
+import { boundAddresses, checkBind, portInUse } from "./port";
 import { systemdRunArguments, timeoutStopSeconds, unitName } from "./unit";
 
 const directories: string[] = [];
@@ -342,6 +363,208 @@ describe("the port check", () => {
   });
 });
 
+describe("BIT_HOST in the CLI (round lan)", () => {
+  // 127.0.0.2 stands in for a LAN address in what binds: it is not 127.0.0.1, and binding
+  // it exposes nothing. 192.168.1.20 is used only where nothing is bound.
+  test("the port check binds what the server will bind", async () => {
+    expect(boundAddresses(undefined)).toEqual(["127.0.0.1"]);
+    expect(boundAddresses("0.0.0.0")).toEqual(["0.0.0.0"]);
+    expect(boundAddresses("::")).toEqual(["::"]);
+    expect(boundAddresses("192.168.1.20")).toEqual([
+      "127.0.0.1",
+      "192.168.1.20",
+    ]);
+    const elsewhere = Bun.serve({
+      hostname: "127.0.0.2",
+      port: 0,
+      fetch: () => new Response("someone else"),
+    });
+    const port = elsewhere.port ?? 0;
+    try {
+      // Loopback alone is free; the exposed address is not.
+      expect(await portInUse(port)).toBe(false);
+      expect(await checkBind(port, "127.0.0.2")).toBe("in-use");
+    } finally {
+      await elsewhere.stop(true);
+    }
+    expect(await checkBind(port, "127.0.0.2")).toBe("free");
+  });
+
+  test("bit start starts with an address this machine does not have, and says so from the server (lan review L3)", async () => {
+    // 192.0.2.0/24 is TEST-NET-1: never a local address.
+    const configDir = await configFolder(["BIT_HOST=192.0.2.7"]);
+    const port = Number(
+      /PORT=(\d+)/u.exec(readFileSync(join(configDir, "bit.env"), "utf8"))?.[1],
+    );
+    const missing = missingAddress("192.0.2.7", port, "EADDRNOTAVAIL", 30);
+    const fake = fakeHost({
+      listening: () =>
+        Promise.resolve({
+          port,
+          configured: "192.0.2.7",
+          bound: ["127.0.0.1"],
+          missing,
+        }),
+    });
+    await start(configDir, fake.host);
+    expect(fake.runs).toHaveLength(1);
+    expect(fake.out).toContain(`  ${missing.sentence}`);
+    expect(fake.out.join("\n")).not.toContain("http://192.0.2.7");
+  });
+
+  test("bit start refuses a port taken on the exposed address", async () => {
+    const elsewhere = Bun.serve({
+      hostname: "127.0.0.2",
+      port: 0,
+      fetch: () => new Response("someone else"),
+    });
+    try {
+      const configDir = scratch();
+      writeFileSync(
+        join(configDir, "bit.env"),
+        `PORT=${String(elsewhere.port ?? 0)}\nBIT_HOST=127.0.0.2\n`,
+        { mode: 0o600 },
+      );
+      const fake = fakeHost();
+      const refusal = await rejection(start(configDir, fake.host));
+      expect(refusal.message).toContain(
+        `port ${String(elsewhere.port ?? 0)} is in use on 127.0.0.2 or loopback, so bit was not started.`,
+      );
+      expect(fake.runs).toEqual([]);
+    } finally {
+      await elsewhere.stop(true);
+    }
+  });
+
+  const interfaces = {
+    lo: [
+      { address: "127.0.0.1", family: "IPv4", internal: true },
+      { address: "::1", family: "IPv6", internal: true },
+    ],
+    wlan0: [
+      { address: "192.168.1.20", family: "IPv4", internal: false },
+      { address: "fe80::1c2:3ff:fe4:5", family: "IPv6", internal: false },
+      { address: "fd00::20", family: "IPv6", internal: false },
+    ],
+  } as unknown as Parameters<typeof networkUrls>[2];
+
+  test("the URLs another computer opens, for each kind of BIT_HOST", () => {
+    expect(networkUrls(undefined, 9292, interfaces)).toEqual([]);
+    expect(networkUrls("127.0.0.1", 9292, interfaces)).toEqual([]);
+    expect(networkUrls("0.0.0.0", 9292, interfaces)).toEqual([
+      "http://192.168.1.20:9292",
+    ]);
+    // Link-local IPv6 needs an interface name no address bar takes.
+    expect(networkUrls("::", 9292, interfaces)).toEqual([
+      "http://192.168.1.20:9292",
+      "http://[fd00::20]:9292",
+    ]);
+    expect(networkUrls("192.168.1.20", 5000, interfaces)).toEqual([
+      "http://192.168.1.20:5000",
+    ]);
+  });
+
+  test("exposed, the lines carry the plain-HTTP warning; on loopback there are none", () => {
+    expect(networkLines(undefined, 9292, interfaces)).toEqual([]);
+    expect(networkLines("0.0.0.0", 9292, interfaces)).toEqual([
+      "  on the network (BIT_HOST=0.0.0.0): http://192.168.1.20:9292",
+      PLAIN_HTTP_WARNING,
+    ]);
+    expect(PLAIN_HTTP_WARNING).toContain(
+      "the page and the password travel unencrypted on that network",
+    );
+  });
+
+  test("bit status says where bit is reachable, and that it is plain HTTP", async () => {
+    const configDir = await configFolder(["BIT_HOST=192.168.1.20"]);
+    const port = Number(
+      /PORT=(\d+)/u.exec(readFileSync(join(configDir, "bit.env"), "utf8"))?.[1],
+    );
+    const fake = fakeHost({
+      unitStatus: () => RUNNING,
+      health: () => Promise.resolve({ status: "ok", version: null }),
+      listening: () =>
+        Promise.resolve({
+          port,
+          configured: "192.168.1.20",
+          bound: ["127.0.0.1", "192.168.1.20"],
+          missing: null,
+        }),
+    });
+    await status(configDir, fake.host);
+    expect(fake.out.join("\n")).toContain(
+      `  on the network (BIT_HOST=192.168.1.20): http://192.168.1.20:${String(port)}\n${PLAIN_HTTP_WARNING}`,
+    );
+  });
+
+  test("bit status reports what the server bound, not what bit.env says (lan review L4)", async () => {
+    // bit.env was edited to every interface while the server runs on an address it could
+    // not bind: nothing answers on the network, and status must not list URLs.
+    const configDir = await configFolder(["BIT_HOST=0.0.0.0"]);
+    const port = Number(
+      /PORT=(\d+)/u.exec(readFileSync(join(configDir, "bit.env"), "utf8"))?.[1],
+    );
+    const missing = missingAddress("192.168.0.186", port, "EADDRNOTAVAIL", 30);
+    const fake = fakeHost({
+      unitStatus: () => RUNNING,
+      health: () => Promise.resolve({ status: "ok", version: null }),
+      listening: () =>
+        Promise.resolve({
+          port,
+          configured: "192.168.0.186",
+          bound: ["127.0.0.1"],
+          missing,
+        }),
+    });
+    await status(configDir, fake.host);
+    const said = fake.out.join("\n");
+    expect(said).not.toContain("on the network (");
+    expect(said).not.toContain("http://192.168.");
+    expect(said).toContain(`  ${missing.sentence}`);
+    expect(said).toContain(
+      "  bit.env now says BIT_HOST=0.0.0.0; that applies at the next start: bit stop, then bit start",
+    );
+  });
+
+  test("not running, bit status names BIT_HOST as bit.env's, for the next start", async () => {
+    const configDir = await configFolder(["BIT_HOST=192.168.1.20"]);
+    const fake = fakeHost();
+    await status(configDir, fake.host);
+    const said = fake.out.join("\n");
+    expect(said).toContain(
+      "  on the network: BIT_HOST=192.168.1.20 in bit.env, from the next start; bit is not running",
+    );
+    expect(said).not.toContain("http://192.168.1.20");
+  });
+
+  test("the lines from a server's answer: bound URLs, a missing address, a changed bit.env", () => {
+    const answer: Listening = {
+      port: 9292,
+      configured: "::",
+      bound: ["::"],
+      missing: null,
+    };
+    expect(listeningLines(answer, "::", interfaces)).toEqual([
+      "  on the network (BIT_HOST=::): http://192.168.1.20:9292, http://[fd00::20]:9292",
+      PLAIN_HTTP_WARNING,
+    ]);
+    expect(
+      listeningLines(
+        { port: 9292, configured: null, bound: ["127.0.0.1"], missing: null },
+        undefined,
+        interfaces,
+      ),
+    ).toEqual([]);
+  });
+
+  test("unset, bit status says nothing about the network", async () => {
+    const configDir = await configFolder();
+    const fake = fakeHost();
+    await status(configDir, fake.host);
+    expect(fake.out.join("\n")).not.toContain("on the network");
+  });
+});
+
 describe("what a stop would interrupt", () => {
   test("running goals across targets, and owned-process records", async () => {
     const root = scratch();
@@ -446,6 +669,8 @@ const fakeHost = (overrides: Partial<Host> = {}) => {
     // Up as soon as systemd-run has started it.
     health: () =>
       Promise.resolve(launched ? { status: "ok", version: null } : undefined),
+    // A server that gives no listening answer: the lines fall back to bit.env.
+    listening: () => Promise.resolve(undefined),
     journal: () => "(the journal)",
     confirm: (question) => {
       questions.push(question);
@@ -589,6 +814,14 @@ describe("what the service never inherits (review L4, L5)", () => {
         AI_AGENT: "claude-code_2-1-351_agent",
         NoDefaultCurrentDirectoryInExePath: "1",
         CLAUDE_CODE_SESSION_ID: "s",
+        CLAUDE_CODE_SESSION_ATTENDED: "1",
+        CLAUDE_CODE_EXECPATH: "/x/claude",
+        CLAUDE_CODE_CHILD_SESSION: "1",
+        CLAUDE_CODE_CHILD_NOTES_DIR: "/x/notes",
+        CLAUDE_CODE_MESSAGING_SOCKET: "/x/sock",
+        CLAUDE_CODE_MESSAGING_TOKEN: "m",
+        CLAUDE_CODE_PERSONS_COREDUMP_FILTER: "1",
+        CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS: "1",
         T3CODE_THREAD_ID: "t",
       },
       bitEnv: {},
@@ -605,6 +838,30 @@ describe("what the service never inherits (review L4, L5)", () => {
       "PATH",
       "ZAI_API_KEY",
     ]);
+  });
+});
+
+describe("Claude Code's login variables (fus review L4)", () => {
+  test("pass on to the service, as from source, while the session markers do not", () => {
+    const logins = Object.fromEntries(
+      CLAUDE_CODE_LOGIN_NAMES.map((name) => [name, `${name}-value`]),
+    );
+    const composed = composeServiceEnvironment({
+      shell: {
+        PATH: "/bin",
+        ...logins,
+        CLAUDE_CODE_SESSION_ID: "s",
+        CLAUDE_CODE_ENTRYPOINT: "cli",
+      },
+      bitEnv: {},
+      configDir: "/cfg",
+      passPassword: false,
+    });
+    for (const name of CLAUDE_CODE_LOGIN_NAMES) {
+      expect(composed[name]).toBe(`${name}-value`);
+    }
+    expect(composed["CLAUDE_CODE_SESSION_ID"]).toBeUndefined();
+    expect(composed["CLAUDE_CODE_ENTRYPOINT"]).toBeUndefined();
   });
 });
 
@@ -701,8 +958,9 @@ describe("bit start (review L2, L9, n3)", () => {
     const refusal = await rejection(start(configDir, fake.host));
     expect(fake.clock()).toBe(60_000);
     expect(fake.err[0]).toContain("within 60 s and is still starting");
+    // Said, so the operator knows the password may still be applied (fus review n3).
     expect(refusal.message).toBe(
-      `see: journalctl --user -u ${unitName(configDir)}`,
+      `see: journalctl --user -u ${unitName(configDir)}\nThe password you set is waiting in the hand-off file: bit stores it if it comes up, and it then replaces the stored one.`,
     );
     expect(existsSync(join(configDir, PASSWORD_HANDOFF_FILE))).toBe(true);
   });
@@ -771,6 +1029,42 @@ describe("bit restore (review L3, n5, n6, n7)", () => {
     expect(restoredAside(configDir)).toEqual([]);
   });
 
+  test("a backup with a different server password says so before the question (lan review n2)", async () => {
+    const { configDir, directory } = await withBackup();
+    const setPassword = (password: string) =>
+      Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const fleet = yield* FleetStore;
+            yield* fleet.setSetting(
+              PASSWORD_SETTING_KEY,
+              yield* Effect.promise(() => Bun.password.hash(password)),
+            );
+          }).pipe(Effect.provide(FleetStore.layer(fleetRootsAt(configDir)))),
+        ),
+      );
+    // The backup was taken with no password stored; one stored since.
+    await setPassword("today");
+    const none = fakeHost();
+    await restore(configDir, directory, false, none.host);
+    expect(none.out).toContain(
+      "the backup holds no server password: the next start generates a new one and prints it once.",
+    );
+    // A backup taken under one password, and the password changed since.
+    const taken = await backup(configDir, fakeHost().host);
+    await setPassword("changed-since");
+    const changed = fakeHost();
+    await restore(configDir, taken.directory, false, changed.host);
+    expect(changed.out).toContain(
+      "the backup holds a different server password from the one in use now: after the restore, the password from the time of the backup applies again. To keep today's instead: BIT_PASSWORD=… bit start after the restore.",
+    );
+    // The same password: nothing said.
+    const same = await backup(configDir, fakeHost().host);
+    const unchanged = fakeHost();
+    await restore(configDir, same.directory, false, unchanged.host);
+    expect(unchanged.out.join("\n")).not.toContain("server password");
+  });
+
   test("a bare name is a folder under <config>/backups, whatever the shell's folder", async () => {
     const { configDir, directory } = await withBackup();
     const name = directory.split("/").at(-1) ?? "";
@@ -830,5 +1124,233 @@ describe("bit restore (review L3, n5, n6, n7)", () => {
     expect(refusal.message).toContain(
       `${configDir} belongs to an installed bit`,
     );
+  });
+});
+
+describe("Follow-ups S review leftovers (round lan)", () => {
+  test("serve hands the password to the server and leaves the hand-off file for it (fus review S-L3)", async () => {
+    const configDir = await configFolder();
+    handOffPassword(configDir, { BIT_PASSWORD: "typed-for-this-start" });
+    const file = join(configDir, PASSWORD_HANDOFF_FILE);
+    // A server module that stores nothing: it records what it was given and returns, as a
+    // server that failed before storing the hash would.
+    const seen = join(scratch(), "seen.json");
+    const server = join(scratch(), "fake-main.ts");
+    writeFileSync(
+      server,
+      `import { existsSync, writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(seen)}, JSON.stringify({ password: process.env["BIT_PASSWORD"], file: existsSync(${JSON.stringify(file)}) }));\n`,
+    );
+    const saved = { ...process.env };
+    try {
+      await serve(configDir, server);
+    } finally {
+      for (const name of Object.keys(process.env)) delete process.env[name];
+      Object.assign(process.env, saved);
+    }
+    expect(JSON.parse(readFileSync(seen, "utf8")) as unknown).toEqual({
+      password: "typed-for-this-start",
+      file: true,
+    });
+    // Not stored, so still there for the next start.
+    expect(readFileSync(file, "utf8")).toBe("typed-for-this-start");
+  });
+
+  test("a release may use its own folder: stamped, the CLI reads one holding version (fus review S-L2)", async () => {
+    // The exception is the stamp, so the CLI runs as the release script builds it: with
+    // `__BIT_RELEASE_VERSION__` defined. `status` only reads the unit and the folder.
+    const configDir = await configFolder();
+    writeFileSync(join(configDir, "version"), "0.0.1\n");
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "--define",
+        '__BIT_RELEASE_VERSION__="9.9.9-test"',
+        join(import.meta.dir, "bit.ts"),
+        "status",
+        "--config-dir",
+        configDir,
+      ],
+      {
+        env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: scratch() },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    const [code, out, err] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    expect(err).not.toContain("belongs to an installed bit");
+    expect(out).toContain(
+      "version:   9.9.9-test installed; last ran here: 0.0.1",
+    );
+    expect(code).toBe(0);
+  }, 60_000);
+
+  test("a password typed while bit runs is refused out loud, not dropped (fus review L5)", async () => {
+    const configDir = await configFolder();
+    const typed = fakeHost({
+      shell: { PATH: "/bin", HOME: "/h", BIT_PASSWORD: "typed-too-late" },
+      unitStatus: () => RUNNING,
+      health: () => Promise.resolve({ status: "ok", version: null }),
+    });
+    const refusal = await rejection(
+      main(["start", "--config-dir", configDir], typed.host),
+    );
+    expect(refusal.status).toBe(1);
+    expect(refusal.message).toContain(
+      "so the password in BIT_PASSWORD was not applied: bit reads it only when it starts. To apply it: bit stop, then BIT_PASSWORD=… bit start",
+    );
+    expect(typed.runs).toEqual([]);
+    expect(existsSync(join(configDir, PASSWORD_HANDOFF_FILE))).toBe(false);
+    // Without a typed password, a running bit is only reported.
+    const plain = fakeHost({ unitStatus: () => RUNNING });
+    expect(await main(["start", "--config-dir", configDir], plain.host)).toBe(
+      0,
+    );
+    expect(plain.out[0]).toStartWith("bit is already running");
+  });
+
+  test("the password it already has, typed while bit runs, is said and exits 0 (lan review n1)", async () => {
+    const configDir = await configFolder();
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fleet = yield* FleetStore;
+          yield* fleet.setSetting(
+            PASSWORD_SETTING_KEY,
+            yield* Effect.promise(() => Bun.password.hash("already-stored")),
+          );
+        }).pipe(Effect.provide(FleetStore.layer(fleetRootsAt(configDir)))),
+      ),
+    );
+    const same = fakeHost({
+      shell: { PATH: "/bin", HOME: "/h", BIT_PASSWORD: "already-stored" },
+      unitStatus: () => RUNNING,
+      health: () => Promise.resolve({ status: "ok", version: null }),
+    });
+    expect(await main(["start", "--config-dir", configDir], same.host)).toBe(0);
+    expect(same.out.join("\n")).toContain(
+      "; BIT_PASSWORD is the password it already has, so nothing changes",
+    );
+    expect(same.out.join("\n")).not.toContain("was not applied");
+    expect(same.runs).toEqual([]);
+    // Another password is still refused out loud.
+    const other = fakeHost({
+      shell: { PATH: "/bin", HOME: "/h", BIT_PASSWORD: "something-else" },
+      unitStatus: () => RUNNING,
+      health: () => Promise.resolve({ status: "ok", version: null }),
+    });
+    const refusal = await rejection(
+      main(["start", "--config-dir", configDir], other.host),
+    );
+    expect(refusal.message).toContain("was not applied");
+  });
+
+  test("a failed start shows only its own run's log lines (fus review n4)", async () => {
+    const configDir = await configFolder();
+    let launched = false;
+    const asked: (number | undefined)[] = [];
+    const fake = fakeHost({
+      systemdRun: () => {
+        launched = true;
+        return { status: 0, stderr: "" };
+      },
+      health: () => Promise.resolve(undefined),
+      unitStatus: () => (launched ? STOPPED : STOPPED),
+      exitStatus: () => 3,
+      journal: (_unit, _lines, sinceMs) => {
+        asked.push(sinceMs);
+        return "(this run)";
+      },
+    });
+    await rejection(start(configDir, fake.host));
+    expect(asked).toEqual([0]);
+    expect(
+      journalArguments("bit-x", { lines: 30, sinceMs: 1_766_100_000_999 }),
+    ).toEqual([
+      "journalctl",
+      "--user",
+      "-u",
+      "bit-x",
+      "--since=@1766100000.999",
+      "-n",
+      "30",
+    ]);
+    // To the millisecond: a stop that ended earlier in the same second is not this run's.
+    expect(journalArguments("bit-x", { sinceMs: 1_766_100_000_050 })).toEqual([
+      "journalctl",
+      "--user",
+      "-u",
+      "bit-x",
+      "--since=@1766100000.050",
+    ]);
+  });
+
+  test("the journal's exit status is the last one logged, not the first (fus review n1, O5)", () => {
+    const json = [
+      JSON.stringify({ MESSAGE: "started" }),
+      JSON.stringify({ EXIT_STATUS: "1", MESSAGE: "failed" }),
+      "not json",
+      JSON.stringify({ EXIT_STATUS: "3", MESSAGE: "failed again" }),
+      "",
+    ].join("\n");
+    expect(lastExitStatus(json)).toBe(3);
+    expect(
+      lastExitStatus(JSON.stringify({ MESSAGE: "clean" })),
+    ).toBeUndefined();
+  });
+
+  test("bit status on a malformed bit.env names the line, and does not say bit did not start (fus review n5)", async () => {
+    const configDir = await configFolder([
+      "# a comment",
+      "PLANNER_ROUND_BUDGET=lots",
+    ]);
+    const fake = fakeHost();
+    const refusal = await rejection(
+      main(["status", "--config-dir", configDir], fake.host),
+    );
+    expect(refusal.message).toStartWith(
+      `nothing was done: ${join(configDir, "bit.env")} holds a value bit cannot read.\n  PLANNER_ROUND_BUDGET='lots': expected a positive whole number.`,
+    );
+    expect(refusal.message).toEndWith("(bit.env line 3)");
+    expect(refusal.message).not.toContain("did not start");
+    const starting = await rejection(start(configDir, fakeHost().host));
+    expect(starting.message).toStartWith("bit did not start: ");
+  });
+
+  test("restore says what a manual and a pre-release backup hold, with no vunknown (fus review n2)", () => {
+    const of = (
+      reason: "manual" | "upgrade",
+      fromVersion: string,
+      toVersion: string,
+    ) =>
+      backupFrom({
+        directory: "/x",
+        manifest: {
+          reason,
+          fromVersion,
+          toVersion,
+          createdAt: "2026-12-19T00:00:00.000Z",
+          files: [],
+        },
+      } as unknown as Parameters<typeof backupFrom>[0]);
+    expect(of("upgrade", "1.0.0", "1.1.0")).toBe(
+      "before v1.1.0 ran on data from v1.0.0",
+    );
+    expect(of("manual", "1.1.0", "1.1.0")).toBe(
+      "a copy of data from v1.1.0, taken by v1.1.0",
+    );
+    expect(of("manual", "unknown", "source")).toBe(
+      "a copy of data from before any release ran here, taken by bit run from source",
+    );
+    for (const said of [
+      of("manual", "unknown", "source"),
+      of("upgrade", "unknown", "1.0.0"),
+    ]) {
+      expect(said).not.toContain("vunknown");
+      expect(said).not.toContain("vsource");
+    }
   });
 });

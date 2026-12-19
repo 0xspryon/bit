@@ -23,6 +23,7 @@
   } from "@bit/contracts";
   import { BRIEF_GROUPS, briefsOfGroup, builtInBrief } from "@bit/prompts";
 
+  import { copyText } from "../clipboard";
   import { dayText, fullDateText } from "../dates";
   import Banner from "../components/Banner.svelte";
   import Button from "../components/Button.svelte";
@@ -64,7 +65,7 @@
   );
 
   const copy = (text: string) => {
-    void navigator.clipboard?.writeText(text).catch(() => undefined);
+    void copyText(text);
   };
 
   /** "Sent when a round starts": bit's sentence, its first letter lowered. */

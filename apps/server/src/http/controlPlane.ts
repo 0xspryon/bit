@@ -72,6 +72,17 @@ import type { GoalBriefingCeiling, GoalPlanning } from "../mcp/goalTools";
 import type { PlannerHarnesses } from "../mcp/plannerTools";
 import { TargetStores } from "../persistence/targetStores";
 import { RELEASE_VERSION } from "../release";
+import {
+  ROUTER_CONFIG,
+  isLoopbackAddress,
+  makeNetworkReach,
+} from "./networkReach";
+import {
+  LISTENING_PATH,
+  missingAddress,
+  type Listening,
+  type MissingAddress,
+} from "./listening";
 import { logServerFaults } from "./serverFaults";
 
 /** The one path the health route answers on, under the shared API prefix. */
@@ -150,6 +161,16 @@ export const CONTROL_PLANE_IDLE_TIMEOUT = Math.min(
   Math.max(30, LIVE_HEARTBEAT_SECONDS * 3),
 );
 
+/** The address every agent URL names, and the listener's unless `BIT_HOST` says more. */
+export const LOOPBACK_HOST = "127.0.0.1";
+
+/**
+ * How often a `BIT_HOST` address bit could not bind is tried again (lan review L3): Wi-Fi
+ * that comes up after bit, or a DHCP lease that comes back with the same address, is then
+ * served without a restart.
+ */
+export const REBIND_INTERVAL_MS = 30 * 1000;
+
 export type ControlPlaneRoutes = Layer.Layer<
   never,
   never,
@@ -157,8 +178,21 @@ export type ControlPlaneRoutes = Layer.Layer<
 >;
 
 export interface ControlPlaneHandle {
-  /** `http://127.0.0.1:<port>`, the one origin every route below sits on. */
+  /**
+   * `http://127.0.0.1:<port>`, the origin every URL bit hands an agent is built on —
+   * whatever `BIT_HOST` exposes, an agent reaches bit over loopback, and the routes it
+   * calls answer nothing else (`networkReach.ts`).
+   */
   readonly origin: string;
+  /** The port the listener took: {@link origin}'s, and the exposed address's too. */
+  readonly port: number;
+  /**
+   * The addresses listened on right now, loopback first: `["127.0.0.1"]` unless `BIT_HOST`
+   * says more (round "lan"), and without a `BIT_HOST` address bit could not bind yet.
+   */
+  readonly hosts: readonly string[];
+  /** What is bound and what is missing, as `GET /api/v1/listening` tells the CLI. */
+  readonly listening: Effect.Effect<Listening>;
   /** Where a **worker attempt**'s MCP client connects. `record_observation` is here. */
   readonly mcpUrl: string;
   /**
@@ -212,8 +246,33 @@ export class ControlPlaneEndpoint extends Context.Service<
 >()("bit/http/ControlPlaneEndpoint") {
   static readonly layer = (options: {
     readonly port?: number;
-    /** Merged onto the same router. See {@link ControlPlaneRoutes}. */
+    /**
+     * The address to listen on, from `BIT_HOST` (round "lan"). Unset: `127.0.0.1`, as
+     * always. `0.0.0.0` or `::` listen on every interface, loopback included. Any other
+     * address is listened on **beside** `127.0.0.1`, on the same port, so the URLs handed
+     * to agents keep working. Whatever is exposed, a peer that is not on loopback reaches
+     * only the web app, the browser API and health (`networkReach.ts`).
+     */
+    readonly host?: string | undefined;
+    /**
+     * The peer address of a request, overriding `Bun.Server.requestIP`. For tests, and
+     * only for tests: a test cannot send from a LAN address, and the claim worth checking
+     * is what the listener does with one.
+     */
+    readonly peerAddress?:
+      ((request: Request) => string | undefined) | undefined;
+    /**
+     * Merged onto the same router, **answering loopback only** whatever `BIT_HOST` says.
+     * See {@link ControlPlaneRoutes}. A route an agent or a harness hook calls goes here.
+     */
     readonly extraRoutes?: ControlPlaneRoutes | undefined;
+    /**
+     * Merged onto the same router and **reachable from the network** when `BIT_HOST`
+     * exposes the listener: the browser API and the web app, which `main.ts` passes, and
+     * nothing else (lan review L5, `networkReach.ts`). Everything not passed here — the
+     * MCP endpoints, {@link extraRoutes} — answers loopback only.
+     */
+    readonly networkRoutes?: ControlPlaneRoutes | undefined;
     /**
      * The harness catalogue the planner's `list_harnesses` answers from.
      *
@@ -280,6 +339,8 @@ export class ControlPlaneEndpoint extends Context.Service<
      * the server's own sentence could be.
      */
     readonly maxRequestBodySize?: number | undefined;
+    /** How often a missing `BIT_HOST` address is tried again; tests only. */
+    readonly rebindIntervalMs?: number | undefined;
   }) =>
     Layer.effect(
       ControlPlaneEndpoint,
@@ -296,27 +357,62 @@ export class ControlPlaneEndpoint extends Context.Service<
         // handler for the single listener below. Services are passed in rather than
         // rebuilt: the store's connection and the credential registry are the ones the
         // rest of the program already holds.
-        const application = Layer.mergeAll(
-          mcpApplicationLayer({
-            ...(options.harnesses === undefined
-              ? {}
-              : { harnesses: options.harnesses }),
-            ...(options.planning === undefined
-              ? {}
-              : { planning: options.planning }),
-            ...(options.briefingCeiling === undefined
-              ? {}
-              : { briefingCeiling: options.briefingCeiling }),
-            ...(options.scopeImports === undefined
-              ? {}
-              : { scopeImports: options.scopeImports }),
-            ...(options.workers === undefined
-              ? {}
-              : { workers: options.workers }),
-            ...(options.tasks === undefined ? {} : { tasks: options.tasks }),
+        // Every route is registered through one of the guard's two registrars, so the
+        // guard knows which answer the network: the ones passed as `networkRoutes`, and
+        // health. The rest — the MCP endpoints, `extraRoutes`, anything added later — are
+        // loopback only without a line of their own (`networkReach.ts`).
+        const reach = yield* makeNetworkReach;
+
+        // What is bound, for `GET /api/v1/listening` and the startup log (lan review L3, L4).
+        const configuredHost = options.host;
+        const bound: string[] = [];
+        let missing: MissingAddress | undefined;
+        let boundPort = 0;
+        const listeningNow = (): Listening => ({
+          port: boundPort,
+          configured: configuredHost ?? null,
+          bound: [...bound],
+          missing: missing ?? null,
+        });
+        // Loopback only, like every route not passed as the network's: a peer on the
+        // network does not learn this machine's addresses from it.
+        const listeningRoute = Layer.effectDiscard(
+          Effect.gen(function* () {
+            const router = yield* HttpRouter.HttpRouter;
+            yield* router.add(
+              "GET",
+              LISTENING_PATH,
+              Effect.sync(() => HttpServerResponse.jsonUnsafe(listeningNow())),
+            );
           }),
-          healthRoutes,
-          options.extraRoutes ?? Layer.empty,
+        );
+        const application = Layer.mergeAll(
+          Layer.mergeAll(
+            mcpApplicationLayer({
+              ...(options.harnesses === undefined
+                ? {}
+                : { harnesses: options.harnesses }),
+              ...(options.planning === undefined
+                ? {}
+                : { planning: options.planning }),
+              ...(options.briefingCeiling === undefined
+                ? {}
+                : { briefingCeiling: options.briefingCeiling }),
+              ...(options.scopeImports === undefined
+                ? {}
+                : { scopeImports: options.scopeImports }),
+              ...(options.workers === undefined
+                ? {}
+                : { workers: options.workers }),
+              ...(options.tasks === undefined ? {} : { tasks: options.tasks }),
+            }),
+            listeningRoute,
+            options.extraRoutes ?? Layer.empty,
+          ).pipe(Layer.provide(reach.loopbackOnly)),
+          Layer.mergeAll(
+            healthRoutes,
+            options.networkRoutes ?? Layer.empty,
+          ).pipe(Layer.provide(reach.network)),
         ).pipe(
           Layer.provideMerge(Layer.succeed(TargetStores, stores)),
           Layer.provideMerge(Layer.succeed(McpCredentials, credentials)),
@@ -327,6 +423,8 @@ export class ControlPlaneEndpoint extends Context.Service<
           Effect.sync(() =>
             // No line per request; one per server fault (`serverFaults.ts`).
             HttpRouter.toWebHandler(application, {
+              // The guard's twin router is built with the same configuration.
+              routerConfig: ROUTER_CONFIG,
               disableLogger: true,
               middleware: logServerFaults,
             }),
@@ -334,26 +432,112 @@ export class ControlPlaneEndpoint extends Context.Service<
           (handler) => Effect.promise(() => handler.dispose()),
         );
 
-        const server = yield* Effect.acquireRelease(
-          Effect.sync(() =>
-            Bun.serve({
-              hostname: "127.0.0.1",
-              port: options.port ?? 0,
-              // See `CONTROL_PLANE_IDLE_TIMEOUT`. Unset, Bun's ten-second default closes
-              // every idle live-transcript connection before its heartbeat can fire.
-              idleTimeout: options.idleTimeout ?? CONTROL_PLANE_IDLE_TIMEOUT,
-              ...(options.maxRequestBodySize === undefined
-                ? {}
-                : { maxRequestBodySize: options.maxRequestBodySize }),
-              fetch: (request) => web.handler(request),
-            }),
-          ),
-          (running) => Effect.promise(() => running.stop(true)),
-        );
+        /**
+         * Every request, before the router: a peer that is not on loopback — or that the
+         * listener saw no address for — reaches only a route registered as the network's,
+         * decided on the route the router itself will match (round "lan"; lan review M1, L5).
+         */
+        const serveRequest = (
+          request: Request,
+          running: Bun.Server<undefined>,
+        ): Response | Promise<Response> => {
+          const peer =
+            options.peerAddress === undefined
+              ? running.requestIP(request)?.address
+              : options.peerAddress(request);
+          if (!isLoopbackAddress(peer) && !reach.reachable(request)) {
+            return new Response(null, { status: 404 });
+          }
+          return web.handler(request);
+        };
 
-        const origin = `http://127.0.0.1:${server.port}`;
+        const listen = (hostname: string, port: number) =>
+          Effect.acquireRelease(
+            Effect.try({
+              try: () =>
+                Bun.serve({
+                  hostname,
+                  port,
+                  // See `CONTROL_PLANE_IDLE_TIMEOUT`. Unset, Bun's ten-second default closes
+                  // every idle live-transcript connection before its heartbeat can fire.
+                  idleTimeout:
+                    options.idleTimeout ?? CONTROL_PLANE_IDLE_TIMEOUT,
+                  ...(options.maxRequestBodySize === undefined
+                    ? {}
+                    : { maxRequestBodySize: options.maxRequestBodySize }),
+                  fetch: serveRequest,
+                }),
+              catch: (cause) => cause,
+            }),
+            (running) => Effect.promise(() => running.stop(true)),
+          );
+
+        const host = options.host ?? LOOPBACK_HOST;
+        const everyInterface = host === "0.0.0.0" || host === "::";
+        // Loopback first, always — unless every interface includes it — so the port is
+        // known before an exposed address is bound beside it. Loopback failing to bind is
+        // fatal: nothing, not even an agent, could reach this server.
+        const server = yield* Effect.orDie(
+          listen(everyInterface ? host : LOOPBACK_HOST, options.port ?? 0),
+        );
+        boundPort = server.port ?? 0;
+        bound.push(everyInterface ? host : LOOPBACK_HOST);
+        if (!everyInterface && host !== LOOPBACK_HOST) {
+          /**
+           * **An exposed address that cannot be bound does not take loopback down** (lan
+           * review L3). A `BIT_HOST` address missing at a (re)start — Wi-Fi not up yet, a
+           * DHCP lease that changed — used to end the process with a raw `EADDRNOTAVAIL`,
+           * and the agents and the local browser went with it. Now loopback is served, the
+           * reason is said in one sentence, and the address is tried again every
+           * {@link REBIND_INTERVAL_MS} until it binds.
+           */
+          const interval = options.rebindIntervalMs ?? REBIND_INTERVAL_MS;
+          const codeOf = (cause: unknown) => {
+            const code = (cause as { readonly code?: unknown } | undefined)
+              ?.code;
+            return typeof code === "string" ? code : undefined;
+          };
+          const bindExposed = Effect.gen(function* () {
+            const attempt = yield* Effect.result(listen(host, boundPort));
+            if (attempt._tag === "Success") {
+              bound.push(host);
+              missing = undefined;
+              return true;
+            }
+            missing = missingAddress(
+              host,
+              boundPort,
+              codeOf(attempt.failure),
+              Math.max(1, Math.round(interval / 1000)),
+            );
+            return false;
+          });
+          if (!(yield* bindExposed)) {
+            yield* Effect.logWarning(missing?.sentence ?? "");
+            yield* Effect.forkScoped(
+              Effect.gen(function* () {
+                while (true) {
+                  yield* Effect.sleep(interval);
+                  if (yield* bindExposed) {
+                    yield* Effect.logInfo(
+                      `listening on ${host} again (BIT_HOST): the network reaches the web app, the browser API and health`,
+                    );
+                    return;
+                  }
+                }
+              }),
+            );
+          }
+        }
+
+        const origin = `http://${LOOPBACK_HOST}:${String(server.port)}`;
         return ControlPlaneEndpoint.of({
           origin,
+          port: boundPort,
+          get hosts() {
+            return [...bound];
+          },
+          listening: Effect.sync(listeningNow),
           mcpUrl: `${origin}${MCP_PATH}`,
           plannerMcpUrl: `${origin}${PLANNER_MCP_PATH}`,
           challengerMcpUrl: `${origin}${CHALLENGER_MCP_PATH}`,

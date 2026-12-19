@@ -55,6 +55,23 @@ export const parseBitEnv = (text: string): ParsedBitEnv => {
 };
 
 /**
+ * The 1-based number of the line that sets `name` (the last one: it wins), or `undefined`
+ * when no line does. For a refusal that names the line to fix (fus review n5).
+ */
+export const lineSetting = (text: string, name: string): number | undefined => {
+  let found: number | undefined;
+  for (const [index, raw] of text.split(/\r?\n/u).entries()) {
+    const line = raw.trim();
+    if (line.startsWith("#")) continue;
+    const equals = line.indexOf("=");
+    if (equals !== -1 && line.slice(0, equals).trim() === name) {
+      found = index + 1;
+    }
+  }
+  return found;
+};
+
+/**
  * The commented template `bit start` writes on first start: every variable from the
  * catalogue, the same text as the repository's `.env.example`, under a header saying what
  * this file is.
