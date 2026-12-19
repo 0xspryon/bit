@@ -43,6 +43,10 @@ deletes it and says the password was not stored. If a `bit start` without a pass
 the file left over, it refuses and names it. Then either set the password again or delete
 the file to keep the stored one.
 
+The server reads `BIT_PASSWORD` only as it starts. `BIT_PASSWORD=… bit start` while bit is
+already running is refused, says the password was not applied, and exits 1: run `bit stop`,
+then `BIT_PASSWORD=… bit start`.
+
 | Command                          | What it does                                                   |
 | -------------------------------- | -------------------------------------------------------------- |
 | `bit start`                      | start the service; prints the URL (and the first password)     |
@@ -63,7 +67,10 @@ done. A refusal also exits 1.
 
 `bit start` waits up to a minute for the server to answer. If the service exits first, it
 reports at once with the exit status and the end of the log. If systemd was restarting
-it, those restarts are stopped.
+it, those restarts are stopped. The log lines shown are this start's only, never an
+earlier run's. If the minute passes while the service is still starting, `bit start` says
+so and leaves it running; a password you set is then still waiting in `password-to-store`,
+and the server stores it, replacing the stored one, if it comes up.
 
 ### `bit.env`
 
@@ -73,14 +80,25 @@ so harness logins and `PATH` work "as if you launched it". bit's own settings co
 the release. Two kinds of variables describe another process rather than your settings, and
 they are never passed on:
 
-- a parent Claude Code session's markers (`CLAUDECODE`, `CLAUDE_CODE_*`,
-  `CLAUDE_AGENT_SDK_VERSION`, `CLAUDE_EFFORT`, `CLAUDE_PID`, `AI_AGENT`) and the T3 Code
-  host's (`T3CODE_*`);
+- a parent Claude Code session's markers, by name: `CLAUDECODE`, `CLAUDE_AGENT_SDK_VERSION`,
+  `CLAUDE_EFFORT`, `CLAUDE_PID`, `AI_AGENT`, `CLAUDE_CODE_ENTRYPOINT`,
+  `CLAUDE_CODE_EXECPATH`, `CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_SESSION_ATTENDED`,
+  `CLAUDE_CODE_PERSONS_COREDUMP_FILTER`, `CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS`,
+  `CLAUDE_CODE_SSE_PORT`, and every `CLAUDE_CODE_CHILD_*` and `CLAUDE_CODE_MESSAGING_*`;
+  and the T3 Code host's (`T3CODE_*`);
 - systemd's per-unit variables (`INVOCATION_ID`, `JOURNAL_STREAM`, `MEMORY_PRESSURE_*` and
   the rest that `systemd.exec(5)` lists).
 
-Logins such as `ANTHROPIC_*` and `CLAUDE_CONFIG_DIR` are passed on. A malformed value is
-refused by `bit start` with the server's own sentence, before anything starts.
+Logins are passed on, so a release started from a shell sees the same ones a source run
+started there does: `ANTHROPIC_*`, `CLAUDE_CONFIG_DIR`, and Claude Code's login and
+provider switches `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK`,
+`CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_SKIP_BEDROCK_AUTH` and `CLAUDE_CODE_SKIP_VERTEX_AUTH`.
+Any other `CLAUDE_CODE_*` variable you export is passed on too; only the markers above are
+dropped.
+
+A malformed value is refused with the server's own sentence and the `bit.env` line that
+set it: by `bit start` before anything starts ("bit did not start"), and by every other
+command before it does anything ("nothing was done").
 
 **Paths in `bit.env`** (`HUNT_ROOT`, `WORKSPACE_ROOT`, `HARNESS_INSTANCES`) mean the same
 folder from every shell. A relative path is under the config folder, so `HUNT_ROOT=targets`
@@ -103,7 +121,9 @@ backups of each kind and the newest backup of every from-version.
 When an upgrade cannot proceed, bit exits with **status 3**, and the service does not
 restart on it. That happens when the backup cannot be taken (nothing was migrated), when
 `control.sqlite` does not migrate, or when the folder holds data another build of bit
-wrote. `bit logs` shows the sentence and names the newest backup. A target whose own
+wrote. It also happens when bit cannot even read a database to tell whether a migration is
+due, and it then says that rather than that a backup failed. SQLite needs to write in a
+database's folder even to read it, so a target folder made read-only is the usual cause. `bit logs` shows the sentence and names the newest backup. A target whose own
 database does not migrate is refused by name, and the others are served.
 
 ## Restoring
@@ -138,7 +158,9 @@ From source, nothing falls back to `~/.bit`. The server refuses to start without
 on its own also proxies to port 3000 when `PORT` is unset, never to the release's 9292.
 
 **A source run refuses an installed bit's folder.** A config folder that holds a `version`
-file belongs to a release, and a server or `bit` command run from source refuses it by name.
+file belongs to a release, and a server, `bit` command or the scope fixture
+(`apps/server/src/fixture/scopeFixture.ts`) run from source refuses it by name. A release
+uses its own folder: the refusal is for source runs only.
 This covers an exported `BIT_CONFIG_DIR=~/.bit` reaching a test, `bun run dev` or a script.
 Only a release writes `version`. A restore writes it too, but only when the backup came from
 a release.
