@@ -32,6 +32,7 @@ import {
   LOOPBACK_FAILURE_KEY,
   LOOPBACK_MAX_LOCKOUT_MS,
   MAX_CHECKS_IN_FLIGHT,
+  MAX_CHECKS_PER_ADDRESS,
   MAX_LOCKOUT_MS,
   PASSWORD_SETTING_KEY,
   SESSION_IDLE_LIFETIME_MS,
@@ -974,6 +975,37 @@ describe("failed logins are slowed down per address (round lan)", () => {
       retry: [BUSY_RETRY_SECONDS],
       after: "Success",
     });
+  });
+
+  test("one address holds one check at a time, so a guesser cannot take both slots from the operator (lan review H1)", async () => {
+    const root = newRoot();
+    const outcome = await withRoot(
+      root,
+      Effect.gen(function* () {
+        const sessions = yield* BrowserSessions;
+        // Started in this order: two guesses from one address, then the operator from another.
+        const results = yield* Effect.forEach(
+          [
+            ["wrong", "10.4.0.1"],
+            ["wrong", "10.4.0.1"],
+            ["the-right-one", "10.4.0.2"],
+          ] as const,
+          ([password, address]) =>
+            Effect.result(sessions.open(password, address)),
+          { concurrency: "unbounded" },
+        );
+        return results.map((result) =>
+          result._tag === "Success"
+            ? "signed in"
+            : result.failure._tag === "SessionRefused"
+              ? result.failure.reason
+              : result.failure._tag,
+        );
+      }),
+      { sessions: BrowserSessions.layerWithPassword("the-right-one") },
+    );
+    expect(MAX_CHECKS_PER_ADDRESS).toBe(1);
+    expect(outcome).toEqual(["invalid_password", "throttled", "signed in"]);
   });
 
   test("failures are counted per IPv4 address, per IPv6 /64, and once for all of loopback (lan review L1, L2)", () => {
