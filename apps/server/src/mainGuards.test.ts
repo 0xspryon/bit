@@ -25,6 +25,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const MAIN = join(import.meta.dir, "main.ts");
+const SCOPE_FIXTURE = join(import.meta.dir, "fixture", "scopeFixture.ts");
 
 const directories: string[] = [];
 afterEach(() => {
@@ -54,11 +55,12 @@ const freePort = (): Promise<number> =>
     });
   });
 
-/** Runs `main.ts` from source with only the given variables; kills it after 30 s. */
+/** Runs `main.ts` (or another entry) from source with only the given variables; kills it after 30 s. */
 const runMain = async (
   environment: Record<string, string>,
+  entry: string = MAIN,
 ): Promise<{ readonly status: number | null; readonly stderr: string }> => {
-  const child = Bun.spawn([process.execPath, MAIN], {
+  const child = Bun.spawn([process.execPath, entry], {
     cwd: import.meta.dir,
     env: {
       PATH: process.env["PATH"] ?? "/usr/bin:/bin",
@@ -98,6 +100,24 @@ describe("main.ts from source", () => {
     const result = await runMain({ HOME: home, BIT_CONFIG_DIR: configDir });
     expect(result.stderr).toContain(
       `bit did not start: ${configDir} belongs to an installed bit: it holds ${join(configDir, "version")}, which only a released bit writes, and bit run from source never opens a release's data.`,
+    );
+    expect(result.status).toBe(1);
+    expect(readdirSync(configDir)).toEqual(["version"]);
+  }, 40_000);
+});
+
+describe("the scope fixture from source (fus review S-L1)", () => {
+  test("a config folder an installed bit owns is refused, and nothing is opened in it", async () => {
+    const home = scratch();
+    const configDir = join(home, "release-folder");
+    mkdirSync(configDir, { mode: 0o700 });
+    writeFileSync(join(configDir, "version"), "0.0.1\n");
+    const result = await runMain(
+      { HOME: home, BIT_CONFIG_DIR: configDir },
+      SCOPE_FIXTURE,
+    );
+    expect(result.stderr).toContain(
+      `the scope fixture did not run: ${configDir} belongs to an installed bit: it holds ${join(configDir, "version")}`,
     );
     expect(result.status).toBe(1);
     expect(readdirSync(configDir)).toEqual(["version"]);
