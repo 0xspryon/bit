@@ -56,7 +56,8 @@ import {
   handOffPassword,
   readHandedOffPassword,
 } from "./passwordHandoff";
-import { portInUse } from "./port";
+import { networkLines, networkUrls, PLAIN_HTTP_WARNING } from "./network";
+import { boundAddresses, checkBind, portInUse } from "./port";
 import { systemdRunArguments, timeoutStopSeconds, unitName } from "./unit";
 
 const directories: string[] = [];
@@ -349,6 +350,127 @@ describe("the port check", () => {
     expect(await portInUse(port)).toBe(true);
     await server.stop(true);
     expect(await portInUse(port)).toBe(false);
+  });
+});
+
+describe("BIT_HOST in the CLI (round lan)", () => {
+  // 127.0.0.2 stands in for a LAN address in what binds: it is not 127.0.0.1, and binding
+  // it exposes nothing. 192.168.1.20 is used only where nothing is bound.
+  test("the port check binds what the server will bind", async () => {
+    expect(boundAddresses(undefined)).toEqual(["127.0.0.1"]);
+    expect(boundAddresses("0.0.0.0")).toEqual(["0.0.0.0"]);
+    expect(boundAddresses("::")).toEqual(["::"]);
+    expect(boundAddresses("192.168.1.20")).toEqual([
+      "127.0.0.1",
+      "192.168.1.20",
+    ]);
+    const elsewhere = Bun.serve({
+      hostname: "127.0.0.2",
+      port: 0,
+      fetch: () => new Response("someone else"),
+    });
+    const port = elsewhere.port ?? 0;
+    try {
+      // Loopback alone is free; the exposed address is not.
+      expect(await portInUse(port)).toBe(false);
+      expect(await checkBind(port, "127.0.0.2")).toBe("in-use");
+    } finally {
+      await elsewhere.stop(true);
+    }
+    expect(await checkBind(port, "127.0.0.2")).toBe("free");
+  });
+
+  test("bit start refuses an address this machine does not have, by name", async () => {
+    // 192.0.2.0/24 is TEST-NET-1: never a local address.
+    const configDir = await configFolder(["BIT_HOST=192.0.2.7"]);
+    const fake = fakeHost();
+    const refusal = await rejection(start(configDir, fake.host));
+    expect(refusal.message).toContain(
+      "BIT_HOST=192.0.2.7 is not an address of this machine, so bit was not started.",
+    );
+    expect(fake.runs).toEqual([]);
+  });
+
+  test("bit start refuses a port taken on the exposed address", async () => {
+    const elsewhere = Bun.serve({
+      hostname: "127.0.0.2",
+      port: 0,
+      fetch: () => new Response("someone else"),
+    });
+    try {
+      const configDir = scratch();
+      writeFileSync(
+        join(configDir, "bit.env"),
+        `PORT=${String(elsewhere.port ?? 0)}\nBIT_HOST=127.0.0.2\n`,
+        { mode: 0o600 },
+      );
+      const fake = fakeHost();
+      const refusal = await rejection(start(configDir, fake.host));
+      expect(refusal.message).toContain(
+        `port ${String(elsewhere.port ?? 0)} is in use on 127.0.0.2 or loopback, so bit was not started.`,
+      );
+      expect(fake.runs).toEqual([]);
+    } finally {
+      await elsewhere.stop(true);
+    }
+  });
+
+  const interfaces = {
+    lo: [
+      { address: "127.0.0.1", family: "IPv4", internal: true },
+      { address: "::1", family: "IPv6", internal: true },
+    ],
+    wlan0: [
+      { address: "192.168.1.20", family: "IPv4", internal: false },
+      { address: "fe80::1c2:3ff:fe4:5", family: "IPv6", internal: false },
+      { address: "fd00::20", family: "IPv6", internal: false },
+    ],
+  } as unknown as Parameters<typeof networkUrls>[2];
+
+  test("the URLs another computer opens, for each kind of BIT_HOST", () => {
+    expect(networkUrls(undefined, 9292, interfaces)).toEqual([]);
+    expect(networkUrls("127.0.0.1", 9292, interfaces)).toEqual([]);
+    expect(networkUrls("0.0.0.0", 9292, interfaces)).toEqual([
+      "http://192.168.1.20:9292",
+    ]);
+    // Link-local IPv6 needs an interface name no address bar takes.
+    expect(networkUrls("::", 9292, interfaces)).toEqual([
+      "http://192.168.1.20:9292",
+      "http://[fd00::20]:9292",
+    ]);
+    expect(networkUrls("192.168.1.20", 5000, interfaces)).toEqual([
+      "http://192.168.1.20:5000",
+    ]);
+  });
+
+  test("exposed, the lines carry the plain-HTTP warning; on loopback there are none", () => {
+    expect(networkLines(undefined, 9292, interfaces)).toEqual([]);
+    expect(networkLines("0.0.0.0", 9292, interfaces)).toEqual([
+      "  on the network (BIT_HOST=0.0.0.0): http://192.168.1.20:9292",
+      PLAIN_HTTP_WARNING,
+    ]);
+    expect(PLAIN_HTTP_WARNING).toContain(
+      "the page and the password travel unencrypted on that network",
+    );
+  });
+
+  test("bit status says where bit is reachable, and that it is plain HTTP", async () => {
+    const configDir = await configFolder(["BIT_HOST=192.168.1.20"]);
+    const fake = fakeHost();
+    await status(configDir, fake.host);
+    const port = /PORT=(\d+)/u.exec(
+      readFileSync(join(configDir, "bit.env"), "utf8"),
+    )?.[1];
+    expect(fake.out.join("\n")).toContain(
+      `  on the network (BIT_HOST=192.168.1.20): http://192.168.1.20:${port ?? ""}\n${PLAIN_HTTP_WARNING}`,
+    );
+  });
+
+  test("unset, bit status says nothing about the network", async () => {
+    const configDir = await configFolder();
+    const fake = fakeHost();
+    await status(configDir, fake.host);
+    expect(fake.out.join("\n")).not.toContain("on the network");
   });
 });
 

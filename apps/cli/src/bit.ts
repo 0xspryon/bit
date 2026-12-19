@@ -69,7 +69,8 @@ import {
   leftoverHandOff,
   readHandedOffPassword,
 } from "./passwordHandoff";
-import { portInUse } from "./port";
+import { networkLines } from "./network";
+import { checkBind } from "./port";
 import { systemdRunArguments, unitName } from "./unit";
 
 /** What `--version` says, and what a backup is labelled with, from source. */
@@ -191,7 +192,7 @@ interface Installation {
   readonly configDir: string;
   readonly unit: string;
   readonly bitEnv: Record<string, string>;
-  readonly settings: Settings<"port" | "windDownMs" | "huntRoot">;
+  readonly settings: Settings<"port" | "windDownMs" | "huntRoot" | "host">;
   readonly roots: FleetRoots;
   readonly url: string;
 }
@@ -327,9 +328,16 @@ export const start = async (
     host.out(running);
     return;
   }
-  if (await portInUse(install.settings.port)) {
+  // The addresses the server will bind, BIT_HOST's included (round "lan").
+  const bind = await checkBind(install.settings.port, install.settings.host);
+  if (bind === "no-such-address") {
     throw new Refusal(
-      `port ${String(install.settings.port)} is in use, so bit was not started. Stop what holds it, or set PORT in ${join(configDir, BIT_ENV_FILE)}.`,
+      `BIT_HOST=${install.settings.host ?? ""} is not an address of this machine, so bit was not started. Set BIT_HOST in ${join(configDir, BIT_ENV_FILE)} to one of its addresses, or 0.0.0.0 for every interface.`,
+    );
+  }
+  if (bind === "in-use") {
+    throw new Refusal(
+      `port ${String(install.settings.port)} is in use${install.settings.host === undefined ? "" : ` on ${install.settings.host} or loopback`}, so bit was not started. Stop what holds it, or set PORT in ${join(configDir, BIT_ENV_FILE)}.`,
     );
   }
   const settingPassword = install.environment["BIT_PASSWORD"] !== undefined;
@@ -408,6 +416,8 @@ export const start = async (
     throw new Refusal(`see: journalctl --user -u ${install.unit}${lost}`);
   }
   host.out(`bit ${answer.version ?? VERSION} is running at ${install.url}`);
+  for (const line of networkLines(install.settings.host, install.settings.port))
+    host.out(line);
   host.out(`  service ${install.unit}; data in ${configDir}`);
   const passwordFile = join(configDir, FIRST_PASSWORD_FILE);
   if (existsSync(passwordFile)) {
@@ -506,6 +516,7 @@ export const status = async (
     `bit: ${state === "active" ? "running" : state}${answer === undefined ? "" : answer.status === "ok" ? ", healthy" : ""} (${install.unit})`,
     `  version:   ${answer?.version ?? `${VERSION} installed`}${state === "active" ? "" : `; last ran here: ${lastRunVersion(configDir).version}`}`,
     `  url:       ${install.url}`,
+    ...networkLines(install.settings.host, install.settings.port),
     `  config:    ${configDir}`,
     `  targets:   ${install.roots.huntRoot}`,
     `  up since:  ${state === "active" && unit.since !== "" ? unit.since : "-"}`,
@@ -532,6 +543,8 @@ const logs = (configDir: string, follow: boolean): number => {
 
 const open = (configDir: string): void => {
   const install = installation(configDir, false);
+  for (const line of networkLines(install.settings.host, install.settings.port))
+    console.log(line);
   try {
     const opened = Bun.spawnSync(["xdg-open", install.url], {
       env: process.env,

@@ -104,7 +104,38 @@ command before it does anything ("nothing was done").
 folder from every shell. A relative path is under the config folder, so `HUNT_ROOT=targets`
 is `~/.bit/targets`. A leading `~/` is your home. `bit status` shows the resolved folder.
 
-The server listens on `127.0.0.1` only.
+### Opening bit from another computer (`BIT_HOST`)
+
+By default the server listens on `127.0.0.1` only, and nothing else on the network can
+reach it. To open bit from a tablet on the same network, set `BIT_HOST` in `bit.env` and
+restart:
+
+```sh
+echo 'BIT_HOST=0.0.0.0' >> ~/.bit/bit.env
+bit stop && bit start
+```
+
+- `0.0.0.0` listens on every IPv4 interface, `::` on every interface (IPv6 too).
+- A single address, such as `192.168.1.20`, listens on that one interface and on
+  `127.0.0.1` beside it.
+- Only an IP address is accepted. A name such as `localhost` or the machine's hostname is
+  refused, before anything starts. The setting is `BIT_HOST`, not `HOST`: zsh sets `HOST`
+  to the machine's name in every shell.
+- `bit start`, `bit status` and `bit open` print the network address(es) to open, such as
+  `http://192.168.1.20:9292`. `bit start` checks that the port is free on every address the
+  server will bind, and refuses an address this machine does not have.
+
+**What the network reaches:** the web app, the browser API (after signing in with the
+server password) and `/api/v1/health`. **What it does not:** every route an agent calls.
+The MCP endpoints answer only peers on this machine, whatever `BIT_HOST` says; a peer on the
+network gets `404` before the route runs. This is checked against the browser contract
+(`BitApi`), not a list of agent paths, so a route added later is refused to the network
+unless it is declared there. The URLs bit hands its agents stay `http://127.0.0.1:<port>/…`.
+
+**It is plain HTTP.** The page, the server password and the session token cross the network
+unencrypted. Turn it on only on a network you trust, and unset `BIT_HOST` again when you no
+longer need it. A page opened from a network address is not a secure context for the
+browser; bit's Copy buttons fall back to a plain selection copy there.
 
 ## Upgrading
 
