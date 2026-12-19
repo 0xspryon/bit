@@ -32,6 +32,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -103,8 +104,12 @@ mkdirSync(dist, { recursive: true });
 /* ── 2. The web app ──────────────────────────────────────────────────────────── */
 
 step("building the web app");
-run(["bunx", "turbo", "run", "build", "--filter=@bit/web", "--concurrency=1"]);
 const webBuild = join(repositoryRoot, "apps", "web", "build");
+// Emptied first: neither the web build nor turbo's cache restore removes what an earlier
+// build left in the folder, and everything in it is copied into the package — a stale
+// chunk would ship, and would trip the picker check below (lan fix 1).
+rmSync(webBuild, { recursive: true, force: true });
+run(["bunx", "turbo", "run", "build", "--filter=@bit/web", "--concurrency=1"]);
 if (!existsSync(join(webBuild, "index.html"))) {
   fail(`${webBuild}/index.html is missing after the build`);
 }
