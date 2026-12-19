@@ -53,7 +53,12 @@ import { Data, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import type { SqliteMigrator } from "@effect/sql-sqlite-bun";
 
-import { CONTROL_FILE, HUNT_FILE, TARGETS_DIRECTORY } from "./fleet";
+import {
+  CONTROL_FILE,
+  HUNT_FILE,
+  PASSWORD_SETTING_KEY,
+  TARGETS_DIRECTORY,
+} from "./fleet";
 import type { FleetRoots } from "./fleet";
 
 export type { FleetRoots };
@@ -205,6 +210,31 @@ const readOnly = <A, E>(
         }),
     ),
   );
+
+/**
+ * The server password's stored hash in one control file, read only (lan review n1, n2):
+ * `bit start` while running compares a typed `BIT_PASSWORD` with it, and `bit restore` says
+ * when a backup would bring back a different one. `undefined` when the file holds none or
+ * cannot be read.
+ */
+export const storedPasswordHash = (
+  file: string,
+): Effect.Effect<string | undefined> =>
+  existsSync(file)
+    ? readOnly(
+        file,
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const tables = yield* sql<{ readonly name: string }>`
+            SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'settings'`;
+          if (tables.length === 0) return undefined;
+          const rows = yield* sql<{ readonly value: string }>`
+            SELECT value FROM settings WHERE key = ${PASSWORD_SETTING_KEY}`;
+          const value = rows[0]?.value;
+          return value === undefined || value === "" ? undefined : value;
+        }),
+      ).pipe(Effect.orElseSucceed(() => undefined))
+    : Effect.succeed(undefined);
 
 /** The migration ids a database's journal holds; none when it has no journal yet. */
 const journalIds = (file: string) =>

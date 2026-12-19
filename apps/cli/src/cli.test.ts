@@ -22,7 +22,11 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
 import { ENV_NAMES, renderEnvExample } from "@bit/env";
-import { FleetStore, fleetRootsAt } from "@bit/server/fleet";
+import {
+  FleetStore,
+  PASSWORD_SETTING_KEY,
+  fleetRootsAt,
+} from "@bit/server/fleet";
 import { Effect } from "effect";
 
 import { runningActivity } from "./activity";
@@ -1025,6 +1029,42 @@ describe("bit restore (review L3, n5, n6, n7)", () => {
     expect(restoredAside(configDir)).toEqual([]);
   });
 
+  test("a backup with a different server password says so before the question (lan review n2)", async () => {
+    const { configDir, directory } = await withBackup();
+    const setPassword = (password: string) =>
+      Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const fleet = yield* FleetStore;
+            yield* fleet.setSetting(
+              PASSWORD_SETTING_KEY,
+              yield* Effect.promise(() => Bun.password.hash(password)),
+            );
+          }).pipe(Effect.provide(FleetStore.layer(fleetRootsAt(configDir)))),
+        ),
+      );
+    // The backup was taken with no password stored; one stored since.
+    await setPassword("today");
+    const none = fakeHost();
+    await restore(configDir, directory, false, none.host);
+    expect(none.out).toContain(
+      "the backup holds no server password: the next start generates a new one and prints it once.",
+    );
+    // A backup taken under one password, and the password changed since.
+    const taken = await backup(configDir, fakeHost().host);
+    await setPassword("changed-since");
+    const changed = fakeHost();
+    await restore(configDir, taken.directory, false, changed.host);
+    expect(changed.out).toContain(
+      "the backup holds a different server password from the one in use now: after the restore, the password from the time of the backup applies again. To keep today's instead: BIT_PASSWORD=… bit start after the restore.",
+    );
+    // The same password: nothing said.
+    const same = await backup(configDir, fakeHost().host);
+    const unchanged = fakeHost();
+    await restore(configDir, same.directory, false, unchanged.host);
+    expect(unchanged.out.join("\n")).not.toContain("server password");
+  });
+
   test("a bare name is a folder under <config>/backups, whatever the shell's folder", async () => {
     const { configDir, directory } = await withBackup();
     const name = directory.split("/").at(-1) ?? "";
@@ -1170,6 +1210,42 @@ describe("Follow-ups S review leftovers (round lan)", () => {
       0,
     );
     expect(plain.out[0]).toStartWith("bit is already running");
+  });
+
+  test("the password it already has, typed while bit runs, is said and exits 0 (lan review n1)", async () => {
+    const configDir = await configFolder();
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fleet = yield* FleetStore;
+          yield* fleet.setSetting(
+            PASSWORD_SETTING_KEY,
+            yield* Effect.promise(() => Bun.password.hash("already-stored")),
+          );
+        }).pipe(Effect.provide(FleetStore.layer(fleetRootsAt(configDir)))),
+      ),
+    );
+    const same = fakeHost({
+      shell: { PATH: "/bin", HOME: "/h", BIT_PASSWORD: "already-stored" },
+      unitStatus: () => RUNNING,
+      health: () => Promise.resolve({ status: "ok", version: null }),
+    });
+    expect(await main(["start", "--config-dir", configDir], same.host)).toBe(0);
+    expect(same.out.join("\n")).toContain(
+      "; BIT_PASSWORD is the password it already has, so nothing changes",
+    );
+    expect(same.out.join("\n")).not.toContain("was not applied");
+    expect(same.runs).toEqual([]);
+    // Another password is still refused out loud.
+    const other = fakeHost({
+      shell: { PATH: "/bin", HOME: "/h", BIT_PASSWORD: "something-else" },
+      unitStatus: () => RUNNING,
+      health: () => Promise.resolve({ status: "ok", version: null }),
+    });
+    const refusal = await rejection(
+      main(["start", "--config-dir", configDir], other.host),
+    );
+    expect(refusal.message).toContain("was not applied");
   });
 
   test("a failed start shows only its own run's log lines (fus review n4)", async () => {

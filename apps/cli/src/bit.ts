@@ -43,10 +43,12 @@ import {
   listBackups,
   readBackup,
   restoreBackup,
+  storedPasswordHash,
   takeBackup,
   type Backup,
   type FleetRoots,
 } from "@bit/server/backups";
+import { CONTROL_FILE } from "@bit/server/fleet";
 import {
   FIRST_PASSWORD_FILE,
   RELEASE_VERSION,
@@ -321,6 +323,20 @@ export const start = async (
     // review L5): a running server reads BIT_PASSWORD only as it starts.
     const typed = host.shell["BIT_PASSWORD"];
     if (typed !== undefined && typed !== "") {
+      // The password already stored changes nothing, so there is nothing to refuse (lan
+      // review n1).
+      const stored = await Effect.runPromise(
+        storedPasswordHash(join(configDir, CONTROL_FILE)),
+      );
+      if (
+        stored !== undefined &&
+        (await Bun.password.verify(typed, stored).catch(() => false))
+      ) {
+        host.out(
+          `${running}; BIT_PASSWORD is the password it already has, so nothing changes`,
+        );
+        return;
+      }
       throw new Refusal(
         `${running}, so the password in BIT_PASSWORD was not applied: bit reads it only when it starts. To apply it: bit stop, then BIT_PASSWORD=… bit start`,
       );
@@ -667,6 +683,25 @@ export const restore = async (
         ? `the backup holds data from before any release ran here; ${versionLabel(VERSION)} is installed, so the next start migrates it forward again if it needs to (taking a fresh backup first).`
         : `the backup holds data from v${from}; ${versionLabel(VERSION)} is installed, so the next start migrates it forward again (taking a fresh backup first). To go back to v${from} instead: bit upgrade releases/bit-${from}.tgz after this restore.`,
     );
+  }
+  // A password change is how the operator throws out a device; a restore that brings an
+  // older password back undoes it, so it is said before the question (lan review n2).
+  if (found.manifest.files.some((file) => file.path === CONTROL_FILE)) {
+    const [now, then] = await Promise.all([
+      Effect.runPromise(storedPasswordHash(join(configDir, CONTROL_FILE))),
+      Effect.runPromise(
+        storedPasswordHash(join(found.directory, CONTROL_FILE)),
+      ),
+    ]);
+    if (now !== undefined && then === undefined) {
+      host.out(
+        "the backup holds no server password: the next start generates a new one and prints it once.",
+      );
+    } else if (now !== undefined && then !== now) {
+      host.out(
+        "the backup holds a different server password from the one in use now: after the restore, the password from the time of the backup applies again. To keep today's instead: BIT_PASSWORD=… bit start after the restore.",
+      );
+    }
   }
   if (!yes && !(await host.confirm("restore it?"))) {
     host.out("nothing was restored");
