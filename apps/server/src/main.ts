@@ -313,6 +313,11 @@ if (releaseFolder !== undefined) {
  */
 const HUNT_ROOT = SETTINGS.huntRoot;
 const PORT = SETTINGS.port;
+/**
+ * Where the listener is bound (`BIT_HOST`, round "lan"): unset, loopback only. Exposed, a
+ * peer on the network still reaches only the web app, the browser API and health.
+ */
+const HOST = SETTINGS.host;
 
 /**
  * The ceiling on how many intents one planner round may add, from `PLANNER_ROUND_BUDGET`:
@@ -1178,6 +1183,7 @@ const endpoint = Layer.unwrap(
     (shared) =>
       ControlPlaneEndpoint.layer({
         port: PORT,
+        host: HOST,
         // Bun's 128 MiB, or the upload total and 8 MiB for the message and the form's own
         // framing when an operator raised the total past it.
         maxRequestBodySize: Math.max(
@@ -1758,6 +1764,12 @@ const program = Effect.gen(function* () {
     ),
   );
   console.log(`bit control plane: ${control.healthUrl}`);
+  if (HOST !== undefined && HOST !== "127.0.0.1") {
+    // Said at every start, since it is the one setting that puts bit on the network.
+    console.log(
+      `  listening on ${HOST}:${String(control.port)} as well as loopback (BIT_HOST): the web app, the browser API and health answer the network over plain HTTP; every agent route answers loopback only`,
+    );
+  }
   console.log(`  mcp, worker tools (bearer required):  ${control.mcpUrl}`);
   console.log(
     `  mcp, planner tools (bearer required): ${control.plannerMcpUrl}`,

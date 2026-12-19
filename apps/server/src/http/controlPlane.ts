@@ -72,6 +72,11 @@ import type { GoalBriefingCeiling, GoalPlanning } from "../mcp/goalTools";
 import type { PlannerHarnesses } from "../mcp/plannerTools";
 import { TargetStores } from "../persistence/targetStores";
 import { RELEASE_VERSION } from "../release";
+import {
+  isLoopbackAddress,
+  rememberPeer,
+  reachableFromNetwork,
+} from "./networkReach";
 import { logServerFaults } from "./serverFaults";
 
 /** The one path the health route answers on, under the shared API prefix. */
@@ -150,6 +155,9 @@ export const CONTROL_PLANE_IDLE_TIMEOUT = Math.min(
   Math.max(30, LIVE_HEARTBEAT_SECONDS * 3),
 );
 
+/** The address every agent URL names, and the listener's unless `BIT_HOST` says more. */
+export const LOOPBACK_HOST = "127.0.0.1";
+
 export type ControlPlaneRoutes = Layer.Layer<
   never,
   never,
@@ -157,8 +165,19 @@ export type ControlPlaneRoutes = Layer.Layer<
 >;
 
 export interface ControlPlaneHandle {
-  /** `http://127.0.0.1:<port>`, the one origin every route below sits on. */
+  /**
+   * `http://127.0.0.1:<port>`, the origin every URL bit hands an agent is built on —
+   * whatever `BIT_HOST` exposes, an agent reaches bit over loopback, and the routes it
+   * calls answer nothing else (`networkReach.ts`).
+   */
   readonly origin: string;
+  /** The port the listener took: {@link origin}'s, and the exposed address's too. */
+  readonly port: number;
+  /**
+   * The addresses listened on, loopback first: `["127.0.0.1"]` unless `BIT_HOST` says
+   * more (round "lan").
+   */
+  readonly hosts: readonly string[];
   /** Where a **worker attempt**'s MCP client connects. `record_observation` is here. */
   readonly mcpUrl: string;
   /**
@@ -212,6 +231,21 @@ export class ControlPlaneEndpoint extends Context.Service<
 >()("bit/http/ControlPlaneEndpoint") {
   static readonly layer = (options: {
     readonly port?: number;
+    /**
+     * The address to listen on, from `BIT_HOST` (round "lan"). Unset: `127.0.0.1`, as
+     * always. `0.0.0.0` or `::` listen on every interface, loopback included. Any other
+     * address is listened on **beside** `127.0.0.1`, on the same port, so the URLs handed
+     * to agents keep working. Whatever is exposed, a peer that is not on loopback reaches
+     * only the web app, the browser API and health (`networkReach.ts`).
+     */
+    readonly host?: string | undefined;
+    /**
+     * The peer address of a request, overriding `Bun.Server.requestIP`. For tests, and
+     * only for tests: a test cannot send from a LAN address, and the claim worth checking
+     * is what the listener does with one.
+     */
+    readonly peerAddress?:
+      ((request: Request) => string | undefined) | undefined;
     /** Merged onto the same router. See {@link ControlPlaneRoutes}. */
     readonly extraRoutes?: ControlPlaneRoutes | undefined;
     /**
@@ -334,26 +368,67 @@ export class ControlPlaneEndpoint extends Context.Service<
           (handler) => Effect.promise(() => handler.dispose()),
         );
 
-        const server = yield* Effect.acquireRelease(
-          Effect.sync(() =>
-            Bun.serve({
-              hostname: "127.0.0.1",
-              port: options.port ?? 0,
-              // See `CONTROL_PLANE_IDLE_TIMEOUT`. Unset, Bun's ten-second default closes
-              // every idle live-transcript connection before its heartbeat can fire.
-              idleTimeout: options.idleTimeout ?? CONTROL_PLANE_IDLE_TIMEOUT,
-              ...(options.maxRequestBodySize === undefined
-                ? {}
-                : { maxRequestBodySize: options.maxRequestBodySize }),
-              fetch: (request) => web.handler(request),
-            }),
-          ),
-          (running) => Effect.promise(() => running.stop(true)),
-        );
+        /**
+         * Every request, before the router: the peer's address is noted for the login
+         * slow-down, and a peer that is not on loopback reaches only what
+         * `reachableFromNetwork` allows — refused by default, so an agent route added later
+         * is guarded without a line of its own (round "lan").
+         */
+        const serveRequest = (
+          request: Request,
+          running: Bun.Server<undefined>,
+        ): Response | Promise<Response> => {
+          const peer =
+            options.peerAddress === undefined
+              ? running.requestIP(request)?.address
+              : options.peerAddress(request);
+          rememberPeer(request, peer);
+          if (
+            !isLoopbackAddress(peer) &&
+            !reachableFromNetwork(request.method, request.url)
+          ) {
+            return new Response(null, { status: 404 });
+          }
+          return web.handler(request);
+        };
 
-        const origin = `http://127.0.0.1:${server.port}`;
+        const listen = (hostname: string, port: number) =>
+          Effect.acquireRelease(
+            Effect.sync(() =>
+              Bun.serve({
+                hostname,
+                port,
+                // See `CONTROL_PLANE_IDLE_TIMEOUT`. Unset, Bun's ten-second default closes
+                // every idle live-transcript connection before its heartbeat can fire.
+                idleTimeout: options.idleTimeout ?? CONTROL_PLANE_IDLE_TIMEOUT,
+                ...(options.maxRequestBodySize === undefined
+                  ? {}
+                  : { maxRequestBodySize: options.maxRequestBodySize }),
+                fetch: serveRequest,
+              }),
+            ),
+            (running) => Effect.promise(() => running.stop(true)),
+          );
+
+        const host = options.host ?? LOOPBACK_HOST;
+        const everyInterface = host === "0.0.0.0" || host === "::";
+        // Loopback first, always — unless every interface includes it — so the port is
+        // known before an exposed address is bound beside it.
+        const server = yield* listen(
+          everyInterface ? host : LOOPBACK_HOST,
+          options.port ?? 0,
+        );
+        const hosts = [everyInterface ? host : LOOPBACK_HOST];
+        if (!everyInterface && host !== LOOPBACK_HOST) {
+          yield* listen(host, server.port ?? 0);
+          hosts.push(host);
+        }
+
+        const origin = `http://${LOOPBACK_HOST}:${String(server.port)}`;
         return ControlPlaneEndpoint.of({
           origin,
+          port: server.port ?? 0,
+          hosts,
           mcpUrl: `${origin}${MCP_PATH}`,
           plannerMcpUrl: `${origin}${PLANNER_MCP_PATH}`,
           challengerMcpUrl: `${origin}${CHALLENGER_MCP_PATH}`,
