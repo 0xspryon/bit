@@ -43,6 +43,22 @@ deletes it and says the password was not stored. If a `bit start` without a pass
 the file left over, it refuses and names it. Then either set the password again or delete
 the file to keep the stored one.
 
+**Staying signed in.** A browser that signs in stays signed in across a closed tab, a new
+tab, `bit stop`/`bit start` and `bit upgrade`. The server keeps each session in
+`control.sqlite` (only a hash of its token, never the token) and the browser keeps the
+token in `localStorage`. A session ends after 30 days without use, 90 days after sign-in
+in any case, when you press **Sign out** in the title bar (on the server too, so the token
+stops working everywhere), or when the password changes: storing a new password signs
+every browser out. Starting with the same `BIT_PASSWORD` as the stored one changes nothing.
+`bit restore` also ends the sessions the backup held, so every browser signs in again
+after a restore.
+
+After five wrong passwords in a row from one address, that address is refused for 30
+seconds, then for twice as long after each further wrong password, up to five minutes. A
+right password typed while locked out is refused too, and the sign-in page says how long
+to wait. This is kept in memory only, so restarting bit clears it, and it applies on this
+machine as well as from the network.
+
 The server reads `BIT_PASSWORD` only as it starts. `BIT_PASSWORD=… bit start` while bit is
 already running is refused, says the password was not applied, and exits 1: run `bit stop`,
 then `BIT_PASSWORD=… bit start`.
