@@ -345,31 +345,30 @@ describe("opening a session", () => {
     });
   });
 
-  test("the right password sent several times at once opens a session every time", async () => {
+  test("two sign-ins with the right password at once both open a session, beside a wrong one", async () => {
     const root = newRoot();
     const outcome = await withRoot(
       root,
       Effect.gen(function* () {
         const sessions = yield* BrowserSessions;
         const password = (yield* ensureServerPassword()).generated ?? "";
-        const opened = yield* Effect.all(
-          [
-            ...Array.from({ length: 4 }, () => sessions.open(password)),
-            ...Array.from({ length: 4 }, () => sessions.open("wrong")),
-          ].map((attempt) =>
-            Effect.map(Effect.result(attempt), (result): string => result._tag),
-          ),
+        // Three checks at once and no more: each is argon2id at 64 MiB, and this suite runs
+        // under a 1 GB cap beside the rest of the server's tests.
+        const opened = yield* Effect.forEach(
+          [password, password, "wrong"],
+          (attempt) =>
+            Effect.map(
+              Effect.result(sessions.open(attempt)),
+              (result): string => result._tag,
+            ),
           { concurrency: "unbounded" },
         );
         return { opened, size: yield* sessions.size };
       }),
     );
     expect(outcome).toEqual({
-      opened: [
-        ...Array.from({ length: 4 }, () => "Success"),
-        ...Array.from({ length: 4 }, () => "Failure"),
-      ],
-      size: 4,
+      opened: ["Success", "Success", "Failure"],
+      size: 2,
     });
   });
 });
