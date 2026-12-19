@@ -515,8 +515,12 @@ const prepareFleet = Effect.gen(function* () {
     handedOff: join(CONFIG_DIR, PASSWORD_HANDOFF_FILE),
   });
   if (CONFIGURED_PASSWORD !== undefined) {
+    // A changed password ends every browser session (round "lan"); one that is already
+    // the stored password — BIT_PASSWORD kept in bit.env — ends none.
     console.log(
-      `server password: set from ${CATALOGUE.password.name} and stored; later starts without it keep it`,
+      password.changed
+        ? `server password: set from ${CATALOGUE.password.name} and stored; every browser was signed out; later starts without it keep it`
+        : `server password: ${CATALOGUE.password.name} is already the stored password; browsers stay signed in`,
     );
   }
   if (password.generated !== undefined && RELEASE_VERSION !== undefined) {

@@ -682,6 +682,59 @@ describe("restore", () => {
     expect(directory).toBe(backup.directory);
   });
 
+  test("the backup's browser sessions are not brought back (round lan)", async () => {
+    const roots = newRoots();
+    await makeFleet(roots, ["alpha"]);
+    // A session stored before the backup: a device signed in at the time.
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.flatMap(FleetStore, (fleet) =>
+          fleet.browserSessions.insert({
+            tokenHash: "a".repeat(64),
+            sessionId: "ses_from_before",
+            issuedAt: 1,
+            expiresAt: Number.MAX_SAFE_INTEGER,
+            lastUsedAt: Number.MAX_SAFE_INTEGER - 1,
+          }),
+        ).pipe(Effect.provide(FleetStore.layer(roots))),
+      ),
+    );
+    const taken = await run(
+      takeBackup({
+        roots,
+        reason: "manual",
+        fromVersion: "0.1.0",
+        toVersion: "0.1.0",
+        now: new Date(),
+      }),
+    );
+    const result = await run(
+      restoreBackup({
+        roots,
+        backupDirectory: taken.directory,
+        now: new Date(),
+      }),
+    );
+    expect(result.sessionsEnded).toBe(1);
+    const control = new Database(join(roots.configDir, "control.sqlite"), {
+      readonly: true,
+    });
+    const rows = control
+      .query("SELECT count(*) AS n FROM browser_sessions")
+      .get();
+    control.close();
+    expect(rows).toEqual({ n: 0 });
+    // The backup itself still holds it: a restore takes nothing out of a backup.
+    const kept = new Database(join(taken.directory, "control.sqlite"), {
+      readonly: true,
+    });
+    const inBackup = kept
+      .query("SELECT count(*) AS n FROM browser_sessions")
+      .get();
+    kept.close();
+    expect(inBackup).toEqual({ n: 1 });
+  });
+
   test("a target created after the backup keeps its folder and database", async () => {
     const { roots, directory } = await backedUp();
     await makeFleet(roots, ["gamma"]);

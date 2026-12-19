@@ -155,6 +155,7 @@ import {
   listFolder,
 } from "./folders";
 import { BrowserSessions } from "./browserSessions";
+import { peerOf } from "./networkReach";
 import { capacityWaits, intentViewsOf, pausedForOperator } from "./intentViews";
 import {
   pageAgentSessions,
@@ -1612,14 +1613,17 @@ const sessionHandlers = HttpApiBuilder.group(
        * which no field on that screen can usefully describe.
        */
       open: ({ payload }) =>
-        sessions.open(payload.password).pipe(
-          Effect.map((issued) => ({
+        Effect.gen(function* () {
+          // The peer the listener saw, for the slow-down of failed logins (round "lan").
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          const peer = peerOf(request.source as Request);
+          const issued = yield* sessions.open(payload.password, peer);
+          return {
             token: Redacted.value(issued.token),
             issuedAt: issued.session.issuedAt,
             expiresAt: issued.session.expiresAt,
-          })),
-          Effect.catchTag("DatabaseError", Effect.die),
-        ),
+          };
+        }).pipe(Effect.catchTag("DatabaseError", Effect.die)),
     });
   }),
 );
@@ -1630,6 +1634,7 @@ const fleetHandlers = HttpApiBuilder.group(
   Effect.fn(function* (handlers) {
     const fleet = yield* FleetStore;
     const config = yield* BrowserApiSettings;
+    const sessions = yield* BrowserSessions;
     // Yielded once, here, where the group is built — not inside a handler. A requirement
     // resolved per request becomes a per-request requirement of the route; resolved here
     // it is a layer requirement, which is what the caller provides once at startup.
@@ -2086,7 +2091,7 @@ const fleetHandlers = HttpApiBuilder.group(
        *
        * The guard has already resolved the bearer by the time this runs, so reaching
        * the body at all is the answer. It exists because the web app keeps its token in
-       * `sessionStorage` and has to distinguish "still signed in" from "this token is
+       * `localStorage` and has to distinguish "still signed in" from "this token is
        * stale" on a reload, and guessing from a cached screen is how an app shows an
        * operator a target list that is no longer theirs.
        */
@@ -2098,6 +2103,14 @@ const fleetHandlers = HttpApiBuilder.group(
           workspaceRoot: config.workspaceRoot,
           huntRoot: fleet.paths.huntRoot,
         })),
+
+      /** Signing out ends the request's own session: its stored row goes (round "lan"). */
+      signOut: () =>
+        Effect.flatMap(SessionActor, (actor) =>
+          sessions
+            .end(actor.sessionId)
+            .pipe(Effect.as({ signedOut: true } as const)),
+        ),
 
       /** Every registered target, archived ones included, with real availability. */
       targets: () => summaries().pipe(Effect.orDie),

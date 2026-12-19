@@ -1,3 +1,5 @@
+## table browser_sessions (on browser_sessions)
+CREATE TABLE browser_sessions ( token_hash TEXT PRIMARY KEY, session_id TEXT NOT NULL UNIQUE, issued_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL )
 ## table effect_sql_migrations (on effect_sql_migrations)
 CREATE TABLE "effect_sql_migrations" ( migration_id integer PRIMARY KEY NOT NULL, created_at datetime NOT NULL DEFAULT current_timestamp, name VARCHAR(255) NOT NULL )
 ## table settings (on settings)
@@ -6,6 +8,12 @@ CREATE TABLE settings ( key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at IN
 CREATE TABLE target_schema_state ( target_id TEXT PRIMARY KEY REFERENCES targets(id), state TEXT NOT NULL, applied_through INTEGER, detail TEXT NOT NULL, checked_at INTEGER NOT NULL, CHECK (state IN ('ready', 'unavailable')) )
 ## table targets (on targets)
 CREATE TABLE targets ( id TEXT PRIMARY KEY, name TEXT NOT NULL, scope_note TEXT NOT NULL, created_at INTEGER NOT NULL, archived_at INTEGER, workspace_path TEXT )
+## columns browser_sessions
+  expires_at INTEGER notnull=1 default=- pk=0
+  issued_at INTEGER notnull=1 default=- pk=0
+  last_used_at INTEGER notnull=1 default=- pk=0
+  session_id TEXT notnull=1 default=- pk=0
+  token_hash TEXT notnull=0 default=- pk=1
 ## columns effect_sql_migrations
   created_at datetime notnull=1 default=current_timestamp pk=0
   migration_id INTEGER notnull=1 default=- pk=1
@@ -27,6 +35,9 @@ CREATE TABLE targets ( id TEXT PRIMARY KEY, name TEXT NOT NULL, scope_note TEXT 
   name TEXT notnull=1 default=- pk=0
   scope_note TEXT notnull=1 default=- pk=0
   workspace_path TEXT notnull=0 default=- pk=0
+## structure browser_sessions
+  index sqlite_autoindex_browser_sessions_1 unique=1 origin=pk partial=0 cols=token_hash/asc/BINARY/key|rowid/asc/BINARY/incl
+  index sqlite_autoindex_browser_sessions_2 unique=1 origin=u partial=0 cols=session_id/asc/BINARY/key|rowid/asc/BINARY/incl
 ## structure settings
   index sqlite_autoindex_settings_1 unique=1 origin=pk partial=0 cols=key/asc/BINARY/key|rowid/asc/BINARY/incl
 ## structure target_schema_state

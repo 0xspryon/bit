@@ -757,6 +757,7 @@ describe("per-target isolation", () => {
       ),
     );
     expect(tables).toEqual([
+      "browser_sessions",
       "effect_sql_migrations",
       "settings",
       "target_schema_state",

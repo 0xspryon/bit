@@ -581,6 +581,40 @@ const refuseForeignFolder = Effect.fnUntraced(function* (roots: FleetRoots) {
  * settles on. The folder check ({@link refuseForeignFolder}) sits between the two for
  * the same reason: it must have passed before the control file is opened.
  */
+/**
+ * Where the server password's hash lives in `control.sqlite`'s `settings` table.
+ *
+ * The key names the algorithm because the value is self-describing only to
+ * `Bun.password.verify`; a later move to a different KDF wants a different key so the two
+ * cannot be confused for one another. Here rather than beside the session registry
+ * (`http/browserSessions.ts`, which re-exports it) because {@link FleetStore.setSetting}
+ * ends every stored browser session when this key changes.
+ */
+export const PASSWORD_SETTING_KEY = "server.password.argon2id";
+
+/**
+ * One stored browser session (round "lan"): **the token's SHA-256, never the token**. The
+ * plaintext exists in the response that delivers it and in the browser that keeps it;
+ * a copy of `control.sqlite` holds nothing a request could present.
+ */
+export interface StoredBrowserSession {
+  readonly tokenHash: string;
+  readonly sessionId: string;
+  readonly issuedAt: number;
+  /** The hard end, however often it is used: issue time plus the maximum lifetime. */
+  readonly expiresAt: number;
+  /** Written at most once an hour per session (`browserSessions.ts`). */
+  readonly lastUsedAt: number;
+}
+
+const BrowserSessionRecord = Schema.Struct({
+  token_hash: Schema.String,
+  session_id: Schema.String,
+  issued_at: Schema.Number,
+  expires_at: Schema.Number,
+  last_used_at: Schema.Number,
+});
+
 /** What the fleet does before it opens anything for writing. */
 export interface FleetOptions {
   /**
@@ -692,6 +726,14 @@ const makeFleet = Effect.fnUntraced(function* (roots: FleetRoots) {
     Request: Schema.String,
     Result: Schema.Struct({ value: Schema.String }),
     execute: (key) => sql`SELECT value FROM settings WHERE key = ${key}`,
+  });
+
+  const selectBrowserSession = SqlSchema.findOneOption({
+    Request: Schema.String,
+    Result: BrowserSessionRecord,
+    execute: (tokenHash) =>
+      sql`SELECT token_hash, session_id, issued_at, expires_at, last_used_at
+          FROM browser_sessions WHERE token_hash = ${tokenHash}`,
   });
 
   /** Lifts a `SqlSchema` failure, whose error channel carries a driver fault or a decode. */
@@ -1077,18 +1119,99 @@ const makeFleet = Effect.fnUntraced(function* (roots: FleetRoots) {
     });
   });
 
+  /**
+   * Writes one setting. **Writing the password's hash ends every browser session**, in the
+   * same transaction (round "lan"): a password change is how the operator throws out a
+   * device they no longer trust, so no path that replaces the hash — `BIT_PASSWORD` at
+   * start, a generated first password, a future settings screen — can leave the old
+   * sessions standing. It is here, on the one write every such path goes through, so it
+   * holds by construction rather than by each caller remembering.
+   */
   const setSetting = Effect.fn("FleetStore.setSetting")(function* (
     key: string,
     value: string,
   ) {
     const now = yield* Clock.currentTimeMillis;
-    yield* sql`INSERT INTO settings (key, value, updated_at)
-      VALUES (${key}, ${value}, ${now})
-      ON CONFLICT(key) DO UPDATE SET
-        value = excluded.value, updated_at = excluded.updated_at`.pipe(
+    yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          yield* sql`INSERT INTO settings (key, value, updated_at)
+            VALUES (${key}, ${value}, ${now})
+            ON CONFLICT(key) DO UPDATE SET
+              value = excluded.value, updated_at = excluded.updated_at`;
+          if (key === PASSWORD_SETTING_KEY) {
+            yield* sql`DELETE FROM browser_sessions`;
+          }
+        }),
+      )
+      .pipe(Effect.mapError(query));
+  });
+
+  const insertBrowserSession = Effect.fn("FleetStore.insertBrowserSession")(
+    function* (row: StoredBrowserSession) {
+      yield* sql`INSERT INTO browser_sessions
+          (token_hash, session_id, issued_at, expires_at, last_used_at)
+        VALUES (${row.tokenHash}, ${row.sessionId}, ${row.issuedAt},
+          ${row.expiresAt}, ${row.lastUsedAt})`.pipe(Effect.mapError(query));
+    },
+  );
+
+  const browserSession = Effect.fn("FleetStore.browserSession")(function* (
+    tokenHash: string,
+  ) {
+    const row = yield* selectBrowserSession(tokenHash).pipe(
+      Effect.mapError(lift("browser_sessions", "(a token hash)")),
+    );
+    return Option.match(row, {
+      onNone: () => undefined,
+      onSome: (found): StoredBrowserSession => ({
+        tokenHash: found.token_hash,
+        sessionId: found.session_id,
+        issuedAt: found.issued_at,
+        expiresAt: found.expires_at,
+        lastUsedAt: found.last_used_at,
+      }),
+    });
+  });
+
+  const touchBrowserSession = Effect.fn("FleetStore.touchBrowserSession")(
+    function* (tokenHash: string, at: number) {
+      yield* sql`UPDATE browser_sessions SET last_used_at = ${at}
+        WHERE token_hash = ${tokenHash}`.pipe(Effect.mapError(query));
+    },
+  );
+
+  const deleteBrowserSession = Effect.fn("FleetStore.deleteBrowserSession")(
+    function* (
+      by: { readonly tokenHash: string } | { readonly sessionId: string },
+    ) {
+      yield* (
+        "tokenHash" in by
+          ? sql`DELETE FROM browser_sessions WHERE token_hash = ${by.tokenHash}`
+          : sql`DELETE FROM browser_sessions WHERE session_id = ${by.sessionId}`
+      ).pipe(Effect.mapError(query));
+    },
+  );
+
+  const deleteExpiredBrowserSessions = Effect.fn(
+    "FleetStore.deleteExpiredBrowserSessions",
+  )(function* (now: number, idleMs: number) {
+    yield* sql`DELETE FROM browser_sessions
+      WHERE expires_at <= ${now} OR last_used_at + ${idleMs} <= ${now}`.pipe(
       Effect.mapError(query),
     );
   });
+
+  const browserSessionCount = Effect.fn("FleetStore.browserSessionCount")(
+    function* () {
+      const rows = yield* sql<{
+        readonly count: number;
+      }>`SELECT count(*) AS count FROM browser_sessions`.pipe(
+        Effect.mapError(query),
+      );
+      return rows[0]?.count ?? 0;
+    },
+  );
 
   return FleetStore.of({
     paths,
@@ -1105,6 +1228,14 @@ const makeFleet = Effect.fnUntraced(function* (roots: FleetRoots) {
     ensureImportDirectory,
     setting,
     setSetting,
+    browserSessions: {
+      insert: insertBrowserSession,
+      find: browserSession,
+      touch: touchBrowserSession,
+      delete: deleteBrowserSession,
+      deleteExpired: deleteExpiredBrowserSessions,
+      count: browserSessionCount,
+    },
   });
 });
 
@@ -1159,6 +1290,32 @@ export class FleetStore extends Context.Service<
       key: string,
       value: string,
     ) => Effect.Effect<void, DatabaseError>;
+    /**
+     * The stored browser sessions (round "lan", control migration `0002`). Only
+     * `http/browserSessions.ts` uses them; the policy — lifetimes, when a last use is
+     * written — is there, and this is the table.
+     */
+    readonly browserSessions: {
+      readonly insert: (
+        row: StoredBrowserSession,
+      ) => Effect.Effect<void, DatabaseError>;
+      readonly find: (
+        tokenHash: string,
+      ) => Effect.Effect<StoredBrowserSession | undefined, DatabaseError>;
+      readonly touch: (
+        tokenHash: string,
+        at: number,
+      ) => Effect.Effect<void, DatabaseError>;
+      readonly delete: (
+        by: { readonly tokenHash: string } | { readonly sessionId: string },
+      ) => Effect.Effect<void, DatabaseError>;
+      /** Every session past its hard end, or unused for `idleMs`. */
+      readonly deleteExpired: (
+        now: number,
+        idleMs: number,
+      ) => Effect.Effect<void, DatabaseError>;
+      readonly count: () => Effect.Effect<number, DatabaseError>;
+    };
   }
 >()("bit/persistence/FleetStore") {
   /**

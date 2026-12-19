@@ -262,8 +262,18 @@ export type SessionOpened = typeof SessionOpened.Type;
 export class SessionRefused extends Schema.TaggedError<SessionRefused>()(
   "SessionRefused",
   {
-    reason: Schema.Literals(["invalid_password", "no_password_set"]),
+    reason: Schema.Literals([
+      "invalid_password",
+      "no_password_set",
+      "throttled",
+    ]),
     detail: Schema.String,
+    /**
+     * `throttled` only: how long until this address may try a password again (round
+     * "lan"). Repeated wrong passwords from one address lock it out for a while; the
+     * Connect screen says how long rather than "wrong password" to a right one.
+     */
+    retryAfterSeconds: Schema.optional(Schema.Number),
   },
   { httpApiStatus: 401 },
 ) {
@@ -272,14 +282,20 @@ export class SessionRefused extends Schema.TaggedError<SessionRefused>()(
   }
 }
 
+/** Signing out: the session's stored row is gone (round "lan"). */
+export const SessionClosed = Schema.Struct({
+  signedOut: Schema.Literal(true),
+});
+export type SessionClosed = typeof SessionClosed.Type;
+
 /**
  * A request that carried no usable session.
  *
  * `missing` and `expired` are distinguished because the UI treats them differently: a
  * missing token is a first visit and lands on Connect quietly, while an expired one is
- * the "your session ended" notice. `unknown` covers a token this process never issued,
- * which includes every token issued before a restart — browser sessions are held in
- * memory, deliberately, so that killing the server ends them.
+ * the "your session ended" notice. `unknown` covers a token the server holds no
+ * session for: one never issued, one signed out, and every one a password change or a
+ * restore ended. Sessions are stored (round "lan"), so a restart ends none of them.
  */
 export class Unauthenticated extends Schema.TaggedError<Unauthenticated>()(
   "Unauthenticated",
@@ -1664,6 +1680,14 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
   .add(
     HttpApiEndpoint.get("probe", "/session", {
       success: SessionProbe,
+    }),
+    /**
+     * Signing out: deletes the session the request's own bearer resolved to, so the token
+     * stops working everywhere, not only in the tab that held it (round "lan"). Guarded like
+     * every endpoint here — a request without a live session has nothing to end.
+     */
+    HttpApiEndpoint.delete("signOut", "/session", {
+      success: SessionClosed,
     }),
     HttpApiEndpoint.get("targets", "/targets", {
       success: Schema.Array(TargetSummary),

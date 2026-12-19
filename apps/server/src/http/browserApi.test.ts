@@ -869,6 +869,35 @@ describe("opening a session", () => {
     expect(stillGuarded.status).toBe(401);
   });
 
+  test("signing out ends that session everywhere, and only that one (round lan)", async () => {
+    const other = String(
+      (
+        await read(
+          await call("/session", { method: "POST", body: { password } }),
+        )
+      ).body["token"],
+    );
+    const closed = await read(
+      await call("/session", { method: "DELETE", bearer: other }),
+    );
+    expect(closed).toEqual({ status: 200, body: { signedOut: true } });
+    const after = await read(await call("/session", { bearer: other }));
+    expect(after).toEqual({
+      status: 401,
+      body: { _tag: "Unauthenticated", reason: "unknown" },
+    });
+    // The suite's own session is another row, and stays.
+    expect((await signedIn("/session")).status).toBe(200);
+  });
+
+  test("signing out needs a session to end", async () => {
+    const response = await read(await call("/session", { method: "DELETE" }));
+    expect(response).toEqual({
+      status: 401,
+      body: { _tag: "Unauthenticated", reason: "missing" },
+    });
+  });
+
   test("the session route itself needs no bearer", async () => {
     const response = await call("/session", {
       method: "POST",

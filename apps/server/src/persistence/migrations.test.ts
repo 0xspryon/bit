@@ -428,11 +428,52 @@ describe("a fresh database", () => {
     // The two chains must never meet in one file: this one assumes the registry and the
     // other assumes the graph, and a file holding both would be a third thing.
     expect(outcome.tables).toEqual([
+      "browser_sessions",
       "effect_sql_migrations",
       "settings",
       "target_schema_state",
       "targets",
     ]);
+  });
+});
+
+describe("control 0002: browser sessions (round lan)", () => {
+  test("a control database from before it migrates, keeps its password, and stores sessions", async () => {
+    const path = newDatabasePath();
+    const before = SqliteMigrator.fromRecord(
+      Object.fromEntries(
+        Object.entries(CONTROL_MIGRATIONS).filter(([key]) => key < "0002"),
+      ),
+    );
+    expect((await runChain(path, before))._tag).toBe("Success");
+    const outcome = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO settings (key, value, updated_at)
+          VALUES ('server.password.argon2id', '$argon2id$kept', 1)`;
+        const applied = yield* migrateControl;
+        yield* sql`INSERT INTO browser_sessions
+            (token_hash, session_id, issued_at, expires_at, last_used_at)
+          VALUES ('h1', 'ses_1', 1, 2, 1)`;
+        const duplicateId = yield* Effect.result(
+          sql`INSERT INTO browser_sessions
+              (token_hash, session_id, issued_at, expires_at, last_used_at)
+            VALUES ('h2', 'ses_1', 1, 2, 1)`,
+        );
+        const password = yield* sql<{ readonly value: string }>`
+          SELECT value FROM settings WHERE key = 'server.password.argon2id'`;
+        return {
+          applied: applied.map(([id, name]) => `${String(id)}_${name}`),
+          duplicateId: duplicateId._tag,
+          password: password.map((row) => row.value),
+        };
+      }),
+    );
+    expect(outcome).toEqual({
+      applied: ["2_browser_sessions"],
+      // A session id names one session: signing out deletes by it.
+      duplicateId: "Failure",
+      password: ["$argon2id$kept"],
+    });
   });
 });
 
@@ -2380,7 +2421,7 @@ describe("a database another build of bit wrote (journal guard, goal port S1)", 
     const path = newDatabasePath();
     const foreign = SqliteMigrator.fromRecord({
       ...CONTROL_MIGRATIONS,
-      "0002_from_another_build": Effect.void,
+      "0099_from_another_build": Effect.void,
     });
     expect((await runChain(path, foreign))._tag).toBe("Success");
     const outcome = await Effect.runPromise(
@@ -2391,8 +2432,8 @@ describe("a database another build of bit wrote (journal guard, goal port S1)", 
     expect(outcome._tag).toBe("Failure");
     if (outcome._tag === "Failure") {
       expect(outcome.failure.reason).toContain(path);
-      expect(outcome.failure.reason).toContain("0002_from_another_build");
-      expect(outcome.failure.reason).toContain("0001_control_baseline");
+      expect(outcome.failure.reason).toContain("0099_from_another_build");
+      expect(outcome.failure.reason).toContain("0002_browser_sessions");
     }
   });
 });

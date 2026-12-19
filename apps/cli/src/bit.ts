@@ -659,6 +659,12 @@ export const restore = async (
   host.out(
     `restored. The databases it replaced are in ${restored.success.movedAsideTo}`,
   );
+  if (restored.success.sessionsEnded !== undefined) {
+    // Round "lan": the backup's own sessions are not brought back (`backups.ts`).
+    host.out(
+      `every browser signs in again: the ${String(restored.success.sessionsEnded)} browser session(s) the backup held were ended, and sessions made since are not in it`,
+    );
+  }
   return "restored";
 };
 
