@@ -1109,9 +1109,17 @@ describe("Follow-ups S review leftovers (round lan)", () => {
       "--user",
       "-u",
       "bit-x",
-      "--since=@1766100000",
+      "--since=@1766100000.999",
       "-n",
       "30",
+    ]);
+    // To the millisecond: a stop that ended earlier in the same second is not this run's.
+    expect(journalArguments("bit-x", { sinceMs: 1_766_100_000_050 })).toEqual([
+      "journalctl",
+      "--user",
+      "-u",
+      "bit-x",
+      "--since=@1766100000.050",
     ]);
   });
 

@@ -59,7 +59,10 @@ export interface Host {
 
 /**
  * `journalctl` for one user unit: its last `lines`, and only what it logged from `sinceMs`
- * on (whole seconds, rounded down, so the start's own second is in).
+ * on, to the millisecond. Whole seconds are not enough: `bit stop` then `bit start`, or the
+ * stop inside `bit upgrade`, often fall in the same second, and the excerpt then opened
+ * with the previous run's "Stopping", "stopped" and "Consumed" lines (lan live check).
+ * `journalctl` reads a fractional `@` epoch.
  */
 export const journalArguments = (
   unit: string,
@@ -71,7 +74,7 @@ export const journalArguments = (
   unit,
   ...(options.sinceMs === undefined
     ? []
-    : [`--since=@${String(Math.floor(options.sinceMs / 1000))}`]),
+    : [`--since=@${(Math.floor(options.sinceMs) / 1000).toFixed(3)}`]),
   ...(options.lines === undefined ? [] : ["-n", String(options.lines)]),
 ];
 
