@@ -40,7 +40,11 @@
   cgroup's own `memory.peak`, not from `ps`, which samples and misses the peak), so under
   2560 M one run in six was OOM-killed. A killed run does not look like one: it prints no
   finding and reports SIGTERM (exit 143). The script keeps `--threads=2`; an earlier
-  measurement with 2 and 1 showed no difference in the peak.
+  measurement with 2 and 1 showed no difference in the peak. The peak is climbing as the
+  tree grows: 2.80 GB at 717a96ee, then 3.07 and 3.42 GB (3,415,638,016 B) on two runs at
+  the round lan head, which leaves 342 MB under the 3584 M cap. Do not raise the cap on a
+  single run's word; a run killed at it is the signal to measure a larger cap (and
+  `--threads=1` again) over several runs before changing this line.
   `bun run typecheck` stays stock `tsc` at the pinned TypeScript; the Effect
   diagnostics come from `effect-tsgo tsc -p <project>`, which brings its own
   TypeScript 7 and never changes what CI compiles with.
@@ -85,7 +89,13 @@
   and `timeout 2400`, the scope's `memory.peak` was 960 MB (945 s) against 980 MB
   (1149 s) when turbo ran the packages side by side (round lan, 2026-12-19). That
   `memory.peak` counts page cache as well as the processes, which is why it sits near
-  the limit without anything being killed; the kernel reclaims the cache first. Running
+  the limit without anything being killed; the kernel reclaims the cache first. Split by
+  the scope's `memory.stat` at the peak, it was 641.5 MB `anon` and 362.4 MB `file`, and the
+  same suite passed under an 800 MB cap through page-cache reclaim with no OOM kill. The
+  real limit is therefore `anon` plus kernel memory, about 670 MB, not the 1 GB on the
+  scope — and that holds only while `TMPDIR` stays off tmpfs: files on tmpfs are `shmem`,
+  which counts like `anon` and cannot be reclaimed. Read `anon` and `file` from
+  `memory.stat`, not only `memory.peak`, when you report a suite's memory. Running
   one package at a time also ended the two failures that came only from load (an ST3c
   briefing test past its 5 s timeout, the Pi SIGKILL containment test). A run killed at
   1 GB is a bug to investigate, not a reason to raise the limit. Give it
