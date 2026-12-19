@@ -34,6 +34,7 @@
     IconPanel,
     IconPause,
     IconPlus,
+    IconSignOut,
     IconTheme,
     IconWarning,
   } from "../icons";
@@ -731,6 +732,15 @@
       title="Theme"
     >
       <IconTheme width="15" height="15" />
+    </button>
+    <!-- Round "lan": sessions are kept, so signing out is the operator's to do. -->
+    <button
+      class="theme"
+      onclick={() => void app.signOutNow()}
+      aria-label="Sign out"
+      title="Sign out"
+    >
+      <IconSignOut width="15" height="15" />
     </button>
   </div>
 </header>

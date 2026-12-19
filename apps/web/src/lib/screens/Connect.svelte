@@ -14,7 +14,9 @@
   let passwordError = $derived(
     app.connectError === "password"
       ? "That password was refused. No session was created."
-      : "",
+      : app.connectError === "throttled"
+        ? `Too many wrong passwords from this device. Try again in ${app.connectDetail === "" ? "a few minutes" : `${app.connectDetail} s`}.`
+        : "",
   );
 </script>
 
@@ -36,6 +38,11 @@
     {#if app.connectError === "expired"}
       <div class="notice" role="status">
         Your session ended. Sign in again to carry on where you left off.
+      </div>
+    {:else if app.connectError === "revoked"}
+      <div class="notice" role="status">
+        This browser is no longer signed in: it was signed out, or the server's
+        password changed. Sign in again to carry on where you left off.
       </div>
     {/if}
 

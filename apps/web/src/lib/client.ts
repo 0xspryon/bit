@@ -18,10 +18,14 @@
  *    client middleware reads it on every request. Not in Svelte state: a reactive
  *    dependency would make "which token did that request use" depend on when the effect
  *    happened to run, and the answer has to be "whatever is current", always.
- * 2. **`sessionStorage`.** Chosen over `localStorage` deliberately — a session that
- *    outlives the tab is a credential sitting on disk for a tool whose whole point is
- *    handling other people's systems. Closing the tab ends it, and the server's own
- *    registry is in memory too, so restarting the server ends it from the other side.
+ * 2. **`localStorage`.** The operator chose to stay signed in (round "lan", 2026-12-19):
+ *    closing the tab, restarting bit or upgrading it used to sign them out, which on a
+ *    tablet meant typing a 25-character password every morning. The server stores its
+ *    sessions too (hashed, in `control.sqlite`), so a reload, a new tab and a restart all
+ *    find the session. What bounds the token is the server, not the browser: thirty days
+ *    without use, ninety at most, every one ended by a password change, and one ended by
+ *    **Sign out**, which also clears it here. An `Unknown` or `Expired` answer clears it
+ *    too. It is still a bearer kept on this device's disk: the trade the operator made.
  * 3. **Classifying a failure.** The one judgement the browser is allowed to make: a
  *    `SessionRefused` is an answer from the server, and *anything else* — a refused
  *    connection, a dev-proxy 502, a body that will not decode — is "no server answered
@@ -80,13 +84,13 @@ const TOKEN_KEY = "bit.session.token";
 let bearer: string | undefined;
 
 /**
- * `sessionStorage` can throw — a private window, blocked site data, an embedded
- * context — so every touch of it is guarded and the app works without it. The cost of
- * losing it is one extra sign-in after a reload, which is not worth a crash.
+ * `localStorage` can throw — a private window, blocked site data, an embedded context —
+ * so every touch of it is guarded and the app works without it. The cost of losing it is
+ * one extra sign-in after a reload, which is not worth a crash.
  */
 const readStoredToken = (): string | undefined => {
   try {
-    return globalThis.sessionStorage?.getItem(TOKEN_KEY) ?? undefined;
+    return globalThis.localStorage?.getItem(TOKEN_KEY) ?? undefined;
   } catch {
     return undefined;
   }
@@ -94,8 +98,8 @@ const readStoredToken = (): string | undefined => {
 
 const writeStoredToken = (token: string | undefined): void => {
   try {
-    if (token === undefined) globalThis.sessionStorage?.removeItem(TOKEN_KEY);
-    else globalThis.sessionStorage?.setItem(TOKEN_KEY, token);
+    if (token === undefined) globalThis.localStorage?.removeItem(TOKEN_KEY);
+    else globalThis.localStorage?.setItem(TOKEN_KEY, token);
   } catch {
     /* no storage: the session simply does not survive a reload. */
   }
@@ -104,7 +108,7 @@ const writeStoredToken = (token: string | undefined): void => {
 /** The token a reload should try, before anything has been verified. */
 const storedToken = (): string | undefined => readStoredToken();
 
-/** Holds a token in memory and in `sessionStorage`. `undefined` signs out. */
+/** Holds a token in memory and in `localStorage`. `undefined` signs out. */
 const setToken = (token: string | undefined): void => {
   bearer = token;
   writeStoredToken(token);
@@ -552,7 +556,7 @@ export const server = {
    * The token a reload should try, before anything has been verified.
    *
    * On the same seam as the calls, not beside it, because it is the same fact: the
-   * bearer is whatever this client will put on the next request, and `sessionStorage` is
+   * bearer is whatever this client will put on the next request, and `localStorage` is
    * only where this particular client happens to park it. A caller that reached past the
    * client to a module-level setter would be asserting that *every* client stores its
    * token in the tab — which is exactly what a test one does not do, and the reason
@@ -560,7 +564,7 @@ export const server = {
    */
   storedToken,
 
-  /** Holds a token in memory and in `sessionStorage`. `undefined` signs out. */
+  /** Holds a token in memory and in `localStorage`. `undefined` signs out. */
   setToken,
 
   /** Exchanges the password for a token. Does not store it — the caller decides. */
@@ -574,6 +578,10 @@ export const server = {
   /** Confirms the current bearer still opens a session. */
   probe: (baseUrl: string) =>
     run(Effect.flatMap(client(baseUrl), (api) => api.fleet.probe())),
+
+  /** Ends the current session on the server: its stored row goes (round "lan"). */
+  signOut: (baseUrl: string) =>
+    run(Effect.flatMap(client(baseUrl), (api) => api.fleet.signOut())),
 
   targets: (baseUrl: string) =>
     run(Effect.flatMap(client(baseUrl), (api) => api.fleet.targets())),
