@@ -131,9 +131,12 @@ echo 'BIT_HOST=0.0.0.0' >> ~/.bit/bit.env
 bit stop && bit start
 ```
 
-- `0.0.0.0` listens on every IPv4 interface, `::` on every interface (IPv6 too).
+- `0.0.0.0` listens on every IPv4 interface, `::` on every interface (IPv6 too). Every
+  interface includes a VPN's (ZeroTier, WireGuard, Tailscale), not only the home network:
+  `bit start` lists each address it can be reached on.
 - A single address, such as `192.168.1.20`, listens on that one interface and on
-  `127.0.0.1` beside it.
+  `127.0.0.1` beside it. To reach bit from the home network and nowhere else, give the
+  address this machine has there.
 - Only an IP address is accepted. A name such as `localhost` or the machine's hostname is
   refused, before anything starts. The setting is `BIT_HOST`, not `HOST`: zsh sets `HOST`
   to the machine's name in every shell.

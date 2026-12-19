@@ -735,7 +735,7 @@
     </button>
     <!-- Round "lan": sessions are kept, so signing out is the operator's to do. -->
     <button
-      class="theme"
+      class="bar-action"
       onclick={() => void app.signOutNow()}
       aria-label="Sign out"
       title="Sign out"
@@ -757,7 +757,8 @@
     border-bottom: 1px solid var(--border-base);
   }
   .drawer,
-  .theme {
+  .theme,
+  .bar-action {
     display: inline-flex;
     flex: none;
     align-items: center;
@@ -788,13 +789,15 @@
     background: var(--overlay-hover);
     color: var(--icon-base);
   }
-  .theme {
+  .theme,
+  .bar-action {
     width: 30px;
     height: 30px;
     border-radius: 5px;
     color: var(--icon-muted);
   }
-  .theme:hover {
+  .theme:hover,
+  .bar-action:hover {
     background: var(--overlay-hover);
     color: var(--icon-base);
   }
