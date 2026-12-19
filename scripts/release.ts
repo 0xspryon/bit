@@ -31,11 +31,14 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 import { smokeFailureSentence } from "../apps/cli/src/smoke";
+import { PROTOTYPE_STATES_LABEL } from "../apps/web/src/lib/prototypeStates";
 
 const repositoryRoot = join(import.meta.dir, "..");
 const releases = join(repositoryRoot, "releases");
@@ -104,6 +107,19 @@ run(["bunx", "turbo", "run", "build", "--filter=@bit/web", "--concurrency=1"]);
 const webBuild = join(repositoryRoot, "apps", "web", "build");
 if (!existsSync(join(webBuild, "index.html"))) {
   fail(`${webBuild}/index.html is missing after the build`);
+}
+// The prototype's state picker is `bun run dev`'s only (lan review L6): a release shows
+// it to anyone on the network who opens bit, so a build that still carries it is refused.
+const carryingPicker = (readdirSync(webBuild, { recursive: true }) as string[])
+  .map((name) => join(webBuild, name))
+  .filter((path) => statSync(path).isFile())
+  .filter((path) =>
+    readFileSync(path, "utf8").includes(PROTOTYPE_STATES_LABEL),
+  );
+if (carryingPicker.length > 0) {
+  fail(
+    `the web build carries the prototype's state picker ("${PROTOTYPE_STATES_LABEL}", in ${carryingPicker.map((path) => basename(path)).join(", ")}); it is for bun run dev only`,
+  );
 }
 
 /* ── 3. The bundle ───────────────────────────────────────────────────────────── */

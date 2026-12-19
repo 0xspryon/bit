@@ -34,6 +34,7 @@
    */
   import { untrack } from "svelte";
 
+  import { dev } from "$app/env";
   import { goto } from "$app/navigation";
 
   import Banner from "../../lib/components/Banner.svelte";
@@ -421,8 +422,9 @@
   {/if}
 </div>
 
-<!-- Inside a target the Live dock carries this toggle; see `ScenarioBar`. -->
-{#if app.screen !== "target"}<ScenarioBar {app} />{/if}
+<!-- The prototype's state picker, in `bun run dev` only (lan review L6): a production
+     build drops it, so an exposed release shows nobody mock screens. Not inside a target. -->
+{#if dev && app.screen !== "target"}<ScenarioBar {app} />{/if}
 
 <style>
   .app {
