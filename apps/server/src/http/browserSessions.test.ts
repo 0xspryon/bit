@@ -582,7 +582,7 @@ describe("stored sessions (round lan)", () => {
         const seen: string[] = [];
         // Used every 29 days: the idle limit never passes.
         const day = 24 * 60 * 60 * 1000;
-        for (const _ of [1, 2, 3]) {
+        for (let used = 0; used < 3; used += 1) {
           yield* TestClock.adjust(29 * day);
           seen.push((yield* sessions.resolve(token))._tag);
         }
