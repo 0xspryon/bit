@@ -20,19 +20,24 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { Effect, Layer, Redacted } from "effect";
+import { Effect, Fiber, Layer, Redacted } from "effect";
 import { TestClock } from "effect/testing";
 
 import {
   BrowserSessions,
+  BUSY_RETRY_SECONDS,
   FIRST_LOCKOUT_MS,
   FREE_FAILURES,
   LAST_USE_WRITE_INTERVAL_MS,
+  LOOPBACK_FAILURE_KEY,
+  LOOPBACK_MAX_LOCKOUT_MS,
+  MAX_CHECKS_IN_FLIGHT,
   MAX_LOCKOUT_MS,
   PASSWORD_SETTING_KEY,
   SESSION_IDLE_LIFETIME_MS,
   SESSION_MAX_LIFETIME_MS,
   ensureServerPassword,
+  failureKey,
   hashToken,
   lockoutAfter,
 } from "./browserSessions";
@@ -653,6 +658,39 @@ describe("stored sessions (round lan)", () => {
     });
   });
 
+  test("the start sweep runs at the current time, not at the epoch (lan review R15)", async () => {
+    const root = newRoot();
+    // Real time, not TestClock's zero: a sweep run at 0 would find nothing expired here.
+    const now = Date.now();
+    await withRoot(
+      root,
+      Effect.gen(function* () {
+        yield* ensureServerPassword();
+        const fleet = yield* FleetStore;
+        yield* fleet.browserSessions.insert({
+          tokenHash: hashToken("ended-an-hour-ago"),
+          sessionId: "ses_ended",
+          issuedAt: now - SESSION_MAX_LIFETIME_MS,
+          expiresAt: now - 60 * 60 * 1000,
+          lastUsedAt: now - 2 * 60 * 60 * 1000,
+        });
+        yield* fleet.browserSessions.insert({
+          tokenHash: hashToken("idle-since-last-month"),
+          sessionId: "ses_idle_month",
+          issuedAt: now - SESSION_IDLE_LIFETIME_MS - 1000,
+          expiresAt: now + SESSION_MAX_LIFETIME_MS,
+          lastUsedAt: now - SESSION_IDLE_LIFETIME_MS - 1000,
+        });
+      }),
+    );
+    // Only a registry starting, no resolve: the rows must already be gone.
+    const left = await withRoot(
+      root,
+      Effect.flatMap(BrowserSessions, (sessions) => sessions.size),
+    );
+    expect(left).toBe(0);
+  });
+
   test("an expired row met by a request is refused as expired, and deleted", async () => {
     const root = newRoot();
     const outcome = await withRoot(
@@ -795,5 +833,263 @@ describe("failed logins are slowed down per address (round lan)", () => {
       { testClock: true },
     );
     expect(reason).toBe("throttled");
+  });
+  test("a success clears the address: after it, five free failures again (lan review R7)", async () => {
+    const root = newRoot();
+    const outcome = await withRoot(
+      root,
+      Effect.gen(function* () {
+        yield* ensureServerPassword("the-right-one");
+        const sessions = yield* BrowserSessions;
+        const tablet = "192.168.1.77";
+        for (let attempt = 0; attempt < FREE_FAILURES - 1; attempt += 1) {
+          yield* Effect.flip(sessions.open("wrong", tablet));
+        }
+        const signedIn = (yield* Effect.result(
+          sessions.open("the-right-one", tablet),
+        ))._tag;
+        // Four mistypes, a sign-in, one more mistype: a count that a success did not clear
+        // would stand at six now, and lock the operator out.
+        const mistype = (yield* Effect.flip(sessions.open("wrong", tablet)))
+          .reason;
+        const again = (yield* Effect.result(
+          sessions.open("the-right-one", tablet),
+        ))._tag;
+        return { signedIn, mistype, again };
+      }),
+      { testClock: true },
+    );
+    expect(outcome).toEqual({
+      signedIn: "Success",
+      mistype: "invalid_password",
+      again: "Success",
+    });
+  });
+
+  test("forty concurrent wrong passwords from one address, in waves, get five checks in all (lan review H1)", async () => {
+    const root = newRoot();
+    const outcome = await withRoot(
+      root,
+      Effect.gen(function* () {
+        const sessions = yield* BrowserSessions;
+        const tablet = "192.168.1.77";
+        const reasons: string[] = [];
+        for (let wave = 0; wave < 8; wave += 1) {
+          const burst = yield* Effect.forEach(
+            Array.from({ length: 40 }, () => "wrong"),
+            (password) =>
+              Effect.map(
+                Effect.flip(sessions.open(password, tablet)),
+                (refused) => refused.reason,
+              ),
+            { concurrency: "unbounded" },
+          );
+          reasons.push(...burst);
+        }
+        const next = yield* Effect.flip(sessions.open("the-right-one", tablet));
+        return {
+          checked: reasons.filter((reason) => reason === "invalid_password")
+            .length,
+          throttled: reasons.filter((reason) => reason === "throttled").length,
+          next: next.reason,
+        };
+      }),
+      { sessions: BrowserSessions.layerWithPassword("the-right-one") },
+    );
+    expect(outcome).toEqual({
+      checked: FREE_FAILURES,
+      throttled: 8 * 40 - FREE_FAILURES,
+      next: "throttled",
+    });
+  });
+
+  test("an attempt is counted before its check: a request dropped mid-check still counts (lan review H1)", async () => {
+    const root = newRoot();
+    const outcome = await withRoot(
+      root,
+      Effect.gen(function* () {
+        const sessions = yield* BrowserSessions;
+        const tablet = "192.168.1.78";
+        for (let attempt = 0; attempt < FREE_FAILURES; attempt += 1) {
+          const fiber = yield* Effect.forkChild(sessions.open("wrong", tablet));
+          // Long enough for the attempt to be admitted and its check started, far too
+          // short for argon2 to finish; then the request goes away.
+          yield* Effect.sleep("2 millis");
+          yield* Fiber.interrupt(fiber);
+          // The check runs on and holds the address's slot until it settles.
+          yield* Effect.sleep("400 millis");
+        }
+        return (yield* Effect.flip(sessions.open("the-right-one", tablet)))
+          .reason;
+      }),
+      { sessions: BrowserSessions.layerWithPassword("the-right-one") },
+    );
+    expect(outcome).toBe("throttled");
+  });
+
+  test("at most two checks run at once across every address; over that, throttled at once (lan review H1)", async () => {
+    const root = newRoot();
+    const outcome = await withRoot(
+      root,
+      Effect.gen(function* () {
+        const sessions = yield* BrowserSessions;
+        const refusals = yield* Effect.forEach(
+          Array.from(
+            { length: 40 },
+            (_, index) => `10.1.0.${String(index + 1)}`,
+          ),
+          (address) => Effect.flip(sessions.open("wrong", address)),
+          { concurrency: "unbounded" },
+        );
+        // Once they settle, the slots are free again.
+        const after = (yield* Effect.result(
+          sessions.open("the-right-one", "10.2.0.1"),
+        ))._tag;
+        const busy = refusals.filter(
+          (refused) => refused.reason === "throttled",
+        );
+        return {
+          checked: refusals.filter(
+            (refused) => refused.reason === "invalid_password",
+          ).length,
+          busy: busy.length,
+          retry: [
+            ...new Set(
+              busy.map((refused) =>
+                refused._tag === "SessionRefused"
+                  ? refused.retryAfterSeconds
+                  : undefined,
+              ),
+            ),
+          ],
+          after,
+        };
+      }),
+      { sessions: BrowserSessions.layerWithPassword("the-right-one") },
+    );
+    expect(MAX_CHECKS_IN_FLIGHT).toBe(2);
+    expect(outcome).toEqual({
+      checked: MAX_CHECKS_IN_FLIGHT,
+      busy: 40 - MAX_CHECKS_IN_FLIGHT,
+      retry: [BUSY_RETRY_SECONDS],
+      after: "Success",
+    });
+  });
+
+  test("failures are counted per IPv4 address, per IPv6 /64, and once for all of loopback (lan review L1, L2)", () => {
+    expect({
+      v4: failureKey("192.168.1.7"),
+      v4other: failureKey("192.168.1.8"),
+      mapped: failureKey("::ffff:192.168.1.7"),
+      v6: failureKey("2001:db8:1:2:aaaa:bbbb:cccc:dddd"),
+      v6padded: failureKey("2001:0DB8:0001:0002::1"),
+      v6embedded: failureKey("2001:db8:1:2::192.0.2.1"),
+      v6other: failureKey("2001:db8:1:3::1"),
+      linkLocal: failureKey("fe80::1%eth0"),
+      loopback: [
+        failureKey("127.0.0.1"),
+        failureKey("127.0.0.2"),
+        failureKey("127.255.0.9"),
+        failureKey("::1"),
+        failureKey("::ffff:127.0.0.1"),
+      ],
+      none: failureKey(undefined),
+    }).toEqual({
+      v4: "192.168.1.7",
+      v4other: "192.168.1.8",
+      mapped: "192.168.1.7",
+      v6: "2001:db8:1:2::/64",
+      v6padded: "2001:db8:1:2::/64",
+      v6embedded: "2001:db8:1:2::/64",
+      v6other: "2001:db8:1:3::/64",
+      linkLocal: "fe80:0:0:0::/64",
+      loopback: Array.from({ length: 5 }, () => LOOPBACK_FAILURE_KEY),
+      none: "unknown",
+    });
+  });
+
+  test("rotating IPv6 addresses inside one /64 shares one count (lan review L1)", async () => {
+    const root = newRoot();
+    const outcome = await withRoot(
+      root,
+      Effect.gen(function* () {
+        yield* ensureServerPassword("the-right-one");
+        const sessions = yield* BrowserSessions;
+        const reasons: string[] = [];
+        for (let host = 1; host <= FREE_FAILURES; host += 1) {
+          reasons.push(
+            (yield* Effect.flip(
+              sessions.open("wrong", `2001:db8:1:2::${host.toString(16)}`),
+            )).reason,
+          );
+        }
+        const sameSlash64 = (yield* Effect.flip(
+          sessions.open("the-right-one", "2001:db8:1:2:dead:beef:0:1"),
+        )).reason;
+        const otherSlash64 = (yield* Effect.result(
+          sessions.open("the-right-one", "2001:db8:1:3::1"),
+        ))._tag;
+        return { reasons, sameSlash64, otherSlash64 };
+      }),
+      { testClock: true },
+    );
+    expect(outcome).toEqual({
+      reasons: Array.from({ length: FREE_FAILURES }, () => "invalid_password"),
+      sameSlash64: "throttled",
+      otherSlash64: "Success",
+    });
+  });
+
+  test("loopback is one count, capped at thirty seconds: a local guesser cannot lock the operator out for long (lan review L2)", async () => {
+    expect(
+      Array.from({ length: 12 }, (_, index) => lockoutAfter(index + 1, true)),
+    ).toEqual([
+      0,
+      0,
+      0,
+      0,
+      ...Array.from({ length: 8 }, () => LOOPBACK_MAX_LOCKOUT_MS),
+    ]);
+    expect(LOOPBACK_MAX_LOCKOUT_MS).toBe(30 * 1000);
+    const root = newRoot();
+    const outcome = await withRoot(
+      root,
+      Effect.gen(function* () {
+        yield* ensureServerPassword("the-right-one");
+        const sessions = yield* BrowserSessions;
+        // A local guesser spends the free failures, from more than one loopback address.
+        for (const address of [
+          "127.0.0.1",
+          "127.0.0.2",
+          "::1",
+          "127.9.9.9",
+          "127.0.0.1",
+        ]) {
+          yield* Effect.flip(sessions.open("wrong", address));
+        }
+        // …and then keeps re-arming the lockout each time it lapses, ten times over.
+        const waits: number[] = [];
+        for (let round = 0; round < 10; round += 1) {
+          const refused = yield* Effect.flip(
+            sessions.open("the-right-one", "127.0.0.1"),
+          );
+          const seconds =
+            refused._tag === "SessionRefused"
+              ? (refused.retryAfterSeconds ?? 0)
+              : 0;
+          waits.push(seconds);
+          yield* TestClock.adjust(seconds * 1000);
+          yield* Effect.flip(sessions.open("wrong", "::1"));
+        }
+        // The operator's right password, once the last lockout lapses.
+        yield* TestClock.adjust(LOOPBACK_MAX_LOCKOUT_MS);
+        const operator = (yield* Effect.result(
+          sessions.open("the-right-one", "127.0.0.1"),
+        ))._tag;
+        return { longest: Math.max(...waits), operator };
+      }),
+      { testClock: true },
+    );
+    expect(outcome).toEqual({ longest: 30, operator: "Success" });
   });
 });
