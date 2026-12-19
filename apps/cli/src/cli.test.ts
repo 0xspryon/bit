@@ -36,6 +36,7 @@ import {
   parseArguments,
   resolveConfigDir,
   restore,
+  serve,
   start,
   status,
 } from "./bit";
@@ -876,6 +877,66 @@ describe("bit restore (review L3, n5, n6, n7)", () => {
 });
 
 describe("Follow-ups S review leftovers (round lan)", () => {
+  test("serve hands the password to the server and leaves the hand-off file for it (fus review S-L3)", async () => {
+    const configDir = await configFolder();
+    handOffPassword(configDir, { BIT_PASSWORD: "typed-for-this-start" });
+    const file = join(configDir, PASSWORD_HANDOFF_FILE);
+    // A server module that stores nothing: it records what it was given and returns, as a
+    // server that failed before storing the hash would.
+    const seen = join(scratch(), "seen.json");
+    const server = join(scratch(), "fake-main.ts");
+    writeFileSync(
+      server,
+      `import { existsSync, writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(seen)}, JSON.stringify({ password: process.env["BIT_PASSWORD"], file: existsSync(${JSON.stringify(file)}) }));\n`,
+    );
+    const saved = { ...process.env };
+    try {
+      await serve(configDir, server);
+    } finally {
+      for (const name of Object.keys(process.env)) delete process.env[name];
+      Object.assign(process.env, saved);
+    }
+    expect(JSON.parse(readFileSync(seen, "utf8")) as unknown).toEqual({
+      password: "typed-for-this-start",
+      file: true,
+    });
+    // Not stored, so still there for the next start.
+    expect(readFileSync(file, "utf8")).toBe("typed-for-this-start");
+  });
+
+  test("a release may use its own folder: stamped, the CLI reads one holding version (fus review S-L2)", async () => {
+    // The exception is the stamp, so the CLI runs as the release script builds it: with
+    // `__BIT_RELEASE_VERSION__` defined. `status` only reads the unit and the folder.
+    const configDir = await configFolder();
+    writeFileSync(join(configDir, "version"), "0.0.1\n");
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "--define",
+        '__BIT_RELEASE_VERSION__="9.9.9-test"',
+        join(import.meta.dir, "bit.ts"),
+        "status",
+        "--config-dir",
+        configDir,
+      ],
+      {
+        env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: scratch() },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    const [code, out, err] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    expect(err).not.toContain("belongs to an installed bit");
+    expect(out).toContain(
+      "version:   9.9.9-test installed; last ran here: 0.0.1",
+    );
+    expect(code).toBe(0);
+  }, 60_000);
+
   test("a password typed while bit runs is refused out loud, not dropped (fus review L5)", async () => {
     const configDir = await configFolder();
     const typed = fakeHost({
@@ -894,9 +955,9 @@ describe("Follow-ups S review leftovers (round lan)", () => {
     expect(existsSync(join(configDir, PASSWORD_HANDOFF_FILE))).toBe(false);
     // Without a typed password, a running bit is only reported.
     const plain = fakeHost({ unitStatus: () => RUNNING });
-    expect(
-      await main(["start", "--config-dir", configDir], plain.host),
-    ).toBe(0);
+    expect(await main(["start", "--config-dir", configDir], plain.host)).toBe(
+      0,
+    );
     expect(plain.out[0]).toStartWith("bit is already running");
   });
 
@@ -919,7 +980,9 @@ describe("Follow-ups S review leftovers (round lan)", () => {
     });
     await rejection(start(configDir, fake.host));
     expect(asked).toEqual([0]);
-    expect(journalArguments("bit-x", { lines: 30, sinceMs: 1_766_100_000_999 })).toEqual([
+    expect(
+      journalArguments("bit-x", { lines: 30, sinceMs: 1_766_100_000_999 }),
+    ).toEqual([
       "journalctl",
       "--user",
       "-u",
@@ -939,11 +1002,16 @@ describe("Follow-ups S review leftovers (round lan)", () => {
       "",
     ].join("\n");
     expect(lastExitStatus(json)).toBe(3);
-    expect(lastExitStatus(JSON.stringify({ MESSAGE: "clean" }))).toBeUndefined();
+    expect(
+      lastExitStatus(JSON.stringify({ MESSAGE: "clean" })),
+    ).toBeUndefined();
   });
 
   test("bit status on a malformed bit.env names the line, and does not say bit did not start (fus review n5)", async () => {
-    const configDir = await configFolder(["# a comment", "PLANNER_ROUND_BUDGET=lots"]);
+    const configDir = await configFolder([
+      "# a comment",
+      "PLANNER_ROUND_BUDGET=lots",
+    ]);
     const fake = fakeHost();
     const refusal = await rejection(
       main(["status", "--config-dir", configDir], fake.host),

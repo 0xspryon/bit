@@ -685,7 +685,11 @@ const upgrade = async (
  * bundled server (`main.js` beside this file) is imported, and runs until it is stopped.
  * From source, the server's `main.ts`.
  */
-const serve = async (configDir: string): Promise<void> => {
+export const serve = async (
+  configDir: string,
+  /** The server module to run; tests pass their own (fus review S-L3). */
+  serverModule?: string,
+): Promise<void> => {
   mkdirSync(configDir, { recursive: true, mode: 0o700 });
   chmodSync(configDir, 0o700);
   const install = installation(configDir, true);
@@ -699,10 +703,14 @@ const serve = async (configDir: string): Promise<void> => {
   // deletes the file once the hash is stored (`passwordHandoff.ts`).
   const handedOff = readHandedOffPassword(configDir);
   if (handedOff !== undefined) process.env["BIT_PASSWORD"] = handedOff;
+  // Read, not taken: a start that fails before the hash is stored must leave the file
+  // for the next one, and `bit start` reports it as not stored (fus review S-L3).
   const bundled = join(dirname(entryPath()), "main.js");
-  const main = existsSync(bundled)
-    ? bundled
-    : join(import.meta.dir, "..", "..", "server", "src", "main.ts");
+  const main =
+    serverModule ??
+    (existsSync(bundled)
+      ? bundled
+      : join(import.meta.dir, "..", "..", "server", "src", "main.ts"));
   await import(main);
 };
 
