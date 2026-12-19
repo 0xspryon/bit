@@ -34,6 +34,7 @@
   import type { Attachment } from "svelte/attachments";
 
   import { appHighlights, toneCode, type Highlights } from "../highlight";
+  import { copyText } from "../clipboard";
   import { isGrammar } from "../highlightLanguages";
   import { renderMarkdown } from "../markdown";
   import MermaidBlock from "./MermaidBlock.svelte";
@@ -153,12 +154,9 @@
       const code = button.closest(".code-frame")?.querySelector("pre > code");
       if (code === null || code === undefined) return;
       const copied = written(code).replace(/\n$/, "");
-      Promise.resolve()
-        .then(() => navigator.clipboard.writeText(copied))
-        .then(
-          () => say(button, "Copied"),
-          () => say(button, "Copy failed"),
-        );
+      void copyText(copied).then((done) =>
+        say(button, done ? "Copied" : "Copy failed"),
+      );
     };
     root.addEventListener("click", onclick);
     return () => {

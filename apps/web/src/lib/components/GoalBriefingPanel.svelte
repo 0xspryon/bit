@@ -32,6 +32,7 @@
    * secure context and the browser's leave — with what to do instead.
    */
   import Button from "./Button.svelte";
+  import { copyText } from "../clipboard";
   import { IconCopy } from "../icons";
   import type { App } from "../app.svelte";
 
@@ -44,21 +45,10 @@
   const copy = (): void => {
     if (briefing === undefined) return;
     const text = briefing.rendered;
-    const clipboard =
-      typeof navigator === "undefined" ? undefined : navigator.clipboard;
-    if (clipboard === undefined) {
-      copyStatus = "failed";
-      return;
-    }
-    clipboard.writeText(text).then(
-      () => {
-        copiedChars = text.length;
-        copyStatus = "copied";
-      },
-      () => {
-        copyStatus = "failed";
-      },
-    );
+    void copyText(text).then((copied) => {
+      if (copied) copiedChars = text.length;
+      copyStatus = copied ? "copied" : "failed";
+    });
   };
   /** Thousands separators: a six-figure character count is unreadable without them. */
   let number = new Intl.NumberFormat();

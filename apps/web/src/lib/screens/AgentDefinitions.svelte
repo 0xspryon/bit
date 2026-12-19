@@ -29,6 +29,7 @@
   } from "@bit/contracts";
   import { ROLES, builtInAgent } from "@bit/prompts";
 
+  import { copyText } from "../clipboard";
   import { dayText, fullDateText } from "../dates";
   import Banner from "../components/Banner.svelte";
   import Button from "../components/Button.svelte";
@@ -90,7 +91,7 @@
   };
 
   const copy = (text: string) => {
-    void navigator.clipboard?.writeText(text).catch(() => undefined);
+    void copyText(text);
   };
 
   const fileOf = (agent: LoadedAgentView): string =>
