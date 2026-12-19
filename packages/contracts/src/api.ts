@@ -341,6 +341,16 @@ export class SessionGuard extends HttpApiMiddleware.Service<
 }) {}
 
 /**
+ * The body-size limit on every route that creates, checks or ends a browser session: the
+ * three `/session` endpoints (round "lan"). A body over the server's limit is refused
+ * `413` before the endpoint decodes its payload or runs its handler. Server-side only: it
+ * asks nothing of the client, whose sign-in is a few dozen bytes.
+ */
+export class AuthBodyLimit extends HttpApiMiddleware.Service<AuthBodyLimit>()(
+  "bit/api/AuthBodyLimit",
+) {}
+
+/**
  * What a reload needs to know to stay signed in.
  *
  * The probe exists so the web app can answer "is this stored token still good?" without
@@ -1662,7 +1672,7 @@ export class SessionApiGroup extends HttpApiGroup.make("session").add(
     payload: SessionRequest,
     success: SessionOpened,
     error: SessionRefused,
-  }),
+  }).middleware(AuthBodyLimit),
 ) {}
 
 /** Everything a signed-in browser may ask for. Guarded as a whole. */
@@ -1670,7 +1680,7 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
   .add(
     HttpApiEndpoint.get("probe", "/session", {
       success: SessionProbe,
-    }),
+    }).middleware(AuthBodyLimit),
     /**
      * Signing out: deletes the session the request's own bearer resolved to, so the token
      * stops working everywhere, not only in the tab that held it (round "lan"). Guarded like
@@ -1678,7 +1688,7 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
      */
     HttpApiEndpoint.delete("signOut", "/session", {
       success: SessionClosed,
-    }),
+    }).middleware(AuthBodyLimit),
     HttpApiEndpoint.get("targets", "/targets", {
       success: Schema.Array(TargetSummary),
     }),

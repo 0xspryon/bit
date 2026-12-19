@@ -42,6 +42,7 @@ import {
 } from "../persistence/goalSettingsStore";
 import {
   AttemptNotFound,
+  AuthBodyLimit,
   BitApi,
   dimensionsOf,
   GoalBriefingRefused,
@@ -526,6 +527,50 @@ export const sessionGuardLayer: Layer.Layer<
       }),
     });
   }),
+);
+
+/**
+ * The largest body a `/session` route takes: 0.5 MiB (round "lan"). A sign-in is a few
+ * dozen bytes; the probe and sign-out carry none.
+ */
+export const AUTH_BODY_LIMIT_BYTES = 512 * 1024;
+
+/**
+ * {@link AuthBodyLimit}, decided on the request's headers before anything reads the body.
+ *
+ * - A `Content-Length` over {@link AUTH_BODY_LIMIT_BYTES}, or one that is not a number, is
+ *   `413`; at or under it the endpoint runs as usual.
+ * - A body without a `Content-Length` (`Transfer-Encoding: chunked`) is `411`, whatever its
+ *   size: its length is only known by reading it, and no browser sends a sign-in that way.
+ * - No body at all (no `Content-Length`, no `Transfer-Encoding`) runs the endpoint.
+ *
+ * The refusal says `Connection: close`, as `HttpApiBuilder`'s own `413` does: the unread body
+ * is still on the socket.
+ */
+export const authBodyLimitLayer: Layer.Layer<AuthBodyLimit> = Layer.succeed(
+  AuthBodyLimit,
+  (httpEffect) =>
+    Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => {
+      const declared = request.headers["content-length"];
+      if (declared === undefined) {
+        return request.headers["transfer-encoding"] === undefined
+          ? httpEffect
+          : Effect.succeed(
+              HttpServerResponse.empty({
+                status: 411,
+                headers: { connection: "close" },
+              }),
+            );
+      }
+      return Number(declared) <= AUTH_BODY_LIMIT_BYTES
+        ? httpEffect
+        : Effect.succeed(
+            HttpServerResponse.empty({
+              status: 413,
+              headers: { connection: "close" },
+            }),
+          );
+    }),
 );
 
 /* ── Describing a target ─────────────────────────────────────────────────────── */
@@ -6236,7 +6281,7 @@ const fleetHandlers = HttpApiBuilder.group(
 export const browserApiRoutes = (options: BrowserApiConfig) =>
   HttpApiBuilder.layer(BitApi).pipe(
     Layer.provide([sessionHandlers, fleetHandlers]),
-    Layer.provide(sessionGuardLayer),
+    Layer.provide([sessionGuardLayer, authBodyLimitLayer]),
     Layer.provide(Layer.succeed(BrowserApiSettings, options)),
     Layer.provide(HttpServer.layerServices),
   );

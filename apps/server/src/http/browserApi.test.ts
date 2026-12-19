@@ -33,6 +33,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -910,6 +911,124 @@ describe("opening a session", () => {
       body: { password },
     });
     expect(response.status).toBe(200);
+  });
+});
+
+/**
+ * The `/session` routes' body limit (round "lan"): 0.5 MiB, asserted at its edges in bytes
+ * written out here rather than read from the constant, so a raised limit fails too.
+ */
+describe("the session routes' body limit (round lan)", () => {
+  const LIMIT = 524_288;
+
+  /** `json` padded with trailing spaces to exactly `bytes`: still the same JSON value. */
+  const padded = (json: unknown, bytes: number) => {
+    const text = JSON.stringify(json);
+    return text + " ".repeat(bytes - Buffer.byteLength(text));
+  };
+
+  /** A request written to the socket, for a GET with a body, which `fetch` will not send. */
+  const rawStatus = (
+    method: string,
+    path: string,
+    headers: Readonly<Record<string, string>>,
+    body: string,
+  ) =>
+    new Promise<number>((resolve, reject) => {
+      const url = new URL(`${api}${path}`);
+      const socket = connect(Number(url.port), url.hostname);
+      let seen = "";
+      socket.on("data", (chunk) => {
+        seen += chunk.toString("latin1");
+        const status = /^HTTP\/1\.1 (\d{3})/u.exec(seen)?.[1];
+        if (status !== undefined) {
+          resolve(Number(status));
+          socket.destroy();
+        }
+      });
+      socket.on("error", reject);
+      const lines = Object.entries({
+        host: url.host,
+        ...headers,
+        "content-length": String(Buffer.byteLength(body)),
+        connection: "close",
+      }).map(([name, value]) => `${name}: ${value}\r\n`);
+      socket.write(
+        `${method} ${url.pathname} HTTP/1.1\r\n${lines.join("")}\r\n`,
+      );
+      socket.write(body);
+    });
+
+  const signIn = (body: BodyInit) =>
+    fetch(`${api}/session`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body,
+    });
+
+  test("a sign-in over 0.5 MiB is 413 and opens nothing, even with the right password; at 0.5 MiB it opens", async () => {
+    const over = await signIn(padded({ password }, LIMIT + 1));
+    expect({ status: over.status, body: await over.text() }).toEqual({
+      status: 413,
+      body: "",
+    });
+    const at = await read(await signIn(padded({ password }, LIMIT)));
+    expect(at.status).toBe(200);
+    expect(String(at.body["token"])).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  test("a sign-in without a Content-Length is 411, whatever its size", async () => {
+    const chunked = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          new TextEncoder().encode(JSON.stringify({ password })),
+        );
+        controller.close();
+      },
+    });
+    const response = await signIn(chunked);
+    expect(response.status).toBe(411);
+  });
+
+  test("a sign-out or a session check over 0.5 MiB is 413 and ends nothing", async () => {
+    const other = String(
+      (await read(await signIn(JSON.stringify({ password })))).body["token"],
+    );
+    const signOut = await fetch(`${api}/session`, {
+      method: "DELETE",
+      headers: {
+        authorization: `Bearer ${other}`,
+        "content-type": "application/json",
+      },
+      body: padded({}, LIMIT + 1),
+    });
+    expect(signOut.status).toBe(413);
+    expect(
+      await rawStatus(
+        "GET",
+        "/session",
+        { authorization: `Bearer ${other}` },
+        padded({}, LIMIT + 1),
+      ),
+    ).toBe(413);
+    // Neither ran: the session is still there, and ends when asked plainly.
+    expect((await call("/session", { bearer: other })).status).toBe(200);
+    expect(
+      (await call("/session", { method: "DELETE", bearer: other })).status,
+    ).toBe(200);
+  });
+
+  test("the limit is the session routes' only: another route reads a larger body", async () => {
+    // An empty object padded to 0.6 MB: the route decodes it, and refuses it as a payload.
+    const response = await fetch(`${api}/targets`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+      body: padded({}, 600_000),
+    });
+    expect(response.status).toBe(400);
   });
 });
 
