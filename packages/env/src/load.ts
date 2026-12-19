@@ -18,6 +18,8 @@
  * only their secrets are deleted — the Vite config, which asks for two non-secret entries,
  * leaves `BIT_PASSWORD` alone in its own process.
  */
+import { isIP } from "node:net";
+
 import { Config, ConfigProvider, Data, Effect, Option, Schema } from "effect";
 
 import {
@@ -108,6 +110,8 @@ export const expectedOf = (type: EnvType): string => {
       return "a path";
     case "port":
       return "a port number from 1 to 65535";
+    case "address":
+      return "an IP address to listen on, such as 0.0.0.0 (every interface) or 192.168.1.20; not a host name";
     case "positiveInteger":
       return "a positive whole number";
     case "flag":
@@ -131,6 +135,15 @@ const configOf = (entry: EnvEntry<unknown>): Config.Config<unknown> => {
       return Config.schema(Schema.Trim.check(Schema.isNonEmpty()), name);
     case "port":
       return Config.Port(name);
+    case "address":
+      return Config.schema(
+        Schema.Trim.check(
+          Schema.makeFilter(
+            (raw: string) => isIP(raw) !== 0 || "not an IP address",
+          ),
+        ),
+        name,
+      );
     case "positiveInteger":
       return Config.schema(Schema.Int.check(Schema.isGreaterThan(0)), name);
     case "flag":
