@@ -262,18 +262,8 @@ export type SessionOpened = typeof SessionOpened.Type;
 export class SessionRefused extends Schema.TaggedError<SessionRefused>()(
   "SessionRefused",
   {
-    reason: Schema.Literals([
-      "invalid_password",
-      "no_password_set",
-      "throttled",
-    ]),
+    reason: Schema.Literals(["invalid_password", "no_password_set"]),
     detail: Schema.String,
-    /**
-     * `throttled` only: how long until this address may try a password again (round
-     * "lan"). Repeated wrong passwords from one address lock it out for a while; the
-     * Connect screen says how long rather than "wrong password" to a right one.
-     */
-    retryAfterSeconds: Schema.optional(Schema.Number),
   },
   { httpApiStatus: 401 },
 ) {

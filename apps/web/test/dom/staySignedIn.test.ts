@@ -78,14 +78,12 @@ describe("what the Connect screen says", () => {
     );
   });
 
-  test("too many wrong passwords, with the wait", async () => {
+  test("a wrong password, however many came before it", async () => {
     const text = await connectText((app) => {
-      app.connectError = "throttled";
-      app.connectDetail = "30";
+      app.connectError = "password";
     });
     expect(text).toContain(
-      "Too many wrong passwords from this device. Try again in 30 s.",
+      "That password was refused. No session was created.",
     );
-    expect(text).not.toContain("That password was refused");
   });
 });

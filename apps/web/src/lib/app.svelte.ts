@@ -279,11 +279,10 @@ export type Theme = "dark" | "light";
 /**
  * Why the Connect screen is showing. `expired` is a session that ran out (or went while
  * the app was looking); `revoked` a stored one the server no longer knows — signed out
- * elsewhere, or ended by a password change (round "lan"); `throttled` too many wrong
- * passwords from this address.
+ * elsewhere, or ended by a password change (round "lan").
  */
 export type ConnectError =
-  "none" | "password" | "unreachable" | "expired" | "revoked" | "throttled";
+  "none" | "password" | "unreachable" | "expired" | "revoked";
 /**
  * What the create-target form is showing, which is mostly which refusal.
  *
@@ -2402,13 +2401,7 @@ export class App {
       }
       const call = await this.client.openSession(this.serverUrl, this.password);
       if (call._tag === "Refused") {
-        const throttled =
-          call.error._tag === "SessionRefused" &&
-          call.error.reason === "throttled";
-        this.connectError = throttled ? "throttled" : "password";
-        this.connectDetail = throttled
-          ? String(call.error.retryAfterSeconds ?? "")
-          : "";
+        this.connectError = "password";
         this.password = "";
         return;
       }

@@ -142,24 +142,6 @@ describe("connect", () => {
     expect(fake.countOf("setToken")).toBe(0);
   });
 
-  test("too many wrong passwords is its own refusal, with how long to wait (round lan)", async () => {
-    const { app, fake } = open();
-    fake.onOpenSession = () =>
-      refused(
-        new SessionRefused({
-          reason: "throttled",
-          detail: "5 wrong passwords from this address",
-          retryAfterSeconds: 30,
-        }),
-      );
-    app.password = "right-but-locked-out";
-    await app.connect();
-    expect(app.connectError).toBe("throttled");
-    expect(app.connectDetail).toBe("30");
-    expect(app.password).toBe("");
-    expect(fake.token).toBeUndefined();
-  });
-
   test("a transport failure is unreachable, against the URL field", async () => {
     const { app, fake } = open();
     fake.onOpenSession = () => unreachable("Failed to fetch");

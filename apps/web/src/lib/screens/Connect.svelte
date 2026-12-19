@@ -14,9 +14,7 @@
   let passwordError = $derived(
     app.connectError === "password"
       ? "That password was refused. No session was created."
-      : app.connectError === "throttled"
-        ? `Too many wrong passwords from this device. Try again in ${app.connectDetail === "" ? "a few minutes" : `${app.connectDetail} s`}.`
-        : "",
+      : "",
   );
 </script>
 

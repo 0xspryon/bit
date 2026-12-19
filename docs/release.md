@@ -53,12 +53,6 @@ every browser out. Starting with the same `BIT_PASSWORD` as the stored one chang
 `bit restore` also ends the sessions the backup held, so every browser signs in again
 after a restore.
 
-After five wrong passwords in a row from one address, that address is refused for 30
-seconds, then for twice as long after each further wrong password, up to five minutes. A
-right password typed while locked out is refused too, and the sign-in page says how long
-to wait. This is kept in memory only, so restarting bit clears it, and it applies on this
-machine as well as from the network.
-
 The server reads `BIT_PASSWORD` only as it starts. `BIT_PASSWORD=… bit start` while bit is
 already running is refused, says the password was not applied, and exits 1: run `bit stop`,
 then `BIT_PASSWORD=… bit start`.
@@ -165,15 +159,6 @@ it is registered with them. The decision is made on the route the server's own r
 matches for the request, so no spelling of a path (`%61pi`, mixed case, `%2F`, `..`) reaches
 a different route than the one checked. The URLs bit hands its agents stay
 `http://127.0.0.1:<port>/…`.
-
-**Wrong passwords are slowed down.** Five wrong passwords from one address, then that
-address is refused for 30 seconds, doubling up to 5 minutes; the password is not even
-checked while it is refused, and parallel guesses count before they are checked. An IPv6
-device is counted by its /64, so changing its address does not reset the count. On this
-machine the refusal never lasts more than 30 seconds, so your own typos never lock you out
-for long — but a program on this machine that keeps guessing can keep re-arming it, and a
-browser already signed in is not affected either way. If you choose your own password with
-`BIT_PASSWORD`, make it long: the generated one is out of reach of guessing at any rate.
 
 **It is plain HTTP.** The page, the server password and the session token cross the network
 unencrypted. Turn it on only on a network you trust, and unset `BIT_HOST` again when you no

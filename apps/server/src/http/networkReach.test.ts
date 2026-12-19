@@ -19,11 +19,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { Context, Effect, Layer, ManagedRuntime, Redacted } from "effect";
-import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import { HttpRouter, HttpServerResponse } from "effect/http";
 
 import { ControlPlaneEndpoint } from "./controlPlane";
 import { LISTENING_PATH, parseListening } from "./listening";
-import { isLoopbackAddress, peerOf } from "./networkReach";
+import { isLoopbackAddress } from "./networkReach";
 import { webAppRoutes } from "./webApp";
 import { McpCredentials } from "../mcp/credentials";
 import {
@@ -131,25 +131,10 @@ const laterRoutes = Layer.effectDiscard(
 );
 
 /**
- * What the browser gets, as `main.ts` passes it in `networkRoutes`: the web app, and a
- * stand-in browser route that echoes the peer a handler sees (`browserApi.test.ts` checks
- * the real browser API).
+ * What the browser gets, as `main.ts` passes it in `networkRoutes`: the web app here
+ * (`browserApi.test.ts` checks the real browser API).
  */
-const browserRoutes = Layer.mergeAll(
-  webAppRoutes(build),
-  Layer.effectDiscard(
-    Effect.gen(function* () {
-      const router = yield* HttpRouter.HttpRouter;
-      yield* router.add(
-        "GET",
-        "/api/v1/peer-echo",
-        Effect.map(HttpServerRequest.HttpServerRequest, (request) =>
-          HttpServerResponse.text(peerOf(request.source as Request) ?? "none"),
-        ),
-      );
-    }),
-  ),
-);
+const browserRoutes = webAppRoutes(build);
 
 const PEER_HEADER = "x-test-peer";
 
@@ -432,15 +417,6 @@ describe("the listener, with a peer on the network", () => {
       });
       expect(write.status).toBe(404);
     }
-  });
-
-  test("a handler sees the peer the listener saw", async () => {
-    const lan = await raw("127.0.0.2", "GET", "/api/v1/peer-echo", {
-      [PEER_HEADER]: LAN,
-    });
-    expect(lan.body).toBe(LAN);
-    const local = await raw("127.0.0.1", "GET", "/api/v1/peer-echo");
-    expect(local.body).toBe("127.0.0.1");
   });
 });
 

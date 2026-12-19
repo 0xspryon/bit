@@ -76,7 +76,6 @@ import {
   ROUTER_CONFIG,
   isLoopbackAddress,
   makeNetworkReach,
-  rememberPeer,
 } from "./networkReach";
 import {
   LISTENING_PATH,
@@ -434,10 +433,9 @@ export class ControlPlaneEndpoint extends Context.Service<
         );
 
         /**
-         * Every request, before the router: the peer's address is noted for the login
-         * slow-down, and a peer that is not on loopback — or that the listener saw no
-         * address for — reaches only a route registered as the network's, decided on the
-         * route the router itself will match (round "lan"; lan review M1, L5).
+         * Every request, before the router: a peer that is not on loopback — or that the
+         * listener saw no address for — reaches only a route registered as the network's,
+         * decided on the route the router itself will match (round "lan"; lan review M1, L5).
          */
         const serveRequest = (
           request: Request,
@@ -447,7 +445,6 @@ export class ControlPlaneEndpoint extends Context.Service<
             options.peerAddress === undefined
               ? running.requestIP(request)?.address
               : options.peerAddress(request);
-          rememberPeer(request, peer);
           if (!isLoopbackAddress(peer) && !reach.reachable(request)) {
             return new Response(null, { status: 404 });
           }

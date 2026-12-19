@@ -54,25 +54,6 @@ import type * as FindMyWay from "effect/http/FindMyWay";
  */
 export const ROUTER_CONFIG: Partial<FindMyWay.RouterConfig> = {};
 
-/**
- * Each request's peer address, as the listener saw it, for a handler that needs it (the
- * login slow-down, `browserSessions.ts`). Keyed by the web `Request` the listener was
- * handed, which `effect/http` keeps as the server request's `source`; weak, so an entry
- * goes with its request.
- */
-const peers = new WeakMap<Request, string>();
-
-export const rememberPeer = (
-  request: Request,
-  address: string | undefined,
-): void => {
-  if (address !== undefined) peers.set(request, address);
-};
-
-/** The peer address the listener saw for `request`; `undefined` when it saw none. */
-export const peerOf = (request: Request): string | undefined =>
-  peers.get(request);
-
 /** Whether `address` (as `Bun.Server.requestIP` reports it) is this machine's loopback. */
 export const isLoopbackAddress = (address: string | undefined): boolean => {
   if (address === undefined) return false;

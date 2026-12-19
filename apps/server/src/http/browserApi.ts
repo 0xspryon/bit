@@ -155,7 +155,6 @@ import {
   listFolder,
 } from "./folders";
 import { BrowserSessions } from "./browserSessions";
-import { peerOf } from "./networkReach";
 import { capacityWaits, intentViewsOf, pausedForOperator } from "./intentViews";
 import {
   pageAgentSessions,
@@ -1613,17 +1612,14 @@ const sessionHandlers = HttpApiBuilder.group(
        * which no field on that screen can usefully describe.
        */
       open: ({ payload }) =>
-        Effect.gen(function* () {
-          // The peer the listener saw, for the slow-down of failed logins (round "lan").
-          const request = yield* HttpServerRequest.HttpServerRequest;
-          const peer = peerOf(request.source as Request);
-          const issued = yield* sessions.open(payload.password, peer);
-          return {
+        sessions.open(payload.password).pipe(
+          Effect.map((issued) => ({
             token: Redacted.value(issued.token),
             issuedAt: issued.session.issuedAt,
             expiresAt: issued.session.expiresAt,
-          };
-        }).pipe(Effect.catchTag("DatabaseError", Effect.die)),
+          })),
+          Effect.catchTag("DatabaseError", Effect.die),
+        ),
     });
   }),
 );
