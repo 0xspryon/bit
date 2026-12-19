@@ -1,27 +1,29 @@
 /**
  * Who reaches what when `BIT_HOST` puts the listener on the network (round "lan").
  *
- * The pure rule (`reachableFromNetwork`) is checked over every path the server has; the
- * listener is then checked with a peer address the test chooses (`peerAddress`, tests
- * only — a test cannot send from a LAN address), so what is asserted is what the real
- * `fetch` does with a LAN peer: the MCP route refused before it runs, a route added later
- * refused with no guard of its own, the browser's routes and health served.
+ * Checked on the real listener, with a peer address the test chooses (`peerAddress`, tests
+ * only — a test cannot send from a LAN address), and with **two listeners**: `127.0.0.2`
+ * stands in for the exposed address beside loopback, and binding it exposes nothing. The
+ * requests are written to the socket byte for byte, since `fetch` would normalise the very
+ * spellings under test (`%2e%2e`, `//`) before they left the client.
+ *
+ * What is asserted is what a LAN peer gets: the MCP routes refused before they run, by any
+ * method and any spelling the router would still match (lan review M1); a route added later
+ * refused with no guard of its own, under `/api` or outside it (L5); the browser's routes,
+ * the web app and health served.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { BitApi } from "@bit/contracts";
 import { Context, Effect, Layer, ManagedRuntime, Redacted } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import { ControlPlaneEndpoint } from "./controlPlane";
-import {
-  isLoopbackAddress,
-  peerOf,
-  reachableFromNetwork,
-} from "./networkReach";
+import { isLoopbackAddress, peerOf } from "./networkReach";
+import { webAppRoutes } from "./webApp";
 import { McpCredentials } from "../mcp/credentials";
 import {
   BUTLER_MCP_PATH,
@@ -48,6 +50,8 @@ const AGENT_PATHS = [
   REVIEWER_MCP_PATH,
 ];
 
+const METHODS = ["GET", "HEAD", "POST", "DELETE", "PUT", "PATCH", "OPTIONS"];
+
 describe("which peers are loopback", () => {
   test("127/8 and ::1, plain or IPv4-mapped; anything else, and no address, is not", () => {
     for (const address of [
@@ -70,63 +74,15 @@ describe("which peers are loopback", () => {
   });
 });
 
-describe("what a network peer may ask for", () => {
-  test("no agent route, by any method or spelling", () => {
-    for (const path of AGENT_PATHS) {
-      for (const method of ["GET", "POST", "DELETE", "HEAD"]) {
-        expect({
-          path,
-          method,
-          ok: reachableFromNetwork(method, path),
-        }).toEqual({
-          path,
-          method,
-          ok: false,
-        });
-      }
-      expect(reachableFromNetwork("GET", `${path}/`)).toBe(false);
-      expect(reachableFromNetwork("GET", path.toUpperCase())).toBe(false);
-      expect(
-        reachableFromNetwork("POST", `http://192.168.1.2:9292${path}`),
-      ).toBe(false);
-    }
-  });
-
-  test("a path that names a browser route only after normalising is refused", () => {
-    expect(reachableFromNetwork("GET", "/api/v1/mcp/../targets")).toBe(false);
-    expect(reachableFromNetwork("GET", "/api/v1/targets/../mcp")).toBe(false);
-    expect(reachableFromNetwork("GET", "/x/../api/v1/mcp")).toBe(false);
-  });
-
-  test("every endpoint the browser contract declares, health, and the web app", () => {
-    for (const group of Object.values(BitApi.groups)) {
-      for (const endpoint of Object.values(group.endpoints)) {
-        const path = endpoint.path.replace(/:[A-Za-z]+/gu, "x1");
-        expect({
-          path,
-          ok: reachableFromNetwork(endpoint.method, path),
-        }).toEqual({
-          path,
-          ok: true,
-        });
-      }
-    }
-    expect(reachableFromNetwork("GET", "/api/v1/health")).toBe(true);
-    for (const path of [
-      "/",
-      "/t/alpha",
-      "/_app/immutable/x.js",
-      "/favicon.png",
-    ])
-      expect(reachableFromNetwork("GET", path)).toBe(true);
-    // The web app is read-only: nothing outside /api takes a write from the network.
-    expect(reachableFromNetwork("POST", "/t/alpha")).toBe(false);
-    // The browser contract's method is part of the match.
-    expect(reachableFromNetwork("DELETE", "/api/v1/targets")).toBe(false);
-  });
-});
-
 const directory = mkdtempSync(join(tmpdir(), "bit-network-reach-"));
+const build = join(directory, "build");
+const INDEX = "<!doctype html><title>bit</title><div id=app-shell></div>";
+mkdirSync(join(build, "_app", "immutable"), { recursive: true });
+writeFileSync(join(build, "index.html"), INDEX);
+writeFileSync(
+  join(build, "_app", "immutable", "a.js"),
+  "export const a = 1;\n",
+);
 
 class TestCredential extends Context.Service<
   TestCredential,
@@ -149,8 +105,8 @@ class TestCredential extends Context.Service<
 }
 
 /**
- * A route added the way a later harness hook would be — on the router, under `/api`, with
- * no guard of its own — and one that echoes the peer a handler sees.
+ * Routes added the way a later harness hook would be — through `extraRoutes`, with no
+ * guard of their own: a write and a read under `/api`, and a read outside it.
  */
 const laterRoutes = Layer.effectDiscard(
   Effect.gen(function* () {
@@ -162,12 +118,36 @@ const laterRoutes = Layer.effectDiscard(
     );
     yield* router.add(
       "GET",
-      "/peer-echo",
-      Effect.map(HttpServerRequest.HttpServerRequest, (request) =>
-        HttpServerResponse.text(peerOf(request.source as Request) ?? "none"),
-      ),
+      "/api/v1/someday/read",
+      Effect.succeed(HttpServerResponse.text("read ran")),
+    );
+    yield* router.add(
+      "GET",
+      "/hooks/agent",
+      Effect.succeed(HttpServerResponse.text("hook agent ran")),
     );
   }),
+);
+
+/**
+ * What the browser gets, as `main.ts` passes it in `networkRoutes`: the web app, and a
+ * stand-in browser route that echoes the peer a handler sees (`browserApi.test.ts` checks
+ * the real browser API).
+ */
+const browserRoutes = Layer.mergeAll(
+  webAppRoutes(build),
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      const router = yield* HttpRouter.HttpRouter;
+      yield* router.add(
+        "GET",
+        "/api/v1/peer-echo",
+        Effect.map(HttpServerRequest.HttpServerRequest, (request) =>
+          HttpServerResponse.text(peerOf(request.source as Request) ?? "none"),
+        ),
+      );
+    }),
+  ),
 );
 
 const PEER_HEADER = "x-test-peer";
@@ -176,8 +156,15 @@ const runtime = ManagedRuntime.make(
   Layer.mergeAll(
     TestCredential.layer,
     ControlPlaneEndpoint.layer({
+      // 127.0.0.2 stands in for a LAN address: a second listener, exposing nothing.
+      host: "127.0.0.2",
       extraRoutes: laterRoutes,
-      peerAddress: (request) => request.headers.get(PEER_HEADER) ?? "127.0.0.1",
+      networkRoutes: browserRoutes,
+      peerAddress: (request) => {
+        const peer = request.headers.get(PEER_HEADER);
+        if (peer === "none") return undefined;
+        return peer ?? "127.0.0.1";
+      },
     }),
   ).pipe(
     Layer.provideMerge(McpCredentials.layer),
@@ -190,14 +177,15 @@ const runtime = ManagedRuntime.make(
   ),
 );
 
-let origin = "";
+let port = 0;
 let token = "";
-const LAN = { [PEER_HEADER]: "192.168.1.77" };
+const LISTENERS = ["127.0.0.1", "127.0.0.2"];
+const LAN = "192.168.1.77";
 
 beforeAll(async () => {
   await runtime.runPromise(
     Effect.gen(function* () {
-      origin = (yield* ControlPlaneEndpoint).origin;
+      port = (yield* ControlPlaneEndpoint).port;
       token = Redacted.value((yield* TestCredential).token);
     }),
   );
@@ -208,71 +196,250 @@ afterAll(async () => {
   rmSync(directory, { recursive: true, force: true });
 });
 
-const toolsList = (path: string, headers: Record<string, string>) =>
-  fetch(`${origin}${path}`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      accept: "application/json, text/event-stream",
-      "mcp-protocol-version": "2026-07-28",
-      "mcp-method": "tools/list",
-      authorization: `Bearer ${token}`,
-      ...headers,
-    },
-    body: JSON.stringify({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/list",
-      params: {
-        _meta: {
-          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-          "io.modelcontextprotocol/clientCapabilities": {},
-        },
-      },
-    }),
-  });
-
 const calls = () =>
   runtime.runPromise(
     Effect.flatMap(ControlPlaneEndpoint, (endpoint) => endpoint.callCount),
   );
 
+interface Answer {
+  readonly status: number;
+  readonly body: string;
+  /** Whether it is the web app's page or file (`webApp.ts` marks those `cache-control`). */
+  readonly page: boolean;
+}
+
+/** One request written to the socket exactly as given, and the answer read to its close. */
+const raw = (
+  listener: string,
+  method: string,
+  target: string,
+  headers: Record<string, string> = {},
+  body = "",
+): Promise<Answer> =>
+  new Promise((resolve, reject) => {
+    const socket = connect(port, listener, () => {
+      const lines = [
+        `${method} ${target} HTTP/1.1`,
+        `Host: ${listener}:${String(port)}`,
+        "Connection: close",
+        ...Object.entries(headers).map(([name, value]) => `${name}: ${value}`),
+        ...(body === "" ? [] : [`Content-Length: ${String(body.length)}`]),
+      ];
+      socket.write(`${lines.join("\r\n")}\r\n\r\n${body}`);
+    });
+    let received = "";
+    socket.on("data", (chunk) => {
+      received += chunk.toString("latin1");
+    });
+    socket.on("error", reject);
+    socket.on("end", () => {
+      const status = Number(/^HTTP\/1\.1 (\d{3})/u.exec(received)?.[1] ?? 0);
+      const split = received.indexOf("\r\n\r\n");
+      const head = split === -1 ? received : received.slice(0, split);
+      resolve({
+        status,
+        body: split === -1 ? "" : received.slice(split + 4),
+        page: /\r\ncache-control: *no-cache\r?$/imu.test(head),
+      });
+    });
+  });
+
+const MCP_HEADERS = {
+  "content-type": "application/json",
+  accept: "application/json, text/event-stream",
+  "mcp-protocol-version": "2026-07-28",
+  "mcp-method": "tools/list",
+};
+const TOOLS_LIST = JSON.stringify({
+  jsonrpc: "2.0",
+  id: 1,
+  method: "tools/list",
+  params: {
+    _meta: {
+      "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+      "io.modelcontextprotocol/clientCapabilities": {},
+    },
+  },
+});
+
+/**
+ * Every way of writing `path` that a router decoding and folding it might still match:
+ * the encoded first segment the review found, other encoded letters, mixed case, double
+ * encoding, encoded slashes and dots, doubled and trailing slashes, a `;`.
+ */
+const spellings = (path: string): readonly string[] => {
+  const rest = path.slice("/api".length);
+  return [
+    path,
+    `/%61pi${rest}`,
+    `/%41PI${rest.toUpperCase()}`,
+    `/a%70i${rest}`,
+    `/%61%70%69${rest}`,
+    `/%2561pi${rest}`,
+    `/api${rest.replace(/\//gu, "%2F")}`,
+    `/api${rest.replace(/\//gu, "%2f")}`,
+    `/x/%2e%2e${path}`,
+    `/x/%2E%2E${path}`,
+    `/x/..${path}`,
+    `/x/.%2e${path}`,
+    `${path.slice(0, -1)}%${path.charCodeAt(path.length - 1).toString(16)}`,
+    `${path}/`,
+    `/${path}`,
+    path.replace(/\//gu, "//"),
+    path.toUpperCase(),
+    `${path};x`,
+    `${path}%3B`,
+    `${path}?x=1`,
+    `http://127.0.0.1:1${path}`,
+  ];
+};
+
+/** What a LAN peer may get back for a path it must not reach: nothing, or the page. */
+const refusedOrPage = (answer: Answer): boolean =>
+  (answer.status === 404 && answer.body === "") ||
+  (answer.status === 200 && answer.page) ||
+  answer.status === 400;
+
+/** Whether an answer is one of the later routes' own: a `HEAD` has no body to say so. */
+const ranLater = (answer: Answer): boolean =>
+  answer.body.includes("ran") || (answer.status === 200 && !answer.page);
+
 describe("the listener, with a peer on the network", () => {
-  test("an MCP route is a 404 before it runs, even with a good bearer; on loopback it serves", async () => {
+  test("no MCP route answers, by any method or spelling, on either listener, even with a good bearer (lan review M1)", async () => {
     const before = await calls();
-    for (const path of AGENT_PATHS) {
-      const refused = await toolsList(path, LAN);
-      expect({ path, status: refused.status }).toEqual({ path, status: 404 });
+    const reached: string[] = [];
+    for (const listener of LISTENERS) {
+      for (const path of AGENT_PATHS) {
+        for (const target of spellings(path)) {
+          for (const method of METHODS) {
+            const withBearer = await raw(
+              listener,
+              method,
+              target,
+              {
+                ...MCP_HEADERS,
+                authorization: `Bearer ${token}`,
+                [PEER_HEADER]: LAN,
+              },
+              method === "POST" ? TOOLS_LIST : "",
+            );
+            const without = await raw(listener, method, target, {
+              [PEER_HEADER]: LAN,
+            });
+            for (const answer of [withBearer, without]) {
+              if (!refusedOrPage(answer))
+                reached.push(
+                  `${listener} ${method} ${target} → ${String(answer.status)}`,
+                );
+            }
+          }
+        }
+      }
     }
-    // Refused before the route: nothing reached the MCP layer, which counts every
-    // authenticated request — as the loopback call below shows.
+    expect(reached).toEqual([]);
+    // Nothing reached the MCP layer, which counts every authenticated request…
     expect(await calls()).toBe(before);
-    expect((await toolsList(MCP_PATH, {})).status).toBe(200);
+    // …as a loopback peer's request through the same spelling shows.
+    const local = await raw(
+      "127.0.0.1",
+      "POST",
+      `/%61pi${MCP_PATH.slice(4)}`,
+      { ...MCP_HEADERS, authorization: `Bearer ${token}` },
+      TOOLS_LIST,
+    );
+    expect(local.status).toBe(200);
     expect(await calls()).toBe(before + 1);
   });
 
-  test("a route added later without a guard is refused to the network by default", async () => {
-    const lan = await fetch(`${origin}/api/v1/someday/hook`, {
-      method: "POST",
-      headers: LAN,
+  test("a peer the listener saw no address for is not loopback (lan review R6)", async () => {
+    const unknown = await raw("127.0.0.1", "GET", MCP_PATH, {
+      [PEER_HEADER]: "none",
     });
-    expect(lan.status).toBe(404);
-    const local = await fetch(`${origin}/api/v1/someday/hook`, {
-      method: "POST",
+    expect(unknown.status).toBe(404);
+    const hook = await raw("127.0.0.1", "POST", "/api/v1/someday/hook", {
+      [PEER_HEADER]: "none",
     });
-    expect(await local.text()).toBe("hook ran");
+    expect(hook.status).toBe(404);
   });
 
-  test("health answers the network", async () => {
-    const response = await fetch(`${origin}/api/v1/health`, { headers: LAN });
-    expect(response.status).toBe(200);
+  test("a route added later without a guard is refused to the network by default, under /api or outside it (lan review M1, L5)", async () => {
+    const reached: string[] = [];
+    for (const listener of LISTENERS) {
+      const routes: ReadonlyArray<readonly [string, string]> = [
+        ["POST", "/api/v1/someday/hook"],
+        ["GET", "/api/v1/someday/read"],
+        ["HEAD", "/api/v1/someday/read"],
+        ["GET", "/hooks/agent"],
+        ["HEAD", "/hooks/agent"],
+      ];
+      for (const [method, path] of routes) {
+        const targets = path.startsWith("/api")
+          ? spellings(path)
+          : [
+              path,
+              "/HOOKS/AGENT",
+              "/hooks/agent/",
+              "/%68ooks/agent",
+              "//hooks//agent",
+            ];
+        for (const target of targets) {
+          const lan = await raw(listener, method, target, {
+            [PEER_HEADER]: LAN,
+          });
+          if (ranLater(lan)) reached.push(`${listener} ${method} ${target}`);
+        }
+      }
+    }
+    expect(reached).toEqual([]);
+    // On loopback each one runs.
+    expect((await raw("127.0.0.1", "POST", "/api/v1/someday/hook")).body).toBe(
+      "hook ran",
+    );
+    expect((await raw("127.0.0.1", "GET", "/%61pi/v1/someday/read")).body).toBe(
+      "read ran",
+    );
+    expect((await raw("127.0.0.2", "GET", "/hooks/agent")).body).toBe(
+      "hook agent ran",
+    );
+  });
+
+  test("the web app, its client routes and its assets answer the network; health does", async () => {
+    for (const listener of LISTENERS) {
+      for (const path of ["/", "/t/alpha", "/t/alpha/goals/g1/chat"]) {
+        const page = await raw(listener, "GET", path, { [PEER_HEADER]: LAN });
+        expect({ path, status: page.status, body: page.body }).toEqual({
+          path,
+          status: 200,
+          body: INDEX,
+        });
+      }
+      const asset = await raw(listener, "GET", "/_app/immutable/a.js", {
+        [PEER_HEADER]: LAN,
+      });
+      expect(asset.status).toBe(200);
+      const health = await raw(listener, "GET", "/api/v1/health", {
+        [PEER_HEADER]: LAN,
+      });
+      expect(health.status).toBe(200);
+      const head = await raw(listener, "HEAD", "/api/v1/health", {
+        [PEER_HEADER]: LAN,
+      });
+      expect(head.status).toBe(200);
+      // The web app takes no write from the network.
+      const write = await raw(listener, "POST", "/t/alpha", {
+        [PEER_HEADER]: LAN,
+      });
+      expect(write.status).toBe(404);
+    }
   });
 
   test("a handler sees the peer the listener saw", async () => {
-    const lan = await fetch(`${origin}/peer-echo`, { headers: LAN });
-    expect(await lan.text()).toBe("192.168.1.77");
-    const local = await fetch(`${origin}/peer-echo`);
-    expect(await local.text()).toBe("127.0.0.1");
+    const lan = await raw("127.0.0.2", "GET", "/api/v1/peer-echo", {
+      [PEER_HEADER]: LAN,
+    });
+    expect(lan.body).toBe(LAN);
+    const local = await raw("127.0.0.1", "GET", "/api/v1/peer-echo");
+    expect(local.body).toBe("127.0.0.1");
   });
 });
 
@@ -330,8 +497,6 @@ describe("where it listens", () => {
   });
 
   test("another address is listened on beside loopback, on the same port", async () => {
-    // 127.0.0.2 stands in for a LAN address: it is not 127.0.0.1, and binding it exposes
-    // nothing to the network.
     const seen = await listening("127.0.0.2");
     expect(seen.hosts).toEqual(["127.0.0.1", "127.0.0.2"]);
     expect(seen.loopback).toBe(200);

@@ -50,6 +50,8 @@ import {
   type RunningAttempt,
   type ScopeImportView,
   type AgentSessionsView,
+  API_PREFIX,
+  BitApi,
 } from "@bit/contracts";
 import {
   Context,
@@ -607,7 +609,11 @@ const importerHoldingOne = Layer.effect(
 const endpoint = Layer.unwrap(
   Effect.map(Effect.context<RunNarrations | LoopSignals>(), (shared) =>
     ControlPlaneEndpoint.layer({
-      extraRoutes: browserApiRoutes({
+      // As `main.ts` passes it: the browser's routes are the network's (lan review L5), and
+      // a test request carrying `x-test-peer` comes from that address.
+      peerAddress: (request) =>
+        request.headers.get("x-test-peer") ?? "127.0.0.1",
+      networkRoutes: browserApiRoutes({
         workspaceRoot,
         goalBriefingMaxChars: SUITE_BRIEFING_CEILING,
         uploadMaxBytes: SUITE_UPLOAD_MAX_BYTES,
@@ -953,6 +959,35 @@ describe("the guard", () => {
       huntRoot: `${fleetRoot}/targets`,
     });
     expect(String(response.body["sessionId"])).toStartWith("ses_");
+  });
+});
+
+describe("from the network (lan review M1, L5)", () => {
+  test("every endpoint the browser contract declares answers a LAN peer as it answers loopback; MCP does not", async () => {
+    const differ: string[] = [];
+    for (const group of Object.values(BitApi.groups)) {
+      for (const endpoint of Object.values(group.endpoints)) {
+        const path = endpoint.path.replace(/:[A-Za-z]+/gu, "x1");
+        const ask = (peer: Record<string, string>) =>
+          fetch(`${api.slice(0, -API_PREFIX.length)}${path}`, {
+            method: endpoint.method,
+            headers: { "content-type": "application/json", ...peer },
+          }).then((response) => response.status);
+        const local = await ask({});
+        const lan = await ask({ "x-test-peer": "192.168.1.77" });
+        if (lan !== local || lan === 404)
+          differ.push(
+            `${endpoint.method} ${path}: loopback ${String(local)}, LAN ${String(lan)}`,
+          );
+      }
+    }
+    expect(differ).toEqual([]);
+    const mcp = await fetch(mcpUrl, {
+      method: "POST",
+      headers: { "x-test-peer": "192.168.1.77" },
+    });
+    expect(mcp.status).toBe(404);
+    expect((await fetch(mcpUrl, { method: "POST" })).status).toBe(401);
   });
 });
 

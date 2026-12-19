@@ -73,9 +73,10 @@ import type { PlannerHarnesses } from "../mcp/plannerTools";
 import { TargetStores } from "../persistence/targetStores";
 import { RELEASE_VERSION } from "../release";
 import {
+  ROUTER_CONFIG,
   isLoopbackAddress,
+  makeNetworkReach,
   rememberPeer,
-  reachableFromNetwork,
 } from "./networkReach";
 import { logServerFaults } from "./serverFaults";
 
@@ -246,8 +247,18 @@ export class ControlPlaneEndpoint extends Context.Service<
      */
     readonly peerAddress?:
       ((request: Request) => string | undefined) | undefined;
-    /** Merged onto the same router. See {@link ControlPlaneRoutes}. */
+    /**
+     * Merged onto the same router, **answering loopback only** whatever `BIT_HOST` says.
+     * See {@link ControlPlaneRoutes}. A route an agent or a harness hook calls goes here.
+     */
     readonly extraRoutes?: ControlPlaneRoutes | undefined;
+    /**
+     * Merged onto the same router and **reachable from the network** when `BIT_HOST`
+     * exposes the listener: the browser API and the web app, which `main.ts` passes, and
+     * nothing else (lan review L5, `networkReach.ts`). Everything not passed here — the
+     * MCP endpoints, {@link extraRoutes} — answers loopback only.
+     */
+    readonly networkRoutes?: ControlPlaneRoutes | undefined;
     /**
      * The harness catalogue the planner's `list_harnesses` answers from.
      *
@@ -330,27 +341,37 @@ export class ControlPlaneEndpoint extends Context.Service<
         // handler for the single listener below. Services are passed in rather than
         // rebuilt: the store's connection and the credential registry are the ones the
         // rest of the program already holds.
+        // Every route is registered through one of the guard's two registrars, so the
+        // guard knows which answer the network: the ones passed as `networkRoutes`, and
+        // health. The rest — the MCP endpoints, `extraRoutes`, anything added later — are
+        // loopback only without a line of their own (`networkReach.ts`).
+        const reach = yield* makeNetworkReach;
         const application = Layer.mergeAll(
-          mcpApplicationLayer({
-            ...(options.harnesses === undefined
-              ? {}
-              : { harnesses: options.harnesses }),
-            ...(options.planning === undefined
-              ? {}
-              : { planning: options.planning }),
-            ...(options.briefingCeiling === undefined
-              ? {}
-              : { briefingCeiling: options.briefingCeiling }),
-            ...(options.scopeImports === undefined
-              ? {}
-              : { scopeImports: options.scopeImports }),
-            ...(options.workers === undefined
-              ? {}
-              : { workers: options.workers }),
-            ...(options.tasks === undefined ? {} : { tasks: options.tasks }),
-          }),
-          healthRoutes,
-          options.extraRoutes ?? Layer.empty,
+          Layer.mergeAll(
+            mcpApplicationLayer({
+              ...(options.harnesses === undefined
+                ? {}
+                : { harnesses: options.harnesses }),
+              ...(options.planning === undefined
+                ? {}
+                : { planning: options.planning }),
+              ...(options.briefingCeiling === undefined
+                ? {}
+                : { briefingCeiling: options.briefingCeiling }),
+              ...(options.scopeImports === undefined
+                ? {}
+                : { scopeImports: options.scopeImports }),
+              ...(options.workers === undefined
+                ? {}
+                : { workers: options.workers }),
+              ...(options.tasks === undefined ? {} : { tasks: options.tasks }),
+            }),
+            options.extraRoutes ?? Layer.empty,
+          ).pipe(Layer.provide(reach.loopbackOnly)),
+          Layer.mergeAll(
+            healthRoutes,
+            options.networkRoutes ?? Layer.empty,
+          ).pipe(Layer.provide(reach.network)),
         ).pipe(
           Layer.provideMerge(Layer.succeed(TargetStores, stores)),
           Layer.provideMerge(Layer.succeed(McpCredentials, credentials)),
@@ -361,6 +382,8 @@ export class ControlPlaneEndpoint extends Context.Service<
           Effect.sync(() =>
             // No line per request; one per server fault (`serverFaults.ts`).
             HttpRouter.toWebHandler(application, {
+              // The guard's twin router is built with the same configuration.
+              routerConfig: ROUTER_CONFIG,
               disableLogger: true,
               middleware: logServerFaults,
             }),
@@ -370,9 +393,9 @@ export class ControlPlaneEndpoint extends Context.Service<
 
         /**
          * Every request, before the router: the peer's address is noted for the login
-         * slow-down, and a peer that is not on loopback reaches only what
-         * `reachableFromNetwork` allows — refused by default, so an agent route added later
-         * is guarded without a line of its own (round "lan").
+         * slow-down, and a peer that is not on loopback — or that the listener saw no
+         * address for — reaches only a route registered as the network's, decided on the
+         * route the router itself will match (round "lan"; lan review M1, L5).
          */
         const serveRequest = (
           request: Request,
@@ -383,10 +406,7 @@ export class ControlPlaneEndpoint extends Context.Service<
               ? running.requestIP(request)?.address
               : options.peerAddress(request);
           rememberPeer(request, peer);
-          if (
-            !isLoopbackAddress(peer) &&
-            !reachableFromNetwork(request.method, request.url)
-          ) {
+          if (!isLoopbackAddress(peer) && !reach.reachable(request)) {
             return new Response(null, { status: 404 });
           }
           return web.handler(request);

@@ -1291,7 +1291,10 @@ const endpoint = Layer.unwrap(
         // built inside the router's memo map would hold no session, so every gate would be
         // open and every `bit_read_task` would find nothing.
         tasks: Layer.succeed(SessionTasks, Context.get(shared, SessionTasks)),
-        extraRoutes: Layer.mergeAll(
+        // The browser's routes, and the only ones a peer on the network reaches when
+        // `BIT_HOST` exposes the listener (`networkReach.ts`). Any other route set belongs
+        // in `extraRoutes`, which answers loopback only.
+        networkRoutes: Layer.mergeAll(
           // A release serves its web build on this port too (release design §2); from
           // source the folder does not exist, nothing is added, and Vite serves the app.
           existsSync(join(WEB_APP_DIRECTORY, "index.html"))
