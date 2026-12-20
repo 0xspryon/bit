@@ -27,7 +27,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 
-import { Cause, Effect, Exit } from "effect";
+import { Cause, Effect, Exit, Layer } from "effect";
 import { SqlClient } from "effect/sql";
 
 import { AWKWARD_TEXT } from "./fixtures";
@@ -75,6 +75,12 @@ const withFleet = <A, E>(
     ),
   );
 
+/** One target's store through the registry at `root`: one layer, provided once. */
+const targetLayerAt = (root: string, targetId: string) =>
+  targetStoreLayer(targetId).pipe(
+    Layer.provide(FleetStore.layer(fleetRootsAt(root))),
+  );
+
 /** Opens one target's store through the registry, as a consumer has to. */
 const withTarget = <A, E>(
   root: string,
@@ -84,8 +90,7 @@ const withTarget = <A, E>(
   Effect.runPromise(
     Effect.scoped(
       Effect.flatMap(ObservationStore, use).pipe(
-        Effect.provide(targetStoreLayer(targetId)),
-        Effect.provide(FleetStore.layer(fleetRootsAt(root))),
+        Effect.provide(targetLayerAt(root, targetId)),
       ),
     ),
   );
@@ -570,10 +575,7 @@ describe("a registered target missing from disk (Follow-ups T, A)", () => {
         Effect.scoped(
           Effect.flatMap(ObservationStore, (each) =>
             each.observationsForIntent("intent-beta"),
-          ).pipe(
-            Effect.provide(targetStoreLayer("beta")),
-            Effect.provide(FleetStore.layer(fleetRootsAt(root))),
-          ),
+          ).pipe(Effect.provide(targetLayerAt(root, "beta"))),
         ),
       ),
     );
@@ -649,10 +651,7 @@ describe("a registered target missing from disk (Follow-ups T, A)", () => {
         Effect.scoped(
           Effect.flatMap(ObservationStore, (each) =>
             each.observationsForIntent("intent-beta"),
-          ).pipe(
-            Effect.provide(targetStoreLayer("beta")),
-            Effect.provide(FleetStore.layer(fleetRootsAt(root))),
-          ),
+          ).pipe(Effect.provide(targetLayerAt(root, "beta"))),
         ),
       ),
     );
