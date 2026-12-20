@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { Effect, Layer, Logger } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 
+import { itemsOf, startRecorder } from "../errors/recorder";
+import { initErrorReporting, reportingLogger } from "../errors/reporting";
 import { DatabaseError } from "../persistence/sql";
 import {
   errorChainLine,
@@ -10,7 +12,7 @@ import {
 } from "./serverFaults";
 
 /** A router with a route that fails each way a route can, behind the listener's options. */
-const listener = () => {
+const listener = (more: readonly Logger.Logger<unknown, unknown>[] = []) => {
   const lines: string[] = [];
   const capture = Logger.make<unknown, void>(({ message, logLevel }) => {
     lines.push(
@@ -60,7 +62,7 @@ const listener = () => {
     }),
   );
   const web = HttpRouter.toWebHandler(
-    Layer.mergeAll(routes, Logger.layer([capture])),
+    Layer.mergeAll(routes, Logger.layer([capture, ...more])),
     { disableLogger: true, middleware: logServerFaults },
   );
   return { web, lines };
@@ -88,6 +90,42 @@ describe("a server fault leaves one log line (bug-forge C2, C1 review 3)", () =>
       expect(lines.join("\n")).not.toContain("s3cr3t-token");
     } finally {
       await web.dispose();
+    }
+  });
+
+  test("the fault is reported with its whole cause, its method and its path, and the line stays one line (release design §6)", async () => {
+    const recorder = await startRecorder();
+    const reporter = initErrorReporting({
+      dsn: recorder.dsn,
+      release: "bit@0.0.0-test",
+      environment: "test",
+      processHandlers: false,
+    });
+    if (reporter === undefined) throw new Error("reporting did not start");
+    const { web, lines } = listener([reportingLogger(reporter)]);
+    try {
+      const response = await web.handler(
+        new Request("http://bit.test/write?session=gs_1", { method: "POST" }),
+      );
+      expect(response.status).toBe(500);
+      await reporter.flush(5_000);
+      const events = itemsOf(recorder.envelopes(), "event");
+      expect(events).toHaveLength(1);
+      expect(events[0]?.["tags"]).toMatchObject({
+        method: "POST",
+        path: "/write",
+      });
+      expect(
+        String((events[0]?.["extra"] as Record<string, unknown>)["cause"]),
+      ).toContain("DatabaseError");
+      expect(JSON.stringify(events[0])).toContain(
+        "UNIQUE constraint failed: events.sequence",
+      );
+      expect(lines.filter((line) => line.startsWith("Error"))).toHaveLength(1);
+    } finally {
+      await web.dispose();
+      await reporter.close(2_000);
+      await recorder.stop();
     }
   });
 

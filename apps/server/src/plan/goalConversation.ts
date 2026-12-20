@@ -1511,6 +1511,7 @@ const make = Effect.fnUntraced(function* () {
           targetId: entry.targetId,
           sessionId: entry.sessionId,
           detail: recorded.failure.message,
+          cause: recorded.failure,
         },
       );
     }

@@ -3101,6 +3101,7 @@ const make = Effect.fnUntraced(function* (options?: {
           attemptId: input.attemptId,
           wanted: status,
           detail: settlement.failure.message,
+          cause: settlement.failure,
         },
       );
     }
@@ -6705,7 +6706,11 @@ const make = Effect.fnUntraced(function* (options?: {
           if (recorded._tag === "Failure") {
             yield* Effect.logError(
               "a steer reached a worker but could not be recorded",
-              { attemptId: input.attemptId, detail: String(recorded.failure) },
+              {
+                attemptId: input.attemptId,
+                detail: String(recorded.failure),
+                cause: recorded.failure,
+              },
             );
           }
           yield* Effect.logInfo("a worker attempt was steered", {
@@ -6828,7 +6833,11 @@ const make = Effect.fnUntraced(function* (options?: {
           if (recorded._tag === "Failure") {
             yield* Effect.logError(
               "a goal agent's message reached a worker but could not be recorded",
-              { attemptId: input.attemptId, detail: String(recorded.failure) },
+              {
+                attemptId: input.attemptId,
+                detail: String(recorded.failure),
+                cause: recorded.failure,
+              },
             );
           }
           yield* Effect.logInfo("a goal agent messaged a worker attempt", {

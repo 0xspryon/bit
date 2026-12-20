@@ -12,8 +12,8 @@ import {
 } from "./recorder";
 
 const recorder = await startRecorder();
-afterAll(() => {
-  recorder.stop();
+afterAll(async () => {
+  await recorder.stop();
 });
 
 const encoder = new TextEncoder();

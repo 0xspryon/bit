@@ -45,7 +45,7 @@ export interface Recorder {
     timeoutMs?: number,
   ) => Promise<readonly RecordedEnvelope[]>;
   /** Closes the port at once: a later send finds nothing listening. */
-  readonly stop: () => void;
+  readonly stop: () => Promise<void>;
 }
 
 export const RECORDER_KEY = "0123456789abcdef0123456789abcdef";
@@ -159,9 +159,7 @@ export const startRecorder = (): Promise<Recorder> => {
         const timer = setTimeout(done, timeoutMs);
         waiters.add(check);
       }),
-    stop: () => {
-      void server.stop(true);
-    },
+    stop: () => server.stop(true),
   });
 };
 

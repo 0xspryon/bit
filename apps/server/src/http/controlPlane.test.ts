@@ -13,7 +13,15 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { Context, Effect, Layer, ManagedRuntime, Redacted } from "effect";
+import {
+  Context,
+  Effect,
+  Layer,
+  Logger,
+  ManagedRuntime,
+  Redacted,
+} from "effect";
+import { HttpRouter, HttpServerResponse } from "effect/http";
 
 import { ControlPlaneEndpoint, HEALTH_PATH } from "./controlPlane";
 import { McpCredentials } from "../mcp/credentials";
@@ -205,5 +213,52 @@ describe("accounting", () => {
         Effect.flatMap(ControlPlaneEndpoint, (endpoint) => endpoint.callCount),
       ),
     ).toBe(before);
+  });
+});
+
+describe("a route's logs reach the loggers the listener was built under (release design §6)", () => {
+  test("a route's error log goes to the process's loggers, not to Effect's default", async () => {
+    const seen: string[] = [];
+    const capture = Logger.make((options) => {
+      seen.push(
+        `${options.logLevel}: ${(Array.isArray(options.message) ? options.message : [options.message]).map(String).join(" ")}`,
+      );
+    });
+    const route = Layer.effectDiscard(
+      Effect.gen(function* () {
+        const router = yield* HttpRouter.HttpRouter;
+        yield* router.add(
+          "GET",
+          "/api/v1/logs-once",
+          Effect.logError("logged in a route").pipe(
+            Effect.as(HttpServerResponse.text("ok")),
+          ),
+        );
+      }),
+    );
+    const scoped = ManagedRuntime.make(
+      ControlPlaneEndpoint.layer({ extraRoutes: route }).pipe(
+        Layer.provide(McpCredentials.layer),
+        Layer.provide(McpCallCounter.layer),
+        Layer.provide(
+          TargetStores.ofStore("t").pipe(
+            Layer.provide(
+              ObservationStore.layer(join(directory, "cp-logs.sqlite")),
+            ),
+          ),
+        ),
+        Layer.provide(Logger.layer([capture])),
+      ),
+    );
+    try {
+      const origin = await scoped.runPromise(
+        Effect.map(ControlPlaneEndpoint, (endpoint) => endpoint.origin),
+      );
+      const response = await fetch(`${origin}/api/v1/logs-once`);
+      expect(response.status).toBe(200);
+      expect(seen).toContain("Error: logged in a route");
+    } finally {
+      await scoped.dispose();
+    }
   });
 });

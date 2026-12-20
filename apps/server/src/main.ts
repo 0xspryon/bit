@@ -113,7 +113,15 @@ import {
   WEB_APP_DIRECTORY,
   sourceRunRefusal,
 } from "./release";
-import { Cause, Context, Effect, Exit, Latch, Layer } from "effect";
+import { Cause, Context, Effect, Exit, Latch, Layer, Logger } from "effect";
+
+import { consoleLogger } from "./errors/consoleLogger";
+import {
+  initErrorReporting,
+  releaseOf,
+  reportingLogger,
+  type ErrorReporter,
+} from "./errors/reporting";
 
 import { browserApiRoutes } from "./http/browserApi";
 import { BrowserSessions, ensureServerPassword } from "./http/browserSessions";
@@ -252,6 +260,51 @@ import {
 const SETTINGS = settingsOrExit(ALL_KEYS, {
   released: RELEASE_VERSION !== undefined,
 });
+
+/**
+ * Error reporting (release design §6), started **right after the settings** and before
+ * anything else: an uncaught exception from here on reaches the operator's Rustrak. With
+ * `BIT_ERROR_DSN` unset this is `undefined`, no SDK is started and nothing is ever sent.
+ * The DSN itself is already gone from `process.env` (a catalogue secret), so no agent this
+ * process spawns can read where errors go.
+ */
+const ERROR_REPORTER: ErrorReporter | undefined = initErrorReporting({
+  dsn: SETTINGS.errorDsn,
+  release: releaseOf(RELEASE_VERSION),
+  environment: SETTINGS.errorEnvironment,
+});
+
+/**
+ * Every logger this process writes through, as **one** layer: the console's, and the error
+ * reporter's when reporting is on. One layer on purpose — two `Logger.layer`s built side
+ * by side each set the whole logger set, and the second would drop the first's. The
+ * listener carries the same set into its own runtime (`http/controlPlane.ts`).
+ */
+const LOGGERS = Logger.layer(
+  ERROR_REPORTER === undefined
+    ? [consoleLogger]
+    : [consoleLogger, reportingLogger(ERROR_REPORTER)],
+);
+
+/**
+ * What is still queued for Rustrak goes out before the process ends, for **at most two
+ * seconds** (release design §6): a Rustrak behind a VPN that is down must not hold a stop.
+ */
+const closeErrorReporting = async (): Promise<void> => {
+  await ERROR_REPORTER?.close(2_000);
+};
+
+/** A boot that failed, reported before the process exits with its sentence. */
+const reportFailedBoot = (sentence: string, cause: Cause.Cause<unknown>) => {
+  ERROR_REPORTER?.captureLog({
+    level: "fatal",
+    message: sentence,
+    cause,
+    annotations: { phase: "startup" },
+    fields: {},
+    spans: {},
+  });
+};
 
 /**
  * Opened when this process is asked to stop. Armed **at module scope**, before any of the
@@ -1930,7 +1983,7 @@ const booted = await Effect.runPromiseExit(
       ),
       shutdownRequested.await,
     ),
-  ),
+  ).pipe(Effect.provide(LOGGERS)),
 );
 // A data folder this build must not write is refused in one sentence, like the other
 // unusable startup inputs (goal port P2 review); any other failed boot is thrown as before.
@@ -1942,6 +1995,8 @@ const booted = await Effect.runPromiseExit(
 if (Exit.isFailure(booted)) {
   const final = finalStartupFailure(booted.cause);
   if (final !== undefined) {
+    reportFailedBoot(final.sentence, booted.cause);
+    await closeErrorReporting();
     console.error(
       final.kind === "control-migration" && RELEASE_VERSION !== undefined
         ? withRestoreAdvice(final.sentence, newestBackup())
@@ -1951,6 +2006,8 @@ if (Exit.isFailure(booted)) {
   }
   const refusal = startupRefusal(booted.cause);
   if (refusal !== undefined) {
+    reportFailedBoot(refusal, booted.cause);
+    await closeErrorReporting();
     // In a release the likely cause is a downgrade, and the way back is a backup: named.
     console.error(
       RELEASE_VERSION === undefined
@@ -1959,6 +2016,8 @@ if (Exit.isFailure(booted)) {
     );
     process.exit(RELEASE_VERSION === undefined ? 1 : FINAL_EXIT_STATUS);
   }
+  // Thrown, and reported by the SDK's uncaught-exception handler, which sends it before
+  // the process exits.
   throw Cause.squash(booted.cause);
 }
 
@@ -1989,6 +2048,7 @@ if (Exit.isFailure(booted)) {
  * just above rather than reaching this line.
  */
 console.log("bit control plane: stopped");
+await closeErrorReporting();
 process.exit(0);
 
 /** Re-exported so the entrypoint's own dependencies are visible to a reader. */

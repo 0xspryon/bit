@@ -266,6 +266,7 @@ const unavailable =
       Effect.logError(`${tool} could not reach the store`, {
         targetId,
         failure: error._tag,
+        cause: error,
       }),
       Effect.fail(
         refusal(

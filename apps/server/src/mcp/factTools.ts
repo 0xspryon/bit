@@ -124,6 +124,7 @@ export const readFactsHandler = (stores: TargetStores["Service"]) =>
           Effect.logError("read_facts could not reach the store", {
             targetId: caller.targetId,
             failure: error._tag,
+            cause: error,
           }),
           Effect.fail(
             new FactToolRefused({

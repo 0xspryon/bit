@@ -460,6 +460,7 @@ const onStore = <A>(
             Effect.logError("a surface read could not reach the store", {
               targetId,
               failure: error._tag,
+              cause: error,
             }),
             Effect.fail(refusal),
           )

@@ -1576,13 +1576,17 @@ const make = Effect.fnUntraced(function* (options?: {
             if (delivered._tag === "Failure")
               yield* Effect.logError(
                 "steers the main agent's opening carried could not be marked delivered; the startup sweep will call them not delivered although the agent has them",
-                { roundId, detail: delivered.failure.message },
+                {
+                  roundId,
+                  detail: delivered.failure.message,
+                  cause: delivered.failure,
+                },
               );
             const left = yield* Effect.result(store.queuedSteersOf(roundId));
             if (left._tag === "Failure") {
               yield* Effect.logError(
                 "steers queued while the main agent's message was built could not be read; the round's end marks them not delivered",
-                { roundId, detail: left.failure.message },
+                { roundId, detail: left.failure.message, cause: left.failure },
               );
               return;
             }
@@ -1618,6 +1622,7 @@ const make = Effect.fnUntraced(function* (options?: {
                       roundId,
                       messageId: late.messageId,
                       detail: marked.failure.message,
+                      cause: marked.failure,
                     },
                   );
               } else {
@@ -1631,6 +1636,7 @@ const make = Effect.fnUntraced(function* (options?: {
                       roundId,
                       messageId: late.messageId,
                       detail: marked.failure.message,
+                      cause: marked.failure,
                     },
                   );
               }
@@ -1687,6 +1693,7 @@ const make = Effect.fnUntraced(function* (options?: {
             roundId,
             stage: plan.stage,
             detail: failure.message,
+            cause: failure,
           }),
         ),
       );
@@ -1801,7 +1808,12 @@ const make = Effect.fnUntraced(function* (options?: {
     if (settlement._tag === "Failure") {
       yield* Effect.logError(
         "a round could not be settled; its row is left for the startup sweep to reconcile",
-        { roundId, wanted: status, detail: settlement.failure.message },
+        {
+          roundId,
+          wanted: status,
+          detail: settlement.failure.message,
+          cause: settlement.failure,
+        },
       );
     }
     yield* Effect.logInfo("a planner round settled", {
@@ -2056,7 +2068,12 @@ const make = Effect.fnUntraced(function* (options?: {
                   if (given._tag === "Failure")
                     yield* Effect.logError(
                       "steers left queued at a round's end could not be marked not delivered; the startup sweep will",
-                      { roundId, reason, detail: given.failure.message },
+                      {
+                        roundId,
+                        reason,
+                        detail: given.failure.message,
+                        cause: given.failure,
+                      },
                     );
                   else if (given.success.length > 0)
                     yield* Effect.logWarning(
@@ -2135,7 +2152,7 @@ const make = Effect.fnUntraced(function* (options?: {
                 Effect.catch((failure) =>
                   Effect.logError(
                     "a round's butler stage, which had nothing to do, could not be recorded as skipped; the round's end closes it",
-                    { roundId, detail: failure.message },
+                    { roundId, detail: failure.message, cause: failure },
                   ),
                 ),
               );

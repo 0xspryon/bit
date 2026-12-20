@@ -2273,6 +2273,7 @@ export const onCallersStore = <A>(
             Effect.logError("a planner tool call could not reach the store", {
               targetId,
               failure: error._tag,
+              cause: error,
               detail: storeDetail(error),
             }),
             Effect.fail(refusal),
