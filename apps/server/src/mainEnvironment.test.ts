@@ -190,6 +190,8 @@ const callArguments = (text: string, callee: string): readonly string[] => {
  * list, which looks exactly like forgetting.
  */
 const KEPT_READS: Readonly<Record<string, string>> = {
+  RECORDER_DSN:
+    "errors/fixtures/uncaught.ts only: a child process reporting.test.ts starts, pointed at that test's envelope recorder; never read by the server bun run dev starts",
   BIT_SPIKE_ZAI_CONFIG:
     "spike/ccInstancesProbe.ts only: a hand-run probe's z.ai config folder, never read by the server bun run dev starts",
   BIT_MCP_TOKEN:
