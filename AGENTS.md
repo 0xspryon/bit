@@ -33,8 +33,8 @@
   unused-vars, and the Effect Oxlint preset carries neither. `bun run lint:oxlint`
   is the Effect-rule pass, and it currently reports pre-existing findings, so do not
   treat a non-zero exit as a regression without diffing against the baseline. It is the
-  one command that runs under a 3.5 GB cap, not 2 GB:
-  `systemd-run --user --scope -q -p MemoryMax=3584M -p MemorySwapMax=0 timeout 900 bun run lint:oxlint`.
+  one command that runs under a 4.5 GB cap, not 2 GB:
+  `systemd-run --user --scope -q -p MemoryMax=4608M -p MemorySwapMax=0 timeout 900 bun run lint:oxlint`.
   Its type-aware side (tsgolint) peaks anywhere between about 2.1 and 2.9 GB from one run
   to the next on the same tree (2061–2925 MiB over 14 runs on two commits, read from the
   cgroup's own `memory.peak`, not from `ps`, which samples and misses the peak), so under
@@ -42,9 +42,10 @@
   finding and reports SIGTERM (exit 143). The script keeps `--threads=2`; an earlier
   measurement with 2 and 1 showed no difference in the peak. The peak is climbing as the
   tree grows: 2.80 GB at 717a96ee, then 3.07 and 3.42 GB (3,415,638,016 B) on two runs at
-  the round lan head, which leaves 342 MB under the 3584 M cap. Do not raise the cap on a
-  single run's word; a run killed at it is the signal to measure a larger cap (and
-  `--threads=1` again) over several runs before changing this line.
+  the round lan head, and 2.94–3.78 GB over five runs at a 5 G cap in Follow-ups T, where
+  a run was killed at 3584 M. The operator raised the cap to 4608 M on 2026-12-20. Do not
+  raise it again on a single run's word; a run killed at it is the signal to measure a
+  larger cap (and `--threads=1` again) over several runs before changing this line.
   `bun run typecheck` stays stock `tsc` at the pinned TypeScript; the Effect
   diagnostics come from `effect-tsgo tsc -p <project>`, which brings its own
   TypeScript 7 and never changes what CI compiles with.
