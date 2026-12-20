@@ -295,8 +295,18 @@ describe("Rustrak unreachable (the VPN is down)", () => {
     const dsn = gone.dsn;
     await gone.stop();
     const warned: string[] = [];
+    // Every console method, so a log made through any Effect runtime — the default one
+    // prints to the console too — is seen, not only the loggers this test installs.
+    const said: string[] = [];
+    const spies = (["log", "info", "debug", "error"] as const).map((method) =>
+      spyOn(console, method).mockImplementation((...args) => {
+        said.push(args.map(String).join(" "));
+      }),
+    );
     const warn = spyOn(console, "warn").mockImplementation((...args) => {
-      warned.push(args.map(String).join(" "));
+      const line = args.map(String).join(" ");
+      warned.push(line);
+      said.push(line);
     });
     const logged: string[] = [];
     try {
@@ -328,8 +338,17 @@ describe("Rustrak unreachable (the VPN is down)", () => {
       // The one log this test made, and no other: the failure to send never went through
       // the Effect logger.
       expect(logged).toEqual(["Error"]);
+      // And it was said once, as bit's own console line, not also as an Effect log line.
+      const aboutTheSend = said.filter((line) =>
+        line.includes("could not be sent"),
+      );
+      expect(aboutTheSend).toHaveLength(1);
+      expect(
+        aboutTheSend[0]?.startsWith("bit: an error report could not be sent"),
+      ).toBe(true);
     } finally {
       warn.mockRestore();
+      for (const spy of spies) spy.mockRestore();
     }
   });
 });
