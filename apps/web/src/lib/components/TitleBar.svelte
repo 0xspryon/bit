@@ -217,6 +217,156 @@
     }
     if (goalId !== app.openGoalId) app.openGoal(goalId, app.openGoalTab);
   }
+
+  /**
+   * The section crumb's form: a plain way back to Goals on a goal's page with the rail
+   * showing (A9 H1), the section switcher wherever the rail cannot switch, or none.
+   */
+  let sectionCrumb = $derived<"plain" | "picker" | "none">(
+    (goalPageShown || attemptShown) && !app.drawerHidden
+      ? "plain"
+      : app.drawerHidden || importerShown || goalPageShown || settingsShown
+        ? "picker"
+        : "none",
+  );
+
+  /** One crumb of the row, as the tablet's "…" menu lists it. */
+  type Crumb = {
+    readonly key: string;
+    /** What it is, under its name in the menu. */
+    readonly kind: string;
+    readonly name: string;
+    /** Where its menu entry goes: where the crumb itself would take you. */
+    readonly go: () => void;
+  };
+  const stay = (): void => {};
+
+  /**
+   * Every crumb the row draws, in order, as the markup below draws them (er, D0): the
+   * tablet's "…" lists all but the last two of these. A crumb that is a switcher (target,
+   * section, goal) is listed as the way to its own page, where it is one of the last two
+   * crumbs again and its switcher is whole: the menu does not nest a second list.
+   */
+  let trail = $derived.by((): readonly Crumb[] => {
+    if (app.screen !== "target") return [];
+    const out: Crumb[] = [
+      {
+        key: "target",
+        kind: "Target",
+        name: app.selected?.name ?? "",
+        go: () => app.openTarget(app.selectedId),
+      },
+    ];
+    if (sectionCrumb === "plain") {
+      out.push({
+        key: "section",
+        kind: "Section",
+        name: "Goals",
+        go: () => app.toSection("goals"),
+      });
+    } else if (sectionCrumb === "picker") {
+      const at = section;
+      out.push({
+        key: "section",
+        kind: "Section",
+        name: at?.label ?? "Settings",
+        go: () => (at === undefined ? app.toSettings() : app.toSection(at.id)),
+      });
+    }
+    if (goal !== undefined) {
+      out.push({
+        key: "goal",
+        kind: "Goal",
+        name: goalName,
+        go: () => app.showGoalTab("overview"),
+      });
+      if (attemptShown) {
+        out.push({
+          key: "intents",
+          kind: "Goal tab",
+          name: "Intents",
+          go: () => app.showAllIntents(),
+        });
+        const back = attemptIntent;
+        if (back !== undefined) {
+          out.push({
+            key: "intent",
+            kind: "Intent",
+            name: back.question,
+            go: () =>
+              app.showIntent(back.intentId, undefined, app.transcriptAttemptId),
+          });
+        }
+        out.push({ key: "leaf", kind: "", name: attemptLabel, go: stay });
+      } else {
+        out.push({
+          key: "leaf",
+          kind: "",
+          name: TAB_LABELS[app.openGoalTab] ?? "Overview",
+          go: stay,
+        });
+      }
+    }
+    if (settingsShown) {
+      if (app.targetSettingsPage === "agents" && app.openAgentName !== "") {
+        out.push({
+          key: "agents",
+          kind: "Settings page",
+          name: "Agents",
+          go: () => app.openAgent(""),
+        });
+        out.push({ key: "leaf", kind: "", name: app.openAgentName, go: stay });
+      } else if (
+        app.targetSettingsPage === "briefs" &&
+        app.openBriefMoment !== ""
+      ) {
+        out.push({
+          key: "briefs",
+          kind: "Settings page",
+          name: "Briefs",
+          go: () => app.openBrief(""),
+        });
+        out.push({
+          key: "leaf",
+          kind: "",
+          name: app.openBriefMoment,
+          go: stay,
+        });
+      } else {
+        out.push({
+          key: "leaf",
+          kind: "",
+          name: SETTINGS_PAGE_LABELS[app.targetSettingsPage] ?? "Goal defaults",
+          go: stay,
+        });
+      }
+    }
+    if (importerShown) {
+      out.push({ key: "leaf", kind: "", name: "Auto-load", go: stay });
+    }
+    return out;
+  });
+  /** The crumbs a tablet folds into its one "…": all but the last two. */
+  let collapsed = $derived(trail.slice(0, -2));
+
+  let moreOpen = $state(false);
+  let moreQuery = $state("");
+  let moreRoot = $state<HTMLDivElement | undefined>(undefined);
+  /**
+   * The menu has no filter field, so focus goes to its first entry when it opens — from a
+   * key as from a tap — and the arrow keys walk on from there.
+   */
+  $effect(() => {
+    if (!moreOpen || moreRoot === undefined) return;
+    const root = moreRoot;
+    queueMicrotask(() =>
+      root.querySelector<HTMLButtonElement>(".options button.option")?.focus(),
+    );
+  });
+  function pickCollapsed(crumb: Crumb) {
+    moreOpen = false;
+    crumb.go();
+  }
 </script>
 
 <header class="titlebar">
@@ -243,11 +393,45 @@
 
   <!--
     The crumbs, each a direct child with the separators between them, so the tablet rule
-    below can count from the end (Follow-ups T, C): under 1280 px every crumb but the last
-    two is drawn as "…", keeping its own control and naming itself in its tooltip.
+    below can count from the end (er, D0): under 1280 px the row is one "…" and the last two
+    crumbs, and the "…" opens a menu of every crumb it stands for.
   -->
   <nav class="crumbs" aria-label="Breadcrumb">
     {#if app.screen === "target"}
+      {#if collapsed.length > 0}
+        <div class="crumb-more" bind:this={moreRoot}>
+          <CrumbPicker
+            label="Earlier crumbs"
+            placeholder="Earlier crumbs"
+            title={collapsed.map((each) => each.name).join(" › ")}
+            width={360}
+            searchable={false}
+            bind:open={moreOpen}
+            bind:query={moreQuery}
+          >
+            {#snippet trigger()}
+              <span class="more-dots" aria-hidden="true">…</span>
+              <span class="visually-hidden">Earlier crumbs</span>
+            {/snippet}
+            {#snippet rows()}
+              {#each collapsed as crumb (crumb.key)}
+                <button
+                  class="option more-option"
+                  data-crumb={crumb.key}
+                  onclick={() => pickCollapsed(crumb)}
+                >
+                  <span class="option-main">
+                    <span class="option-name" title={crumb.name}
+                      >{crumb.name}</span
+                    >
+                    <span class="option-sub">{crumb.kind}</span>
+                  </span>
+                </button>
+              {/each}
+            {/snippet}
+          </CrumbPicker>
+        </div>
+      {/if}
       <CrumbPicker
         label="Switch target"
         placeholder="Find target…"
@@ -334,7 +518,7 @@
       and on this page whatever the rail is doing: the page has no header of its own to
       carry a "back" button, so its way out is where the design puts it.
     -->
-      {#if (goalPageShown || attemptShown) && !app.drawerHidden}
+      {#if sectionCrumb === "plain"}
         <!-- A goal's page with the rail showing (A9 H1): Goals is a plain crumb, the way back
            to the list; the rail is the section switcher. -->
         <IconAngleRight class="sep" width="12" height="12" />
@@ -344,7 +528,7 @@
           title="Goals"
           onclick={() => app.toSection("goals")}>Goals</button
         >
-      {:else if app.drawerHidden || importerShown || goalPageShown || settingsShown}
+      {:else if sectionCrumb === "picker"}
         <IconAngleRight class="sep" width="12" height="12" />
         <CrumbPicker
           label="Switch section"
@@ -833,46 +1017,37 @@
     min-width: 0;
   }
   /*
-   * A tablet (Follow-ups T, C): every crumb but the last two is "…" — the separators stay,
-   * so the depth still shows. Counted from the end over the row's elements, separators
-   * included: the last crumb is the last child, the one before it the third from last.
-   *
-   * A collapsed crumb keeps its own control, so a tap does what it did — a picker opens on
-   * its list, a plain crumb goes back — and its tooltip (`title`) names it. Its content is
-   * hidden visually, not from a screen reader, so its accessible name is unchanged. From
-   * 1280 px the row is as it was.
+   * A tablet (er, D0; replaces Follow-ups T's "…" per crumb): the row is one "…" and the
+   * last two crumbs. Counted from the end over the row's elements, separators included: the
+   * last crumb is the last child, the one before it the third from last, and the separator
+   * before that (fourth from last) stays to follow the "…". Everything earlier is not drawn;
+   * the "…" (`.crumb-more`, the row's first child, there only while a crumb is folded) opens
+   * a menu of every folded crumb by its full name. From 1280 px the row is as it was and
+   * the "…" is not drawn.
    */
+  .crumb-more {
+    display: none;
+  }
   @media (max-width: 1279px) {
-    .titlebar .crumbs > .crumb-plain:nth-last-child(n + 4),
-    .titlebar .crumbs > :global(.crumb-picker:nth-last-child(n + 4) > .crumb) {
-      display: inline-flex;
+    .titlebar .crumbs > .crumb-more {
+      display: flex;
       flex: none;
-      max-width: none;
-      font-size: 0;
     }
-    .titlebar .crumbs > .crumb-plain:nth-last-child(n + 4)::before,
-    .titlebar
-      .crumbs
-      > :global(.crumb-picker:nth-last-child(n + 4) > .crumb)::before {
-      content: "…";
-      font: 500 12px/16px var(--font-sans);
+    .titlebar .crumbs > :global(:not(.crumb-more):nth-last-child(n + 5)) {
+      display: none;
     }
-    .titlebar .crumbs > :global(.crumb-picker:nth-last-child(n + 4)) {
-      flex: none;
-      min-width: 0;
-      max-width: none;
-    }
-    /* Hidden visually only: the trigger's name stays its accessible name. */
-    .titlebar
-      .crumbs
-      > :global(.crumb-picker:nth-last-child(n + 4) > .crumb > *) {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      overflow: hidden;
-      clip-path: inset(50%);
-      white-space: nowrap;
-    }
+  }
+  /* The "…" says it opens a list by itself: no caret beside it. */
+  .crumb-more :global(.crumb > .caret) {
+    display: none;
+  }
+  .more-dots {
+    font: 500 12px/16px var(--font-sans);
+  }
+  .crumb-more :global(.option-name) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .crumb-text {

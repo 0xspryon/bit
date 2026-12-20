@@ -39,8 +39,8 @@
     label: string;
     placeholder: string;
     /**
-     * The trigger's tooltip: what the crumb names. Said when its own text is not drawn —
-     * a tablet's breadcrumb draws an earlier crumb as "…" (Follow-ups T, C).
+     * The trigger's tooltip: what the crumb names, for when its text is cut short — or, on
+     * a tablet's "…", the crumbs it stands for (er, D0).
      */
     title?: string | undefined;
     query?: string;
