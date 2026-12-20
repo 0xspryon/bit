@@ -1592,6 +1592,11 @@ interface OwnedCli extends ContainedCli {
    * "gone when the end returns" still holds and the tree is not read twice per poll.
    */
   stopping: Deferred.Deferred<void> | undefined;
+  /**
+   * bit signalled this CLI itself — a stop or a forced end — so its exit, by whatever
+   * signal, is the one asked for and never reported as a harness failure (er fix 1, M1).
+   */
+  stopAsked: boolean;
 }
 
 /** One entry of {@link SessionRecord.tasks}. */
@@ -4700,6 +4705,7 @@ export const claudeCodeHarness = (
       ): Effect.Effect<void> =>
         Effect.gen(function* () {
           const { child } = cli;
+          cli.stopAsked = true;
           const outcome = yield* stopOwnedChild(
             {
               pid: child.pid,
@@ -4812,7 +4818,7 @@ export const claudeCodeHarness = (
           const cli: OwnedCli | undefined =
             contained === undefined
               ? undefined
-              : { child, ...contained, stopping: undefined };
+              : { child, ...contained, stopping: undefined, stopAsked: false };
           record.cli = cli;
           // See `OwnedCli.tree`. Unref'd: a CLI's watch must not keep the server alive.
           const watch =
@@ -4892,18 +4898,34 @@ export const claudeCodeHarness = (
                 }
               }
             }
-            // Not one this harness ended: a CLI that fails on its own says why on stderr.
-            if (code !== null && code !== 0 && !record.closed) {
+            /*
+             * Not one this harness ended: a CLI that fails on its own says why on stderr,
+             * and one killed by a signal — the kernel for memory, a SIGKILL or SIGTERM from
+             * outside — is as much a harness failure (er fix 1, M1), as Pi's death is. A
+             * stop bit asked for itself — an end, a forced end, the layer's finalizer at
+             * shutdown — closes the session or marks the CLI first, and is not reported;
+             * an operator's Stop is an `interrupt()`, which leaves the CLI running.
+             */
+            const failed = signal !== null || (code !== null && code !== 0);
+            if (failed && !record.closed && cli?.stopAsked !== true) {
               record.cliFailed = true;
+              const outOfMemory = cli?.scope?.outOfMemoryNow() === true;
+              const exited = outOfMemory
+                ? "a Claude Code CLI's scope was killed for memory"
+                : signal !== null
+                  ? "a Claude Code CLI was killed by a signal bit did not send"
+                  : "a Claude Code CLI exited with a failure";
               void runDetached(
-                Effect.logError("a Claude Code CLI exited with a failure", {
+                Effect.logError(exited, {
                   sessionId: record.sessionId,
                   code,
                   signal,
+                  unit: cli?.scope?.unit,
+                  memoryMax: options.memoryMax,
                   stderr: record.stderrTail,
                   cause: new HarnessFailed({
                     kind: "process_exited",
-                    message: `the Claude Code CLI exited ${signal ?? `with code ${String(code)}`}`,
+                    message: `the Claude Code CLI exited ${signal === null ? `with code ${String(code)}` : `on ${signal}`}${outOfMemory ? ", out of memory" : ""}`,
                     sessionId: record.sessionId,
                   }),
                 }).pipe(asHarnessFailure(failureInstance)),
@@ -7061,6 +7083,7 @@ export const claudeCodeHarness = (
           const cli = record?.cli;
           if (record === undefined || cli === undefined) return "none" as const;
           const { child } = cli;
+          cli.stopAsked = true;
           const outcome = yield* stopOwnedChild(
             {
               pid: child.pid,

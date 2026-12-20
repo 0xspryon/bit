@@ -16,7 +16,11 @@ import { join } from "node:path";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { Cause, Context, Effect, Exit, Layer, Logger, Scope } from "effect";
 
-import { AgentHarness, type HarnessNarration } from "../harness/agentHarness";
+import {
+  AgentHarness,
+  type HarnessNarration,
+  type SessionRef,
+} from "../harness/agentHarness";
 import {
   claudeCodeHarness,
   type ClaudeCodeSdk,
@@ -96,55 +100,111 @@ const eventsSince = async (before: number) => {
   return itemsOf(recorder.envelopes().slice(before), "event");
 };
 
+/**
+ * Runs the Claude Code driver over a CLI that is `script`, prompts it once, then hands the
+ * harness to `then` (which may end the session) and returns the events recorded within
+ * `waitMillis`, or as soon as one arrives when `waitMillis` is a deadline for the first.
+ */
+const runCli = async (
+  script: string,
+  options: {
+    readonly sessionId: string;
+    readonly then?: (
+      harness: AgentHarness["Service"],
+      session: SessionRef,
+    ) => Promise<void>;
+    /** Wait the whole window, for a test that expects nothing. */
+    readonly quietFor?: number;
+  },
+) => {
+  const before = recorder.envelopes().length;
+  const scope = await Effect.runPromise(Scope.make());
+  try {
+    const context = await Effect.runPromise(
+      Layer.buildWithScope(
+        claudeCodeHarness({
+          sdk: spawningSdk(script),
+          instanceId: "cc-test-instance" as never,
+          controlTimeout: "2 seconds",
+          cliStopBounds: { terminateGrace: 300, killGrace: 500, poll: 10 },
+          recordDirectory: join(root, "records"),
+        }),
+        scope,
+      ).pipe(Effect.provide(LOGGERS)),
+    );
+    const harness = Context.get(context, AgentHarness);
+    const directory = join(root, `session-${options.sessionId}`);
+    const session = await Effect.runPromise(
+      Effect.tap(
+        harness.createSession({
+          title: "harness tags",
+          model: "claude-sonnet-5",
+          directory,
+          sessionId: options.sessionId,
+          multiTurn: true,
+        }),
+        () => harness.prompt(options.sessionId, "go"),
+      ).pipe(Effect.provide(LOGGERS)),
+    );
+    await options.then?.(harness, session);
+    const deadline = Date.now() + (options.quietFor ?? 4_000);
+    let events: readonly Record<string, unknown>[] = [];
+    while (Date.now() < deadline) {
+      events = await eventsSince(before);
+      if (events.length > 0 && options.quietFor === undefined) break;
+      await Bun.sleep(50);
+    }
+    return events;
+  } finally {
+    await Effect.runPromise(Scope.close(scope, Exit.void));
+  }
+};
+
 describe("harness failures are tagged source: harness (plan Task 3)", () => {
   test("a Claude Code CLI exiting non-zero: one event, tagged source: harness and the instance id", async () => {
-    const before = recorder.envelopes().length;
-    const scope = await Effect.runPromise(Scope.make());
-    try {
-      const context = await Effect.runPromise(
-        Layer.buildWithScope(
-          claudeCodeHarness({
-            sdk: spawningSdk("sleep 0.2; exit 3"),
-            instanceId: "cc-test-instance" as never,
-            controlTimeout: "2 seconds",
-            cliStopBounds: { terminateGrace: 300, killGrace: 500, poll: 10 },
-            recordDirectory: join(root, "records"),
-          }),
-          scope,
-        ).pipe(Effect.provide(LOGGERS)),
-      );
-      const harness = Context.get(context, AgentHarness);
-      const directory = join(root, "session");
-      await Effect.runPromise(
-        Effect.tap(
-          harness.createSession({
-            title: "harness tags",
-            model: "claude-sonnet-5",
-            directory,
-            sessionId: SESSION,
-            multiTurn: true,
-          }),
-          () => harness.prompt(SESSION, "go"),
-        ).pipe(Effect.provide(LOGGERS)),
-      );
-      const deadline = Date.now() + 10_000;
-      let events: readonly Record<string, unknown>[] = [];
-      while (Date.now() < deadline) {
-        events = await eventsSince(before);
-        if (events.length > 0) break;
-        await Bun.sleep(50);
-      }
+    const events = await runCli("sleep 0.2; exit 3", { sessionId: SESSION });
+    expect(events).toHaveLength(1);
+    expect(events[0]?.["tags"]).toMatchObject({
+      source: "harness",
+      instance: "cc-test-instance",
+      sessionId: SESSION,
+    });
+    expect(events[0]?.["level"]).toBe("error");
+    expect(JSON.stringify(events[0])).toContain("exited with code 3");
+  });
+
+  // er fix 1, M1: an OOM kill under the instance's memoryMax is a SIGKILL, and a SIGTERM
+  // from outside bit is no stop bit asked for.
+  for (const signal of ["SIGKILL", "SIGTERM"] as const) {
+    test(`a Claude Code CLI killed by ${signal}: one event, tagged, naming the signal`, async () => {
+      const sessionId = `77777777-0000-4000-8000-0000000001${signal === "SIGKILL" ? "e9" : "ea"}`;
+      const events = await runCli(`sleep 0.2; kill -${signal.slice(3)} $$`, {
+        sessionId,
+      });
       expect(events).toHaveLength(1);
       expect(events[0]?.["tags"]).toMatchObject({
         source: "harness",
         instance: "cc-test-instance",
-        sessionId: SESSION,
+        sessionId,
       });
       expect(events[0]?.["level"]).toBe("error");
-      expect(JSON.stringify(events[0])).toContain("exited with code 3");
-    } finally {
-      await Effect.runPromise(Scope.close(scope, Exit.void));
-    }
+      expect(JSON.stringify(events[0])).toContain(`on ${signal}`);
+    });
+  }
+
+  test("a session bit ends itself — its CLI stopped by bit's own SIGTERM — reports nothing", async () => {
+    const sessionId = "77777777-0000-4000-8000-0000000001eb";
+    const events = await runCli("sleep 30", {
+      sessionId,
+      then: async (harness, session) => {
+        await Bun.sleep(200);
+        await Effect.runPromise(
+          harness.endSession(session).pipe(Effect.provide(LOGGERS)),
+        );
+      },
+      quietFor: 1_500,
+    });
+    expect(events).toHaveLength(0);
   });
 
   test("an error the harness narrates is reported as a failed turn; a process exit's narration is not reported twice", async () => {
