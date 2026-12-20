@@ -107,7 +107,7 @@ import {
 } from "../harness/resolver";
 import { roleDirectory } from "../harness/roleDirectory";
 import { McpCredentials } from "../mcp/credentials";
-import { FleetStore } from "../persistence/fleet";
+import { FleetStore, readyForPickup } from "../persistence/fleet";
 import { LEAVE_KINDS } from "../persistence/goalLoopStore";
 import { newTriageRunId } from "../persistence/identifier";
 import {
@@ -932,6 +932,8 @@ export const triageLayer = (options?: {
         for (const target of targets) {
           if (target.archivedAt !== undefined) continue;
           const targetId = target.targetId;
+          // Unavailable (folder gone, migration failed): the UI says so; nothing to pick up.
+          if (!(yield* readyForPickup(fleet, targetId))) continue;
           yield* Effect.gen(function* () {
             const left = yield* withStore(targetId, (store) =>
               store.interruptedTriages(targetId),

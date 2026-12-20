@@ -30,6 +30,7 @@ import {
   Duration,
   Effect,
   Layer,
+  Logger,
   ManagedRuntime,
   Redacted,
 } from "effect";
@@ -46,6 +47,8 @@ import { STUB_INSTANCE, stubHarness } from "../harness/stubHarness";
 import { HarnessResolver } from "../harness/resolver";
 import { McpCredentials } from "../mcp/credentials";
 import { FleetStore, HUNT_FILE, fleetRootsAt } from "../persistence/fleet";
+import { startRecorder } from "../errors/recorder";
+import { initErrorReporting, reportingLogger } from "../errors/reporting";
 import { multiCaseInput, openStartedGoal } from "../persistence/fixtures";
 import {
   callerScopeOf,
@@ -383,9 +386,14 @@ const world = (options?: {
   readonly messages?: readonly MessageEntry[];
   /** The instance's harness driver (Follow-ups M, item 5): the stub's own by default. */
   readonly driver?: DriverKind;
+  /**
+   * A fleet an earlier world set up: this one is the next start of the same server, so
+   * nothing is registered or seeded again (er, R1-L2).
+   */
+  readonly fleetRoot?: string;
 }) => {
   const root = scratch("bit-reports-");
-  const fleetRoot = join(root, "fleet");
+  const fleetRoot = options?.fleetRoot ?? join(root, "fleet");
   const workspace = join(root, "work");
   const attemptFolder = join(workspace, "attempts", "att-1");
   mkdirSync(join(attemptFolder, "proofs"), { recursive: true });
@@ -565,13 +573,17 @@ const world = (options?: {
   const ready = runtime.runPromise(
     Effect.gen(function* () {
       const registry = yield* FleetStore;
-      yield* registry.register({
-        targetId: TARGET,
-        name: "Acme",
-        scopeNote: "the local fixture only",
-        workspacePath: workspace,
-      });
+      const restart = options?.fleetRoot !== undefined;
+      if (!restart)
+        yield* registry.register({
+          targetId: TARGET,
+          name: "Acme",
+          scopeNote: "the local fixture only",
+          workspacePath: workspace,
+        });
       yield* registry.migrateFleet();
+      // A restart's world has its target from the first start, or none it can open.
+      if (restart) return;
       yield* seedEveryTargetsTestAgents;
       const targets = yield* TargetStores;
       const credentials = yield* McpCredentials;
@@ -1176,6 +1188,47 @@ describe("what a stopped server left (F6b-1 recovery)", () => {
       }),
     );
   };
+
+  test("a target that is not ready at start is skipped: no ERROR, nothing reported (er, R1-L2)", async () => {
+    const first = world();
+    await first.ready;
+    await leftRunning(first);
+    // The disk the target lived on is unplugged while the server is stopped.
+    const directory = await first.runtime.runPromise(
+      Effect.map(FleetStore, (fleet) => fleet.paths.targetDirectory(TARGET)),
+    );
+    await first.runtime.dispose();
+    renameSync(directory, `${directory}.unplugged`);
+    const each = world({ fleetRoot: first.fleetRoot });
+    await each.ready;
+    const recorder = await startRecorder();
+    const reporter = initErrorReporting({
+      dsn: recorder.dsn,
+      release: "bit@0.0.0-test",
+      environment: "test",
+      processHandlers: false,
+    })!;
+    const levels: string[] = [];
+    const capture = Logger.make((options) => {
+      levels.push(options.logLevel);
+    });
+    try {
+      await each.runtime.runPromise(
+        Effect.flatMap(ReportReview, (review) => review.begin).pipe(
+          Effect.provide(Logger.layer([capture, reportingLogger(reporter)])),
+        ),
+      );
+      await reporter.flush(2_000);
+      expect(recorder.envelopes()).toHaveLength(0);
+      expect(
+        levels.filter((level) => level === "Error" || level === "Warn"),
+      ).toEqual([]);
+    } finally {
+      await reporter.close(2_000);
+      await recorder.stop();
+      await each.runtime.dispose();
+    }
+  });
 
   test("at start: its open run is closed and not counted, a fresh check runs, and it goes on to acceptance", async () => {
     const each = world({

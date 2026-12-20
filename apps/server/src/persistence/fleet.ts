@@ -1425,3 +1425,36 @@ export const targetStoreLayer = (
       return ObservationStore.layer(file);
     }),
   );
+
+/**
+ * Whether a start-up pickup (the triage's, the reports') should look at `targetId`: its
+ * file is there and migrated — what {@link FleetStore}'s `huntFileFor` opens.
+ *
+ * A target that is **not ready** — its folder missing (an unplugged disk), or a migration
+ * that failed — is skipped, not tried. The operator already sees it as unavailable in the
+ * UI, and trying it made each pickup log an ERROR at every start, which with error
+ * reporting on is two reports per such target per start for a state nothing new happened
+ * to (er, R1-L2). The goal loop's own sweep likewise passes such targets by.
+ *
+ * Only that answer skips. A control database that will not answer is not "not ready": the
+ * pickup goes ahead and its failure is reported, because that is a new fault.
+ */
+export const readyForPickup = (
+  fleet: FleetStore["Service"],
+  targetId: string,
+): Effect.Effect<boolean> =>
+  fleet.huntFileFor(targetId).pipe(
+    Effect.as(true),
+    Effect.catchTag("FleetError", (error) =>
+      error.reason === "target_unavailable"
+        ? Effect.andThen(
+            Effect.logDebug("a target that is not ready is skipped at start", {
+              targetId,
+              detail: error.detail,
+            }),
+            Effect.succeed(false),
+          )
+        : Effect.succeed(true),
+    ),
+    Effect.catchTag("DatabaseError", () => Effect.succeed(true)),
+  );

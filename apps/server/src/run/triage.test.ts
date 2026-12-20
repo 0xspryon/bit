@@ -5,7 +5,7 @@
  * Re-triage, and what a stopped server left — one automatic re-triage, never two.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -19,6 +19,7 @@ import {
   Effect,
   Fiber,
   Layer,
+  Logger,
   ManagedRuntime,
   PubSub,
   Redacted,
@@ -33,6 +34,8 @@ import { STUB_INSTANCE, stubHarness } from "../harness/stubHarness";
 import { HarnessResolver } from "../harness/resolver";
 import { McpCredentials } from "../mcp/credentials";
 import { FleetStore, fleetRootsAt } from "../persistence/fleet";
+import { startRecorder } from "../errors/recorder";
+import { initErrorReporting, reportingLogger } from "../errors/reporting";
 import { multiCaseInput, openStartedGoal } from "../persistence/fixtures";
 import {
   callerScopeOf,
@@ -113,10 +116,15 @@ const world = (options?: {
   readonly messages?: readonly MessageEntry[];
   /** The instance's harness driver (Follow-ups M, item 5): the stub's own by default. */
   readonly driver?: DriverKind;
+  /**
+   * A fleet an earlier world set up: this one is the next start of the same server, so
+   * nothing is registered or seeded again (er, R1-L2).
+   */
+  readonly root?: string;
 }) => {
   const scratch = mkdtempSync(join(tmpdir(), "bit-triage-"));
   scratches.push(scratch);
-  const root = join(scratch, "fleet");
+  const root = options?.root ?? join(scratch, "fleet");
   const workspace = join(scratch, "work");
   mkdirSync(workspace, { recursive: true });
   const script = [...(options?.script ?? [])];
@@ -286,14 +294,15 @@ const world = (options?: {
   const ready = runtime.runPromise(
     Effect.gen(function* () {
       const registry = yield* FleetStore;
-      yield* registry.register({
-        targetId: TARGET,
-        name: "Acme",
-        scopeNote: "the local fixture only",
-        workspacePath: workspace,
-      });
+      if (options?.root === undefined)
+        yield* registry.register({
+          targetId: TARGET,
+          name: "Acme",
+          scopeNote: "the local fixture only",
+          workspacePath: workspace,
+        });
       yield* registry.migrateFleet();
-      yield* seedEveryTargetsTestAgents;
+      if (options?.root === undefined) yield* seedEveryTargetsTestAgents;
       const targets = yield* TargetStores;
       const credentials = yield* McpCredentials;
       const triage = yield* Triage;
@@ -331,6 +340,8 @@ const world = (options?: {
         ),
       );
       yield* Deferred.await(listening);
+      // A restart's world has its target's goal from the first start, or no target at all.
+      if (options?.root !== undefined) return;
       yield* withTargetStore(targets, TARGET, (store) =>
         Effect.gen(function* () {
           yield* openStartedGoal(
@@ -408,6 +419,7 @@ const world = (options?: {
     );
 
   return {
+    root,
     runtime,
     ready,
     recorder,
@@ -1480,6 +1492,47 @@ describe("a pending positive checked again", () => {
 });
 
 describe("what a stopped server left", () => {
+  test("a target that is not ready at start is skipped: no ERROR, nothing reported (er, R1-L2)", async () => {
+    const first = world({ script: [] });
+    await first.ready;
+    // The disk the target lived on is unplugged while the server is stopped.
+    const directory = await first.runtime.runPromise(
+      Effect.map(FleetStore, (fleet) => fleet.paths.targetDirectory(TARGET)),
+    );
+    await first.runtime.dispose();
+    renameSync(directory, `${directory}.unplugged`);
+    // The next start: the sweep finds the target unavailable.
+    const each = world({ script: [], root: first.root });
+    await each.ready;
+    const recorder = await startRecorder();
+    const reporter = initErrorReporting({
+      dsn: recorder.dsn,
+      release: "bit@0.0.0-test",
+      environment: "test",
+      processHandlers: false,
+    })!;
+    const levels: string[] = [];
+    const capture = Logger.make((options) => {
+      levels.push(options.logLevel);
+    });
+    try {
+      await each.runtime.runPromise(
+        Effect.flatMap(Triage, (triage) => triage.begin).pipe(
+          Effect.provide(Logger.layer([capture, reportingLogger(reporter)])),
+        ),
+      );
+      await reporter.flush(2_000);
+      expect(recorder.envelopes()).toHaveLength(0);
+      expect(
+        levels.filter((level) => level === "Error" || level === "Warn"),
+      ).toEqual([]);
+    } finally {
+      await reporter.close(2_000);
+      await recorder.stop();
+      await each.runtime.dispose();
+    }
+  });
+
   test("a claim it was checking is recorded pending and re-triaged once at start; a second start re-triages nothing", async () => {
     const each = world({
       script: [{ _tag: "verdict", verdict: "valid", reason: "5010 shows it." }],
