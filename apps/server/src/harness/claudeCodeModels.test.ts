@@ -1285,33 +1285,28 @@ describe("a model listing that fails is reported once per run of failures (er fi
         Effect.scoped(
           Effect.gen(function* () {
             const harness = yield* AgentHarness;
-            const ask = async () => {
-              await Bun.sleep(5);
-              await Effect.runPromise(
-                (harness.instance.refreshModels ?? Effect.void).pipe(
-                  Effect.provide(probe.layer),
-                ),
-              );
-            };
-            yield* Effect.promise(async () => {
-              await ask();
-              await ask();
-              await ask();
-              expect(modelLister.asked.length).toBeGreaterThanOrEqual(3);
-              const once = await unlisted();
-              expect(once).toHaveLength(1);
-              expect(once[0]?.["level"]).toBe("warning");
-              expect(once[0]?.["tags"]).toMatchObject({
-                source: "harness",
-                instance: "cc-unlisted",
-              });
-              failing = false;
-              await ask();
-              failing = true;
-              await ask();
-              await ask();
-              expect(await unlisted()).toHaveLength(2);
+            const ask = Effect.andThen(
+              Effect.sleep("5 millis"),
+              harness.instance.refreshModels ?? Effect.void,
+            );
+            const reported = Effect.promise(unlisted);
+            yield* ask;
+            yield* ask;
+            yield* ask;
+            expect(modelLister.asked.length).toBeGreaterThanOrEqual(3);
+            const once = yield* reported;
+            expect(once).toHaveLength(1);
+            expect(once[0]?.["level"]).toBe("warning");
+            expect(once[0]?.["tags"]).toMatchObject({
+              source: "harness",
+              instance: "cc-unlisted",
             });
+            failing = false;
+            yield* ask;
+            failing = true;
+            yield* ask;
+            yield* ask;
+            expect(yield* reported).toHaveLength(2);
           }).pipe(
             Effect.provide(
               claudeCodeHarness({

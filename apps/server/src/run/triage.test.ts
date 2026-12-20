@@ -218,7 +218,7 @@ const world = (options?: {
     prompt: (sessionId, text) =>
       Effect.gen(function* () {
         if (options?.refuse === "prompt")
-          return yield* Effect.fail(refusedBy("session.prompt"));
+          return yield* refusedBy("session.prompt");
         recorder.prompts.push(text);
         const next = script.shift() ?? { _tag: "silent" as const };
         const done = idle.get(sessionId);

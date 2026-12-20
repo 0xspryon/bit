@@ -114,14 +114,14 @@ const eventsSince = async (before: number) => {
 
 /**
  * Runs the Claude Code driver over a CLI that is `script`, prompts it once, then hands the
- * harness to `then` (which may end the session) and returns the events recorded within
+ * harness to `afterPrompt` (which may end the session) and returns the events recorded within
  * `waitMillis`, or as soon as one arrives when `waitMillis` is a deadline for the first.
  */
 const runCli = async (
   script: string,
   options: {
     readonly sessionId: string;
-    readonly then?: (
+    readonly afterPrompt?: (
       harness: AgentHarness["Service"],
       session: SessionRef,
     ) => Promise<void>;
@@ -158,7 +158,7 @@ const runCli = async (
         () => harness.prompt(options.sessionId, "go"),
       ).pipe(Effect.provide(LOGGERS)),
     );
-    await options.then?.(harness, session);
+    await options.afterPrompt?.(harness, session);
     const deadline = Date.now() + (options.quietFor ?? 4_000);
     let events: readonly Record<string, unknown>[] = [];
     while (Date.now() < deadline) {
@@ -225,7 +225,7 @@ describe("harness failures are tagged source: harness (plan Task 3)", () => {
     const sessionId = "77777777-0000-4000-8000-0000000001eb";
     const events = await runCli("sleep 30", {
       sessionId,
-      then: async (harness, session) => {
+      afterPrompt: async (harness, session) => {
         await Bun.sleep(200);
         await Effect.runPromise(
           harness.endSession(session).pipe(Effect.provide(LOGGERS)),
