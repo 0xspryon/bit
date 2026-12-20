@@ -212,38 +212,45 @@
       {onpaste}></textarea>
   {/if}
   <div class="strip">
-    {#if composer.closed === undefined && files !== undefined}
-      <!--
+    <!--
+      The chips in a box of their own that takes what the controls leave and wraps (er, D1):
+      at 768 an ended attempt's agent pill and model chip, with its full-access mark, are
+      wider than the row, and in one unwrapped line they ran under the Send button. They
+      now go onto a second line, and Send keeps its place at the right.
+    -->
+    <div class="strip-items">
+      {#if composer.closed === undefined && files !== undefined}
+        <!--
         The picker behind the `+`, out of the Tab order (chat shell review 1): it is hidden,
         so a Tab stop on it is a stop on nothing the operator can see; the `+` opens it.
       -->
-      <label class="visually-hidden" for="{id}-attach"
-        >Attach files to this message</label
-      >
-      <input
-        bind:this={picker}
-        id="{id}-attach"
-        class="visually-hidden"
-        tabindex="-1"
-        type="file"
-        multiple
-        disabled={composer.blocked}
-        onchange={chosen}
-      />
-      <button
-        bind:this={attachButton}
-        class="icon-btn"
-        type="button"
-        disabled={composer.blocked}
-        aria-label="Attach files"
-        title="Attach files: drop or paste them here, or pick them. Images go to the model as images; any file goes as its path."
-        onclick={() => picker?.click()}
-      >
-        <IconPlus width="14" height="14" />
-      </button>
-    {/if}
-    {@render strip?.()}
-    <span class="grow"></span>
+        <label class="visually-hidden" for="{id}-attach"
+          >Attach files to this message</label
+        >
+        <input
+          bind:this={picker}
+          id="{id}-attach"
+          class="visually-hidden"
+          tabindex="-1"
+          type="file"
+          multiple
+          disabled={composer.blocked}
+          onchange={chosen}
+        />
+        <button
+          bind:this={attachButton}
+          class="icon-btn"
+          type="button"
+          disabled={composer.blocked}
+          aria-label="Attach files"
+          title="Attach files: drop or paste them here, or pick them. Images go to the model as images; any file goes as its path."
+          onclick={() => picker?.click()}
+        >
+          <IconPlus width="14" height="14" />
+        </button>
+      {/if}
+      {@render strip?.()}
+    </div>
     {#if composer.closed === undefined && sendable}
       {#if nearLimit && maxChars !== undefined}
         <span
@@ -352,8 +359,18 @@
     align-items: center;
     gap: 8px;
   }
-  .grow {
-    flex: 1;
+  /* What the controls leave, never more: chips that do not fit wrap inside it. */
+  .strip-items {
+    display: flex;
+    flex: 1 1 0;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+    min-width: 0;
+  }
+  /* A chip alone on its line is no wider than the line; its parts ellipse (ModelChip). */
+  .strip-items > :global(*) {
+    max-width: 100%;
   }
 
   /* The message's length, once it nears the limit: a figure, so it never gives way. */
