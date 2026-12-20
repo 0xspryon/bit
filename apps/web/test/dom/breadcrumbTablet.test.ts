@@ -29,7 +29,9 @@ import { mountInto, settle, type Mounted } from "./dom";
 
 let mounted: Mounted[] = [];
 afterEach(() => {
-  for (const each of mounted) each.destroy();
+  // Undone newest first: two widths in one test put back 768 last, not the suite's 1024,
+  // and every later file then ran at 768 (the sub-agents chip went compact).
+  for (const each of [...mounted].reverse()) each.destroy();
   mounted = [];
 });
 
