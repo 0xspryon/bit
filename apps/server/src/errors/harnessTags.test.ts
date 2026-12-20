@@ -9,7 +9,8 @@
  * logger alone.
  */
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -27,9 +28,14 @@ import {
   type HarnessQuery,
 } from "../harness/claudeCodeClient";
 import { failedTurnLog } from "../harness/harnessFailure";
+import { InstanceId } from "../harness/identity";
+import { piHarness } from "../harness/piClient";
+import { fakeModelsJson, startFakeModel } from "../harness/piFakeModel";
 import { PROCESS_EXIT_ENTRY } from "../harness/processExit";
 import { itemsOf, startRecorder } from "./recorder";
 import { initErrorReporting, reportingLogger } from "./reporting";
+
+const hasPi = spawnSync("pi", ["--version"], { stdio: "ignore" }).status === 0;
 
 const root = mkdtempSync(join(tmpdir(), "bit-harness-tags-"));
 const recorder = await startRecorder();
@@ -206,6 +212,168 @@ describe("harness failures are tagged source: harness (plan Task 3)", () => {
     });
     expect(events).toHaveLength(0);
   });
+
+  // er fix 1, L2: the drivers call `failedTurnLog` — removing the call fails these.
+  test("Claude Code: a provider refusal the CLI writes as an `error` frame is one failed-turn event, tagged", async () => {
+    const before = recorder.envelopes().length;
+    const sessionId = "77777777-0000-4000-8000-0000000001ec";
+    const refused = {
+      type: "assistant",
+      message: {
+        role: "assistant",
+        model: "<synthetic>",
+        content: [
+          { type: "text", text: "API Error: 401 token expired (er fix 1)" },
+        ],
+      },
+      error: "authentication_failed",
+      parent_tool_use_id: null,
+      session_id: sessionId,
+      uuid: "00000000-0000-4000-8000-00000000fffd",
+    } as unknown as SDKMessage;
+    const done = {
+      type: "result",
+      subtype: "success",
+      is_error: false,
+      duration_ms: 1,
+      duration_api_ms: 1,
+      num_turns: 1,
+      result: "",
+      total_cost_usd: 0,
+      usage: { input_tokens: 1, output_tokens: 1 },
+      modelUsage: {},
+      permission_denials: [],
+      session_id: sessionId,
+      uuid: "00000000-0000-4000-8000-00000000fffc",
+    } as unknown as SDKMessage;
+    const sdk: ClaudeCodeSdk = {
+      query: ({ prompt }) => {
+        let pulled: (() => void) | undefined;
+        const promptPulled = new Promise<void>((resolve) => {
+          pulled = resolve;
+        });
+        void (async () => {
+          for await (const message of prompt) {
+            void message;
+            pulled?.();
+          }
+        })();
+        return {
+          setMcpServers: async () => ({}),
+          interrupt: async () => undefined,
+          stopTask: async () => undefined,
+          getContextUsage: async () => ({}),
+          setModel: async () => undefined,
+          applyFlagSettings: async () => undefined,
+          close: () => undefined,
+          [Symbol.asyncIterator]: async function* () {
+            await promptPulled;
+            yield refused;
+            yield done;
+          },
+        } satisfies HarnessQuery;
+      },
+      sessionMessages: () => Promise.resolve([]),
+      sessionInfo: () => Promise.resolve(undefined),
+      subagentMessages: () => Promise.resolve([]),
+      listSubagents: () => Promise.resolve([]),
+    };
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const harness = yield* AgentHarness;
+          yield* harness.createSession({
+            title: "turn failure",
+            model: "claude-sonnet-5",
+            directory: join(root, "turn-failure"),
+            sessionId,
+          });
+          yield* harness.prompt(sessionId, "go");
+          yield* Effect.exit(harness.waitForIdle(sessionId));
+        }).pipe(
+          Effect.provide(
+            claudeCodeHarness({
+              sdk,
+              instanceId: "cc-test-instance" as never,
+              controlTimeout: "2 seconds",
+              recordDirectory: join(root, "records-turn"),
+            }),
+          ),
+        ),
+      ).pipe(Effect.provide(LOGGERS)),
+    );
+    const events = await eventsSince(before);
+    expect(events).toHaveLength(1);
+    expect(events[0]?.["tags"]).toMatchObject({
+      source: "harness",
+      instance: "cc-test-instance",
+      sessionId,
+    });
+    expect(JSON.stringify(events[0])).toContain("a harness turn failed");
+    expect(JSON.stringify(events[0])).toContain("401 token expired");
+  });
+
+  test.skipIf(!hasPi)(
+    "Pi: a provider refusal that ends the turn is one failed-turn event, tagged",
+    async () => {
+      const model = startFakeModel();
+      const agentDir = join(root, "pi-agent");
+      mkdirSync(agentDir, { recursive: true });
+      writeFileSync(join(agentDir, "models.json"), fakeModelsJson(model.url));
+      const work = join(root, "pi-work");
+      mkdirSync(work, { recursive: true });
+      const before = recorder.envelopes().length;
+      try {
+        await Effect.runPromise(
+          Effect.scoped(
+            Effect.gen(function* () {
+              const harness = yield* AgentHarness;
+              const sessionId = harness.newSessionId();
+              const ref = yield* harness.createSession({
+                permissions: { "claude-code": "full", pi: "full" },
+                title: "turn failure",
+                model: "fake/fake-1",
+                directory: work,
+                sessionId,
+                multiTurn: true,
+              });
+              yield* harness.prompt(
+                sessionId,
+                `SCRIPT:${JSON.stringify([{ status: 400, error: "invalid api key (er fix 1)" }])}`,
+              );
+              yield* Effect.exit(harness.waitForIdle(sessionId));
+              yield* harness.endSession(ref);
+            }).pipe(
+              Effect.provide(
+                piHarness({
+                  instanceId: InstanceId.make("pi-test-instance"),
+                  displayName: "Pi test",
+                  agentDir,
+                  recordDirectory: join(root, "pi-records"),
+                  stopBounds: {
+                    terminateGrace: 1_000,
+                    killGrace: 1_000,
+                    poll: 25,
+                  },
+                }),
+              ),
+            ),
+          ).pipe(Effect.provide(LOGGERS)),
+        );
+        const events = await eventsSince(before);
+        expect(events).toHaveLength(1);
+        expect(events[0]?.["tags"]).toMatchObject({
+          source: "harness",
+          instance: "pi-test-instance",
+        });
+        expect(JSON.stringify(events[0])).toContain("a harness turn failed");
+        expect(JSON.stringify(events[0])).toContain("invalid api key");
+      } finally {
+        await model.stop();
+      }
+    },
+    30_000,
+  );
 
   test("an error the harness narrates is reported as a failed turn; a process exit's narration is not reported twice", async () => {
     const before = recorder.envelopes().length;
