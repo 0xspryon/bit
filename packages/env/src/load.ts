@@ -32,6 +32,7 @@ import {
   type SettingKey,
   type Settings,
 } from "./catalogue";
+import { parseDsn } from "./dsn";
 import { resolveSettingPath } from "./paths";
 
 /**
@@ -116,6 +117,8 @@ export const expectedOf = (type: EnvType): string => {
       return "a positive whole number";
     case "flag":
       return "a flag: 1/0, on/off, true/false, yes/no or y/n";
+    case "dsn":
+      return "a DSN with a key and a project id, such as https://<key>@<host>/<project id>";
     case "enumList":
       return `a comma-separated list of ${type.choices.join(", ")}`;
     case "continuation":
@@ -148,6 +151,15 @@ const configOf = (entry: EnvEntry<unknown>): Config.Config<unknown> => {
       return Config.schema(Schema.Int.check(Schema.isGreaterThan(0)), name);
     case "flag":
       return Config.Boolean(name);
+    case "dsn":
+      return Config.schema(
+        Schema.Trim.check(
+          Schema.makeFilter(
+            (raw: string) => parseDsn(raw) !== undefined || "not a DSN",
+          ),
+        ),
+        name,
+      );
     case "enumList":
       return Config.schema(
         Schema.String.check(

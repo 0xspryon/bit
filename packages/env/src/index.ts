@@ -5,6 +5,7 @@
  */
 export * from "./catalogue";
 export * from "./load";
+export { envelopeUrlOf, parseDsn, type ParsedDsn } from "./dsn";
 export { resolveSettingPath } from "./paths";
 export { DEV_PORT } from "./devPort";
 export { devProxyTarget } from "./devProxy";
