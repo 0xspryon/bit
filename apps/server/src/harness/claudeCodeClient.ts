@@ -259,6 +259,7 @@ import {
   asHarnessFailure,
   detachedRunner,
   failedTurnLog,
+  modelListingWarning,
 } from "./harnessFailure";
 
 /**
@@ -4453,6 +4454,7 @@ export const claudeCodeHarness = (
         readonly rows: readonly ModelInfo[] | undefined;
       }
       let modelAnswer: ModelAnswer = { rows: undefined };
+      const unlisted = modelListingWarning(failureInstance);
       const askCli: Effect.Effect<ModelAnswer> =
         lister === undefined
           ? Effect.succeed({ rows: undefined })
@@ -4472,9 +4474,10 @@ export const claudeCodeHarness = (
               exitGrace: options.modelListExitGrace ?? MODEL_PROBE_EXIT_GRACE,
             }).pipe(
               Effect.map((rows): ModelAnswer => ({ rows })),
+              Effect.tap(() => unlisted.listed),
               Effect.catchCause((cause) =>
                 Effect.as(
-                  Effect.logWarning(
+                  unlisted.failed(
                     "Claude Code did not list its models; no models or thinking levels are offered until it does",
                     { instanceId: options.instanceId, cause },
                   ),

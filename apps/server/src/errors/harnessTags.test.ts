@@ -10,7 +10,13 @@
  */
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -373,6 +379,72 @@ describe("harness failures are tagged source: harness (plan Task 3)", () => {
       }
     },
     30_000,
+  );
+
+  // er fix 1, L1: a Pi that cannot list its models is reported once per run of failures.
+  test.skipIf(!hasPi)(
+    "Pi: a model listing that fails is reported once, tagged; again only after a success",
+    async () => {
+      const model = startFakeModel();
+      const agentDir = join(root, "pi-unlisted");
+      mkdirSync(agentDir, { recursive: true });
+      writeFileSync(join(agentDir, "models.json"), fakeModelsJson(model.url));
+      const flag = join(agentDir, "broken");
+      const wrapper = join(agentDir, "pi-or-not");
+      writeFileSync(
+        wrapper,
+        `#!/bin/sh\n[ -e '${flag}' ] && exit 3\nexec pi "$@"\n`,
+      );
+      chmodSync(wrapper, 0o755);
+      const before = recorder.envelopes().length;
+      const unlisted = async () =>
+        (await eventsSince(before)).filter((event) =>
+          JSON.stringify(event).includes("did not list its models"),
+        );
+      try {
+        await Effect.runPromise(
+          Effect.scoped(
+            Effect.gen(function* () {
+              const harness = yield* AgentHarness;
+              const ask = Effect.andThen(
+                Effect.sleep("5 millis"),
+                harness.instance.refreshModels ?? Effect.void,
+              );
+              writeFileSync(flag, "");
+              yield* ask;
+              yield* ask;
+              yield* ask;
+              const once = yield* Effect.promise(unlisted);
+              expect(once).toHaveLength(1);
+              expect(once[0]?.["tags"]).toMatchObject({
+                source: "harness",
+                instance: "pi-unlisted",
+              });
+              rmSync(flag);
+              yield* ask;
+              writeFileSync(flag, "");
+              yield* ask;
+              yield* ask;
+              expect(yield* Effect.promise(unlisted)).toHaveLength(2);
+            }).pipe(
+              Effect.provide(
+                piHarness({
+                  instanceId: InstanceId.make("pi-unlisted"),
+                  displayName: "Pi unlisted",
+                  agentDir,
+                  binary: wrapper,
+                  modelListReuse: "1 millis",
+                  recordDirectory: join(root, "pi-unlisted-records"),
+                }),
+              ),
+            ),
+          ).pipe(Effect.provide(LOGGERS)),
+        );
+      } finally {
+        await model.stop();
+      }
+    },
+    60_000,
   );
 
   test("an error the harness narrates is reported as a failed turn; a process exit's narration is not reported twice", async () => {

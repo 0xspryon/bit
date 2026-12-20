@@ -221,6 +221,7 @@ import {
   asHarnessFailure,
   detachedRunner,
   failedTurnLog,
+  modelListingWarning,
 } from "./harnessFailure";
 import {
   HarnessDecodeError,
@@ -1088,6 +1089,7 @@ export const piHarness = (
        * {@link PI_MODELS_REUSE}. A failed ask leaves the catalogue unread, never the last
        * answer standing in for it.
        */
+      const unlistedWarning = modelListingWarning(failureInstance);
       const askModels: Effect.Effect<void> = Effect.asVoid(
         yield* Effect.cachedWithTTL(
           probePi(
@@ -1111,12 +1113,20 @@ export const piHarness = (
                 return failure;
               },
             }),
+            // Said once per run of failures, and reported as the harness's (er fix 1, L1).
             Effect.flatMap((failure) =>
               failure === undefined
-                ? Effect.void
-                : Effect.logWarning(
+                ? unlistedWarning.listed
+                : unlistedWarning.failed(
                     "Pi did not list its models; no models or thinking levels are offered until it does",
-                    { instanceId: options.instanceId, detail: failure.detail },
+                    {
+                      instanceId: options.instanceId,
+                      detail: failure.detail,
+                      cause: new HarnessFailed({
+                        kind: "models_unlisted",
+                        message: failure.detail,
+                      }),
+                    },
                   ),
             ),
           ),

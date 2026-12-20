@@ -21,7 +21,7 @@ import { PROCESS_EXIT_ENTRY } from "./processExit";
 
 /** What failed, in the harness. */
 export type HarnessFailureKind =
-  "process_exited" | "survived_kill" | "turn_failed";
+  "process_exited" | "survived_kill" | "turn_failed" | "models_unlisted";
 
 export class HarnessFailed extends Data.TaggedError("HarnessFailed")<{
   readonly kind: HarnessFailureKind;
@@ -133,4 +133,35 @@ export const logRefusedOpen = (
       harnessSide ? harnessAnnotations(instance) : { instance },
     ),
   );
+};
+
+/**
+ * The warning that an instance did not list its models, said **once per run of failures**
+ * (er fix 1, L1): the first failure is a Warning, tagged as a harness failure of
+ * `instance` and reported; every failure after it, until a listing succeeds, is a Debug
+ * line. A broken instance was asked on every model ask — the picker, the settings, a
+ * session's start — and sent 35 events in five minutes, each a repeat nothing new caused.
+ * What the UI shows does not change: an unread catalogue is unread however often it is
+ * said.
+ */
+export const modelListingWarning = (instance: string) => {
+  let failing = false;
+  return {
+    /** One failed listing: reported if it is the first since the last success. */
+    failed: (
+      message: string,
+      fields: Readonly<Record<string, unknown>>,
+    ): Effect.Effect<void> =>
+      Effect.suspend(() => {
+        if (failing) return Effect.logDebug(message, fields);
+        failing = true;
+        return Effect.logWarning(message, fields).pipe(
+          asHarnessFailure(instance),
+        );
+      }),
+    /** A listing that succeeded: the next failure is news again. */
+    listed: Effect.sync(() => {
+      failing = false;
+    }),
+  };
 };
