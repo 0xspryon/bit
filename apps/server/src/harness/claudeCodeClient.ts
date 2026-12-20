@@ -254,6 +254,13 @@ import {
   withExits,
   type ProcessExit,
 } from "./processExit";
+import {
+  HarnessFailed,
+  asHarnessFailure,
+  detachedRunner,
+  failedTurnLog,
+  modelListingWarning,
+} from "./harnessFailure";
 
 /**
  * What a Claude Code run names when nothing names a model: **the CLI's own `default`**
@@ -638,8 +645,15 @@ const listModelsContained = (
               // Kept on record, for the next boot's reaper.
               yield* Effect.logError(
                 "the CLI that listed Claude Code's models survived SIGKILL; it may still be running",
-                { instanceId: input.instanceId, pid: each.child.pid },
-              );
+                {
+                  instanceId: input.instanceId,
+                  pid: each.child.pid,
+                  cause: new HarnessFailed({
+                    kind: "survived_kill",
+                    message: `the model-listing CLI ${String(each.child.pid)} survived SIGKILL`,
+                  }),
+                },
+              ).pipe(asHarnessFailure(input.instanceId));
               return;
             }
             yield* releaseContained(each);
@@ -1579,6 +1593,11 @@ interface OwnedCli extends ContainedCli {
    * "gone when the end returns" still holds and the tree is not read twice per poll.
    */
   stopping: Deferred.Deferred<void> | undefined;
+  /**
+   * bit signalled this CLI itself — a stop or a forced end — so its exit, by whatever
+   * signal, is the one asked for and never reported as a harness failure (er fix 1, M1).
+   */
+  stopAsked: boolean;
 }
 
 /** One entry of {@link SessionRecord.tasks}. */
@@ -4310,6 +4329,12 @@ export const claudeCodeHarness = (
     AgentHarness,
     Effect.gen(function* () {
       const configDir = options.configDir;
+      // A process's callbacks run outside any Effect context: their logs go through the
+      // loggers this harness was built under, the error reporter's among them
+      // (`harnessFailure.ts`).
+      const runDetached = yield* detachedRunner;
+      const failureInstance: string =
+        options.instanceId ?? defaultInstanceIdForDriver(CLAUDE_CODE_DRIVER);
       /*
        * History reads go to a child process started with the instance's folder: the SDK's
        * readers find transcripts under the `CLAUDE_CONFIG_DIR` of the process they run in
@@ -4355,7 +4380,7 @@ export const claudeCodeHarness = (
               names: readLearnedModelNames(keptNames),
               learned: (names) => {
                 if (writeLearnedModelNames(keptNames, names)) return;
-                void Effect.runPromise(
+                void runDetached(
                   Effect.logWarning(
                     "could not keep the model names a Claude Code session reported; a restart shows the catalogue's aliases until a session reports them again",
                     { file: keptNames },
@@ -4429,6 +4454,7 @@ export const claudeCodeHarness = (
         readonly rows: readonly ModelInfo[] | undefined;
       }
       let modelAnswer: ModelAnswer = { rows: undefined };
+      const unlisted = modelListingWarning(failureInstance);
       const askCli: Effect.Effect<ModelAnswer> =
         lister === undefined
           ? Effect.succeed({ rows: undefined })
@@ -4448,9 +4474,10 @@ export const claudeCodeHarness = (
               exitGrace: options.modelListExitGrace ?? MODEL_PROBE_EXIT_GRACE,
             }).pipe(
               Effect.map((rows): ModelAnswer => ({ rows })),
+              Effect.tap(() => unlisted.listed),
               Effect.catchCause((cause) =>
                 Effect.as(
-                  Effect.logWarning(
+                  unlisted.failed(
                     "Claude Code did not list its models; no models or thinking levels are offered until it does",
                     { instanceId: options.instanceId, cause },
                   ),
@@ -4681,6 +4708,7 @@ export const claudeCodeHarness = (
       ): Effect.Effect<void> =>
         Effect.gen(function* () {
           const { child } = cli;
+          cli.stopAsked = true;
           const outcome = yield* stopOwnedChild(
             {
               pid: child.pid,
@@ -4704,8 +4732,16 @@ export const claudeCodeHarness = (
           if (outcome === "survived") {
             yield* Effect.logError(
               "an ended Claude Code session's CLI survived SIGKILL; it may still be running",
-              { sessionId: record.sessionId, pid: child.pid },
-            );
+              {
+                sessionId: record.sessionId,
+                pid: child.pid,
+                cause: new HarnessFailed({
+                  kind: "survived_kill",
+                  message: `the Claude Code CLI ${String(child.pid)} survived SIGKILL`,
+                  sessionId: record.sessionId,
+                }),
+              },
+            ).pipe(asHarnessFailure(failureInstance));
           } else if (outcome === "killed") {
             yield* Effect.logWarning(
               "an ended Claude Code session's CLI ignored SIGTERM and was killed",
@@ -4785,7 +4821,7 @@ export const claudeCodeHarness = (
           const cli: OwnedCli | undefined =
             contained === undefined
               ? undefined
-              : { child, ...contained, stopping: undefined };
+              : { child, ...contained, stopping: undefined, stopAsked: false };
           record.cli = cli;
           // See `OwnedCli.tree`. Unref'd: a CLI's watch must not keep the server alive.
           const watch =
@@ -4802,7 +4838,7 @@ export const claudeCodeHarness = (
             record.stderrTail = (record.stderrTail + data).slice(-STDERR_TAIL);
             // Diagnostics only. A line on the CLI's stderr is not an outcome, and this must
             // not be able to fail the run.
-            void Effect.runPromise(
+            void runDetached(
               Effect.logDebug("claude code stderr", {
                 sessionId: record.sessionId,
                 data,
@@ -4819,6 +4855,44 @@ export const claudeCodeHarness = (
             // a stop someone asked for.
             if (cli?.scope?.outOfMemoryNow() === true) {
               record.cliExit = `${record.cliExit}: the session ran out of ${options.memoryMax === undefined ? "memory" : `its memory limit (${options.memoryMax})`}`;
+            }
+            /*
+             * Not one this harness ended: a CLI that fails on its own says why on stderr,
+             * and one killed by a signal — the kernel for memory, a SIGKILL or SIGTERM from
+             * outside — is as much a harness failure (er fix 1, M1), as Pi's death is. A
+             * stop bit asked for itself — an end, a forced end, the layer's finalizer at
+             * shutdown — closes the session or marks the CLI first, and is not reported;
+             * an operator's Stop is an `interrupt()`, which leaves the CLI running.
+             *
+             * Decided before the clean-up below: stopping what a dead CLI left in its scope
+             * or group is a stop bit asks for, and marks the CLI as one (`stopAsked`). A
+             * real CLI always leaves its scope's watchers, so read after it, every death
+             * looked asked-for and none was reported (er fix 1, live check).
+             */
+            const failed = signal !== null || (code !== null && code !== 0);
+            if (failed && !record.closed && cli?.stopAsked !== true) {
+              record.cliFailed = true;
+              const outOfMemory = cli?.scope?.outOfMemoryNow() === true;
+              const exited = outOfMemory
+                ? "a Claude Code CLI's scope was killed for memory"
+                : signal !== null
+                  ? "a Claude Code CLI was killed by a signal bit did not send"
+                  : "a Claude Code CLI exited with a failure";
+              void runDetached(
+                Effect.logError(exited, {
+                  sessionId: record.sessionId,
+                  code,
+                  signal,
+                  unit: cli?.scope?.unit,
+                  memoryMax: options.memoryMax,
+                  stderr: record.stderrTail,
+                  cause: new HarnessFailed({
+                    kind: "process_exited",
+                    message: `the Claude Code CLI exited ${signal === null ? `with code ${String(code)}` : `on ${signal}`}${outOfMemory ? ", out of memory" : ""}`,
+                    sessionId: record.sessionId,
+                  }),
+                }).pipe(asHarnessFailure(failureInstance)),
+              ).catch(() => undefined);
             }
             if (cli !== undefined) {
               /*
@@ -4838,11 +4912,11 @@ export const claudeCodeHarness = (
                 if (!cli.tree.alive()) {
                   record.cli = undefined;
                   forgetIfFinished(record);
-                  void Effect.runPromise(releaseContained(cli)).catch(
+                  void runDetached(releaseContained(cli)).catch(
                     () => undefined,
                   );
                 } else if (cli.stopping === undefined) {
-                  void Effect.runPromise(
+                  void runDetached(
                     Effect.andThen(
                       // A scope always holds its watchers for a moment after the CLI, so
                       // only a tracked tree's leftovers are news.
@@ -4865,21 +4939,9 @@ export const claudeCodeHarness = (
                 }
               }
             }
-            // Not one this harness ended: a CLI that fails on its own says why on stderr.
-            if (code !== null && code !== 0 && !record.closed) {
-              record.cliFailed = true;
-              void Effect.runPromise(
-                Effect.logWarning("a Claude Code CLI exited with a failure", {
-                  sessionId: record.sessionId,
-                  code,
-                  signal,
-                  stderr: record.stderrTail,
-                }),
-              ).catch(() => undefined);
-            }
           });
           if (cli !== undefined && !cli.ownsGroup && cli.scope === undefined) {
-            void Effect.runPromise(
+            void runDetached(
               Effect.logWarning(
                 "could not verify a Claude Code CLI leads its own process group; ending its session stops the CLI only, not the tools it started",
                 { sessionId: record.sessionId, pid },
@@ -4889,7 +4951,7 @@ export const claudeCodeHarness = (
           // Ended while the SDK was still starting it: nothing may run, so it is stopped as
           // soon as it exists.
           if (record.closed) {
-            void Effect.runPromise(stopCli(record)).catch(() => undefined);
+            void runDetached(stopCli(record)).catch(() => undefined);
           }
           return child;
         };
@@ -4959,14 +5021,14 @@ export const claudeCodeHarness = (
         if (!armed) return;
         record.interrupted = true;
         record.interruptMoved = false;
-        void Effect.runPromise(
+        void runDetached(
           Effect.logInfo(
             "a turn Claude Code opened on its own after a Stop all, to tell the agent of background work that was stopped, is stopped as it opens",
             { sessionId: record.sessionId, tasks: about },
           ),
         ).catch(() => undefined);
         live.interrupt().catch((cause: unknown) => {
-          void Effect.runPromise(
+          void runDetached(
             Effect.logWarning(
               "a Claude Code session would not stop the turn it opened about a sub-agent stopped before a Stop all; the turn runs",
               { sessionId: record.sessionId, detail: String(cause) },
@@ -5088,6 +5150,15 @@ export const claudeCodeHarness = (
                   }
                   for (const entry of narrate(message, outcome, record)) {
                     Queue.offerUnsafe(record.narration, entry);
+                    // An error the harness said — a provider refusal, a turn that broke or
+                    // spent its retries — is a harness failure for the error reporter.
+                    const failed = failedTurnLog(
+                      failureInstance,
+                      record.sessionId,
+                      entry,
+                    );
+                    if (failed !== undefined)
+                      void runDetached(failed).catch(() => undefined);
                   }
                   if (cut) {
                     Queue.offerUnsafe(
@@ -7020,6 +7091,7 @@ export const claudeCodeHarness = (
           const cli = record?.cli;
           if (record === undefined || cli === undefined) return "none" as const;
           const { child } = cli;
+          cli.stopAsked = true;
           const outcome = yield* stopOwnedChild(
             {
               pid: child.pid,

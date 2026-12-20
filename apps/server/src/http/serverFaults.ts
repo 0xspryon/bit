@@ -25,6 +25,11 @@
  * bearer token lives there) and never a body. A `DatabaseError` says its operation and the
  * driver's message, never a statement's parameters, and anything shaped like a bearer token
  * is masked anyway, so a message that quotes a header cannot carry one into the log.
+ *
+ * **The error reporter gets the whole cause** (release design §6): handed over through
+ * `ReportedCause` rather than as a log argument, which the console would print in full,
+ * with `method` and `path` annotations. The masking above is the console's; the operator
+ * asked for everything about an error to reach Rustrak.
  */
 import { Cause, Effect, Option } from "effect";
 import {
@@ -32,6 +37,8 @@ import {
   HttpServerRequest,
   type HttpServerResponse,
 } from "effect/http";
+
+import { ReportedCause } from "../errors/reportedCause";
 
 /** Masks anything shaped like a bearer token, wherever a message quoted one. */
 export const withoutSecrets = (text: string): string =>
@@ -150,10 +157,15 @@ export const logServerFaults = <E, R>(
       if (Option.isNone(cause) || onlyClientAbort(cause.value)) {
         return Effect.void;
       }
-      const said = `${request.method} ${pathOf(request.url)} answered ${String(response.status)}`;
+      const path = pathOf(request.url);
+      const said = `${request.method} ${path} answered ${String(response.status)}`;
       return Effect.logError(
         `${said}: ${withoutSecrets(causeLine(cause.value))}`,
       ).pipe(
+        // The whole cause to the error reporter (release design §6), handed over rather
+        // than logged so the console keeps its one line; method and path as tags.
+        Effect.provideService(ReportedCause, cause.value),
+        Effect.annotateLogs({ method: request.method, path }),
         Effect.andThen(
           Effect.logDebug(
             `${said}, in full: ${withoutSecrets(Cause.pretty(cause.value)).slice(0, DEBUG_BOUND)}`,

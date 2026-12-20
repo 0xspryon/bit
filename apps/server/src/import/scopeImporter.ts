@@ -171,6 +171,7 @@ import {
   type Conversations,
 } from "../conversation/conversations";
 import { lastAssistantText } from "../harness/agentHarness";
+import { logRefusedOpen } from "../harness/harnessFailure";
 import type {
   LiveAgentSession,
   LiveSessionCloseReason,
@@ -1375,14 +1376,17 @@ export class ScopeImporter extends Context.Service<
               ? {}
               : { uploads: request.uploads }),
           },
-          failed: (detail) =>
+          failed: (detail, failure) =>
             Effect.andThen(
               progress.settle({ importId, status: "failed", detail }),
-              Effect.logWarning("a scope import could not be opened", {
-                targetId: request.targetId,
-                importId,
-                detail,
-              }),
+              // The failure to the error reporter, not the console (er): one line there as
+              // before. A harness's own refusal is tagged as one; bit's are not.
+              logRefusedOpen(
+                "a scope import could not be opened",
+                { targetId: request.targetId, importId, detail },
+                harness.instance.instanceId,
+                failure,
+              ),
             ),
         });
 

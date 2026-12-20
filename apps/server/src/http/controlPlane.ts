@@ -51,7 +51,7 @@
  */
 import { SessionTasks } from "../agent/sessionTasks";
 import { LIVE_HEARTBEAT_SECONDS, apiPath, type Health } from "@bit/contracts";
-import { Context, Effect, Layer } from "effect";
+import { Context, Effect, Layer, Logger } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 
 import { McpCredentials } from "../mcp/credentials";
@@ -352,6 +352,12 @@ export class ControlPlaneEndpoint extends Context.Service<
         // store here was what made this process serve one target.
         const stores = yield* TargetStores;
         const credentials = yield* McpCredentials;
+        // The loggers this listener is built under, carried into the router's own
+        // runtime: `toWebHandler` runs every request in a context built from the
+        // application layer alone, so without this a route's log — a 5xx, a tool call
+        // that could not reach the store — goes to Effect's default console logger and
+        // never to the error reporter `main.ts` installs (release design §6).
+        const loggers = yield* Logger.CurrentLoggers;
 
         // Both route sets are built into one router, so `toWebHandler` returns a single
         // handler for the single listener below. Services are passed in rather than
@@ -414,6 +420,7 @@ export class ControlPlaneEndpoint extends Context.Service<
             options.networkRoutes ?? Layer.empty,
           ).pipe(Layer.provide(reach.network)),
         ).pipe(
+          Layer.provideMerge(Layer.succeed(Logger.CurrentLoggers, loggers)),
           Layer.provideMerge(Layer.succeed(TargetStores, stores)),
           Layer.provideMerge(Layer.succeed(McpCredentials, credentials)),
           Layer.provideMerge(Layer.succeed(McpCallCounter, counter)),

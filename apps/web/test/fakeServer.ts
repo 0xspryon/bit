@@ -1421,6 +1421,10 @@ export class FakeServer implements ServerClient {
   onSignOut: (baseUrl: string) => Answer<"signOut"> = () =>
     ok({ signedOut: true } as const);
 
+  /** `null` by default: a server without `BIT_ERROR_DSN`, so no test starts the SDK. */
+  onErrorReporting: (baseUrl: string) => Answer<"errorReporting"> = () =>
+    ok(null);
+
   onTargets: (baseUrl: string) => Answer<"targets"> = () => ok([]);
 
   onTarget: (baseUrl: string, targetId: string) => Answer<"target"> = (
@@ -2442,6 +2446,16 @@ export class FakeServer implements ServerClient {
     this.calls.push({ method: "setToken", args: [token] });
     this.token = token;
   };
+
+  /** Not logged: read by the error reporter's transport, never by a screen. */
+  currentToken = (): string | undefined => this.token;
+
+  /**
+   * Not logged either, so the many tests that read {@link calls} after a sign-in see the
+   * calls the screens make; it answers from {@link onErrorReporting}.
+   */
+  errorReporting = (baseUrl: string) =>
+    Promise.resolve(this.onErrorReporting(baseUrl));
 
   openSession = (baseUrl: string, password: string) =>
     this.record("openSession", [baseUrl, password], () =>

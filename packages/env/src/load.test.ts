@@ -61,9 +61,9 @@ describe("the catalogue", () => {
     expect(ENV_NAMES.length).toBeGreaterThanOrEqual(15);
   });
 
-  test("every entry is bit's own, and the password is its one secret", () => {
+  test("every entry is bit's own, and the password and the error DSN are its secrets", () => {
     expect(BIT_ONLY_NAMES).toEqual(ENV_NAMES);
-    expect(SECRET_NAMES).toEqual(["BIT_PASSWORD"]);
+    expect(SECRET_NAMES).toEqual(["BIT_PASSWORD", "BIT_ERROR_DSN"]);
   });
 
   test("every entry has a one-line description", () => {
@@ -99,6 +99,8 @@ describe("an unset variable takes its default", () => {
     expect(settings.uploadMaxFiles).toBe(100);
     expect(settings.uploadMaxImageBytes).toBe(10 * 1024 * 1024);
     expect(settings.uploadMaxTotalBytes).toBe(100 * 1024 * 1024);
+    expect(settings.errorDsn).toBeUndefined();
+    expect(settings.errorEnvironment).toBe("development");
   });
 
   test("the workspace root falls back to the working directory without HOME", () => {
@@ -538,6 +540,57 @@ describe("a secret is read once and deleted", () => {
     };
     loadSettingsSync(["port"], { environment });
     expect(environment["BIT_PASSWORD"]).toBe("kept");
+  });
+});
+
+describe("BIT_ERROR_DSN and BIT_ERROR_ENVIRONMENT (release design §6)", () => {
+  const DSN = "https://0123abcd@errors.example.test/7";
+
+  test("a DSN is read, then deleted from the environment it was read from", () => {
+    const environment: Record<string, string | undefined> = {
+      BIT_ERROR_DSN: ` ${DSN} `,
+      PORT: "3000",
+    };
+    expect(load(environment).errorDsn).toBe(DSN);
+    expect("BIT_ERROR_DSN" in environment).toBe(false);
+    expect(environment["PORT"]).toBe("3000");
+  });
+
+  test("a DSN with no key or no project id stops startup, naming the variable and never the value", () => {
+    for (const malformed of [
+      "https://errors.example.test/7",
+      "https://0123abcd@errors.example.test/",
+      "https://0123abcd@errors.example.test/project",
+      "ftp://0123abcd@errors.example.test/7",
+      "not a url at all, key secret-part",
+    ]) {
+      const environment: Record<string, string | undefined> = {
+        BIT_ERROR_DSN: malformed,
+      };
+      const error = refusal(environment);
+      expect(error.problems.map((problem) => problem.name)).toEqual([
+        "BIT_ERROR_DSN",
+      ]);
+      expect(error.message).toContain("BIT_ERROR_DSN=(secret, not shown)");
+      expect(error.message).toContain("a DSN with a key and a project id");
+      expect(error.message).not.toContain(malformed);
+      expect("BIT_ERROR_DSN" in environment).toBe(false);
+    }
+  });
+
+  test("the environment is release in a released build and development from source, unless set", () => {
+    const released = loadSettingsSync(["errorEnvironment"], {
+      environment: {},
+      released: true,
+    });
+    expect(released.errorEnvironment).toBe("release");
+    const source = loadSettingsSync(["errorEnvironment"], { environment: {} });
+    expect(source.errorEnvironment).toBe("development");
+    const set = loadSettingsSync(["errorEnvironment"], {
+      environment: { BIT_ERROR_ENVIRONMENT: "test" },
+      released: true,
+    });
+    expect(set.errorEnvironment).toBe("test");
   });
 });
 

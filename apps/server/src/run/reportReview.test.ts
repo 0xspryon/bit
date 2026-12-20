@@ -30,10 +30,12 @@ import {
   Duration,
   Effect,
   Layer,
+  Logger,
   ManagedRuntime,
   Redacted,
 } from "effect";
 
+import { reportingProbe } from "../errors/fixtures/reportingProbe";
 import { REPORT_VERDICT_HOLD_MS } from "@bit/contracts";
 import { CATALOGUE } from "@bit/env";
 
@@ -46,6 +48,8 @@ import { STUB_INSTANCE, stubHarness } from "../harness/stubHarness";
 import { HarnessResolver } from "../harness/resolver";
 import { McpCredentials } from "../mcp/credentials";
 import { FleetStore, HUNT_FILE, fleetRootsAt } from "../persistence/fleet";
+import { startRecorder } from "../errors/recorder";
+import { initErrorReporting, reportingLogger } from "../errors/reporting";
 import { multiCaseInput, openStartedGoal } from "../persistence/fixtures";
 import {
   callerScopeOf,
@@ -374,6 +378,16 @@ type Script =
   | { readonly _tag: "silent" }
   | { readonly _tag: "hang" };
 
+/** A harness's refusal: a provider that will not take the key, say (er fix 1, M3). */
+const refusedBy = (operation: string) =>
+  new HarnessTransportError({
+    operation,
+    status: 401,
+    tag: undefined,
+    detail: "scripted: the provider refused the key (expired)",
+    cause: undefined,
+  });
+
 const world = (options?: {
   readonly scripts?: Script[];
   readonly registered?: OperatorMcpServers;
@@ -383,9 +397,18 @@ const world = (options?: {
   readonly messages?: readonly MessageEntry[];
   /** The instance's harness driver (Follow-ups M, item 5): the stub's own by default. */
   readonly driver?: DriverKind;
+  /**
+   * A fleet an earlier world set up: this one is the next start of the same server, so
+   * nothing is registered or seeded again (er, R1-L2).
+   */
+  readonly fleetRoot?: string;
+  /** The harness refuses every checker session, or its one message (er fix 1, M3). */
+  readonly refuse?: "open" | "prompt";
+  /** Loggers installed beside the world's own, as `main.ts` installs the reporter's. */
+  readonly loggers?: Layer.Layer<never>;
 }) => {
   const root = scratch("bit-reports-");
-  const fleetRoot = join(root, "fleet");
+  const fleetRoot = options?.fleetRoot ?? join(root, "fleet");
   const workspace = join(root, "work");
   const attemptFolder = join(workspace, "attempts", "att-1");
   mkdirSync(join(attemptFolder, "proofs"), { recursive: true });
@@ -440,24 +463,26 @@ const world = (options?: {
         },
     ),
     createSession: (input) =>
-      Effect.sync(() => {
-        const id = input.sessionId ?? "ses_none";
-        const files: string[] = [];
-        if (existsSync(join(input.directory, "report.md")))
-          files.push("report.md");
-        if (existsSync(join(input.directory, "proofs", "185.txt")))
-          files.push("proofs/185.txt");
-        recorder.created.push({
-          sessionId: id,
-          title: input.title,
-          permissions: input.permissions,
-          readsOwnFolder: input.readsOwnFolder,
-          directory: input.directory,
-          files,
-        });
-        idle.set(id, Deferred.makeUnsafe<void>());
-        return { id };
-      }),
+      options?.refuse === "open"
+        ? Effect.fail(refusedBy("session.create"))
+        : Effect.sync(() => {
+            const id = input.sessionId ?? "ses_none";
+            const files: string[] = [];
+            if (existsSync(join(input.directory, "report.md")))
+              files.push("report.md");
+            if (existsSync(join(input.directory, "proofs", "185.txt")))
+              files.push("proofs/185.txt");
+            recorder.created.push({
+              sessionId: id,
+              title: input.title,
+              permissions: input.permissions,
+              readsOwnFolder: input.readsOwnFolder,
+              directory: input.directory,
+              files,
+            });
+            idle.set(id, Deferred.makeUnsafe<void>());
+            return { id };
+          }),
     registerMcpServer: (sessionId, _name, config) =>
       Effect.sync(() => {
         bearers.set(
@@ -470,6 +495,8 @@ const world = (options?: {
       }),
     prompt: (sessionId, text) =>
       Effect.gen(function* () {
+        if (options?.refuse === "prompt")
+          return yield* refusedBy("session.prompt");
         recorder.prompts.push(text);
         const next = scripts.shift() ?? { _tag: "silent" as const };
         const done = idle.get(sessionId);
@@ -529,7 +556,11 @@ const world = (options?: {
       ),
     ),
   );
-  const runtime = ManagedRuntime.make(layer);
+  const runtime = ManagedRuntime.make(
+    options?.loggers === undefined
+      ? layer
+      : layer.pipe(Layer.provideMerge(options.loggers)),
+  );
   const inStore = <A, E>(
     use: (store: ObservationStore["Service"]) => Effect.Effect<A, E>,
   ) =>
@@ -565,13 +596,17 @@ const world = (options?: {
   const ready = runtime.runPromise(
     Effect.gen(function* () {
       const registry = yield* FleetStore;
-      yield* registry.register({
-        targetId: TARGET,
-        name: "Acme",
-        scopeNote: "the local fixture only",
-        workspacePath: workspace,
-      });
+      const restart = options?.fleetRoot !== undefined;
+      if (!restart)
+        yield* registry.register({
+          targetId: TARGET,
+          name: "Acme",
+          scopeNote: "the local fixture only",
+          workspacePath: workspace,
+        });
       yield* registry.migrateFleet();
+      // A restart's world has its target from the first start, or none it can open.
+      if (restart) return;
       yield* seedEveryTargetsTestAgents;
       const targets = yield* TargetStores;
       const credentials = yield* McpCredentials;
@@ -698,6 +733,38 @@ const eventually = async (
   }
   return holds();
 };
+
+describe("a report check's session the harness refuses is reported (er fix 1, M3)", () => {
+  for (const refuse of ["open", "prompt"] as const) {
+    test(`refused at ${refuse}: each refusal one warning, tagged source: harness and the instance, with the refusal`, async () => {
+      const probe = await reportingProbe();
+      const each = world({ refuse, loggers: probe.layer });
+      try {
+        await each.ready;
+        await each.submitted(each.report(`op-refused-${refuse}`));
+        let events: readonly Record<string, unknown>[] = [];
+        await eventually(async () => {
+          events = await probe.events();
+          return events.length > 0;
+        });
+        expect(events.length).toBeGreaterThan(0);
+        for (const event of events) {
+          expect(event["level"]).toBe("warning");
+          expect(event["tags"]).toMatchObject({
+            source: "harness",
+            instance: STUB_INSTANCE.instanceId,
+          });
+          expect(JSON.stringify(event)).toContain(
+            "the provider refused the key",
+          );
+        }
+      } finally {
+        await each.runtime.dispose();
+        await probe.close();
+      }
+    });
+  }
+});
 
 describe("a report's review, in the background of its receipt", () => {
   test("returned then accepted: a receipt at once and again for the same operation id; triage then review, each its own session, credential and endpoint; the reviewer's folder holds the report and its proofs; the finding's proofs are copied", async () => {
@@ -1176,6 +1243,47 @@ describe("what a stopped server left (F6b-1 recovery)", () => {
       }),
     );
   };
+
+  test("a target that is not ready at start is skipped: no ERROR, nothing reported (er, R1-L2)", async () => {
+    const first = world();
+    await first.ready;
+    await leftRunning(first);
+    // The disk the target lived on is unplugged while the server is stopped.
+    const directory = await first.runtime.runPromise(
+      Effect.map(FleetStore, (fleet) => fleet.paths.targetDirectory(TARGET)),
+    );
+    await first.runtime.dispose();
+    renameSync(directory, `${directory}.unplugged`);
+    const each = world({ fleetRoot: first.fleetRoot });
+    await each.ready;
+    const recorder = await startRecorder();
+    const reporter = (await initErrorReporting({
+      dsn: recorder.dsn,
+      release: "bit@0.0.0-test",
+      environment: "test",
+      processHandlers: false,
+    }))!;
+    const levels: string[] = [];
+    const capture = Logger.make((options) => {
+      levels.push(options.logLevel);
+    });
+    try {
+      await each.runtime.runPromise(
+        Effect.flatMap(ReportReview, (review) => review.begin).pipe(
+          Effect.provide(Logger.layer([capture, reportingLogger(reporter)])),
+        ),
+      );
+      await reporter.flush(2_000);
+      expect(recorder.envelopes()).toHaveLength(0);
+      expect(
+        levels.filter((level) => level === "Error" || level === "Warn"),
+      ).toEqual([]);
+    } finally {
+      await reporter.close(2_000);
+      await recorder.stop();
+      await each.runtime.dispose();
+    }
+  });
 
   test("at start: its open run is closed and not counted, a fresh check runs, and it goes on to acceptance", async () => {
     const each = world({

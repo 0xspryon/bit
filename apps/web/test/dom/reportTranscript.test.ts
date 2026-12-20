@@ -581,6 +581,66 @@ describe("end_attempt on a finding intent (A12 W8)", () => {
   });
 });
 
+describe('an end recorded with no reason (er, D2: the seeded card said "Reason undefined")', () => {
+  const card = (): string => words(page()?.querySelector(".end-card"));
+  const noReason = async (
+    end: Partial<NonNullable<IntentAttemptView["end"]>>,
+    result: IntentAttemptView["result"],
+  ) => {
+    await arrived({
+      attempt: {
+        status: "succeeded",
+        endedAt: AT,
+        end: {
+          verdict: "positive",
+          reason: "",
+          summary: null,
+          at: AT,
+          ...end,
+        },
+        result,
+      },
+    });
+  };
+
+  test("confirmed: no Reason line, and never the word undefined", async () => {
+    await noReason({}, "positive");
+    expect(card()).toContain("Result + Confirmed");
+    expect(card()).not.toContain("Reason");
+    expect(card()).not.toContain("undefined");
+    expect(page()?.querySelector('[data-part="end-reason"]')).toBeNull();
+  });
+
+  test("not confirmed with an empty summary: neither a Reason line nor an empty handoff", async () => {
+    await noReason(
+      { verdict: "negative", result: "markers_absent", summary: "" },
+      "negative",
+    );
+    expect(card()).toContain("Result ∅ Not confirmed");
+    expect(card()).not.toContain("Reason");
+    expect(card()).not.toContain("Handoff summary");
+    expect(card()).not.toContain("undefined");
+  });
+
+  test("inconclusive keeps its typed reason chip and its summary, without the worker's words", async () => {
+    await noReason(
+      {
+        verdict: "inconclusive",
+        result: "inconclusive",
+        inconclusiveReason: "tooling_failure",
+        summary: "Caido stopped answering after request 40.",
+      },
+      "inconclusive",
+    );
+    expect(card()).toContain("Result ? Inconclusive Reason ? Tooling failure");
+    expect(card()).toContain(
+      "Handoff summary · for the next worker Caido stopped answering after request 40.",
+    );
+    expect(card()).not.toContain("undefined");
+    expect(page()?.querySelector('[data-part="end-reason"]')).toBeNull();
+  });
+});
+
 describe("a submit_report call whose input the replay shortened (found live, F6b-2)", () => {
   // The replay keeps an input's first 4000 characters, then "… (shortened)": a long report
   // body cuts the JSON, and the title still counts what is whole before the cut.

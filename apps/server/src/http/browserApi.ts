@@ -128,6 +128,7 @@ import {
   goalGlance,
   SPECIFIC_REASON_REFUSAL,
   isSpecificReason,
+  type ErrorReportingConfig,
 } from "@bit/contracts";
 import {
   Context,
@@ -156,6 +157,7 @@ import {
   listFolder,
 } from "./folders";
 import { BrowserSessions } from "./browserSessions";
+import { errorTunnelRoutes } from "./errorTunnel";
 import { capacityWaits, intentViewsOf, pausedForOperator } from "./intentViews";
 import {
   pageAgentSessions,
@@ -322,6 +324,12 @@ export interface BrowserApiConfig {
   readonly uploadMaxImageBytes?: number | undefined;
   /** The ceiling on one request's files together, in bytes. Defaults to 100 MiB. */
   readonly uploadMaxTotalBytes?: number | undefined;
+  /**
+   * What the web app reports its errors with (release design §6), or `undefined` when
+   * `BIT_ERROR_DSN` is unset: `GET /api/v1/error-reporting` then answers `null` and the
+   * browser starts no SDK.
+   */
+  readonly errorReporting?: ErrorReportingConfig | undefined;
 }
 
 /** The upload caps in force, each the configured figure or its default (`upload/uploads.ts`). */
@@ -2152,6 +2160,9 @@ const fleetHandlers = HttpApiBuilder.group(
             .end(actor.sessionId)
             .pipe(Effect.as({ signedOut: true } as const)),
         ),
+
+      /** The web app's error reporting, or `null` when this server reports none. */
+      errorReporting: () => Effect.succeed(config.errorReporting ?? null),
 
       /** Every registered target, archived ones included, with real availability. */
       targets: () => summaries().pipe(Effect.orDie),
@@ -6280,4 +6291,21 @@ export const browserApiRoutes = (options: BrowserApiConfig) =>
     Layer.provide([sessionGuardLayer, authBodyLimitLayer]),
     Layer.provide(Layer.succeed(BrowserApiSettings, options)),
     Layer.provide(HttpServer.layerServices),
+  );
+
+/**
+ * Every route the browser calls: the API and, with a DSN, the error tunnel
+ * (`errorTunnel.ts`). `main.ts` registers this as its `networkRoutes`, so a LAN browser
+ * reaches both through the listener that served it; the tunnel is not an `extraRoutes`
+ * entry, which would answer loopback only.
+ *
+ * The tunnel forwards to the DSN in {@link BrowserApiConfig.errorReporting}, the same one
+ * `GET /api/v1/error-reporting` hands the web app — one value, so the browser cannot be
+ * told one DSN while the tunnel checks another. Both route sets share the caller's
+ * {@link BrowserSessions}, so a session opened through the API is one the tunnel accepts.
+ */
+export const browserNetworkRoutes = (options: BrowserApiConfig) =>
+  Layer.mergeAll(
+    browserApiRoutes(options),
+    errorTunnelRoutes({ dsn: options.errorReporting?.dsn }),
   );

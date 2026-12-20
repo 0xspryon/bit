@@ -113,9 +113,17 @@ import {
   WEB_APP_DIRECTORY,
   sourceRunRefusal,
 } from "./release";
-import { Cause, Context, Effect, Exit, Latch, Layer } from "effect";
+import { Cause, Context, Effect, Exit, Latch, Layer, Logger } from "effect";
 
-import { browserApiRoutes } from "./http/browserApi";
+import { consoleLogger } from "./errors/consoleLogger";
+import {
+  initErrorReporting,
+  releaseOf,
+  reportingLogger,
+  type ErrorReporter,
+} from "./errors/reporting";
+
+import { browserNetworkRoutes } from "./http/browserApi";
 import { BrowserSessions, ensureServerPassword } from "./http/browserSessions";
 import { ControlPlaneEndpoint } from "./http/controlPlane";
 import { hostPort } from "./http/listening";
@@ -208,6 +216,10 @@ import {
   WorkerStopping,
 } from "./run/steering";
 import { GoalLoop } from "./plan/goalLoop";
+import {
+  goalLoopMonitorLayer,
+  goalLoopMonitorNoop,
+} from "./errors/goalLoopMonitor";
 import { GoalWindDowns } from "./plan/goalWindDown";
 import { HarnessSessionStatus } from "./recovery/harnessStatus";
 import {
@@ -252,6 +264,51 @@ import {
 const SETTINGS = settingsOrExit(ALL_KEYS, {
   released: RELEASE_VERSION !== undefined,
 });
+
+/**
+ * Error reporting (release design §6), started **right after the settings** and before
+ * anything else: an uncaught exception from here on reaches the operator's Rustrak. With
+ * `BIT_ERROR_DSN` unset this is `undefined`, no SDK is started and nothing is ever sent.
+ * The DSN itself is already gone from `process.env` (a catalogue secret), so no agent this
+ * process spawns can read where errors go. The SDK is loaded only with a DSN (er fix 1, L3).
+ */
+const ERROR_REPORTER: ErrorReporter | undefined = await initErrorReporting({
+  dsn: SETTINGS.errorDsn,
+  release: releaseOf(RELEASE_VERSION),
+  environment: SETTINGS.errorEnvironment,
+});
+
+/**
+ * Every logger this process writes through, as **one** layer: the console's, and the error
+ * reporter's when reporting is on. One layer on purpose — two `Logger.layer`s built side
+ * by side each set the whole logger set, and the second would drop the first's. The
+ * listener carries the same set into its own runtime (`http/controlPlane.ts`).
+ */
+const LOGGERS = Logger.layer(
+  ERROR_REPORTER === undefined
+    ? [consoleLogger]
+    : [consoleLogger, reportingLogger(ERROR_REPORTER)],
+);
+
+/**
+ * What is still queued for Rustrak goes out before the process ends, for **at most two
+ * seconds** (release design §6): a Rustrak behind a VPN that is down must not hold a stop.
+ */
+const closeErrorReporting = async (): Promise<void> => {
+  await ERROR_REPORTER?.close(2_000);
+};
+
+/** A boot that failed, reported before the process exits with its sentence. */
+const reportFailedBoot = (sentence: string, cause: Cause.Cause<unknown>) => {
+  ERROR_REPORTER?.captureLog({
+    level: "fatal",
+    message: sentence,
+    cause,
+    annotations: { phase: "startup" },
+    fields: {},
+    spans: {},
+  });
+};
 
 /**
  * Opened when this process is asked to stop. Armed **at module scope**, before any of the
@@ -1301,13 +1358,23 @@ const endpoint = Layer.unwrap(
           existsSync(join(WEB_APP_DIRECTORY, "index.html"))
             ? webAppRoutes(WEB_APP_DIRECTORY)
             : Layer.empty,
-          browserApiRoutes({
+          // The browser API and, with `BIT_ERROR_DSN`, the web app's error tunnel
+          // (`errorTunnel.ts`): both are the browser's, so both answer the network.
+          browserNetworkRoutes({
             workspaceRoot: WORKSPACE_ROOT,
             goalBriefingMaxChars: GOAL_BRIEFING_MAX_CHARS,
             uploadMaxBytes: UPLOAD_MAX_BYTES,
             uploadMaxFiles: UPLOAD_MAX_FILES,
             uploadMaxImageBytes: UPLOAD_MAX_IMAGE_BYTES,
             uploadMaxTotalBytes: UPLOAD_MAX_TOTAL_BYTES,
+            errorReporting:
+              ERROR_REPORTER === undefined || SETTINGS.errorDsn === undefined
+                ? undefined
+                : {
+                    dsn: SETTINGS.errorDsn,
+                    release: ERROR_REPORTER.release,
+                    environment: ERROR_REPORTER.environment,
+                  },
           }).pipe(
             // The stored password, always: `prepareFleet` has stored `BIT_PASSWORD` when it
             // was set (release design §3).
@@ -1914,6 +1981,13 @@ const booted = await Effect.runPromiseExit(
                 heartbeatMs: SETTINGS.roundHeartbeatMs,
                 workspaceRoot: WORKSPACE_ROOT,
               }).pipe(
+                // The `goal-loop` cron monitor: one check-in per ten-minute window while
+                // the server runs (design §6); without `BIT_ERROR_DSN`, nothing.
+                Layer.provide(
+                  ERROR_REPORTER === undefined
+                    ? goalLoopMonitorNoop
+                    : goalLoopMonitorLayer(ERROR_REPORTER),
+                ),
                 Layer.provideMerge(
                   RoundOpener.layer({
                     briefingMaxChars: GOAL_BRIEFING_MAX_CHARS,
@@ -1930,7 +2004,7 @@ const booted = await Effect.runPromiseExit(
       ),
       shutdownRequested.await,
     ),
-  ),
+  ).pipe(Effect.provide(LOGGERS)),
 );
 // A data folder this build must not write is refused in one sentence, like the other
 // unusable startup inputs (goal port P2 review); any other failed boot is thrown as before.
@@ -1942,6 +2016,8 @@ const booted = await Effect.runPromiseExit(
 if (Exit.isFailure(booted)) {
   const final = finalStartupFailure(booted.cause);
   if (final !== undefined) {
+    reportFailedBoot(final.sentence, booted.cause);
+    await closeErrorReporting();
     console.error(
       final.kind === "control-migration" && RELEASE_VERSION !== undefined
         ? withRestoreAdvice(final.sentence, newestBackup())
@@ -1951,6 +2027,8 @@ if (Exit.isFailure(booted)) {
   }
   const refusal = startupRefusal(booted.cause);
   if (refusal !== undefined) {
+    reportFailedBoot(refusal, booted.cause);
+    await closeErrorReporting();
     // In a release the likely cause is a downgrade, and the way back is a backup: named.
     console.error(
       RELEASE_VERSION === undefined
@@ -1959,6 +2037,8 @@ if (Exit.isFailure(booted)) {
     );
     process.exit(RELEASE_VERSION === undefined ? 1 : FINAL_EXIT_STATUS);
   }
+  // Thrown, and reported by the SDK's uncaught-exception handler, which sends it before
+  // the process exits.
   throw Cause.squash(booted.cause);
 }
 
@@ -1989,6 +2069,7 @@ if (Exit.isFailure(booted)) {
  * just above rather than reaching this line.
  */
 console.log("bit control plane: stopped");
+await closeErrorReporting();
 process.exit(0);
 
 /** Re-exported so the entrypoint's own dependencies are visible to a reader. */

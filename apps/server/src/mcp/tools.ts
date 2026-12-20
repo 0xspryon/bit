@@ -932,6 +932,7 @@ const onWorkersStore = <A, E>(
             Effect.logError(`${options.tool} could not reach the store`, {
               targetId: options.targetId,
               failure: error._tag,
+              cause: error,
               detail: refusal.detail,
             }),
             Effect.fail(options.refuse(refusal)),
@@ -1290,6 +1291,7 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
                 Effect.logError("read_observation could not reach the store", {
                   targetId: caller.targetId,
                   failure: failure._tag,
+                  cause: failure,
                 }),
                 Effect.fail(
                   unreadable(

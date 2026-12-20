@@ -76,6 +76,7 @@ import { FetchHttpClient, HttpClientRequest } from "effect/http";
 import { HttpApiClient, HttpApiMiddleware } from "effect/http-api";
 
 import { messageTooLong } from "./conversationChat";
+import { reportApiFailure, type FailedRequest } from "./errorReporting";
 
 /** Where the token is parked so a reload can find it. */
 const TOKEN_KEY = "bit.session.token";
@@ -529,18 +530,50 @@ const run = async <A, E>(
       return { _tag: "Ok", value: result.success };
     }
     const error = result.failure;
-    return isRefusal(error)
-      ? { _tag: "Refused", error }
-      : {
-          _tag: "Unreachable",
-          detail: error instanceof Error ? error.message : String(error),
-        };
+    if (isRefusal(error)) return { _tag: "Refused", error };
+    // Shown to the operator as "No server answered" or the server's own fault, so reported
+    // (release design §6): a refusal is an answer, this is not. A no-op until the server
+    // has handed this tab a DSN.
+    reportApiFailure(error, failedRequestOf(error));
+    return {
+      _tag: "Unreachable",
+      detail: error instanceof Error ? error.message : String(error),
+    };
   } catch (cause) {
+    reportApiFailure(cause, failedRequestOf(cause));
     return {
       _tag: "Unreachable",
       detail: cause instanceof Error ? cause.message : String(cause),
     };
   }
+};
+
+/**
+ * The method and path of the request an HTTP client error is about, for the report's tags.
+ * A failure that carries no request (a response that would not decode) is `unknown`.
+ */
+const failedRequestOf = (error: unknown): FailedRequest => {
+  const request =
+    typeof error === "object" && error !== null && "request" in error
+      ? (error as { request: unknown }).request
+      : undefined;
+  if (
+    typeof request === "object" &&
+    request !== null &&
+    "method" in request &&
+    "url" in request &&
+    typeof request.method === "string" &&
+    typeof request.url === "string"
+  ) {
+    let path = request.url;
+    try {
+      path = new URL(request.url, "http://bit.invalid").pathname;
+    } catch {
+      /* keep the URL as it was */
+    }
+    return { method: request.method, path };
+  }
+  return { method: "unknown", path: "unknown" };
 };
 
 /**
@@ -566,6 +599,17 @@ export const server = {
 
   /** Holds a token in memory and in `localStorage`. `undefined` signs out. */
   setToken,
+
+  /**
+   * The bearer the next request will carry, read by the error reporter's transport when
+   * it sends (`errorReporting.ts`), so a report never goes out under a token this tab
+   * has since replaced.
+   */
+  currentToken: (): string | undefined => bearer,
+
+  /** What the web app reports its errors with; `null`: the server reports nothing. */
+  errorReporting: (baseUrl: string) =>
+    run(Effect.flatMap(client(baseUrl), (api) => api.fleet.errorReporting())),
 
   /** Exchanges the password for a token. Does not store it — the caller decides. */
   openSession: (baseUrl: string, password: string) =>

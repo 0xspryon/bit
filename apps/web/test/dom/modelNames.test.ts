@@ -1,8 +1,9 @@
 /**
  * The importer screen names a model by its label, never by an alias (follow-ups A,
- * 2026-11-11): a z.ai Claude Code session on `sonnet` reads "GLM-5.3 Flash" in its turns'
- * footers, its chip, the context meter's popover and the session list; a Pi session's chip
- * says the thinking level chosen beside the model.
+ * 2026-11-11): a z.ai Claude Code session on `sonnet` reads "GLM-5.3 Flash" on its chip,
+ * the context meter's popover and the session list; a Pi session's chip says the thinking
+ * level chosen beside the model. A turn's footer is the model as its transcript spells it
+ * (Follow-ups T, B), which is never an alias: `glm-5.3`, not "GLM-5.3".
  */
 import { afterEach, describe, expect, test } from "bun:test";
 
@@ -109,14 +110,16 @@ const openOn = async (session: ImporterSessionView): Promise<App> => {
         importId,
         items: [
           replayItem(0, "turn.operator", "Read the policy page", { importId }),
+          // As a transcript spells a turn's model: the model that ran, never the menu alias
+          // the session was opened on (Follow-ups T, B; er, R1-L1).
           replayItem(1, "turn.reply", "On it.", {
             importId,
-            model: "opus",
+            model: "glm-5.3",
             at: Date.now() - 2_000,
           }),
           replayItem(2, "turn.reply", "Two entries in.", {
             importId,
-            model: "sonnet",
+            model: "glm-5.3-flash",
             at: Date.now() - 1_000,
           }),
         ],
@@ -143,14 +146,16 @@ describe("a z.ai Claude Code session on an alias", () => {
     model: "sonnet",
   });
 
-  test("its turn's footer names the models by their labels", async () => {
+  test("its turn's footer names the models as the transcript spells them, not by the alias's label (er, R1-L1)", async () => {
     await openOn(session);
     const footers = [...document.querySelectorAll('[role="log"] .foot')].map(
       (foot) => said(foot),
     );
     expect(footers.length).toBe(1);
-    expect(footers[0]).toMatch(/^Importer · GLM-5\.3 → GLM-5\.3 Flash/);
-    expect(footers.join(" ")).not.toMatch(/sonnet|opus/);
+    expect(footers[0]).toMatch(/^Importer · glm-5\.3 → glm-5\.3-flash/);
+    // The menu's labels are the chip's words (the session's setting), never a turn's: the
+    // footer worded through `modelNameIn` would read "GLM-5.3 → GLM-5.3 Flash".
+    expect(footers.join(" ")).not.toMatch(/GLM-5\.3|sonnet|opus/);
   });
 
   test("its chip and the context meter's popover name the models by their labels", async () => {

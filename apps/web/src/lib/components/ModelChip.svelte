@@ -18,6 +18,13 @@
    *
    * Two kinds: a **button** that opens a picker (`expanded`, `onclick`), and a **held** chip
    * for a model that cannot be changed from here.
+   *
+   * **`wrap`, in a chat's composer strip** (er fix 1, L4): the parts break onto a second line
+   * of the chip, each whole, rather than ellipsing. At 768 an attempt's composer is about
+   * 280px wide, and `Pi · z.ai › GLM-5.3-Flash › Default` with its full-access mark read
+   * "Pi …" and "full a…" there. A part goes to the next line with the separator that follows
+   * it, so no line starts with "›". Elsewhere (a settings row, where the column is fixed and
+   * a one-line pill keeps the rows even) the chip stays one line and ellipses as before.
    */
   import { IconAngleDown } from "../icons";
   import FullAccessMark from "./FullAccessMark.svelte";
@@ -39,6 +46,7 @@
     fullAccess = false,
     accessMark = "inside",
     kind = "button",
+    wrap = false,
     expanded = false,
     switching = false,
     warning = false,
@@ -64,6 +72,8 @@
      */
     accessMark?: "inside" | "outside";
     kind?: "button" | "held";
+    /** The parts wrap, each whole, rather than ellipse: a chat's composer strip. */
+    wrap?: boolean;
     /** Whether the picker this chip opens is open. */
     expanded?: boolean;
     /** A switch is with the server: the chip shows the model it is still on, quietly. */
@@ -109,7 +119,37 @@
   );
 </script>
 
+{#snippet wrapped()}
+  <!-- Whitespace between a part's spans is not laid out (a flex box), and is read. -->
+  {#if harness !== ""}
+    <span class="part">
+      <span class="harness">{harness}</span>
+      <span class="sep" aria-hidden="true">›</span>
+    </span>
+  {/if}
+  <span class="part">
+    <span class="model">{modelWords}</span>
+    {#if thinking !== undefined && thinking !== ""}
+      <span class="sep" aria-hidden="true">›</span>
+    {/if}
+  </span>
+  {#if thinking !== undefined && thinking !== ""}
+    <span class="part"><span class="thinking">{thinking}</span></span>
+  {/if}
+  {#if fullAccess && accessMark === "inside"}
+    <FullAccessMark />
+  {/if}
+{/snippet}
+
 {#snippet segments()}
+  {#if wrap}
+    {@render wrapped()}
+  {:else}
+    {@render oneLine()}
+  {/if}
+{/snippet}
+
+{#snippet oneLine()}
   {#if harness !== ""}
     <span class="harness">{harness}</span>
     <span class="sep" aria-hidden="true">›</span>
@@ -126,7 +166,12 @@
 
 {#if kind === "button"}
   <button
-    class={["chip", switching && "switching", warning && "warning"]}
+    class={[
+      "chip",
+      wrap && "wrap",
+      switching && "switching",
+      warning && "warning",
+    ]}
     type="button"
     aria-haspopup="dialog"
     aria-expanded={expanded}
@@ -139,7 +184,7 @@
     <IconAngleDown class="caret" width="11" height="11" />
   </button>
 {:else}
-  <span class={["chip", "held", warning && "warning"]} {title}>
+  <span class={["chip", "held", wrap && "wrap", warning && "warning"]} {title}>
     {@render segments()}
   </span>
 {/if}
@@ -224,6 +269,32 @@
     color: var(--text-muted);
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  /*
+   * `wrap` (er fix 1, L4): the chip grows a line instead of squeezing a part. Each part keeps
+   * its words whole and takes the separator after it along; a part wider than the whole
+   * strip — a very long model name — still ellipses, at the strip's width.
+   */
+  .chip.wrap {
+    flex-wrap: wrap;
+    row-gap: 2px;
+    height: auto;
+    min-height: 28px;
+    max-width: 100%;
+    padding: 4px 9px;
+  }
+  .part {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .wrap .harness,
+  .wrap .model,
+  .wrap .thinking {
+    min-width: 0;
+    max-width: 100%;
   }
   .chip :global(.caret) {
     flex: none;

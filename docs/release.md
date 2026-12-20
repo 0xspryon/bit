@@ -165,6 +165,43 @@ unencrypted. Turn it on only on a network you trust, and unset `BIT_HOST` again 
 longer need it. A page opened from a network address is not a secure context for the
 browser; bit's Copy buttons fall back to a plain selection copy there.
 
+### Error reporting (`BIT_ERROR_DSN`)
+
+bit can send what goes wrong to a Sentry-protocol server, such as your Rustrak. Put the
+project's DSN in `bit.env` and restart:
+
+```sh
+echo 'BIT_ERROR_DSN=https://<key>@errors.example.com/<project>' >> ~/.bit/bit.env
+bit stop && bit start
+```
+
+Unset (the default), nothing is reported and no reporting code is loaded or started, on the
+server or in the browser: the SDKs are loaded only when a DSN is set. Only `bit.env` should set it: a source run, a test or an agent's server then
+never reports.
+
+- **What is sent.** Every server log at Warning or above that carries a failure, with its
+  whole cause, message, annotations (target, goal, attempt…) and spans; uncaught errors; a
+  request that ends in a 5xx, tagged with its method and path; a harness's own failures,
+  tagged `source: harness` and the instance; and errors in the web app. Each string is cut
+  at 200 KB. The process environment is never attached.
+- **Release and environment.** Events carry `bit@<version>`. They are filed under
+  `release` (a source run says `development`); set `BIT_ERROR_ENVIRONMENT` to file them
+  elsewhere, for example `test` for a trial install.
+- **The DSN stays with bit.** The server reads it once and removes it from its environment,
+  so the agents it starts never have it. The web app gets it only after signing in, and
+  sends through bit itself (`/api/v1/errors`): the server checks the browser's session and
+  that the envelope is for this DSN, and forwards it. A signed-out browser sends nothing.
+- **When the reporting server is down or refuses a report,** nothing in bit fails or slows
+  down. `bit logs` shows one line, `bit: an error report could not be sent …`, at most
+  every 10 minutes; it goes to the console only, never to the reporter, so a failed send
+  never reports itself.
+- **The goal loop is a cron monitor, `goal-loop`.** Once per 10 minutes the server checks
+  in: `ok`, or `error` if a goal-loop tick failed in that window. Rustrak creates the monitor
+  from the first check-in. A missed check-in means the loop stopped: bit crashed, hung or
+  was stopped. A stop does not send the unfinished window. **Mute the `goal-loop` monitor
+  in Rustrak whenever bit is meant to be off** (`bit stop`, an upgrade, the machine
+  suspended), or each of those reads as an outage.
+
 ## Upgrading
 
 ```sh

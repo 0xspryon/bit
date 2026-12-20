@@ -22,6 +22,7 @@ import type { ModelInfo } from "@anthropic-ai/claude-agent-sdk";
 import type { HarnessModelView, ModelOptionDescriptor } from "@bit/contracts";
 import { type Duration, Effect, Layer, Logger } from "effect";
 
+import { reportingProbe } from "../errors/fixtures/reportingProbe";
 import { AgentHarness } from "./agentHarness";
 import {
   claudeCodeEffortDescriptor,
@@ -1259,5 +1260,68 @@ describe("a stored reply is named for the model that ran it (Follow-ups T, B; fu
       ),
     );
     expect(used).toBe("default");
+  });
+});
+
+/*
+ * er fix 1, L1: a CLI that cannot list its models is reported once, not on every ask —
+ * again only after a listing has succeeded in between — and as the harness's (R1-N2).
+ */
+describe("a model listing that fails is reported once per run of failures (er fix 1, L1)", () => {
+  test("three failed asks, one event tagged source: harness; a success, then a failure, a second", async () => {
+    const probe = await reportingProbe();
+    let failing = true;
+    const modelLister = listing(() =>
+      failing
+        ? Promise.reject(new Error("the CLI was killed (SIGKILL)"))
+        : Promise.resolve(ROWS),
+    );
+    const unlisted = async () =>
+      (await probe.events()).filter((event) =>
+        JSON.stringify(event).includes("did not list its models"),
+      );
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const harness = yield* AgentHarness;
+            const ask = Effect.andThen(
+              Effect.sleep("5 millis"),
+              harness.instance.refreshModels ?? Effect.void,
+            );
+            const reported = Effect.promise(unlisted);
+            yield* ask;
+            yield* ask;
+            yield* ask;
+            expect(modelLister.asked.length).toBeGreaterThanOrEqual(3);
+            const once = yield* reported;
+            expect(once).toHaveLength(1);
+            expect(once[0]?.["level"]).toBe("warning");
+            expect(once[0]?.["tags"]).toMatchObject({
+              source: "harness",
+              instance: "cc-unlisted",
+            });
+            failing = false;
+            yield* ask;
+            failing = true;
+            yield* ask;
+            yield* ask;
+            expect(yield* reported).toHaveLength(2);
+          }).pipe(
+            Effect.provide(
+              claudeCodeHarness({
+                controlTimeout: "2 seconds",
+                sdk: NO_SESSION_SDK,
+                instanceId: "cc-unlisted" as never,
+                modelLister,
+                modelListReuse: "1 millis",
+              }),
+            ),
+          ),
+        ).pipe(Effect.provide(probe.layer)),
+      );
+    } finally {
+      await probe.close();
+    }
   });
 });

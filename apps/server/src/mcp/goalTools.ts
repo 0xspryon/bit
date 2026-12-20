@@ -1345,6 +1345,7 @@ const onCallersStore = <A>(
             Effect.logError("a goal tool call could not reach the store", {
               targetId,
               failure: error._tag,
+              cause: error,
               // Through the same widening `plannerTools.ts` uses, and for the same reason:
               // the union here includes the store's own errors, which do not all carry
               // both fields, and narrowing it by hand at a log line would be a switch over
@@ -1686,6 +1687,7 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                         operationId: input.operation_id,
                         reason: recorded.failure.reason,
                         detail: recorded.failure.detail,
+                        cause: recorded.failure,
                       },
                     );
                   }
@@ -1731,6 +1733,7 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                       urgency,
                       reason: recorded.failure.reason,
                       detail: recorded.failure.detail,
+                      cause: recorded.failure,
                     },
                   );
                 }

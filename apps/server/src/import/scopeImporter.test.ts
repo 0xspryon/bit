@@ -51,6 +51,7 @@ import {
   Effect,
   Fiber,
   Layer,
+  Logger,
   ManagedRuntime,
   Queue,
   Redacted,
@@ -96,6 +97,8 @@ import type {
 } from "../harness/agentHarness";
 import type { MessageAttachment } from "../harness/attachments";
 import { HarnessTransportError } from "../harness/errors";
+import { itemsOf, startRecorder } from "../errors/recorder";
+import { initErrorReporting, reportingLogger } from "../errors/reporting";
 import { HarnessResolver } from "../harness/resolver";
 import {
   STUB_INSTANCE,
@@ -961,6 +964,8 @@ const importWith = async (
     readonly beforeStart?: (
       runtime: ManagedRuntime.ManagedRuntime<RunNarrations, unknown>,
     ) => Promise<void>;
+    /** The loggers the import runs under, as `main.ts` installs them (er). */
+    readonly loggers?: readonly Logger.Logger<unknown, unknown>[];
   } = {},
 ) => {
   const built = world(readable);
@@ -968,7 +973,11 @@ const importWith = async (
   built.script.failPrompt = options.failPrompt === true;
   built.script.failEvents = options.failEvents === true;
   built.script.streamBlocks = options.streamBlocks === true;
-  const runtime = ManagedRuntime.make(built.layer);
+  const runtime = ManagedRuntime.make(
+    options.loggers === undefined
+      ? built.layer
+      : Layer.merge(built.layer, Logger.layer(options.loggers)),
+  );
   if (options.beforeStart !== undefined) await options.beforeStart(runtime);
   const outcome = await runtime.runPromise(
     Effect.gen(function* () {
@@ -1926,6 +1935,48 @@ describe("a session that outlives its first turn", () => {
     const { size } = await authorityOf(runtime, "");
     expect(size).toBe(0);
     await runtime.dispose();
+  });
+
+  test("a session the harness would not open is reported, tagged as the harness's, the console line unchanged (er)", async () => {
+    const recorder = await startRecorder();
+    const reporter = (await initErrorReporting({
+      dsn: recorder.dsn,
+      release: "bit@0.0.0-test",
+      environment: "test",
+      processHandlers: false,
+    }))!;
+    const lines: { level: string; message: unknown }[] = [];
+    const capture = Logger.make((options) => {
+      lines.push({ level: options.logLevel, message: options.message });
+    });
+    try {
+      const { runtime, view } = await importWith([PAGE_GOOD], {
+        failCreate: true,
+        loggers: [capture, reportingLogger(reporter)],
+      });
+      expect(view?.status).toBe("failed");
+      await reporter.flush(2_000);
+      const events = itemsOf(recorder.envelopes(), "event");
+      expect(events).toHaveLength(1);
+      const event = events[0] ?? {};
+      expect(event["level"]).toBe("warning");
+      expect(event["tags"]).toMatchObject({
+        source: "harness",
+        instance: STUB_INSTANCE.instanceId,
+      });
+      const exception = JSON.stringify(event["exception"]);
+      expect(exception).toContain("HarnessTransportError");
+      // The console keeps its one line: the failure went to the reporter only.
+      const warned = lines.filter((line) => line.level === "Warn");
+      expect(warned).toHaveLength(1);
+      expect(JSON.stringify(warned[0]?.message)).not.toContain(
+        "HarnessTransportError",
+      );
+      await runtime.dispose();
+    } finally {
+      await reporter.close(2_000);
+      await recorder.stop();
+    }
   });
 
   test("a prompt the harness refuses closes the session it was sent to", async () => {

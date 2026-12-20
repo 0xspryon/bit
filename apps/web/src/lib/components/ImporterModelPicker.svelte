@@ -316,6 +316,7 @@
 {#if pinned === null}
   <!-- A new session's model, picked as it is made: `App`'s import pick. -->
   <ModelSelector
+    chipWrap
     instances={app.harnesses}
     active={app.importInstance}
     role="importer"
@@ -344,6 +345,7 @@
 {:else if switchable && sessionInstance !== undefined}
   <!-- A started session's model: staged in the dialog, applied together by its footer. -->
   <ModelSelector
+    chipWrap
     instances={app.harnesses}
     active={stagedInstance}
     role="importer"
@@ -370,6 +372,7 @@
 {:else}
   <ModelChip
     kind="held"
+    wrap
     {harness}
     {model}
     modelLabel={modelName}

@@ -71,6 +71,7 @@ import { RunSupervisor } from "../run/supervisor";
 import { LoopSignals, type LoopSignal } from "../run/steering";
 import { PlanSupervisor } from "./planSupervisor";
 import { RoundOpener } from "./roundOpener";
+import { GoalLoopMonitor } from "../errors/goalLoopMonitor";
 
 /** The heartbeat: ten minutes, the operator's decision (`BIT_ROUND_HEARTBEAT_MS` in tests). */
 export const HEARTBEAT_MS = 600_000;
@@ -169,6 +170,8 @@ export class GoalLoop extends Context.Service<
         const runs = yield* RunSupervisor;
         const stores = yield* TargetStores;
         const fleet = yield* FleetStore;
+        /** The `goal-loop` cron monitor (`errors/goalLoopMonitor.ts`); a no-op without a DSN. */
+        const monitor = yield* GoalLoopMonitor;
 
         /** Subscribed now, so no signal is lost before `begin`; taken only after it. */
         const subscription = yield* PubSub.subscribe(signals.published);
@@ -280,7 +283,11 @@ export class GoalLoop extends Context.Service<
                   Effect.sleep(heartbeatMs),
                   Effect.andThen(
                     trigger(targetId, goalId, { heartbeat: true }),
-                    requestCheck(targetId),
+                    Effect.andThen(
+                      requestCheck(targetId),
+                      // A tick that ran; a round check that fails marks its window `error`.
+                      monitor.recordTick("ok"),
+                    ),
                   ),
                 ),
               ),
@@ -403,11 +410,15 @@ export class GoalLoop extends Context.Service<
             yield* arm(targetId, goalId);
           }).pipe(
             Effect.catchCause((cause) =>
-              Effect.logError("a goal loop round check failed", {
-                targetId,
-                goalId,
-                cause,
-              }),
+              Effect.andThen(
+                Effect.logError("a goal loop round check failed", {
+                  targetId,
+                  goalId,
+                  cause,
+                }),
+                // The `goal-loop` monitor's window goes `error` (design §6).
+                monitor.recordTick("error"),
+              ),
             ),
           );
 

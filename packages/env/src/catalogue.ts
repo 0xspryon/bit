@@ -45,6 +45,7 @@ export type EnvType =
   | { readonly kind: "address" }
   | { readonly kind: "positiveInteger" }
   | { readonly kind: "flag" }
+  | { readonly kind: "dsn" }
   | {
       readonly kind: "enumList";
       readonly choices: readonly string[];
@@ -124,6 +125,7 @@ const address = { kind: "address" } as const satisfies EnvType;
 const positiveInteger = { kind: "positiveInteger" } as const satisfies EnvType;
 const flag = { kind: "flag" } as const satisfies EnvType;
 const continuation = { kind: "continuation" } as const satisfies EnvType;
+const dsn = { kind: "dsn" } as const satisfies EnvType;
 
 const MiB = 1024 * 1024;
 
@@ -616,6 +618,45 @@ const UPLOAD_MAX_TOTAL_BYTES = entry<number, true>({
 });
 
 /**
+ * Where errors are reported: the operator's Rustrak, a Sentry-protocol server (release
+ * design §6). **Unset: nothing is reported** and no SDK is started, on the server or in
+ * the browser.
+ *
+ * Only the release's `bit.env` sets it, so a dev run, a test or a delegate's server never
+ * reports. **Secret**, for the reason `BIT_PASSWORD` is: read once and deleted from this
+ * process's environment, so no agent can read the reporting address out of its own `env`
+ * (the design's anti-goal 4). A malformed one — no key, no project id — stops startup and
+ * the refusal never shows it.
+ */
+const BIT_ERROR_DSN = entry<string, false>({
+  name: "BIT_ERROR_DSN",
+  type: dsn,
+  default: undefined,
+  description:
+    "Where errors are reported: a Sentry-protocol DSN (the operator's Rustrak). Unset: nothing is reported.",
+  secret: true,
+  bitOnly: true,
+});
+
+/**
+ * The environment errors and the goal loop's check-ins are reported under. A released
+ * build reports as `release`, a run from source as `development`, so a deliberate dev run
+ * with a DSN keeps its own issues and its own monitor state.
+ */
+const BIT_ERROR_ENVIRONMENT = entry<string, true>({
+  name: "BIT_ERROR_ENVIRONMENT",
+  type: string,
+  default: {
+    compute: ({ released }) => (released ? "release" : "development"),
+    shown: "release in a released build, development from source",
+  },
+  description:
+    "The environment errors are reported under (only read while BIT_ERROR_DSN is set).",
+  secret: false,
+  bitOnly: true,
+});
+
+/**
  * The catalogue, keyed by the name the settings object uses.
  *
  * The order is the order `.env.example` and `turbo.json` list them in.
@@ -644,6 +685,8 @@ export const CATALOGUE = {
   uploadMaxFiles: UPLOAD_MAX_FILES,
   uploadMaxImageBytes: UPLOAD_MAX_IMAGE_BYTES,
   uploadMaxTotalBytes: UPLOAD_MAX_TOTAL_BYTES,
+  errorDsn: BIT_ERROR_DSN,
+  errorEnvironment: BIT_ERROR_ENVIRONMENT,
 } as const;
 
 export type Catalogue = typeof CATALOGUE;

@@ -5,7 +5,7 @@
  * Re-triage, and what a stopped server left — one automatic re-triage, never two.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -19,11 +19,13 @@ import {
   Effect,
   Fiber,
   Layer,
+  Logger,
   ManagedRuntime,
   PubSub,
   Redacted,
 } from "effect";
 
+import { reportingProbe } from "../errors/fixtures/reportingProbe";
 import { seedEveryTargetsTestAgents } from "../agent/testAgents";
 import type { MessageEntry } from "../harness/agentHarness";
 import { HarnessTransportError } from "../harness/errors";
@@ -33,6 +35,8 @@ import { STUB_INSTANCE, stubHarness } from "../harness/stubHarness";
 import { HarnessResolver } from "../harness/resolver";
 import { McpCredentials } from "../mcp/credentials";
 import { FleetStore, fleetRootsAt } from "../persistence/fleet";
+import { startRecorder } from "../errors/recorder";
+import { initErrorReporting, reportingLogger } from "../errors/reporting";
 import { multiCaseInput, openStartedGoal } from "../persistence/fixtures";
 import {
   callerScopeOf,
@@ -102,6 +106,16 @@ interface Recorder {
   readonly order: string[];
 }
 
+/** A harness's refusal: a provider that will not take the key, say (er fix 1, M3). */
+const refusedBy = (operation: string) =>
+  new HarnessTransportError({
+    operation,
+    status: 401,
+    tag: undefined,
+    detail: "scripted: the provider refused the key (expired)",
+    cause: undefined,
+  });
+
 const world = (options?: {
   readonly script?: Script[];
   readonly budgetMs?: number;
@@ -113,10 +127,19 @@ const world = (options?: {
   readonly messages?: readonly MessageEntry[];
   /** The instance's harness driver (Follow-ups M, item 5): the stub's own by default. */
   readonly driver?: DriverKind;
+  /**
+   * A fleet an earlier world set up: this one is the next start of the same server, so
+   * nothing is registered or seeded again (er, R1-L2).
+   */
+  readonly root?: string;
+  /** The harness refuses the triager's session, or its one message (er fix 1, M3). */
+  readonly refuse?: "open" | "prompt";
+  /** Loggers installed beside the world's own, as `main.ts` installs the reporter's. */
+  readonly loggers?: Layer.Layer<never>;
 }) => {
   const scratch = mkdtempSync(join(tmpdir(), "bit-triage-"));
   scratches.push(scratch);
-  const root = join(scratch, "fleet");
+  const root = options?.root ?? join(scratch, "fleet");
   const workspace = join(scratch, "work");
   mkdirSync(workspace, { recursive: true });
   const script = [...(options?.script ?? [])];
@@ -169,19 +192,21 @@ const world = (options?: {
             }),
           ),
     createSession: (input) =>
-      Effect.sync(() => {
-        const id = input.sessionId ?? "ses_none";
-        recorder.created.push({
-          sessionId: id,
-          title: input.title,
-          model: input.model,
-          permissions: input.permissions,
-          systemPrompt: input.systemPrompt,
-          options: input.options,
-        });
-        idle.set(id, Deferred.makeUnsafe<void>());
-        return { id };
-      }),
+      options?.refuse === "open"
+        ? Effect.fail(refusedBy("session.create"))
+        : Effect.sync(() => {
+            const id = input.sessionId ?? "ses_none";
+            recorder.created.push({
+              sessionId: id,
+              title: input.title,
+              model: input.model,
+              permissions: input.permissions,
+              systemPrompt: input.systemPrompt,
+              options: input.options,
+            });
+            idle.set(id, Deferred.makeUnsafe<void>());
+            return { id };
+          }),
     registerMcpServer: (sessionId, _name, config) =>
       Effect.sync(() => {
         const bearer = Redacted.value(
@@ -192,6 +217,8 @@ const world = (options?: {
       }),
     prompt: (sessionId, text) =>
       Effect.gen(function* () {
+        if (options?.refuse === "prompt")
+          return yield* refusedBy("session.prompt");
         recorder.prompts.push(text);
         const next = script.shift() ?? { _tag: "silent" as const };
         const done = idle.get(sessionId);
@@ -272,7 +299,11 @@ const world = (options?: {
       ),
     ),
   );
-  const runtime = ManagedRuntime.make(layer);
+  const runtime = ManagedRuntime.make(
+    options?.loggers === undefined
+      ? layer
+      : layer.pipe(Layer.provideMerge(options.loggers)),
+  );
 
   const inStore = <A, E>(
     use: (store: ObservationStore["Service"]) => Effect.Effect<A, E>,
@@ -286,14 +317,15 @@ const world = (options?: {
   const ready = runtime.runPromise(
     Effect.gen(function* () {
       const registry = yield* FleetStore;
-      yield* registry.register({
-        targetId: TARGET,
-        name: "Acme",
-        scopeNote: "the local fixture only",
-        workspacePath: workspace,
-      });
+      if (options?.root === undefined)
+        yield* registry.register({
+          targetId: TARGET,
+          name: "Acme",
+          scopeNote: "the local fixture only",
+          workspacePath: workspace,
+        });
       yield* registry.migrateFleet();
-      yield* seedEveryTargetsTestAgents;
+      if (options?.root === undefined) yield* seedEveryTargetsTestAgents;
       const targets = yield* TargetStores;
       const credentials = yield* McpCredentials;
       const triage = yield* Triage;
@@ -331,6 +363,8 @@ const world = (options?: {
         ),
       );
       yield* Deferred.await(listening);
+      // A restart's world has its target's goal from the first start, or no target at all.
+      if (options?.root !== undefined) return;
       yield* withTargetStore(targets, TARGET, (store) =>
         Effect.gen(function* () {
           yield* openStartedGoal(
@@ -408,6 +442,7 @@ const world = (options?: {
     );
 
   return {
+    root,
     runtime,
     ready,
     recorder,
@@ -433,6 +468,33 @@ const eventually = async (
   }
   return holds();
 };
+
+describe("a triager session the harness refuses is reported (er fix 1, M3)", () => {
+  for (const refuse of ["open", "prompt"] as const) {
+    test(`refused at ${refuse}: one warning, tagged source: harness and the instance, with the refusal`, async () => {
+      const probe = await reportingProbe();
+      try {
+        const each = world({ refuse, loggers: probe.layer });
+        await each.ready;
+        const triageId = await each.begin(`op-refused-${refuse}`);
+        await each.check(triageId);
+        const events = await probe.events();
+        expect(events).toHaveLength(1);
+        expect(events[0]?.["level"]).toBe("warning");
+        expect(events[0]?.["tags"]).toMatchObject({
+          source: "harness",
+          instance: STUB_INSTANCE.instanceId,
+        });
+        expect(JSON.stringify(events[0])).toContain(
+          "the provider refused the key",
+        );
+        await each.runtime.dispose();
+      } finally {
+        await probe.close();
+      }
+    });
+  }
+});
 
 describe("a positive's triage, in its call", () => {
   test("valid: one fresh session that is given only the claim and its citations, on its own credential and endpoint; the observation is recorded; everything of the run is closed", async () => {
@@ -1480,6 +1542,47 @@ describe("a pending positive checked again", () => {
 });
 
 describe("what a stopped server left", () => {
+  test("a target that is not ready at start is skipped: no ERROR, nothing reported (er, R1-L2)", async () => {
+    const first = world({ script: [] });
+    await first.ready;
+    // The disk the target lived on is unplugged while the server is stopped.
+    const directory = await first.runtime.runPromise(
+      Effect.map(FleetStore, (fleet) => fleet.paths.targetDirectory(TARGET)),
+    );
+    await first.runtime.dispose();
+    renameSync(directory, `${directory}.unplugged`);
+    // The next start: the sweep finds the target unavailable.
+    const each = world({ script: [], root: first.root });
+    await each.ready;
+    const recorder = await startRecorder();
+    const reporter = (await initErrorReporting({
+      dsn: recorder.dsn,
+      release: "bit@0.0.0-test",
+      environment: "test",
+      processHandlers: false,
+    }))!;
+    const levels: string[] = [];
+    const capture = Logger.make((options) => {
+      levels.push(options.logLevel);
+    });
+    try {
+      await each.runtime.runPromise(
+        Effect.flatMap(Triage, (triage) => triage.begin).pipe(
+          Effect.provide(Logger.layer([capture, reportingLogger(reporter)])),
+        ),
+      );
+      await reporter.flush(2_000);
+      expect(recorder.envelopes()).toHaveLength(0);
+      expect(
+        levels.filter((level) => level === "Error" || level === "Warn"),
+      ).toEqual([]);
+    } finally {
+      await reporter.close(2_000);
+      await recorder.stop();
+      await each.runtime.dispose();
+    }
+  });
+
   test("a claim it was checking is recorded pending and re-triaged once at start; a second start re-triages nothing", async () => {
     const each = world({
       script: [{ _tag: "verdict", verdict: "valid", reason: "5010 shows it." }],

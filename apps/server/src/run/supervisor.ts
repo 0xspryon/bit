@@ -132,6 +132,7 @@ import {
   type SessionRef,
   type TerminalOutcome,
 } from "../harness/agentHarness";
+import { isHarnessSide, logRefusedOpen } from "../harness/harnessFailure";
 import { derivedMessageId } from "../harness/messageId";
 import {
   compactionOf,
@@ -1399,6 +1400,23 @@ export const ATTEMPT_PINNED_SENTENCE =
  * this target's database the problem, or the harness, or my request — and discards the
  * ones that only matter to us, which go to the log with their structure intact.
  */
+/**
+ * What of a start's failure is handed to the error reporter (er fix 1, M3): the cause
+ * when a harness refused (its process or its provider — an expired key) or a defect
+ * broke the start; `undefined` for a stop, and for a refusal of bit's own — an intent
+ * no longer open, a target unavailable — which its caller is answered with and the UI
+ * shows.
+ */
+const reportedStartFailure = (
+  cause: Cause.Cause<unknown>,
+): Cause.Cause<unknown> | undefined =>
+  Cause.hasDies(cause) ||
+  cause.reasons.some(
+    (reason) => Cause.isFailReason(reason) && isHarnessSide(reason.error),
+  )
+    ? cause
+    : undefined;
+
 const refuse = (
   error: {
     readonly _tag: string;
@@ -3101,6 +3119,7 @@ const make = Effect.fnUntraced(function* (options?: {
           attemptId: input.attemptId,
           wanted: status,
           detail: settlement.failure.message,
+          cause: settlement.failure,
         },
       );
     }
@@ -3536,6 +3555,13 @@ const make = Effect.fnUntraced(function* (options?: {
       /** Why it never ran, as its row and its history say it. */
       readonly why: string;
       readonly reason: string;
+      /**
+       * The start's failure, for the error reporter (er fix 1, M3): a harness's refusal
+       * or a defect. Absent for a stop, and for a refusal of bit's own the caller is told.
+       */
+      readonly cause?: Cause.Cause<unknown> | undefined;
+      /** The instance the start was on, for the report's tags. */
+      readonly instance: string;
     },
     /** Gives the intent's claim back (fix 3, F2), before a Stop on it is answered. */
     releaseClaim: Effect.Effect<void>,
@@ -3606,11 +3632,12 @@ const make = Effect.fnUntraced(function* (options?: {
             ),
           ),
         );
-      yield* Effect.logWarning("a run could not start", {
-        attemptId: ids.attemptId,
-        reason: end.reason,
-        detail: end.why,
-      });
+      yield* logRefusedOpen(
+        "a run could not start",
+        { attemptId: ids.attemptId, reason: end.reason, detail: end.why },
+        end.instance,
+        end.cause,
+      );
     });
 
   /**
@@ -3708,6 +3735,8 @@ const make = Effect.fnUntraced(function* (options?: {
                     status: end.status,
                     why: end.why,
                     reason: end.refusal.reason,
+                    cause: reportedStartFailure(exit.cause),
+                    instance: resolved.instance.instanceId,
                   },
                   releaseClaim,
                 );
@@ -3961,6 +3990,17 @@ const make = Effect.fnUntraced(function* (options?: {
           // too, before the start is answered.
           ending = { _tag: "startFailed" };
           startRefusal = refuse(prompted.failure);
+          // The harness refused its opening message — on Pi, a missing or expired key
+          // refuses here — and is reported with it (er fix 1, M3).
+          yield* logRefusedOpen(
+            "a run's session would not take its opening message",
+            {
+              attemptId: ids.attemptId,
+              detail: prompted.failure.message,
+            },
+            resolved.instance.instanceId,
+            prompted.failure,
+          );
           return;
         }
 
@@ -6705,7 +6745,11 @@ const make = Effect.fnUntraced(function* (options?: {
           if (recorded._tag === "Failure") {
             yield* Effect.logError(
               "a steer reached a worker but could not be recorded",
-              { attemptId: input.attemptId, detail: String(recorded.failure) },
+              {
+                attemptId: input.attemptId,
+                detail: String(recorded.failure),
+                cause: recorded.failure,
+              },
             );
           }
           yield* Effect.logInfo("a worker attempt was steered", {
@@ -6828,7 +6872,11 @@ const make = Effect.fnUntraced(function* (options?: {
           if (recorded._tag === "Failure") {
             yield* Effect.logError(
               "a goal agent's message reached a worker but could not be recorded",
-              { attemptId: input.attemptId, detail: String(recorded.failure) },
+              {
+                attemptId: input.attemptId,
+                detail: String(recorded.failure),
+                cause: recorded.failure,
+              },
             );
           }
           yield* Effect.logInfo("a goal agent messaged a worker attempt", {

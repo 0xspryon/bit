@@ -35,6 +35,10 @@ import { LoopSignals, type LoopSignal } from "../run/steering";
 import { GoalLoop, WAKE_RETRY_MAX_MS, WAKE_RETRY_MS } from "./goalLoop";
 import { PlanSupervisor } from "./planSupervisor";
 import { RoundOpener, type RoundRequest } from "./roundOpener";
+import {
+  GoalLoopMonitor,
+  type GoalLoopMonitorShape,
+} from "../errors/goalLoopMonitor";
 
 const TARGET = "shop";
 const HEARTBEAT = 600_000;
@@ -110,6 +114,8 @@ const makeWorld = (
   const order: string[] = [];
   /** How many times the loop read the wakes that are due: once per check of the target. */
   const checks = { count: 0 };
+  /** Set: opening a round dies, as a bug in the opener would (the round check fails). */
+  let roundDefect = false;
   let roundRefusal:
     { reason: PlanRefused["reason"]; detail: string } | undefined;
   let rounds = 0;
@@ -272,6 +278,8 @@ const makeWorld = (
         open: (request) =>
           Effect.gen(function* () {
             opened.push(request);
+            if (roundDefect)
+              return yield* Effect.die(new Error("the opener broke"));
             if (roundRefusal !== undefined)
               return yield* new PlanRefused(roundRefusal);
             rounds += 1;
@@ -418,6 +426,9 @@ const makeWorld = (
     ) => {
       roundRefusal = refusal;
     },
+    breakRounds: (broken: boolean) => {
+      roundDefect = broken;
+    },
     layer,
     hub,
   };
@@ -440,6 +451,8 @@ const withLoop = <A>(
     readonly endRound: (goalId: string) => Effect.Effect<void>;
     readonly advance: (ms: number) => Effect.Effect<void>;
   }) => Effect.Effect<A, unknown, Scope.Scope>,
+  /** The `goal-loop` monitor the loop reads; the no-op default when absent. */
+  monitor?: GoalLoopMonitorShape,
 ): Promise<A> =>
   Effect.runPromise(
     Effect.scoped(
@@ -472,6 +485,11 @@ const withLoop = <A>(
           GoalLoop.layer({ heartbeatMs: HEARTBEAT, debounceMs: DEBOUNCE }).pipe(
             Layer.provideMerge(LoopSignals.layer),
             Layer.provide(world.layer),
+            Layer.provide(
+              monitor === undefined
+                ? Layer.empty
+                : Layer.succeed(GoalLoopMonitor, monitor),
+            ),
           ),
         ),
         Effect.provide(TestClock.layer()),
@@ -499,6 +517,30 @@ const completed = (goalId: string, intentId: string): LoopSignal => ({
 /* ── Rounds ─────────────────────────────────────────────────────────────────── */
 
 describe("automatic rounds (6c decision 1)", () => {
+  test("each heartbeat tick reaches the goal-loop monitor, and a round check that fails marks its window error (er, Task 6)", async () => {
+    const world = makeWorld({ g1: goal() });
+    const ticks: ("ok" | "error")[] = [];
+    const monitor: GoalLoopMonitorShape = {
+      recordTick: (result) =>
+        Effect.sync(() => {
+          ticks.push(result);
+        }),
+    };
+    await withLoop(
+      world,
+      ({ loop, advance }) =>
+        Effect.gen(function* () {
+          yield* loop.begin;
+          yield* settle;
+          world.breakRounds(true);
+          yield* advance(HEARTBEAT + DEBOUNCE);
+          expect(world.opened).toHaveLength(1);
+          expect(ticks).toEqual(["ok", "error"]);
+        }),
+      monitor,
+    );
+  });
+
   test("the heartbeat starts a round ten minutes after startup, and re-arms from that round's end, not its start", async () => {
     const world = makeWorld({ g1: goal() });
     await withLoop(world, ({ loop, endRound, advance }) =>

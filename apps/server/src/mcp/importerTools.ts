@@ -418,6 +418,7 @@ const onImportersStore = <A>(
             Effect.logError(`${options.tool} could not reach the store`, {
               targetId: options.targetId,
               failure: error._tag,
+              cause: error,
               detail: refusal.detail,
             }),
             Effect.fail(new ScopeImportRefused(refusal)),

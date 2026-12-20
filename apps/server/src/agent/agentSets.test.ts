@@ -33,8 +33,10 @@ import {
   defaultAgentRevision,
   seededAgentText,
 } from "@bit/prompts";
-import { Effect, Layer, ManagedRuntime } from "effect";
+import { Effect, Layer, Logger, ManagedRuntime } from "effect";
 
+import { startRecorder } from "../errors/recorder";
+import { initErrorReporting, reportingLogger } from "../errors/reporting";
 import { FleetStore, fleetRootsAt } from "../persistence/fleet";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { readAgentFolder } from "./agentFiles";
@@ -45,6 +47,7 @@ import {
   deleteAgent,
   initialiseAgents,
   refreshAgents,
+  scanEveryTargetsAgents,
   setAgentFolder,
 } from "./agentSets";
 import { agentDefinitionsFor, loadedAgents } from "./promptTexts";
@@ -1095,5 +1098,80 @@ describe("the retired editor's edits", () => {
     ).toEqual({ n: 0 });
     written.close();
     await w.runtime.dispose();
+  });
+});
+
+describe("the launch scan and a target that is not ready (er fix 1, M2)", () => {
+  /** Runs one launch scan on `fleetRoot` with `fleetOf` over the real fleet; levels and events back. */
+  const scanOnce = async (
+    fleetRoot: string,
+    fleetOf: (fleet: FleetStore["Service"]) => FleetStore["Service"] = (
+      fleet,
+    ) => fleet,
+  ) => {
+    const fleet = FleetStore.layer(fleetRootsAt(fleetRoot));
+    const runtime = ManagedRuntime.make(
+      Layer.mergeAll(fleet, TargetStores.layer.pipe(Layer.provide(fleet))),
+    );
+    const recorder = await startRecorder();
+    const reporter = await initErrorReporting({
+      dsn: recorder.dsn,
+      release: "bit@0.0.0-test",
+      environment: "test",
+      processHandlers: false,
+    });
+    if (reporter === undefined) throw new Error("reporting did not start");
+    const levels: string[] = [];
+    const capture = Logger.make((options) => {
+      levels.push(options.logLevel);
+    });
+    try {
+      await runtime.runPromise(
+        Effect.gen(function* () {
+          const registry = yield* FleetStore;
+          yield* registry.migrateFleet();
+          yield* scanEveryTargetsAgents(fleetOf(registry), yield* TargetStores);
+        }).pipe(
+          Effect.orDie,
+          Effect.provide(Logger.layer([capture, reportingLogger(reporter)])),
+        ),
+      );
+      await reporter.flush(2_000);
+      return {
+        loud: levels.filter((level) => level === "Error" || level === "Warn"),
+        events: recorder.envelopes().length,
+      };
+    } finally {
+      await reporter.close(2_000);
+      await recorder.stop();
+      await runtime.dispose();
+    }
+  };
+
+  test("a target whose folder went away is passed by: no ERROR, nothing reported, the other target scanned", async () => {
+    const w = await world(true, ["acme", "beta"]);
+    const directory = w.paths.targetDirectory("beta");
+    await w.runtime.dispose();
+    // The disk beta lived on is unplugged while the server is stopped.
+    renameSync(directory, `${directory}.unplugged`);
+    const fleetRoot = join(w.root, "fleet");
+    const scanned = await scanOnce(fleetRoot);
+    expect(scanned).toEqual({ loud: [], events: 0 });
+    // acme was scanned all the same: its default folder is seeded.
+    expect(
+      readdirSync(join(w.root, "ws", "acme", "agent_definitions", "agents"))
+        .length,
+    ).toBeGreaterThan(0);
+  });
+
+  test("a new failure in the scan of a ready target still logs at Error and reports", async () => {
+    const w = await world(true, ["acme"]);
+    await w.runtime.dispose();
+    const scanned = await scanOnce(join(w.root, "fleet"), (fleet) => ({
+      ...fleet,
+      target: () => Effect.die(new Error("the control database broke")),
+    }));
+    expect(scanned.loud).toEqual(["Error"]);
+    expect(scanned.events).toBe(1);
   });
 });

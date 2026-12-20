@@ -57,6 +57,7 @@ import {
   Stream,
 } from "effect";
 
+import { reportingProbe } from "../errors/fixtures/reportingProbe";
 import {
   GOAL_AGENT_DEFINITION_ID,
   type ModelOptionSelection,
@@ -513,6 +514,8 @@ const world = (options?: {
    * agent's task, its gate and the notice a message carries. Without it, no registry.
    */
   readonly tasks?: boolean | undefined;
+  /** Loggers installed beside the world's own, as `main.ts` installs the reporter's. */
+  readonly loggers?: Layer.Layer<never> | undefined;
 }) => {
   const scratch = newScratch();
   const root = join(scratch, "fleet");
@@ -669,7 +672,13 @@ const world = (options?: {
       ),
     );
     return {
-      runtime: ManagedRuntime.make(Layer.provideMerge(layer, taskRegistry)),
+      runtime: ManagedRuntime.make(
+        options?.loggers === undefined
+          ? Layer.provideMerge(layer, taskRegistry)
+          : Layer.provideMerge(layer, taskRegistry).pipe(
+              Layer.provideMerge(options.loggers),
+            ),
+      ),
       recorder,
     };
   };
@@ -5102,4 +5111,52 @@ describe("a goal session's reopen says what happened to it, on the real drivers 
     },
     60_000,
   );
+});
+
+/*
+ * er fix 1, M3: a goal chat whose session the harness will not open, or that will not take
+ * the opening message (an expired key), is answered 409 — which nothing reports — so the
+ * refusal is reported where it happens, with its cause, tagged as the harness's.
+ */
+describe("a goal conversation the harness refuses is reported (er fix 1, M3)", () => {
+  for (const refuse of ["open", "prompt"] as const) {
+    test(`refused at ${refuse}: one warning, tagged source: harness and the instance`, async () => {
+      const probe = await reportingProbe();
+      const { first, ready } = world({
+        loggers: probe.layer,
+        ...(refuse === "open"
+          ? { refuseModels: new Set([STUB_INSTANCE.defaultModel]) }
+          : { promptFails: true }),
+      });
+      try {
+        await ready;
+        const refused = await first.runtime.runPromise(
+          Effect.flatMap(GoalConversations, (conversations) =>
+            Effect.result(
+              conversations.send({
+                targetId: TARGET,
+                goalId: GOAL,
+                text: "hi",
+              }),
+            ),
+          ),
+        );
+        expect(refused._tag).toBe("Failure");
+        const events = (await probe.events()).filter((event) =>
+          JSON.stringify(event).includes(
+            "a goal conversation's session would not open",
+          ),
+        );
+        expect(events).toHaveLength(1);
+        expect(events[0]?.["level"]).toBe("warning");
+        expect(events[0]?.["tags"]).toMatchObject({
+          source: "harness",
+          instance: STUB_INSTANCE.instanceId,
+        });
+      } finally {
+        await first.runtime.dispose();
+        await probe.close();
+      }
+    });
+  }
 });
