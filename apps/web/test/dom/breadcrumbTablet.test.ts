@@ -153,14 +153,44 @@ const crumbs = () => {
         title: face.getAttribute("title") ?? "",
         collapsed: getComputedStyle(face).fontSize === "0px",
         control: face.tagName.toLowerCase(),
+        drawn: drawnWords(face),
       };
     });
+};
+
+/**
+ * The words a crumb draws besides a collapsed one's "…" (its `::before`), by the rule that
+ * hides each kind (er; R1-N2's mutant mC put a picker's badge and name beside the "…"):
+ *
+ * - a plain crumb's words are its own text, at its own font size — 0 when collapsed;
+ * - a picker crumb's content (badge, name, caret) is hidden by a visually-hidden clip on
+ *   each child, since the badge sets its own font and would draw at any parent size. Every
+ *   child without that clip counts as drawn. Layout is not computed in this suite, and the
+ *   badge's `calc()` font is not resolved, so the clip is what is checked, not a size.
+ */
+const drawnWords = (face: Element): string => {
+  if (!face.matches("button.crumb")) {
+    return getComputedStyle(face).fontSize === "0px"
+      ? ""
+      : (face.textContent ?? "").replace(/\s+/g, " ").trim();
+  }
+  return [...face.children]
+    .filter((child) => getComputedStyle(child).clipPath !== "inset(50%)")
+    .map((child) =>
+      child.tagName.toLowerCase() === "svg"
+        ? "[caret]"
+        : (child.textContent ?? "").trim(),
+    )
+    .join(" ")
+    .trim();
 };
 
 describe("the breadcrumb at tablet width (Follow-ups T, C)", () => {
   test("at 768 and 1024 only the last two crumbs are whole; each earlier one is '…' and keeps its control and its name", async () => {
     await applyCss("TitleBar.svelte");
     await applyCss("CrumbPicker.svelte");
+    // The target crumb's badge sets its own font: what a dropped clip would draw.
+    await applyCss("Badge.svelte");
     await attemptPage();
     for (const width of [768, 1024]) {
       atWidth(width);
@@ -179,9 +209,13 @@ describe("the breadcrumb at tablet width (Follow-ups T, C)", () => {
       for (const each of row.slice(0, 4)) {
         expect(each.control).toBe("button");
         expect(each.title).not.toBe("");
+        // And draws nothing but its "…": no name or badge beside it.
+        expect(each.drawn).toBe("");
       }
       expect(row[3]?.title).toBe("Intents");
       expect(row[4]?.words).toBe(QUESTION);
+      // A whole crumb draws its words: the check above sees text when there is some.
+      expect(row[4]?.drawn).toBe(QUESTION);
       expect(row[5]?.words).toBe("Attempt 1");
     }
   });
