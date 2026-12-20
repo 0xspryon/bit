@@ -1555,12 +1555,12 @@ describe("what a stopped server left", () => {
     const each = world({ script: [], root: first.root });
     await each.ready;
     const recorder = await startRecorder();
-    const reporter = initErrorReporting({
+    const reporter = (await initErrorReporting({
       dsn: recorder.dsn,
       release: "bit@0.0.0-test",
       environment: "test",
       processHandlers: false,
-    })!;
+    }))!;
     const levels: string[] = [];
     const capture = Logger.make((options) => {
       levels.push(options.logLevel);

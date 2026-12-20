@@ -270,9 +270,9 @@ const SETTINGS = settingsOrExit(ALL_KEYS, {
  * anything else: an uncaught exception from here on reaches the operator's Rustrak. With
  * `BIT_ERROR_DSN` unset this is `undefined`, no SDK is started and nothing is ever sent.
  * The DSN itself is already gone from `process.env` (a catalogue secret), so no agent this
- * process spawns can read where errors go.
+ * process spawns can read where errors go. The SDK is loaded only with a DSN (er fix 1, L3).
  */
-const ERROR_REPORTER: ErrorReporter | undefined = initErrorReporting({
+const ERROR_REPORTER: ErrorReporter | undefined = await initErrorReporting({
   dsn: SETTINGS.errorDsn,
   release: releaseOf(RELEASE_VERSION),
   environment: SETTINGS.errorEnvironment,

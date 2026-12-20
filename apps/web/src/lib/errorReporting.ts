@@ -23,7 +23,7 @@
  * error" is the operator's rule), minus release-health sessions: a page load is not an
  * error, and a session envelope per load would be noise on the error server.
  */
-import * as Sentry from "@sentry/svelte";
+import type * as Sentry from "@sentry/svelte";
 import { ERROR_TUNNEL_PATH, type ErrorReportingConfig } from "@bit/contracts";
 
 /** The part of the Sentry SDK used here, so a test can stand in for it. */
@@ -154,13 +154,46 @@ export const errorReportingWith = (sdk: ReportingSdk): ErrorReporting => {
   };
 };
 
-const reporting = errorReportingWith({
-  init: Sentry.init,
-  createTransport: Sentry.createTransport,
-  withScope: Sentry.withScope,
-  captureException: Sentry.captureException,
-});
+/**
+ * The app's reporting over the real SDK, **loaded only when the server gives a DSN** (er
+ * fix 1, L3): `@sentry/svelte` is its own chunk, fetched by the first start, so a tab of
+ * a server without `BIT_ERROR_DSN` never downloads or runs any of it. An error in the
+ * moment the chunk takes to arrive is not reported, as one before the start never was.
+ */
+let reporting: ErrorReporting | undefined;
+let loading: Promise<void> | undefined;
 
-export const startErrorReporting = reporting.start;
-export const reportApiFailure = reporting.reportApiFailure;
-export const reportUnexpected = reporting.reportUnexpected;
+export const startErrorReporting: ErrorReporting["start"] = (
+  config,
+  token,
+  serverUrl,
+) => {
+  loading ??= import("@sentry/svelte").then(
+    (sdk) => {
+      reporting = errorReportingWith({
+        init: sdk.init,
+        createTransport: sdk.createTransport,
+        withScope: sdk.withScope,
+        captureException: sdk.captureException,
+      });
+      reporting.start(config, token, serverUrl);
+    },
+    // A chunk that will not load (the server went away mid-start) leaves reporting off;
+    // the next sign-in in this tab tries again.
+    () => {
+      loading = undefined;
+    },
+  );
+};
+export const reportApiFailure: ErrorReporting["reportApiFailure"] = (
+  error,
+  request,
+) => {
+  reporting?.reportApiFailure(error, request);
+};
+export const reportUnexpected: ErrorReporting["reportUnexpected"] = (
+  error,
+  context,
+) => {
+  reporting?.reportUnexpected(error, context);
+};

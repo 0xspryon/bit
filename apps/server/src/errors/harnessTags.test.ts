@@ -45,7 +45,7 @@ const hasPi = spawnSync("pi", ["--version"], { stdio: "ignore" }).status === 0;
 
 const root = mkdtempSync(join(tmpdir(), "bit-harness-tags-"));
 const recorder = await startRecorder();
-const reporter = initErrorReporting({
+const reporter = await initErrorReporting({
   dsn: recorder.dsn,
   release: "bit@0.0.0-test",
   environment: "test",

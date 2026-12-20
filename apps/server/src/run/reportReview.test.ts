@@ -1257,12 +1257,12 @@ describe("what a stopped server left (F6b-1 recovery)", () => {
     const each = world({ fleetRoot: first.fleetRoot });
     await each.ready;
     const recorder = await startRecorder();
-    const reporter = initErrorReporting({
+    const reporter = (await initErrorReporting({
       dsn: recorder.dsn,
       release: "bit@0.0.0-test",
       environment: "test",
       processHandlers: false,
-    })!;
+    }))!;
     const levels: string[] = [];
     const capture = Logger.make((options) => {
       levels.push(options.logLevel);

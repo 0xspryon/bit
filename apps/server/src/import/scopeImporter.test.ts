@@ -1939,12 +1939,12 @@ describe("a session that outlives its first turn", () => {
 
   test("a session the harness would not open is reported, tagged as the harness's, the console line unchanged (er)", async () => {
     const recorder = await startRecorder();
-    const reporter = initErrorReporting({
+    const reporter = (await initErrorReporting({
       dsn: recorder.dsn,
       release: "bit@0.0.0-test",
       environment: "test",
       processHandlers: false,
-    })!;
+    }))!;
     const lines: { level: string; message: unknown }[] = [];
     const capture = Logger.make((options) => {
       lines.push({ level: options.logLevel, message: options.message });

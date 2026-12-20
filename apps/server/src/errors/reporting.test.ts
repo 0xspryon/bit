@@ -34,8 +34,8 @@ afterAll(async () => {
   await recorder.stop();
 });
 
-const start = (dsn: string = recorder.dsn): ErrorReporter => {
-  const started = initErrorReporting({
+const start = async (dsn: string = recorder.dsn): Promise<ErrorReporter> => {
+  const started = await initErrorReporting({
     dsn,
     release: "bit@0.0.0-test",
     environment: "test",
@@ -72,7 +72,7 @@ class StoreUnreachable extends Data.TaggedError("StoreUnreachable")<{
 describe("which logs are reported", () => {
   test("an Error log with a cause: one event at error, with release, environment, tags and the pretty cause", async () => {
     const before = recorder.envelopes().length;
-    const with_ = start();
+    const with_ = await start();
     await run(
       Effect.logError(
         "a triage run failed",
@@ -119,7 +119,7 @@ describe("which logs are reported", () => {
 
   test("bit's usual shape, a record holding the cause, is reported, its other fields as tags", async () => {
     const before = recorder.envelopes().length;
-    const with_ = start();
+    const with_ = await start();
     await run(
       Effect.logError("a target's interrupted triage could not be picked up", {
         targetId: "beta",
@@ -141,7 +141,7 @@ describe("which logs are reported", () => {
 
   test("a typed failure that is not an Error, under `cause`, counts too; a string there does not", async () => {
     const before = recorder.envelopes().length;
-    const with_ = start();
+    const with_ = await start();
     await run(
       Effect.gen(function* () {
         yield* Effect.logError("a run could not be settled", {
@@ -163,7 +163,7 @@ describe("which logs are reported", () => {
 
   test("a Warning with a cause reports at warning; an Error value as a part counts as the cause", async () => {
     const before = recorder.envelopes().length;
-    const with_ = start();
+    const with_ = await start();
     await run(
       Effect.logWarning("skills could not be written", new Error("EACCES")),
       with_,
@@ -174,7 +174,7 @@ describe("which logs are reported", () => {
 
   test("a cause handed over through ReportedCause is reported and not printed", async () => {
     const before = recorder.envelopes().length;
-    const with_ = start();
+    const with_ = await start();
     const printed: unknown[] = [];
     await run(
       Effect.logError("GET /x answered 500").pipe(
@@ -198,7 +198,7 @@ describe("which logs are reported", () => {
 
   test("Info, Debug, and a Warning or Error without a failure, report nothing", async () => {
     const before = recorder.envelopes().length;
-    const with_ = start();
+    const with_ = await start();
     await run(
       Effect.gen(function* () {
         yield* Effect.logInfo("started", Cause.fail(new Error("info cause")));
@@ -214,14 +214,14 @@ describe("which logs are reported", () => {
   test("with no DSN nothing starts and nothing is ever sent", async () => {
     const before = recorder.requests().length;
     expect(
-      initErrorReporting({
+      await initErrorReporting({
         dsn: undefined,
         release: "bit@source",
         environment: "development",
       }),
     ).toBeUndefined();
     expect(
-      initErrorReporting({ dsn: "", release: "x", environment: "y" }),
+      await initErrorReporting({ dsn: "", release: "x", environment: "y" }),
     ).toBeUndefined();
     await Effect.runPromise(
       Effect.logError("x", Cause.fail(new Error("y"))).pipe(
@@ -245,7 +245,7 @@ describe("what an event never carries, and how big it may be", () => {
     process.env["BIT_ER_TEST_MARKER"] = marker;
     try {
       const before = recorder.requests().length;
-      const with_ = start();
+      const with_ = await start();
       await run(
         Effect.logError("with the environment set", Cause.fail(new Error("x"))),
         with_,
@@ -263,7 +263,7 @@ describe("what an event never carries, and how big it may be", () => {
 
   test("a 5 MB message and cause are each cut at 200 KB, saying how big they were", async () => {
     const before = recorder.envelopes().length;
-    const with_ = start();
+    const with_ = await start();
     const huge = "x".repeat(5 * 1024 * 1024);
     await run(Effect.logError(huge, Cause.fail(new Error(huge))), with_);
     const events = await eventsAfterFlush(with_, before);
@@ -310,7 +310,7 @@ describe("Rustrak unreachable (the VPN is down)", () => {
     });
     const logged: string[] = [];
     try {
-      const with_ = start(dsn);
+      const with_ = await start(dsn);
       const began = performance.now();
       await Effect.runPromise(
         Effect.logError(
@@ -382,4 +382,51 @@ describe("a defect that escapes the Effect runtime", () => {
       }
     });
   }
+});
+
+const SDK_LOADED = join(import.meta.dir, "fixtures", "sdkLoaded.ts");
+
+/** What the fixture says of a process started with `dsn` (`-` for none). */
+const sdkLoadedWith = async (
+  dsn: string,
+): Promise<{ readonly started: boolean; readonly sentry: number }> => {
+  const child = Bun.spawn(["bun", SDK_LOADED, dsn], {
+    env: { PATH: process.env["PATH"] ?? "" },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const out = await new Response(child.stdout).text();
+  expect(await child.exited).toBe(0);
+  return JSON.parse(out.trim().split("\n").at(-1) ?? "{}") as {
+    started: boolean;
+    sentry: number;
+  };
+};
+
+/*
+ * er fix 1, L3: with no DSN the server loads no part of the SDK (it cost about 180 ms at
+ * every start), and `docs/release.md`'s "no reporting code starts" is true.
+ */
+describe("the SDK is loaded only with a DSN (er fix 1, L3)", () => {
+  test("no DSN: nothing of @sentry is loaded; a DSN: it is", async () => {
+    expect(await sdkLoadedWith("-")).toEqual({ started: false, sentry: 0 });
+    const given = await sdkLoadedWith(recorder.dsn);
+    expect(given.started).toBe(true);
+    expect(given.sentry).toBeGreaterThan(0);
+  });
+
+  test("no server module imports @sentry/bun's code statically: only its types, or the call that loads it", async () => {
+    const glob = new Bun.Glob("**/*.ts");
+    const eager: string[] = [];
+    for await (const path of glob.scan({ cwd: join(import.meta.dir, "..") })) {
+      if (path.endsWith(".test.ts") || path.includes("fixtures/")) continue;
+      const text = await Bun.file(join(import.meta.dir, "..", path)).text();
+      // A whole statement, however many lines it spans: `import type` alone is let by.
+      for (const statement of text.matchAll(
+        /^\s*(?:import\s+(?!type\s)(?:[^;]*?\sfrom\s*)?|export\s(?!type\s)[^;]*?\sfrom\s*)["']@sentry\/[^"']*["']/gmu,
+      ))
+        eager.push(`${path}: ${statement[0].trim()}`);
+    }
+    expect(eager).toEqual([]);
+  });
 });

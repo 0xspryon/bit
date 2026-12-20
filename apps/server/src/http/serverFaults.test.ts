@@ -95,7 +95,7 @@ describe("a server fault leaves one log line (bug-forge C2, C1 review 3)", () =>
 
   test("the fault is reported with its whole cause, its method and its path, and the line stays one line (release design §6)", async () => {
     const recorder = await startRecorder();
-    const reporter = initErrorReporting({
+    const reporter = await initErrorReporting({
       dsn: recorder.dsn,
       release: "bit@0.0.0-test",
       environment: "test",

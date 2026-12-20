@@ -217,3 +217,28 @@ describe("the transport", () => {
     }
   });
 });
+
+/*
+ * er fix 1, L3: the SDK is its own chunk, loaded by the first start only. No module of the
+ * app imports `@sentry/*`'s code statically, so a tab of a server without a DSN never
+ * downloads or runs it; `errorReporting.ts` loads it with `import()`.
+ */
+describe("the SDK is loaded only when the server gives a DSN (er fix 1, L3)", () => {
+  test("no app module imports @sentry statically; errorReporting.ts loads it on start", async () => {
+    const root = new URL("../src/", import.meta.url).pathname;
+    const eager: string[] = [];
+    for await (const path of new Bun.Glob("**/*.{ts,svelte}").scan({
+      cwd: root,
+    })) {
+      const text = await Bun.file(`${root}${path}`).text();
+      for (const statement of text.matchAll(
+        /^\s*(?:import\s+(?!type\s)(?:[^;]*?\sfrom\s*)?|export\s(?!type\s)[^;]*?\sfrom\s*)["']@sentry\/[^"']*["']/gmu,
+      ))
+        eager.push(`${path}: ${statement[0].trim()}`);
+    }
+    expect(eager).toEqual([]);
+    expect(await Bun.file(`${root}lib/errorReporting.ts`).text()).toContain(
+      'import("@sentry/svelte")',
+    );
+  });
+});

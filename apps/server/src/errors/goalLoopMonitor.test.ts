@@ -121,7 +121,7 @@ describe("the goal-loop monitor", () => {
 
   test("Rustrak receives a check_in with the slug, status, environment and monitor_config", async () => {
     const recorder = await startRecorder();
-    const reporter = initErrorReporting({
+    const reporter = await initErrorReporting({
       dsn: recorder.dsn,
       release: "bit@0.0.0-test",
       environment: "test",

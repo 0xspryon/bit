@@ -1114,7 +1114,7 @@ describe("the launch scan and a target that is not ready (er fix 1, M2)", () => 
       Layer.mergeAll(fleet, TargetStores.layer.pipe(Layer.provide(fleet))),
     );
     const recorder = await startRecorder();
-    const reporter = initErrorReporting({
+    const reporter = await initErrorReporting({
       dsn: recorder.dsn,
       release: "bit@0.0.0-test",
       environment: "test",

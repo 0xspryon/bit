@@ -10,7 +10,7 @@ import { Cause, Effect, Exit } from "effect";
 
 import { initErrorReporting, reportingLayer } from "../reporting";
 
-const reporter = initErrorReporting({
+const reporter = await initErrorReporting({
   dsn: process.env["RECORDER_DSN"],
   release: "bit@fixture",
   environment: "test",

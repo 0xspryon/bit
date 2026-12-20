@@ -41,7 +41,7 @@
  * SDK's own send failure goes to `console.warn` — **never** through the Effect logger,
  * which would report the failure to report, fail again, and loop.
  */
-import * as Sentry from "@sentry/bun";
+import type * as SentryBun from "@sentry/bun";
 import { Cause, Layer, Logger, References, type LogLevel } from "effect";
 
 import { ReportedCause } from "./reportedCause";
@@ -263,7 +263,7 @@ export const cutStrings = <T>(value: T, seen = new WeakSet<object>()): T => {
  * The last word on every event the SDK sends: no process environment, however it got
  * there, and no string over the bound.
  */
-export const beforeSend = <E extends Sentry.Event>(event: E): E => {
+export const beforeSend = <E extends SentryBun.Event>(event: E): E => {
   if (event.contexts !== undefined) {
     delete event.contexts["env"];
   }
@@ -344,11 +344,17 @@ export interface InitErrorReportingInput {
 /**
  * Starts the SDK and returns the reporter, or `undefined` with no DSN: nothing is started
  * and nothing will ever be sent.
+ *
+ * **The SDK is loaded here, and only with a DSN** (er fix 1, L3): `@sentry/bun` is
+ * imported by this call, never by this module, so a server without `BIT_ERROR_DSN` does
+ * not pay for loading it (about 180 ms at every start, measured in review 1) and runs no
+ * reporting code at all.
  */
-export const initErrorReporting = (
+export const initErrorReporting = async (
   input: InitErrorReportingInput,
-): ErrorReporter | undefined => {
+): Promise<ErrorReporter | undefined> => {
   if (input.dsn === undefined || input.dsn === "") return undefined;
+  const Sentry = await import("@sentry/bun");
   let lastNotice = 0;
   const sendFailed = (reason: unknown) => {
     const now = Date.now();

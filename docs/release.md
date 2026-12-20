@@ -175,8 +175,8 @@ echo 'BIT_ERROR_DSN=https://<key>@errors.example.com/<project>' >> ~/.bit/bit.en
 bit stop && bit start
 ```
 
-Unset (the default), nothing is reported and no reporting code starts, on the server or in
-the browser. Only `bit.env` should set it: a source run, a test or an agent's server then
+Unset (the default), nothing is reported and no reporting code is loaded or started, on the
+server or in the browser: the SDKs are loaded only when a DSN is set. Only `bit.env` should set it: a source run, a test or an agent's server then
 never reports.
 
 - **What is sent.** Every server log at Warning or above that carries a failure, with its
