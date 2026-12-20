@@ -9,6 +9,7 @@ import { describe, expect, test } from "bun:test";
 import {
   modelDisplayName,
   modelOptionsSummary,
+  turnModelName,
   type ConversationModelSwitched,
   type HarnessInstanceView,
   type ModelOptionDescriptor,
@@ -23,6 +24,7 @@ import {
   modelNameIn,
   modelWithOptions,
   provenanceModelIn,
+  turnModelNameIn,
 } from "../src/lib/modelNames";
 
 /** Pi's descriptor for `zai/glm-5.3-flash`, as the server builds it (`piThinking.ts`). */
@@ -234,35 +236,74 @@ describe("modelNameIn", () => {
   });
 });
 
+describe("a turn's own model (Follow-ups T, B)", () => {
+  const zai = HARNESSES[1]?.models;
+
+  test("is said as the harness spelled it, never as the alias that resolves to it", () => {
+    // `sonnet` resolves to glm-5.3-flash and alone to it: a chosen model's name would say
+    // its label, but which alias a past turn ran under is not recorded.
+    expect(modelDisplayName(zai, "glm-5.3-flash")).toBe("GLM-5.3 Flash");
+    expect(turnModelName(zai, "glm-5.3-flash")).toBe("glm-5.3-flash");
+    expect(turnModelName(zai, "glm-5.3")).toBe("glm-5.3");
+    expect(turnModelName(zai, "unlisted")).toBe("unlisted");
+    expect(turnModelName(undefined, "glm-5.3")).toBe("glm-5.3");
+  });
+
+  test("is worded by an entry whose id names it: a dated id, a provider prefix, Pi's ids", () => {
+    expect(
+      turnModelName(
+        [{ id: "claude-haiku-4-5", label: "Haiku" }],
+        "claude-haiku-4-5-20251001",
+      ),
+    ).toBe("Haiku");
+    expect(
+      turnModelName(
+        [{ id: "openai/gpt-5.6-luna", label: "GPT-5.6 Luna" }],
+        "gpt-5.6-luna",
+      ),
+    ).toBe("GPT-5.6 Luna");
+    // Pi records real ids, so its turns read exactly as before.
+    for (const model of ["zai/glm-5.3-flash", "glm-5.3-flash"])
+      expect(turnModelNameIn(HARNESSES, { instanceId: "pi-zai" }, model)).toBe(
+        modelNameIn(HARNESSES, { instanceId: "pi-zai" }, model),
+      );
+    expect(
+      turnModelNameIn(HARNESSES, { instanceId: "pi-zai" }, "zai/glm-5.3-flash"),
+    ).toBe("GLM-5.3-Flash");
+  });
+
+  test("with no instance known, the first catalogue whose id names it, else as given", () => {
+    expect(turnModelNameIn(HARNESSES, undefined, "zai/glm-5.3-flash")).toBe(
+      "GLM-5.3-Flash",
+    );
+    expect(turnModelNameIn(HARNESSES, undefined, "glm-5.3")).toBe("glm-5.3");
+  });
+});
+
 describe("the surfaces that word a model take the rule", () => {
   const name = (model: string) =>
-    modelNameIn(HARNESSES, { instanceId: "cc-zai" }, model);
+    turnModelNameIn(HARNESSES, { instanceId: "cc-zai" }, model);
 
-  test("a turn's footer names each model that answered by its label", () => {
+  test("a turn's footer names each model that answered as the harness spelled it", () => {
     const group = {
       subject: { startedAt: 1_000 },
       rows: [
-        { item: { model: "sonnet", at: 2_000 } },
-        { item: { model: "opus", at: 3_000 } },
+        { item: { model: "glm-5.3-flash", at: 2_000 } },
+        { item: { model: "glm-5.3", at: 3_000 } },
       ],
     } as unknown as ChatGroup<ThreadTurn>;
-    const said = turnFooterText(group, {
-      agent: "Importer",
-      model: "sonnet",
-      name,
-    });
-    expect(said.startsWith("Importer · GLM-5.3 Flash → glm-5.3")).toBe(true);
+    const said = turnFooterText(group, { agent: "Importer", name });
+    expect(said.startsWith("Importer · glm-5.3-flash → glm-5.3")).toBe(true);
     expect(said).not.toContain("sonnet");
+    expect(said).not.toContain("GLM-5.3 Flash");
   });
 
-  test("a footer whose turn names no model says the session's by its label", () => {
+  test("a footer whose turn names no model says none, not the session's current one", () => {
     const group = {
       subject: { startedAt: null },
       rows: [],
     } as unknown as ChatGroup<ThreadTurn>;
-    expect(
-      turnFooterText(group, { agent: "Importer", model: "sonnet", name }),
-    ).toBe("Importer · GLM-5.3 Flash");
+    expect(turnFooterText(group, { agent: "Importer", name })).toBe("Importer");
   });
 
   test("a switch's notice names both models by their labels", () => {
@@ -446,9 +487,8 @@ describe("a reported spelling of a catalogue model", () => {
     expect(
       turnFooterText(group, {
         agent: "Goal agent",
-        model: "claude-haiku-4-5",
         name: (model) =>
-          modelNameIn(HARNESSES, { instanceId: "claude-code" }, model),
+          turnModelNameIn(HARNESSES, { instanceId: "claude-code" }, model),
       }),
     ).toBe("Goal agent · claude-haiku-4-5 · 1s");
   });

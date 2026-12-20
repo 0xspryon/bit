@@ -258,6 +258,17 @@ export const listedModelOf = <
 export const catalogueEntryOf = (
   models: readonly HarnessModelView[] | undefined,
   model: string,
+): HarnessModelView | undefined => entryNaming(models, model, true);
+
+/**
+ * {@link catalogueEntryOf}, with `aliases` saying whether an entry is also found by the
+ * model it resolves to ({@link HarnessModelView.reportedAs}) — `false` for a turn's own
+ * model ({@link turnModelName}).
+ */
+const entryNaming = (
+  models: readonly HarnessModelView[] | undefined,
+  model: string,
+  aliases: boolean,
 ): HarnessModelView | undefined => {
   if (models === undefined || model.trim() === "") return undefined;
   const exact = models.find((entry) => entry.id === model);
@@ -266,10 +277,12 @@ export const catalogueEntryOf = (
   // By the model an alias resolves to only when one entry does (fuq, R1-n1), as
   // {@link listedModelOf} matches: z.ai's `sonnet` and `haiku` are both `glm-5.3-flash`,
   // and a frame naming it is neither one for sure.
-  const resolved = models.filter(
-    (entry) =>
-      entry.reportedAs !== undefined && modelKey(entry.reportedAs) === key,
-  );
+  const resolved = aliases
+    ? models.filter(
+        (entry) =>
+          entry.reportedAs !== undefined && modelKey(entry.reportedAs) === key,
+      )
+    : [];
   const found =
     models.find((entry) => modelKey(entry.id) === key) ??
     (resolved.length === 1 ? resolved[0] : undefined);
@@ -280,7 +293,7 @@ export const catalogueEntryOf = (
   // model after the provider (goal port D1). Pi's ids carry the provider and matched above.
   const slash = model.indexOf("/");
   if (slash > 0 && !model.slice(slash + 1).includes("/"))
-    return catalogueEntryOf(models, model.slice(slash + 1));
+    return entryNaming(models, model.slice(slash + 1), aliases);
   // The other way round (bug-forge D, C2 review 3 N1): a bare id a live turn reports —
   // Pi's `gpt-5.6-luna` — against a catalogue that names its models with their provider,
   // `openai/gpt-5.6-luna`. Only when exactly one entry ends in it, so two providers'
@@ -313,6 +326,28 @@ export const modelDisplayName = (
   model: string,
 ): string => {
   const entry = catalogueEntryOf(models, model);
+  if (entry === undefined) return model;
+  return entry.label ?? entry.reportedAs ?? entry.id;
+};
+
+/**
+ * What a turn's footer calls the model that ran it (Follow-ups T, B; operator's option A,
+ * 2026-12-19): the harness's own spelling (`glm-5.3`, `claude-opus-5-5-…`), worded by a
+ * catalogue entry only where that entry's **id** names the model — Pi's
+ * `zai/glm-5.3-flash`, a Claude Code entry listed under its full id — and then as
+ * {@link modelDisplayName} words it.
+ *
+ * Never by the model an alias resolves to. A Claude Code menu entry (`default`, `opus`,
+ * `sonnet`) is a setting, not a model: which alias was picked when a past turn ran is not
+ * recorded anywhere, and the current one is not it after a switch. So a turn says the
+ * model that answered, and only the chat's current setting — its picker or chip — says
+ * the alias.
+ */
+export const turnModelName = (
+  models: readonly HarnessModelView[] | undefined,
+  model: string,
+): string => {
+  const entry = entryNaming(models, model, false);
   if (entry === undefined) return model;
   return entry.label ?? entry.reportedAs ?? entry.id;
 };

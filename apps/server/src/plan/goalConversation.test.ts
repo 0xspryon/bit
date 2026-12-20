@@ -171,8 +171,6 @@ interface Recorder {
   }[];
   /** The uploads folder each `messages` read was given (A6 F9). */
   readonly reads: (string | undefined)[];
-  /** The model each `messages` read was told the session chose (fur, item 1). */
-  readonly readModels: (string | undefined)[];
 }
 
 const emptyRecorder = (): Recorder => {
@@ -186,7 +184,6 @@ const emptyRecorder = (): Recorder => {
     ended: [],
     prompts: [],
     reads: [],
-    readModels: [],
   };
 };
 
@@ -429,7 +426,6 @@ const fakeHarness = (
           )
         : Effect.sync(() => {
             recorder.reads.push(read?.uploadsFolder);
-            recorder.readModels.push(read?.model);
             return (
               options?.messages ?? [
                 { type: "user", text: "what is happening?" },
@@ -3674,27 +3670,6 @@ describe("switching a goal conversation's model", () => {
       modelOptions: [{ id: "effort", value: "low" }],
     });
     await third.runtime.dispose();
-  });
-
-  test("the replay tells the harness the model the row chose, as a switch moved it, held or not: what a stored reply is named by after a restart (fur, item 1)", async () => {
-    const { first, make, ready } = world();
-    await ready;
-    await sending(first.runtime, "hello");
-    await replaying(first.runtime);
-    await first.runtime.dispose();
-
-    const second = make();
-    await replaying(second.runtime);
-    const switched = await switching(second.runtime, "scripted/other");
-    expect(switched._tag).toBe("Success");
-    await replaying(second.runtime);
-    await second.runtime.dispose();
-
-    expect(first.recorder.readModels).toEqual(["scripted/model"]);
-    expect(second.recorder.readModels).toEqual([
-      "scripted/model",
-      "scripted/other",
-    ]);
   });
 
   /**

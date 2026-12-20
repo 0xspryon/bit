@@ -470,7 +470,7 @@ describe("S3: nothing labels what the importer says", () => {
     }
   });
 
-  test("a finished turn carries the model in a footer under its last reply", async () => {
+  test("a finished turn has a footer under its last reply; with no model named by its items, it names none (Follow-ups T, B)", async () => {
     const app = await show("importer-complete");
     const model = app.importer.current?.model ?? "";
     expect(model).not.toBe("");
@@ -478,10 +478,11 @@ describe("S3: nothing labels what the importer says", () => {
     const each = footers();
     expect(each).toHaveLength(2);
     for (const footer of each) {
-      // D4: the agent, the model that answered and how long the turn took (U4).
-      expect(footer?.says).toMatch(
-        new RegExp(`^Importer · ${escapeRe(model)} · \\d+s$`),
-      );
+      // D4: the agent and how long the turn took (U4). The fixture's items name no model,
+      // and the session's current one is not a turn's (the model that answered is tested
+      // below, on a replay).
+      expect(footer?.says).toMatch(/^Importer · \d+s$/);
+      expect(footer?.says).not.toContain(model);
       expect(footer?.in?.classList.contains("prose")).toBe(true);
     }
   });
@@ -508,12 +509,10 @@ describe("S3: nothing labels what the importer says", () => {
     expect(replayedFooters).toHaveLength(2);
     for (const footer of replayedFooters) {
       expect(footer.in?.classList.contains("prose")).toBe(true);
-      // The fixture's replayed items name no model, so the session's is the fallback.
-      expect(footer.says).toMatch(
-        new RegExp(
-          `^Importer · ${escapeRe(app.importer.current?.model ?? "")} · \\d+s$`,
-        ),
-      );
+      // The fixture's replayed items name no model, and the session's current one is not
+      // said in its place (Follow-ups T, B).
+      expect(footer.says).toMatch(/^Importer · \d+s$/);
+      expect(footer.says).not.toContain(app.importer.current?.model ?? "-");
     }
   });
 

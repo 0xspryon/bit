@@ -488,17 +488,6 @@ export interface MessageRead {
    * (`claudeWholeSession.ts`). Pi's read is always its whole branch.
    */
   readonly wholeSession?: boolean | undefined;
-  /**
-   * The model the caller's record says this session was asked to run, as it was chosen —
-   * an alias such as `default` or `opus`, or a full id — and as a switch last moved it
-   * (fur, item 1). What a harness names a stored entry's model by when it does not hold the
-   * session (a restart): Claude Code's frames name the model that *ran* (`glm-5.3`), and
-   * several aliases can resolve to it, so the frames alone cannot say which one was picked
-   * (`modelSpellings.ts`). Absent for a row that recorded none (before `0030`): the
-   * harness then names it as before. A session this process holds is named by its own
-   * model, which is the same choice. Pi names its models in full and does not read it.
-   */
-  readonly model?: string | undefined;
 }
 
 /*

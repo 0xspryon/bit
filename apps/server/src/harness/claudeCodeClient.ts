@@ -2942,29 +2942,22 @@ const userParts = (
       : [];
   });
 
-/** A narration entry with its `model`, where it has one, handed through `respell`. */
+/**
+ * A `usage` entry's model, handed through `respell`; every other entry as it came.
+ *
+ * Only `usage`: the context meter compares a call's model with the session's catalogue
+ * model, so a call on an aliasing instance must read as the entry it was asked as, or the
+ * meter says the session moved. A reply, thinking or a tool call keeps the model as the
+ * CLI named it — what a turn's footer says ran it, live as on a replay (Follow-ups T, B).
+ */
 const respellDetail = (
   detail: NarrationDetail,
   respell: (model: string | undefined) => string | undefined,
 ): NarrationDetail => {
-  if (!("model" in detail) || typeof detail.model !== "string") return detail;
+  if (detail._tag !== "usage" || typeof detail.model !== "string")
+    return detail;
   const model = respell(detail.model);
   return model === detail.model ? detail : { ...detail, model };
-};
-
-/** A replayed entry's model and its parts' models, handed through `respell`. */
-const respellEntry = (
-  entry: MessageEntry,
-  respell: (model: string | undefined) => string | undefined,
-): MessageEntry => {
-  const model = respell(entry.model);
-  const parts = entry.parts.map(
-    (part) => respellDetail(part, respell) as MessagePart,
-  );
-  return model === entry.model &&
-    parts.every((part, index) => part === entry.parts[index])
-    ? entry
-    : { ...entry, model, parts };
 };
 
 const narrate = (
@@ -2997,7 +2990,7 @@ const narrate = (
     sequence: undefined,
     at,
     outcome,
-    // In the catalogue's spelling: see `modelSpellings.ts`.
+    // A call's usage in the catalogue's spelling: see `modelSpellings.ts`.
     detail: respellDetail(detail, (model) =>
       session.spellings.toCatalogue(model, session.model),
     ),
@@ -6484,13 +6477,13 @@ export const claudeCodeHarness = (
         });
         const kept = entries.filter((entry) => !isLocalCommandEntry(entry));
         /*
-         * Every model a stored entry names, in the catalogue's spelling. Among several entries
-         * resolving to one model, the session's chosen one: this process's record while it
-         * has one, else the caller's stored choice (fur, item 1) — after a restart the frames
-         * alone read as whichever entry was declared last (`modelSpellings.ts`).
+         * Every model a stored entry names stays as the transcript spells it (`glm-5.3`,
+         * `claude-opus-5-5-…`): the model that ran that turn (Follow-ups T, B; operator's
+         * option A, 2026-12-19). It is not mapped back to a menu alias: several aliases can
+         * resolve to one model, and which one was picked when the turn ran is recorded
+         * nowhere — the session's current choice is not it after a switch. Only the chat's
+         * current setting says the alias.
          */
-        const respell = (model: string | undefined) =>
-          spellings.toCatalogue(model, record?.model ?? read?.model);
         const live = record !== undefined && !record.closed;
         const subagents: SubagentCalls = new Map();
         /*
@@ -6509,7 +6502,7 @@ export const claudeCodeHarness = (
             new Set(kept.map((entry) => entry.uuid)),
           ),
           { live, subagents },
-        ).map((entry) => respellEntry(entry, respell));
+        );
         if (subagents.size === 0) return flat;
         yield* readSubagents(sessionId, directory, subagents, record);
         /*

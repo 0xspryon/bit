@@ -20,9 +20,14 @@
  *
  * Every place bit matches a frame's model against the session's catalogue model — the
  * context meter's "measured on another model", the live usage frame that tells a tab the
- * session moved, a replayed reply's model — would read `glm-5.3-flash` as a model nobody
- * picked. So the harness hands every frame-derived model through this map and the rest of
- * bit sees the catalogue's spelling.
+ * session moved — would read `glm-5.3-flash` as a model nobody picked. So the harness hands
+ * those models through this map and the meter sees the catalogue's spelling.
+ *
+ * **A turn's own model is not mapped** (Follow-ups T, B; operator's option A, 2026-12-19):
+ * a reply, thinking or tool call, live or replayed, keeps the provider's spelling, the model
+ * that ran it. Which alias was picked when a past turn ran is recorded nowhere, and mapping
+ * it by the session's current choice relabelled every earlier turn after a switch (fur
+ * review 1, R1-L4).
  *
  * ## Where the map comes from
  *
@@ -31,13 +36,12 @@
  * 1. **Declared**: the CLI's own model list, whose rows say which model each value resolves
  *    to (`opus` → `glm-5.3` on z.ai; fuq, item 7), fed in on every answer ({@link
  *    ModelSpellings.declare}); the instance file names no spelling of its own (fuq, item 7).
- *    The source before a session has said anything, which is what a replay or a context
- *    read after a restart needs. Several entries resolving to one model (z.ai's `sonnet`
- *    and `haiku`; `default` and `opus` anywhere) are told apart by the session's own model:
- *    this process's record while it holds the session, else the model its row stored as
- *    chosen, which a replay after a restart is handed (`MessageRead.model`, fur, item 1).
- *    Only a row that stored none (before `0030`) reads as the entry declared last (the
- *    list's order: `opus` over `default`).
+ *    The source before a session has said anything, which is what a context read after a
+ *    restart needs. Several entries resolving to one model (z.ai's `sonnet` and `haiku`;
+ *    `default` and `opus` anywhere) are told apart by the session's own model: this
+ *    process's record while it holds the session, else the model its row stored as chosen,
+ *    which the context read is handed. Without either, the entry declared last (the list's
+ *    order: `opus` over `default`).
  * 2. **Learned**: the CLI's own answer for the model the session was asked for — its
  *    `system/init` frame, and the context read right after a switch. Both name the model the
  *    session is on, in the provider's spelling, at a moment the harness knows which

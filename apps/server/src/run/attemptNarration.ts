@@ -353,12 +353,6 @@ export const attemptNarration = Effect.fnUntraced(function* (input: {
   readonly attemptId: string;
   readonly harnessSessionId: string | null;
   readonly harnessInstanceId: string | null;
-  /**
-   * The model its row records, as it was chosen (fur, item 1): what a stored reply's model
-   * is named by when this process does not hold the session. Absent or `null`: the harness
-   * names it from its frames alone, as before.
-   */
-  readonly model?: string | null | undefined;
   /** Whether the attempt runs now: an empty answer is then `pending`, not `none`. */
   readonly running: boolean;
   /**
@@ -438,10 +432,7 @@ export const attemptNarration = Effect.fnUntraced(function* (input: {
   const fetched = yield* Effect.result(
     Effect.timeout(
       // The whole session: a compaction must not drop where each part begins (C4 fix 1).
-      resolved.success.harness.messages(sessionId, {
-        wholeSession: true,
-        model: input.model ?? undefined,
-      }),
+      resolved.success.harness.messages(sessionId, { wholeSession: true }),
       input.fetchTimeout ?? ATTEMPT_NARRATION_FETCH_TIMEOUT,
     ),
   );

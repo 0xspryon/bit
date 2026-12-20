@@ -1071,9 +1071,10 @@ describe("U4: a harness's own error", () => {
     expect(said(document.querySelector(".importer"))).not.toContain(
       "wrote nothing in reply",
     );
-    // A turn with no reply text still gets its footer (A6 U4 review): it ran on a model and
-    // took time. No Copy, since there are no words to copy.
-    expect(footers().at(-1)).toMatch(/^Importer · openai\/gpt-5\.6-sol/u);
+    // A turn with no reply text still gets its footer (A6 U4 review): it took time. Its
+    // items name no model, so none is said (Follow-ups T, B). No Copy, since there are no
+    // words to copy.
+    expect(footers().at(-1)).toMatch(/^Importer( · \d+s)?$/u);
     expect(
       [...document.querySelectorAll(".importer .foot")]
         .at(-1)

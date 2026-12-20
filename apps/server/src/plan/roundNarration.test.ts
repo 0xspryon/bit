@@ -663,29 +663,3 @@ describe("the instance a round ran on", () => {
     expect(answer.note).toContain("rows and are unaffected");
   });
 });
-
-describe("the model the replay is told (fur, item 1)", () => {
-  test("the round's chosen model, which names a stored reply after a restart; a round that recorded none tells none", async () => {
-    const asked: (string | undefined)[] = [];
-    const replay = (modelId: string | null) =>
-      Effect.runPromise(
-        roundNarration({
-          resolver: HarnessResolver.fromEntries([
-            {
-              instance: STUB_INSTANCE,
-              harness: stubHarness({
-                messages: (_, options) => {
-                  asked.push(options?.model);
-                  return Effect.succeed([]);
-                },
-              }),
-            },
-          ]),
-          round: round({ modelId }),
-        }),
-      );
-    await replay("default");
-    await replay(null);
-    expect(asked).toEqual(["default", undefined]);
-  });
-});

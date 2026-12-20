@@ -21,7 +21,7 @@
   } from "@bit/contracts";
 
   import type { App } from "../app.svelte";
-  import { modelNameIn } from "../modelNames";
+  import { turnModelNameIn } from "../modelNames";
   import { applyPlace, pathOf, type Place } from "../place";
   import { routedInApp } from "../placeLink";
   import { readOnlyChat, readOnlyGroups } from "../readOnlyConversation";
@@ -136,9 +136,8 @@
     words: WORDS,
     footer: () => ({
       agent: "Triager",
-      model: view?.run.model ?? "",
       name: (model: string) =>
-        modelNameIn(
+        turnModelNameIn(
           app.harnesses,
           { instanceId: view?.run.instanceId ?? null },
           model,

@@ -1162,7 +1162,7 @@ describe("a stored level the model no longer offers is logged where it falls bac
   });
 });
 
-describe("a stored reply is named for the entry the session chose (fur, item 1; fuq review 1, Q1-L1, Q1-L4)", () => {
+describe("a stored reply is named for the model that ran it (Follow-ups T, B; fuq review 1, Q1-L1)", () => {
   /** z.ai's rows as its CLI lists them: two pairs of entries resolve to one model each. */
   const ZAI_ROWS: readonly ModelInfo[] = [
     row("default", FIVE, "glm-5.3[1m]"),
@@ -1213,56 +1213,41 @@ describe("a stored reply is named for the entry the session chose (fur, item 1; 
       ),
     );
 
-  const replayed = (
-    harness: AgentHarness["Service"],
-    model: string | undefined,
-  ) =>
+  const replayed = (harness: AgentHarness["Service"]) =>
     Effect.map(
-      harness.messages(
-        "00000000-0000-4000-8000-00000000f0a1",
-        model === undefined ? {} : { model },
-      ),
+      harness.messages("00000000-0000-4000-8000-00000000f0a1"),
       (entries) => entries.map((entry) => entry.model ?? "-"),
     );
 
-  test("with no choice stored, a reply the CLI's list resolves is named by the list: the provider's name never reaches a screen (Q1-L1)", async () => {
+  test("a reply reads as the transcript spells it, never as an alias the CLI's list resolves to it (operator's option A, 2026-12-19)", async () => {
+    // Before Follow-ups T this read back as `opus`/`haiku` (the entry declared last), or
+    // as whichever alias the session had chosen by the time of the read.
     const names = await restarted(
       ZAI_ROWS,
-      stored("glm-5.3", "glm-5.3-flash"),
-      (harness) => replayed(harness, undefined),
+      stored("glm-5.3", "glm-5.3-flash", "glm-5.3[1m]"),
+      replayed,
     );
-    // The entry declared last among those resolving to one model, as before this round.
-    expect(names).toEqual(["opus", "haiku"]);
+    expect(names).toEqual(["glm-5.3", "glm-5.3-flash", "glm-5.3[1m]"]);
   });
 
-  test("the stored choice names it, even where another entry resolves to the same model and was declared after it (item 1)", async () => {
-    const names = await restarted(
-      ZAI_ROWS,
-      stored("glm-5.3", "glm-5.3[1m]"),
-      (harness) =>
-        Effect.all({
-          default: replayed(harness, "default"),
-          opus: replayed(harness, "opus"),
-          sonnet: replayed(harness, "sonnet"),
-        }),
+  test("a reply's parts keep the transcript's model too", async () => {
+    const parts = await restarted(ZAI_ROWS, stored("glm-5.3"), (harness) =>
+      Effect.map(
+        harness.messages("00000000-0000-4000-8000-00000000f0a1"),
+        (entries) =>
+          entries.flatMap((entry) =>
+            entry.parts.map((part) =>
+              "model" in part ? (part.model ?? "-") : "-",
+            ),
+          ),
+      ),
     );
-    expect(names.default).toEqual(["default", "default"]);
-    expect(names.opus).toEqual(["opus", "opus"]);
-    // A choice that resolves to another model (a switch since) names none of these.
-    expect(names.sonnet).toEqual(["opus", "opus"]);
-
-    const flash = await restarted(
-      ZAI_ROWS,
-      stored("glm-5.3-flash"),
-      (harness) =>
-        Effect.all({
-          sonnet: replayed(harness, "sonnet"),
-          haiku: replayed(harness, "haiku"),
-        }),
-    );
-    expect(flash).toEqual({ sonnet: ["sonnet"], haiku: ["haiku"] });
+    expect(parts).toEqual(["glm-5.3"]);
   });
 
+  // The CLI's list still maps a measured call back to its entry for the context meter,
+  // which compares it with the session's catalogue model (Q1-L1: without `declare`, this
+  // reads `glm-5.3`).
   test("the context read after a restart names its measured call by the stored choice too (item 1)", async () => {
     const used = await restarted(ZAI_ROWS, stored("glm-5.3"), (harness) =>
       Effect.map(

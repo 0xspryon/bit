@@ -39,7 +39,7 @@
   } from "../chatShell";
   import { goalThreadGroups } from "../goalChatThread";
   import type { MeterFact } from "../chat";
-  import { modelNameIn, provenanceModelIn } from "../modelNames";
+  import { provenanceModelIn, turnModelNameIn } from "../modelNames";
   import type { App } from "../app.svelte";
 
   let { app }: { app: App } = $props();
@@ -253,19 +253,13 @@
     get footer() {
       return {
         agent: "Goal agent",
-        model:
-          runtime === undefined
-            ? ""
-            : modelNameIn(
-                app.harnesses,
-                { instanceId: runtime.instanceId },
-                runtime.modelId,
-              ),
         // The session's own harness instance first (bug-forge D fix 1, L4): the live turn's,
         // else the one its row recorded — so a reply read back after the session is no
         // longer live is named from its own catalogue ("GLM-5.3 Flash" on Pi), not from the
-        // first other instance that happens to list the same id.
-        name: (model: string) => modelNameIn(app.harnesses, footerHome, model),
+        // first other instance that happens to list the same id. The model that ran, never
+        // a menu alias (Follow-ups T, B).
+        name: (model: string) =>
+          turnModelNameIn(app.harnesses, footerHome, model),
       };
     },
     sentNowTitle: "",

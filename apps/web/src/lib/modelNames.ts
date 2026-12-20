@@ -3,9 +3,10 @@
  * model id into the words it shows.
  *
  * A z.ai Claude Code instance runs `sonnet` as `glm-5.3-flash`, and its catalogue says
- * "GLM-5.3 Flash"; every place that names a model — a turn's footer, the context meter, the
- * picker, the session lists, a switch's notice — says the label, else the provider's own
- * name, else the id (`modelDisplayName` in `@bit/contracts`). The id stays what is sent,
+ * "GLM-5.3 Flash"; every place that names a chosen model — the context meter, the picker,
+ * the session lists, a switch's notice — says the label, else the provider's own name, else
+ * the id (`modelDisplayName` in `@bit/contracts`). A turn's footer names the model that ran
+ * it instead, as the harness spells it ({@link turnModelNameIn}). The id stays what is sent,
  * stored and compared: this module only words it.
  */
 import {
@@ -13,6 +14,7 @@ import {
   modelDisplayName,
   modelOptionDescriptors,
   modelOptionsSummary,
+  turnModelName,
   type HarnessInstanceView,
   type ModelOptionDescriptor,
   type ModelOptionSelection,
@@ -65,6 +67,27 @@ export const modelNameIn = (
       (entry) => catalogueEntryOf(entry.models, model) !== undefined,
     );
   return modelDisplayName(named?.models, model);
+};
+
+/**
+ * What a turn's footer calls the model that ran it (Follow-ups T, B): the harness's own
+ * spelling, worded only by a catalogue entry whose id names it, never by the alias a
+ * Claude Code menu resolves to it (`turnModelName` in `@bit/contracts`). Every replay that
+ * labels a turn goes through this — goal and import chats, attempt, triage, report, round
+ * and stage narration — and only a chat's current setting goes through {@link modelNameIn}.
+ */
+export const turnModelNameIn = (
+  harnesses: readonly HarnessInstanceView[],
+  home: ModelHome | undefined,
+  model: string,
+): string => {
+  const own = instanceOf(harnesses, home);
+  if (own !== undefined) return turnModelName(own.models, model);
+  for (const entry of harnesses) {
+    const named = turnModelName(entry.models, model);
+    if (named !== model) return named;
+  }
+  return model;
 };
 
 /**

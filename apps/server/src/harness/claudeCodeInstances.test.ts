@@ -440,14 +440,16 @@ describe("an aliasing provider's model spellings", () => {
       .filter((detail) => detail.model !== undefined)
       .map((detail) => `${detail._tag}:${String(detail.model)}`);
 
-  test("a frame's provider name reads as the catalogue model the session was asked for", async () => {
+  test("a call's usage reads as the catalogue model the session was asked for; its reply keeps the provider's name (Follow-ups T, B)", async () => {
     const { sdk } = scriptedSdk({
       messages: [init("glm-5.3-flash"), assistant("glm-5.3-flash"), success],
     });
     const { narrated } = await withHarness({ ...ZAI, sdk }, (harness) =>
       turn(harness, "sonnet"),
     );
-    expect(models(narrated)).toEqual(["reply:sonnet", "usage:sonnet"]);
+    // The meter compares the usage with the session's model; the turn's footer says the
+    // model that ran it.
+    expect(models(narrated)).toEqual(["reply:glm-5.3-flash", "usage:sonnet"]);
   });
 
   test("the provider's name of a model is on the catalogue, declared or once a session reported it (follow-ups A)", async () => {
@@ -488,7 +490,7 @@ describe("an aliasing provider's model spellings", () => {
     expect(learned.after).toEqual(["glm-5.3-flash", undefined]);
   });
 
-  test("a provider's name a session reported is kept for the next run: the picker, a replay and the meter say the model, not the alias (follow-ups A review, M2)", async () => {
+  test("a provider's name a session reported is kept for the next run: the picker and the meter map it, and a replay says it as it ran (follow-ups A review, M2; Follow-ups T, B)", async () => {
     const folder = mkdtempSync(join(tmpdir(), "bit-model-names-"));
     const file = join(folder, "cc-zai.json");
     try {
@@ -555,14 +557,14 @@ describe("an aliasing provider's model spellings", () => {
         ["sonnet", undefined],
         ["opus", "glm-5.3"],
       ]);
-      expect(after.replayed).toEqual(["opus"]);
+      expect(after.replayed).toEqual(["glm-5.3"]);
       expect(after.measured).toBe("opus");
     } finally {
       rmSync(folder, { recursive: true, force: true });
     }
   });
 
-  test("a declared spelling is read before any session said it: a replay after a restart", async () => {
+  test("a declared spelling does not rename a replayed reply after a restart: it reads as the transcript spells it (Follow-ups T, B)", async () => {
     const { sdk } = scriptedSdk({
       transcript: [
         {
@@ -591,12 +593,12 @@ describe("an aliasing provider's model spellings", () => {
       },
       (harness) => harness.messages(newClaudeCodeSessionId()),
     );
-    expect(entries.map((entry) => entry.model)).toEqual(["opus"]);
+    expect(entries.map((entry) => entry.model)).toEqual(["glm-5.3"]);
     expect(
       entries.flatMap((entry) =>
         entry.parts.map((part) => (part as { model?: string }).model),
       ),
-    ).toEqual(["opus"]);
+    ).toEqual(["glm-5.3"]);
   });
 
   test("a context read names the measured call by its catalogue model", async () => {

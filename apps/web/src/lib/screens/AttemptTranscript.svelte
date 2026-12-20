@@ -53,7 +53,7 @@
   } from "../chatShell";
   import type { ChatGroup } from "../chat";
   import { readOnlyChat, readOnlyGroups } from "../readOnlyConversation";
-  import { modelNameIn } from "../modelNames";
+  import { turnModelNameIn } from "../modelNames";
   import type { ConversationReplayView } from "../conversationChat";
   import { acceptedByWords } from "../reportsText";
   import {
@@ -571,9 +571,8 @@
     composer: () => composer,
     footer: () => ({
       agent: workerName,
-      model: attempt?.pill.model ?? "",
       name: (model: string) =>
-        modelNameIn(
+        turnModelNameIn(
           app.harnesses,
           { instanceId: attempt?.pill.harness ?? null },
           model,

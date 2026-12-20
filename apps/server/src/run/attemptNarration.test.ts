@@ -55,7 +55,6 @@ const read = (
     readonly continues?: boolean;
     readonly startedAt?: number;
     readonly endedAt?: number | null;
-    readonly model?: string | null;
   },
   messages: () => Effect.Effect<readonly Said[], HarnessTransportError> = () =>
     Effect.succeed([]),
@@ -92,7 +91,6 @@ const read = (
       ...(over.continues === undefined ? {} : { continues: over.continues }),
       ...(over.startedAt === undefined ? {} : { startedAt: over.startedAt }),
       ...(over.endedAt === undefined ? {} : { endedAt: over.endedAt }),
-      ...(over.model === undefined ? {} : { model: over.model }),
     }),
   );
 
@@ -444,16 +442,6 @@ describe("a session a compaction cut (bug-forge C4 fix 1, M1)", () => {
     const asked: unknown[] = [];
     await read({}, () => Effect.succeed(cut()), asked);
     expect(asked).toEqual([{ wholeSession: true }]);
-  });
-
-  test("the read is told the model the row chose, which names a stored reply after a restart; a row with none tells none (fur, item 1)", async () => {
-    const asked: unknown[] = [];
-    await read({ model: "default" }, () => Effect.succeed(cut()), asked);
-    await read({ model: null }, () => Effect.succeed(cut()), asked);
-    expect(asked).toStrictEqual([
-      { wholeSession: true, model: "default" },
-      { wholeSession: true, model: undefined },
-    ]);
   });
 
   test("the attempt that ran when it was compacted shows the summary, labelled as a compaction", async () => {
