@@ -1676,6 +1676,27 @@ export class SessionApiGroup extends HttpApiGroup.make("session").add(
 ) {}
 
 /** Everything a signed-in browser may ask for. Guarded as a whole. */
+/**
+ * What the web app needs to report its errors (release design §6), or `null` when this
+ * server reports none (`BIT_ERROR_DSN` unset). The browser posts its envelopes to
+ * {@link ERROR_TUNNEL_PATH} on this server, never to `dsn`'s host: only the server reaches
+ * the operator's Rustrak, over the VPN. `dsn` is still handed over because the SDK needs one
+ * to build an envelope, and the tunnel forwards only an envelope that names this one.
+ */
+export const ErrorReportingConfig = Schema.Struct({
+  dsn: Schema.String,
+  release: Schema.String,
+  environment: Schema.String,
+});
+export type ErrorReportingConfig = typeof ErrorReportingConfig.Type;
+
+/**
+ * Where the web app's error SDK posts its envelopes: bit's own tunnel, behind the session
+ * guard, which forwards them to Rustrak (release design §6). Hand-registered on the
+ * server (`http/errorTunnel.ts`): its body is a Sentry envelope, not JSON.
+ */
+export const ERROR_TUNNEL_PATH = apiPath("errors");
+
 export class FleetApiGroup extends HttpApiGroup.make("fleet")
   .add(
     HttpApiEndpoint.get("probe", "/session", {
@@ -1689,6 +1710,13 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
     HttpApiEndpoint.delete("signOut", "/session", {
       success: SessionClosed,
     }).middleware(AuthBodyLimit),
+    /**
+     * The web app's error reporting: the DSN, release and environment, or `null` when the
+     * server reports none. Guarded, so a page that is not signed in never starts the SDK.
+     */
+    HttpApiEndpoint.get("errorReporting", "/error-reporting", {
+      success: Schema.NullOr(ErrorReportingConfig),
+    }),
     HttpApiEndpoint.get("targets", "/targets", {
       success: Schema.Array(TargetSummary),
     }),

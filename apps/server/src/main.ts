@@ -123,7 +123,7 @@ import {
   type ErrorReporter,
 } from "./errors/reporting";
 
-import { browserApiRoutes } from "./http/browserApi";
+import { browserNetworkRoutes } from "./http/browserApi";
 import { BrowserSessions, ensureServerPassword } from "./http/browserSessions";
 import { ControlPlaneEndpoint } from "./http/controlPlane";
 import { hostPort } from "./http/listening";
@@ -1354,13 +1354,23 @@ const endpoint = Layer.unwrap(
           existsSync(join(WEB_APP_DIRECTORY, "index.html"))
             ? webAppRoutes(WEB_APP_DIRECTORY)
             : Layer.empty,
-          browserApiRoutes({
+          // The browser API and, with `BIT_ERROR_DSN`, the web app's error tunnel
+          // (`errorTunnel.ts`): both are the browser's, so both answer the network.
+          browserNetworkRoutes({
             workspaceRoot: WORKSPACE_ROOT,
             goalBriefingMaxChars: GOAL_BRIEFING_MAX_CHARS,
             uploadMaxBytes: UPLOAD_MAX_BYTES,
             uploadMaxFiles: UPLOAD_MAX_FILES,
             uploadMaxImageBytes: UPLOAD_MAX_IMAGE_BYTES,
             uploadMaxTotalBytes: UPLOAD_MAX_TOTAL_BYTES,
+            errorReporting:
+              ERROR_REPORTER === undefined || SETTINGS.errorDsn === undefined
+                ? undefined
+                : {
+                    dsn: SETTINGS.errorDsn,
+                    release: ERROR_REPORTER.release,
+                    environment: ERROR_REPORTER.environment,
+                  },
           }).pipe(
             // The stored password, always: `prepareFleet` has stored `BIT_PASSWORD` when it
             // was set (release design §3).
