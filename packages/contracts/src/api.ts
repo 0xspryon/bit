@@ -1675,7 +1675,6 @@ export class SessionApiGroup extends HttpApiGroup.make("session").add(
   }).middleware(AuthBodyLimit),
 ) {}
 
-/** Everything a signed-in browser may ask for. Guarded as a whole. */
 /**
  * What the web app needs to report its errors (release design §6), or `null` when this
  * server reports none (`BIT_ERROR_DSN` unset). The browser posts its envelopes to
@@ -1697,6 +1696,7 @@ export type ErrorReportingConfig = typeof ErrorReportingConfig.Type;
  */
 export const ERROR_TUNNEL_PATH = apiPath("errors");
 
+/** Everything a signed-in browser may ask for. Guarded as a whole. */
 export class FleetApiGroup extends HttpApiGroup.make("fleet")
   .add(
     HttpApiEndpoint.get("probe", "/session", {
