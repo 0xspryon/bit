@@ -138,6 +138,7 @@ import { browserParkedStore, type ParkedStore } from "./conversationParked";
 import { noteState, noteToEdit, type NoteState } from "./plannerChannels";
 import { answerBriefLine } from "@bit/prompts";
 import { resumeWorkerIndex } from "./goalFormat";
+import { startErrorReporting } from "./errorReporting";
 import type { ErrorNotice } from "./components/ErrorDialog.svelte";
 import {
   ImporterSessions,
@@ -2414,6 +2415,7 @@ export class App {
       this.connectError = "none";
       this.password = "";
       this.screen = "welcome";
+      void this.#startErrorReporting();
       await this.loadTargets();
       // With the target list, so the composer on every open target has an answer to draw;
       // a picker asks again when it opens (fuq, R1-L1), since the models a harness offers
@@ -2447,6 +2449,7 @@ export class App {
       this.dialogRoot = call.value.workspaceRoot;
       this.huntRoot = call.value.huntRoot;
       this.screen = "welcome";
+      void this.#startErrorReporting();
       await this.loadTargets();
       await this.loadHarnesses();
       // A deep link resumes into the place it named, which is the whole point of the URL
@@ -2467,6 +2470,22 @@ export class App {
     this.screen = "connect";
     this.connectError = "unreachable";
     this.connectDetail = call.detail;
+  }
+
+  /**
+   * Asks the server what this tab reports its errors with and, given a DSN, starts the
+   * SDK (`errorReporting.ts`; once per tab, whatever signs in after). Not awaited by the
+   * sign-in: a server without `BIT_ERROR_DSN` answers `null`, one that does not answer is
+   * already the Connect screen's business, and neither should hold up the target list.
+   */
+  async #startErrorReporting() {
+    const call = await this.client.errorReporting(this.serverUrl);
+    if (call._tag !== "Ok" || call.value === null) return;
+    startErrorReporting(
+      call.value,
+      () => this.client.currentToken(),
+      this.serverUrl,
+    );
   }
 
   /**
