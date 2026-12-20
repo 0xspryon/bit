@@ -110,6 +110,7 @@ import {
   type ChildProcessWithoutNullStreams,
 } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { constants as osConstants } from "node:os";
 
 import {
   MODEL_OPTION_DEFAULT_CHOICE,
@@ -4322,6 +4323,19 @@ const trackTask = (record: SessionRecord, message: SDKMessage): void => {
  */
 const TASK_STOP_SETTLE_MILLIS = 2_000;
 
+/**
+ * The signal a process exit code of 128 + n stands for, by the shell convention a process
+ * that traps a signal follows when it exits on it (`143` is SIGTERM, `137` SIGKILL).
+ * `undefined` for any other code.
+ */
+export const signalOfExitCode = (code: number | null): string | undefined => {
+  if (code === null || code <= 128) return undefined;
+  const number = code - 128;
+  return Object.entries(osConstants.signals).find(
+    ([, value]) => value === number,
+  )?.[0];
+};
+
 export const claudeCodeHarness = (
   options: ClaudeCodeHarnessOptions = {},
 ): Layer.Layer<AgentHarness, HarnessProcessError> =>
@@ -4850,7 +4864,12 @@ export const claudeCodeHarness = (
             clearInterval(watch);
             // Registered before the SDK's own listener (the SDK is handed the child after
             // this), so a stream failing on this exit finds it here.
-            record.cliExit = signal ?? `code ${String(code)}`;
+            // A process that traps a signal and exits on it says so with 128 + its number:
+            // the real CLI exits 143 on a SIGTERM (er review 2, R2-N1), so name it.
+            const exitSignal = signalOfExitCode(code);
+            record.cliExit =
+              signal ??
+              `code ${String(code)}${exitSignal === undefined ? "" : ` (${exitSignal})`}`;
             // A scope stopped for memory says so: "exited (SIGTERM)" alone would read as
             // a stop someone asked for.
             if (cli?.scope?.outOfMemoryNow() === true) {
@@ -4875,20 +4894,20 @@ export const claudeCodeHarness = (
               const outOfMemory = cli?.scope?.outOfMemoryNow() === true;
               const exited = outOfMemory
                 ? "a Claude Code CLI's scope was killed for memory"
-                : signal !== null
+                : signal !== null || exitSignal !== undefined
                   ? "a Claude Code CLI was killed by a signal bit did not send"
                   : "a Claude Code CLI exited with a failure";
               void runDetached(
                 Effect.logError(exited, {
                   sessionId: record.sessionId,
                   code,
-                  signal,
+                  signal: signal ?? exitSignal ?? null,
                   unit: cli?.scope?.unit,
                   memoryMax: options.memoryMax,
                   stderr: record.stderrTail,
                   cause: new HarnessFailed({
                     kind: "process_exited",
-                    message: `the Claude Code CLI exited ${signal === null ? `with code ${String(code)}` : `on ${signal}`}${outOfMemory ? ", out of memory" : ""}`,
+                    message: `the Claude Code CLI exited ${signal === null ? `with code ${String(code)}${exitSignal === undefined ? "" : ` (${exitSignal}, which it caught)`}` : `on ${signal}`}${outOfMemory ? ", out of memory" : ""}`,
                     sessionId: record.sessionId,
                   }),
                 }).pipe(asHarnessFailure(failureInstance)),

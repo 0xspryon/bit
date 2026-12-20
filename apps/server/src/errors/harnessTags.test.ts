@@ -30,6 +30,7 @@ import {
 } from "../harness/agentHarness";
 import {
   claudeCodeHarness,
+  signalOfExitCode,
   type ClaudeCodeSdk,
   type HarnessQuery,
 } from "../harness/claudeCodeClient";
@@ -203,6 +204,35 @@ describe("harness failures are tagged source: harness (plan Task 3)", () => {
       expect(JSON.stringify(events[0])).toContain(`on ${signal}`);
     });
   }
+
+  // er review 2, R2-N1: the real CLI traps SIGTERM and exits 143, so the death arrives as a
+  // code, not a signal. The event names the signal the code stands for.
+  test("a Claude Code CLI that catches SIGTERM and exits 143: one event, naming SIGTERM", async () => {
+    const sessionId = "77777777-0000-4000-8000-0000000001ef";
+    const events = await runCli(
+      "trap 'exit 143' TERM; sleep 0.2; kill -TERM $$; sleep 5",
+      {
+        sessionId,
+      },
+    );
+    expect(events).toHaveLength(1);
+    expect(events[0]?.["tags"]).toMatchObject({
+      source: "harness",
+      instance: "cc-test-instance",
+      sessionId,
+    });
+    const text = JSON.stringify(events[0]);
+    expect(text).toContain("with code 143 (SIGTERM, which it caught)");
+    expect(text).toContain("killed by a signal bit did not send");
+  });
+
+  test("signalOfExitCode names 128 + n codes and nothing else", () => {
+    expect(signalOfExitCode(143)).toBe("SIGTERM");
+    expect(signalOfExitCode(137)).toBe("SIGKILL");
+    expect(signalOfExitCode(3)).toBeUndefined();
+    expect(signalOfExitCode(128)).toBeUndefined();
+    expect(signalOfExitCode(null)).toBeUndefined();
+  });
 
   // The live shape: a real CLI always leaves something behind it (its scope's watchers, a
   // tool), and bit stops that leftover as soon as the CLI is gone. That stop is bit's own,
