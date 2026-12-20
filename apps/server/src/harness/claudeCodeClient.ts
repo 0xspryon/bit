@@ -4856,6 +4856,44 @@ export const claudeCodeHarness = (
             if (cli?.scope?.outOfMemoryNow() === true) {
               record.cliExit = `${record.cliExit}: the session ran out of ${options.memoryMax === undefined ? "memory" : `its memory limit (${options.memoryMax})`}`;
             }
+            /*
+             * Not one this harness ended: a CLI that fails on its own says why on stderr,
+             * and one killed by a signal — the kernel for memory, a SIGKILL or SIGTERM from
+             * outside — is as much a harness failure (er fix 1, M1), as Pi's death is. A
+             * stop bit asked for itself — an end, a forced end, the layer's finalizer at
+             * shutdown — closes the session or marks the CLI first, and is not reported;
+             * an operator's Stop is an `interrupt()`, which leaves the CLI running.
+             *
+             * Decided before the clean-up below: stopping what a dead CLI left in its scope
+             * or group is a stop bit asks for, and marks the CLI as one (`stopAsked`). A
+             * real CLI always leaves its scope's watchers, so read after it, every death
+             * looked asked-for and none was reported (er fix 1, live check).
+             */
+            const failed = signal !== null || (code !== null && code !== 0);
+            if (failed && !record.closed && cli?.stopAsked !== true) {
+              record.cliFailed = true;
+              const outOfMemory = cli?.scope?.outOfMemoryNow() === true;
+              const exited = outOfMemory
+                ? "a Claude Code CLI's scope was killed for memory"
+                : signal !== null
+                  ? "a Claude Code CLI was killed by a signal bit did not send"
+                  : "a Claude Code CLI exited with a failure";
+              void runDetached(
+                Effect.logError(exited, {
+                  sessionId: record.sessionId,
+                  code,
+                  signal,
+                  unit: cli?.scope?.unit,
+                  memoryMax: options.memoryMax,
+                  stderr: record.stderrTail,
+                  cause: new HarnessFailed({
+                    kind: "process_exited",
+                    message: `the Claude Code CLI exited ${signal === null ? `with code ${String(code)}` : `on ${signal}`}${outOfMemory ? ", out of memory" : ""}`,
+                    sessionId: record.sessionId,
+                  }),
+                }).pipe(asHarnessFailure(failureInstance)),
+              ).catch(() => undefined);
+            }
             if (cli !== undefined) {
               /*
                * Straight after the runtime reaped it, while its group's id cannot have been
@@ -4900,39 +4938,6 @@ export const claudeCodeHarness = (
                   ).catch(() => undefined);
                 }
               }
-            }
-            /*
-             * Not one this harness ended: a CLI that fails on its own says why on stderr,
-             * and one killed by a signal — the kernel for memory, a SIGKILL or SIGTERM from
-             * outside — is as much a harness failure (er fix 1, M1), as Pi's death is. A
-             * stop bit asked for itself — an end, a forced end, the layer's finalizer at
-             * shutdown — closes the session or marks the CLI first, and is not reported;
-             * an operator's Stop is an `interrupt()`, which leaves the CLI running.
-             */
-            const failed = signal !== null || (code !== null && code !== 0);
-            if (failed && !record.closed && cli?.stopAsked !== true) {
-              record.cliFailed = true;
-              const outOfMemory = cli?.scope?.outOfMemoryNow() === true;
-              const exited = outOfMemory
-                ? "a Claude Code CLI's scope was killed for memory"
-                : signal !== null
-                  ? "a Claude Code CLI was killed by a signal bit did not send"
-                  : "a Claude Code CLI exited with a failure";
-              void runDetached(
-                Effect.logError(exited, {
-                  sessionId: record.sessionId,
-                  code,
-                  signal,
-                  unit: cli?.scope?.unit,
-                  memoryMax: options.memoryMax,
-                  stderr: record.stderrTail,
-                  cause: new HarnessFailed({
-                    kind: "process_exited",
-                    message: `the Claude Code CLI exited ${signal === null ? `with code ${String(code)}` : `on ${signal}`}${outOfMemory ? ", out of memory" : ""}`,
-                    sessionId: record.sessionId,
-                  }),
-                }).pipe(asHarnessFailure(failureInstance)),
-              ).catch(() => undefined);
             }
           });
           if (cli !== undefined && !cli.ownsGroup && cli.scope === undefined) {

@@ -204,6 +204,23 @@ describe("harness failures are tagged source: harness (plan Task 3)", () => {
     });
   }
 
+  // The live shape: a real CLI always leaves something behind it (its scope's watchers, a
+  // tool), and bit stops that leftover as soon as the CLI is gone. That stop is bit's own,
+  // but the death before it is not, and must still be reported.
+  test("a Claude Code CLI killed by SIGKILL that leaves a process running: still one event", async () => {
+    const sessionId = "77777777-0000-4000-8000-0000000001ee";
+    const events = await runCli("sleep 30 & sleep 0.2; kill -KILL $$", {
+      sessionId,
+    });
+    expect(events).toHaveLength(1);
+    expect(events[0]?.["tags"]).toMatchObject({
+      source: "harness",
+      instance: "cc-test-instance",
+      sessionId,
+    });
+    expect(JSON.stringify(events[0])).toContain("on SIGKILL");
+  });
+
   test("a session bit ends itself — its CLI stopped by bit's own SIGTERM — reports nothing", async () => {
     const sessionId = "77777777-0000-4000-8000-0000000001eb";
     const events = await runCli("sleep 30", {
