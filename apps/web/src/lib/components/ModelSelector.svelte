@@ -46,6 +46,7 @@
     chipModelName,
     chipWarning = false,
     chipAccessMark = "inside",
+    chipWrap = false,
     open = $bindable(false),
     query = $bindable(""),
     onOpen,
@@ -101,6 +102,8 @@
     chipWarning?: boolean;
     /** Where the chip's full-access mark goes: see `ModelChip`'s `accessMark`. */
     chipAccessMark?: "inside" | "outside";
+    /** The chip's parts wrap rather than ellipse: a chat's composer strip (er fix 1, L4). */
+    chipWrap?: boolean;
     open?: boolean;
     query?: string;
     /** The chip was pressed. Absent: it toggles {@link open}. */
@@ -181,6 +184,7 @@
     thinking={chipThinkingLabel}
     fullAccess={isFullAccess(chipInstance, role)}
     accessMark={chipAccessMark}
+    wrap={chipWrap}
     warning={chipWarning}
     expanded={open}
     {switching}

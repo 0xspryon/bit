@@ -914,6 +914,7 @@
   {#if pill !== undefined}
     <ModelChip
       kind="held"
+      wrap
       harness={pill.harness}
       model={pill.modelId}
       modelLabel={pill.model}

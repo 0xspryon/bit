@@ -220,6 +220,7 @@
 
 {#if switchable && instance !== undefined && model !== undefined && view !== undefined}
   <ModelSelector
+    chipWrap
     instances={app.harnesses}
     active={stagedInstance}
     role="goal"
@@ -251,6 +252,7 @@
 {:else if model !== undefined}
   <ModelChip
     kind="held"
+    wrap
     harness={instance?.displayName ?? view?.harnessInstanceId ?? ""}
     {model}
     modelLabel={modelNameIn(
@@ -265,6 +267,7 @@
 {:else}
   <ModelChip
     kind="held"
+    wrap
     harness={opensOn.harness}
     model={opensOn.model}
     modelLabel={opensOn.modelName}
