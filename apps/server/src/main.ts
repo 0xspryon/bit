@@ -216,6 +216,10 @@ import {
   WorkerStopping,
 } from "./run/steering";
 import { GoalLoop } from "./plan/goalLoop";
+import {
+  goalLoopMonitorLayer,
+  goalLoopMonitorNoop,
+} from "./errors/goalLoopMonitor";
 import { GoalWindDowns } from "./plan/goalWindDown";
 import { HarnessSessionStatus } from "./recovery/harnessStatus";
 import {
@@ -1977,6 +1981,13 @@ const booted = await Effect.runPromiseExit(
                 heartbeatMs: SETTINGS.roundHeartbeatMs,
                 workspaceRoot: WORKSPACE_ROOT,
               }).pipe(
+                // The `goal-loop` cron monitor: one check-in per ten-minute window while
+                // the server runs (design §6); without `BIT_ERROR_DSN`, nothing.
+                Layer.provide(
+                  ERROR_REPORTER === undefined
+                    ? goalLoopMonitorNoop
+                    : goalLoopMonitorLayer(ERROR_REPORTER),
+                ),
                 Layer.provideMerge(
                   RoundOpener.layer({
                     briefingMaxChars: GOAL_BRIEFING_MAX_CHARS,
