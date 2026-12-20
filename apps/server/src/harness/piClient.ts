@@ -217,6 +217,12 @@ import {
   type ProcessExit,
 } from "./processExit";
 import {
+  HarnessFailed,
+  asHarnessFailure,
+  detachedRunner,
+  failedTurnLog,
+} from "./harnessFailure";
+import {
   HarnessDecodeError,
   HarnessProcessError,
   HarnessTransportError,
@@ -949,6 +955,12 @@ export const piHarness = (
     AgentHarness,
     Effect.gen(function* () {
       const binary = options.binary ?? "pi";
+      // A process's callbacks run outside any Effect context: their logs go through the
+      // loggers this harness was built under, the error reporter's among them
+      // (`harnessFailure.ts`).
+      const runDetached = yield* detachedRunner;
+      const failureInstance: string =
+        options.instanceId ?? defaultInstanceIdForDriver(PI_DRIVER);
       const controlTimeout = options.controlTimeout ?? DEFAULT_CONTROL_TIMEOUT;
       const startTimeout = options.startTimeout ?? DEFAULT_START_TIMEOUT;
       const interruptTimeout =
@@ -1268,7 +1280,18 @@ export const piHarness = (
         record: SessionRecord,
         entries: readonly HarnessNarration[],
       ) => {
-        for (const entry of entries) Queue.offerUnsafe(record.narration, entry);
+        for (const entry of entries) {
+          Queue.offerUnsafe(record.narration, entry);
+          // An error Pi said — a provider refusal, retries spent — is a harness failure for
+          // the error reporter.
+          const failed = failedTurnLog(
+            failureInstance,
+            record.sessionId,
+            entry,
+          );
+          if (failed !== undefined)
+            void runDetached(failed).catch(() => undefined);
+        }
       };
 
       /** The idle deferred, made fresh when the last one is done: a new turn begins. */
@@ -1282,7 +1305,7 @@ export const piHarness = (
         if (record.busy || record.pendingPrompts > 0) return;
         Deferred.doneUnsafe(record.idle, Effect.void);
         if (!record.multiTurn && !record.closed) {
-          void Effect.runPromise(endRecord(record)).catch(() => undefined);
+          void runDetached(endRecord(record)).catch(() => undefined);
         }
       };
 
@@ -1520,21 +1543,24 @@ export const piHarness = (
           const running = record.busy || record.pendingPrompts > 0;
           record.closed = true;
           record.busy = false;
-          void Effect.runPromise(
-            Effect.logWarning(
-              outOfMemory
-                ? "a Pi session's scope was killed for memory"
-                : "a Pi process exited on its own",
-              {
+          const exited = outOfMemory
+            ? "a Pi session's scope was killed for memory"
+            : "a Pi process exited on its own";
+          void runDetached(
+            Effect.logError(exited, {
+              sessionId: record.sessionId,
+              code,
+              signal,
+              running,
+              unit: rpc.scope?.unit,
+              memoryMax,
+              stderr: rpc.stderrTail,
+              cause: new HarnessFailed({
+                kind: "process_exited",
+                message: `${exited} (${signal ?? `code ${String(code)}`})`,
                 sessionId: record.sessionId,
-                code,
-                signal,
-                running,
-                unit: rpc.scope?.unit,
-                memoryMax,
-                stderr: rpc.stderrTail,
-              },
-            ),
+              }),
+            }).pipe(asHarnessFailure(failureInstance)),
           ).catch(() => undefined);
           const lost =
             record.untaken.length === 0
@@ -1793,7 +1819,7 @@ export const piHarness = (
             rpc.exited = true;
             rpc.tree?.adoptOrphanedGroup();
             if (rpc.stopping === undefined) {
-              void Effect.runPromise(
+              void runDetached(
                 Effect.gen(function* () {
                   // Asked before the scope is stopped: its own count says whether the
                   // kernel killed anything in it for memory.
@@ -2075,8 +2101,15 @@ export const piHarness = (
             if (outcome === "survived") {
               yield* Effect.logError(
                 "an ended Pi session's process survived SIGKILL; it may still be running",
-                { pid: rpc.child.pid, unit: rpc.scope?.unit },
-              );
+                {
+                  pid: rpc.child.pid,
+                  unit: rpc.scope?.unit,
+                  cause: new HarnessFailed({
+                    kind: "survived_kill",
+                    message: `the Pi process ${String(rpc.child.pid)} survived SIGKILL`,
+                  }),
+                },
+              ).pipe(asHarnessFailure(failureInstance));
             } else if (rpc.record !== undefined) {
               forgetOwnedProcess(rpc.record);
             }
