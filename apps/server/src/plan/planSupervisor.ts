@@ -139,6 +139,7 @@ import {
   type Duration,
 } from "effect";
 
+import { logRefusedOpen } from "../harness/harnessFailure";
 import {
   AgentHarness,
   type SteerUrgency,
@@ -1097,14 +1098,30 @@ const make = Effect.fnUntraced(function* (options?: {
     onPrompted: (first: FirstStage) => Effect.Effect<void>,
   ): Effect.Effect<StageResult> => {
     const { input, roundId } = ctx;
-    const skip = (reason: string): Effect.Effect<StageResult> =>
+    /**
+     * Skips the stage, saying why. `refused` is the harness's refusal when its session would
+     * not open or take its message (er fix 1, M3): handed to the error reporter with the
+     * line, tagged as the harness's, on `on`.
+     */
+    const skip = (
+      reason: string,
+      refused?: {
+        readonly on: string;
+        readonly failure: { readonly _tag: string };
+      },
+    ): Effect.Effect<StageResult> =>
       Effect.gen(function* () {
-        yield* Effect.logWarning("a planner stage was skipped", {
-          roundId,
-          stage: plan.stage,
-          definitionId: plan.agent.definitionId,
-          reason,
-        });
+        yield* logRefusedOpen(
+          "a planner stage was skipped",
+          {
+            roundId,
+            stage: plan.stage,
+            definitionId: plan.agent.definitionId,
+            reason,
+          },
+          refused?.on ?? "",
+          refused?.failure,
+        );
         yield* Effect.ignore(
           store.finishStage(roundId, plan.stage, "skipped", reason),
         );
@@ -1343,6 +1360,7 @@ const make = Effect.fnUntraced(function* (options?: {
       if (created._tag === "Failure")
         return yield* skip(
           `its session on ${ranOn} would not open: ${created.failure.message}`,
+          { on: harness.instance.instanceId, failure: created.failure },
         );
       const session = created.success;
       if (session.id !== sessionId) {
@@ -1533,6 +1551,7 @@ const make = Effect.fnUntraced(function* (options?: {
       if (prompted._tag === "Failure")
         return yield* skip(
           `${ranOn} would not take its message: ${prompted.failure.message}`,
+          { on: harness.instance.instanceId, failure: prompted.failure },
         );
       // The stage a wind-down reaches (slice 6d), and the request at once when one came while
       // its prompt was being taken.

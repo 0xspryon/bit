@@ -13,8 +13,9 @@
  * {@link detachedRunner} captures the loggers once, when the harness layer is built, and
  * every such log is run with them.
  */
-import { Data, Effect, Logger } from "effect";
+import { Cause, Data, Effect, Logger } from "effect";
 
+import { ReportedCause } from "../errors/reportedCause";
 import type { HarnessNarration } from "./agentHarness";
 import { PROCESS_EXIT_ENTRY } from "./processExit";
 
@@ -76,4 +77,60 @@ export const failedTurnLog = (
     sessionId,
     cause: new HarnessFailed({ kind: "turn_failed", message: said, sessionId }),
   }).pipe(asHarnessFailure(instance));
+};
+
+/**
+ * The failures that are the harness's own (er): its process or its provider refused the
+ * call, or it was not ready. A bit-side failure (the target's store, the role folder, a
+ * credential) is reported too where an opener hands it over, but not tagged
+ * `source: harness`.
+ */
+export const HARNESS_SIDE_FAILURES: ReadonlySet<string> = new Set([
+  "HarnessTransportError",
+  "HarnessDecodeError",
+  "HarnessNotReady",
+]);
+
+/** Whether `failure` is one of {@link HARNESS_SIDE_FAILURES}. */
+export const isHarnessSide = (failure: unknown): boolean =>
+  typeof failure === "object" &&
+  failure !== null &&
+  "_tag" in failure &&
+  typeof failure._tag === "string" &&
+  HARNESS_SIDE_FAILURES.has(failure._tag);
+
+/**
+ * The log that says a session would not open — or would not take its first message — with
+ * the refusal handed to the error reporter beside it (er fix 1, M3), as the importer's
+ * (a157e5f3): through {@link ReportedCause}, so the console keeps its one line, and
+ * annotated with the instance, and `source: harness` when the refusal is the harness's.
+ *
+ * Every opener of a harness session says its refusal this way: a worker's start, a
+ * planner stage, a triage run, a report review run, the goal chat and the importer. An
+ * expired or missing key is ordinary use (the z.ai keys last 24 h), and without the cause
+ * the reporter, which forwards only logs that carry a failure, never saw it.
+ *
+ * `failure` is the typed failure, or a whole cause (a worker's start hands its exit's);
+ * `undefined` logs the line alone and reports nothing.
+ */
+export const logRefusedOpen = (
+  message: string,
+  fields: Readonly<Record<string, unknown>>,
+  instance: string,
+  failure: { readonly _tag: string } | Cause.Cause<unknown> | undefined,
+): Effect.Effect<void> => {
+  const log = Effect.logWarning(message, fields);
+  if (failure === undefined) return log;
+  const cause = Cause.isCause(failure) ? failure : Cause.fail(failure);
+  const harnessSide = Cause.isCause(failure)
+    ? failure.reasons.some(
+        (reason) => Cause.isFailReason(reason) && isHarnessSide(reason.error),
+      )
+    : isHarnessSide(failure);
+  return log.pipe(
+    Effect.provideService(ReportedCause, cause),
+    Effect.annotateLogs(
+      harnessSide ? harnessAnnotations(instance) : { instance },
+    ),
+  );
 };

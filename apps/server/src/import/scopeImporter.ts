@@ -139,15 +139,7 @@ import {
   SubagentStopRefused,
   type SubagentStopped,
 } from "@bit/contracts";
-import {
-  Cause,
-  Clock,
-  Context,
-  Deferred,
-  Effect,
-  Layer,
-  type Duration,
-} from "effect";
+import { Clock, Context, Deferred, Effect, Layer, type Duration } from "effect";
 
 import {
   agentDeletedDetail,
@@ -179,8 +171,7 @@ import {
   type Conversations,
 } from "../conversation/conversations";
 import { lastAssistantText } from "../harness/agentHarness";
-import { harnessAnnotations } from "../harness/harnessFailure";
-import { ReportedCause } from "../errors/reportedCause";
+import { logRefusedOpen } from "../harness/harnessFailure";
 import type {
   LiveAgentSession,
   LiveSessionCloseReason,
@@ -289,17 +280,6 @@ interface PagesWidened {
   readonly added: readonly string[];
   readonly notAdded: readonly string[];
 }
-
-/**
- * The open failures that are the harness's own (er): its process or its provider refused
- * the turn, or it was not ready. A bit-side failure (the target's store, the role folder,
- * a credential) is reported too, but not tagged `source: harness`.
- */
-const HARNESS_SIDE: ReadonlySet<string> = new Set([
-  "HarnessTransportError",
-  "HarnessDecodeError",
-  "HarnessNotReady",
-]);
 
 /**
  * Turns a failure to open an importer session into the refusal a composer prints.
@@ -1399,22 +1379,13 @@ export class ScopeImporter extends Context.Service<
           failed: (detail, failure) =>
             Effect.andThen(
               progress.settle({ importId, status: "failed", detail }),
-              Effect.logWarning("a scope import could not be opened", {
-                targetId: request.targetId,
-                importId,
-                detail,
-              }).pipe(
-                // The failure to the error reporter, not the console (er): one line there
-                // as before. A harness's own refusal is tagged as one; bit's are not.
-                Effect.provideService(
-                  ReportedCause,
-                  failure === undefined ? undefined : Cause.fail(failure),
-                ),
-                Effect.annotateLogs(
-                  failure !== undefined && HARNESS_SIDE.has(failure._tag)
-                    ? harnessAnnotations(harness.instance.instanceId)
-                    : { instance: harness.instance.instanceId },
-                ),
+              // The failure to the error reporter, not the console (er): one line there as
+              // before. A harness's own refusal is tagged as one; bit's are not.
+              logRefusedOpen(
+                "a scope import could not be opened",
+                { targetId: request.targetId, importId, detail },
+                harness.instance.instanceId,
+                failure,
               ),
             ),
         });

@@ -35,6 +35,7 @@ import {
   Redacted,
 } from "effect";
 
+import { reportingProbe } from "../errors/fixtures/reportingProbe";
 import { REPORT_VERDICT_HOLD_MS } from "@bit/contracts";
 import { CATALOGUE } from "@bit/env";
 
@@ -377,6 +378,16 @@ type Script =
   | { readonly _tag: "silent" }
   | { readonly _tag: "hang" };
 
+/** A harness's refusal: a provider that will not take the key, say (er fix 1, M3). */
+const refusedBy = (operation: string) =>
+  new HarnessTransportError({
+    operation,
+    status: 401,
+    tag: undefined,
+    detail: "scripted: the provider refused the key (expired)",
+    cause: undefined,
+  });
+
 const world = (options?: {
   readonly scripts?: Script[];
   readonly registered?: OperatorMcpServers;
@@ -391,6 +402,10 @@ const world = (options?: {
    * nothing is registered or seeded again (er, R1-L2).
    */
   readonly fleetRoot?: string;
+  /** The harness refuses every checker session, or its one message (er fix 1, M3). */
+  readonly refuse?: "open" | "prompt";
+  /** Loggers installed beside the world's own, as `main.ts` installs the reporter's. */
+  readonly loggers?: Layer.Layer<never>;
 }) => {
   const root = scratch("bit-reports-");
   const fleetRoot = options?.fleetRoot ?? join(root, "fleet");
@@ -448,24 +463,26 @@ const world = (options?: {
         },
     ),
     createSession: (input) =>
-      Effect.sync(() => {
-        const id = input.sessionId ?? "ses_none";
-        const files: string[] = [];
-        if (existsSync(join(input.directory, "report.md")))
-          files.push("report.md");
-        if (existsSync(join(input.directory, "proofs", "185.txt")))
-          files.push("proofs/185.txt");
-        recorder.created.push({
-          sessionId: id,
-          title: input.title,
-          permissions: input.permissions,
-          readsOwnFolder: input.readsOwnFolder,
-          directory: input.directory,
-          files,
-        });
-        idle.set(id, Deferred.makeUnsafe<void>());
-        return { id };
-      }),
+      options?.refuse === "open"
+        ? Effect.fail(refusedBy("session.create"))
+        : Effect.sync(() => {
+            const id = input.sessionId ?? "ses_none";
+            const files: string[] = [];
+            if (existsSync(join(input.directory, "report.md")))
+              files.push("report.md");
+            if (existsSync(join(input.directory, "proofs", "185.txt")))
+              files.push("proofs/185.txt");
+            recorder.created.push({
+              sessionId: id,
+              title: input.title,
+              permissions: input.permissions,
+              readsOwnFolder: input.readsOwnFolder,
+              directory: input.directory,
+              files,
+            });
+            idle.set(id, Deferred.makeUnsafe<void>());
+            return { id };
+          }),
     registerMcpServer: (sessionId, _name, config) =>
       Effect.sync(() => {
         bearers.set(
@@ -478,6 +495,8 @@ const world = (options?: {
       }),
     prompt: (sessionId, text) =>
       Effect.gen(function* () {
+        if (options?.refuse === "prompt")
+          return yield* Effect.fail(refusedBy("session.prompt"));
         recorder.prompts.push(text);
         const next = scripts.shift() ?? { _tag: "silent" as const };
         const done = idle.get(sessionId);
@@ -537,7 +556,11 @@ const world = (options?: {
       ),
     ),
   );
-  const runtime = ManagedRuntime.make(layer);
+  const runtime = ManagedRuntime.make(
+    options?.loggers === undefined
+      ? layer
+      : layer.pipe(Layer.provideMerge(options.loggers)),
+  );
   const inStore = <A, E>(
     use: (store: ObservationStore["Service"]) => Effect.Effect<A, E>,
   ) =>
@@ -710,6 +733,38 @@ const eventually = async (
   }
   return holds();
 };
+
+describe("a report check's session the harness refuses is reported (er fix 1, M3)", () => {
+  for (const refuse of ["open", "prompt"] as const) {
+    test(`refused at ${refuse}: each refusal one warning, tagged source: harness and the instance, with the refusal`, async () => {
+      const probe = await reportingProbe();
+      const each = world({ refuse, loggers: probe.layer });
+      try {
+        await each.ready;
+        await each.submitted(each.report(`op-refused-${refuse}`));
+        let events: readonly Record<string, unknown>[] = [];
+        await eventually(async () => {
+          events = await probe.events();
+          return events.length > 0;
+        });
+        expect(events.length).toBeGreaterThan(0);
+        for (const event of events) {
+          expect(event["level"]).toBe("warning");
+          expect(event["tags"]).toMatchObject({
+            source: "harness",
+            instance: STUB_INSTANCE.instanceId,
+          });
+          expect(JSON.stringify(event)).toContain(
+            "the provider refused the key",
+          );
+        }
+      } finally {
+        await each.runtime.dispose();
+        await probe.close();
+      }
+    });
+  }
+});
 
 describe("a report's review, in the background of its receipt", () => {
   test("returned then accepted: a receipt at once and again for the same operation id; triage then review, each its own session, credential and endpoint; the reviewer's folder holds the report and its proofs; the finding's proofs are copied", async () => {

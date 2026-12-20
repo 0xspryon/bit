@@ -51,6 +51,7 @@ import {
   Stream,
   type Duration,
 } from "effect";
+import { reportingProbe } from "../errors/fixtures/reportingProbe";
 import {
   MAIN_AGENT_DEFINITION_ID,
   STAGE_BUTLER_STOPPED,
@@ -67,7 +68,7 @@ import {
 import { HarnessTransportError } from "../harness/errors";
 import { InstanceId } from "../harness/identity";
 import { HarnessResolver } from "../harness/resolver";
-import { stubHarness } from "../harness/stubHarness";
+import { STUB_INSTANCE, stubHarness } from "../harness/stubHarness";
 import { McpCredentials } from "../mcp/credentials";
 import { McpCallCounter } from "../mcp/server";
 import { FleetStore, fleetRootsAt } from "../persistence/fleet";
@@ -552,6 +553,8 @@ const world = (
     readonly activity?: WorkerActivity["Service"] | undefined;
     /** bit's skills, given to the supervisor's layer only, as the composition root does. */
     readonly skills?: BitSkills["Service"] | undefined;
+    /** A logger installed beside the world's own, as `main.ts` installs the reporter's. */
+    readonly logger?: Logger.Logger<unknown, void> | undefined;
   },
 ) => {
   const scratch = newScratch();
@@ -602,6 +605,7 @@ const world = (
           : String(entry.message),
       });
     }),
+    ...(options?.logger === undefined ? [] : [options.logger]),
   ]);
   const layer = Layer.mergeAll(
     logging,
@@ -1988,6 +1992,8 @@ describe("a refused round", () => {
       promptFails: false,
       skipped: /its session on '[^']+' on model '[^']+' would not open/,
       sessions: 1,
+      // The harness's refusal, reported with its cause (er fix 1, M3).
+      reported: true,
     },
     {
       what: "the harness has a bug while creating the session",
@@ -1995,6 +2001,7 @@ describe("a refused round", () => {
       promptFails: false,
       skipped: /it failed/,
       sessions: 1,
+      reported: false,
     },
     {
       what: "the harness refuses the prompt",
@@ -2002,6 +2009,7 @@ describe("a refused round", () => {
       promptFails: true,
       skipped: /would not take its message/,
       sessions: 2,
+      reported: true,
     },
   ]) {
     test(`a stage that fails (${fault.what}) is skipped, and the round settles and frees the goal`, async () => {
@@ -2017,13 +2025,14 @@ describe("a refused round", () => {
           ? { ...script, promptFails: true }
           : script;
       };
+      const probe = await reportingProbe();
       const { root, workspace, runtime, ready, registry } = world(
         (sessionId) => {
           const script = scripted(sessionId);
           return script;
         },
         recorder,
-        { askTimeout: "10 millis", faults: fault.faults },
+        { askTimeout: "10 millis", faults: fault.faults, logger: probe.logger },
       );
       await ready;
 
@@ -2084,6 +2093,20 @@ describe("a refused round", () => {
       ).toHaveLength(fault.sessions);
       // Nobody stopped anything.
       expect(recorder.interrupts).toEqual([]);
+      // A harness's refusal reached the error reporter, with its cause and tagged as the
+      // harness's (er fix 1, M3).
+      const skips = (await probe.events()).filter((event) =>
+        JSON.stringify(event).includes("a planner stage was skipped"),
+      );
+      await probe.close();
+      if (fault.reported) {
+        expect(skips).toHaveLength(1);
+        expect(skips[0]?.["level"]).toBe("warning");
+        expect(skips[0]?.["tags"]).toMatchObject({
+          source: "harness",
+          instance: STUB_INSTANCE.instanceId,
+        });
+      } else expect(skips).toHaveLength(0);
     });
   }
 });

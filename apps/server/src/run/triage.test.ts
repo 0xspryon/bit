@@ -25,6 +25,7 @@ import {
   Redacted,
 } from "effect";
 
+import { reportingProbe } from "../errors/fixtures/reportingProbe";
 import { seedEveryTargetsTestAgents } from "../agent/testAgents";
 import type { MessageEntry } from "../harness/agentHarness";
 import { HarnessTransportError } from "../harness/errors";
@@ -105,6 +106,16 @@ interface Recorder {
   readonly order: string[];
 }
 
+/** A harness's refusal: a provider that will not take the key, say (er fix 1, M3). */
+const refusedBy = (operation: string) =>
+  new HarnessTransportError({
+    operation,
+    status: 401,
+    tag: undefined,
+    detail: "scripted: the provider refused the key (expired)",
+    cause: undefined,
+  });
+
 const world = (options?: {
   readonly script?: Script[];
   readonly budgetMs?: number;
@@ -121,6 +132,10 @@ const world = (options?: {
    * nothing is registered or seeded again (er, R1-L2).
    */
   readonly root?: string;
+  /** The harness refuses the triager's session, or its one message (er fix 1, M3). */
+  readonly refuse?: "open" | "prompt";
+  /** Loggers installed beside the world's own, as `main.ts` installs the reporter's. */
+  readonly loggers?: Layer.Layer<never>;
 }) => {
   const scratch = mkdtempSync(join(tmpdir(), "bit-triage-"));
   scratches.push(scratch);
@@ -177,19 +192,21 @@ const world = (options?: {
             }),
           ),
     createSession: (input) =>
-      Effect.sync(() => {
-        const id = input.sessionId ?? "ses_none";
-        recorder.created.push({
-          sessionId: id,
-          title: input.title,
-          model: input.model,
-          permissions: input.permissions,
-          systemPrompt: input.systemPrompt,
-          options: input.options,
-        });
-        idle.set(id, Deferred.makeUnsafe<void>());
-        return { id };
-      }),
+      options?.refuse === "open"
+        ? Effect.fail(refusedBy("session.create"))
+        : Effect.sync(() => {
+            const id = input.sessionId ?? "ses_none";
+            recorder.created.push({
+              sessionId: id,
+              title: input.title,
+              model: input.model,
+              permissions: input.permissions,
+              systemPrompt: input.systemPrompt,
+              options: input.options,
+            });
+            idle.set(id, Deferred.makeUnsafe<void>());
+            return { id };
+          }),
     registerMcpServer: (sessionId, _name, config) =>
       Effect.sync(() => {
         const bearer = Redacted.value(
@@ -200,6 +217,8 @@ const world = (options?: {
       }),
     prompt: (sessionId, text) =>
       Effect.gen(function* () {
+        if (options?.refuse === "prompt")
+          return yield* Effect.fail(refusedBy("session.prompt"));
         recorder.prompts.push(text);
         const next = script.shift() ?? { _tag: "silent" as const };
         const done = idle.get(sessionId);
@@ -280,7 +299,11 @@ const world = (options?: {
       ),
     ),
   );
-  const runtime = ManagedRuntime.make(layer);
+  const runtime = ManagedRuntime.make(
+    options?.loggers === undefined
+      ? layer
+      : layer.pipe(Layer.provideMerge(options.loggers)),
+  );
 
   const inStore = <A, E>(
     use: (store: ObservationStore["Service"]) => Effect.Effect<A, E>,
@@ -445,6 +468,33 @@ const eventually = async (
   }
   return holds();
 };
+
+describe("a triager session the harness refuses is reported (er fix 1, M3)", () => {
+  for (const refuse of ["open", "prompt"] as const) {
+    test(`refused at ${refuse}: one warning, tagged source: harness and the instance, with the refusal`, async () => {
+      const probe = await reportingProbe();
+      try {
+        const each = world({ refuse, loggers: probe.layer });
+        await each.ready;
+        const triageId = await each.begin(`op-refused-${refuse}`);
+        await each.check(triageId);
+        const events = await probe.events();
+        expect(events).toHaveLength(1);
+        expect(events[0]?.["level"]).toBe("warning");
+        expect(events[0]?.["tags"]).toMatchObject({
+          source: "harness",
+          instance: STUB_INSTANCE.instanceId,
+        });
+        expect(JSON.stringify(events[0])).toContain(
+          "the provider refused the key",
+        );
+        await each.runtime.dispose();
+      } finally {
+        await probe.close();
+      }
+    });
+  }
+});
 
 describe("a positive's triage, in its call", () => {
   test("valid: one fresh session that is given only the claim and its citations, on its own credential and endpoint; the observation is recorded; everything of the run is closed", async () => {

@@ -71,6 +71,7 @@ import {
   type Duration,
 } from "effect";
 
+import { reportingProbe } from "../errors/fixtures/reportingProbe";
 import {
   AgentHarness,
   type HarnessNarration,
@@ -4266,4 +4267,118 @@ describe("running an existing intent", () => {
     await runtime.runPromise(releaseAll(held));
     await runtime.dispose();
   });
+});
+
+/*
+ * er fix 1, M3: a worker start the harness refuses — its session will not open, or will
+ * not take the opening message (an expired key on Pi refuses there) — reaches the error
+ * reporter, with the refusal, tagged as the harness's. A stop is not reported.
+ */
+describe("a worker start the harness refuses is reported (er fix 1, M3)", () => {
+  const refusingWorld = (
+    refuse: "open" | "prompt",
+    loggers: Layer.Layer<never>,
+  ) => {
+    const recorder = emptyRecorder();
+    const { scriptFor } = scripts({
+      narration: [],
+      stream: "open",
+      status: undefined,
+    });
+    const root = newRoot();
+    const fleet = FleetStore.layer(fleetRootsAt(root));
+    const stores = TargetStores.layer.pipe(Layer.provide(fleet));
+    const expired = (operation: string) =>
+      transport(operation, "the provider refused the key (expired)");
+    const refusing = Layer.succeed(
+      AgentHarness,
+      AgentHarness.of({
+        ...fakeHarnessShape(scriptFor, recorder),
+        ...(refuse === "open"
+          ? { createSession: () => Effect.fail(expired("session.create")) }
+          : { prompt: () => Effect.fail(expired("session.prompt")) }),
+      }),
+    );
+    const credentials = McpCredentials.layer;
+    const runtime = ManagedRuntime.make(
+      Layer.mergeAll(
+        fleet,
+        stores,
+        credentials,
+        RunSupervisor.layer.pipe(
+          Layer.provide(HarnessResolver.single),
+          Layer.provide(refusing),
+          Layer.provide(stores),
+          Layer.provide(credentials),
+          Layer.provide(RunNarrations.layer),
+          Layer.provide(
+            Layer.succeed(
+              WorkerEndpoints,
+              WorkerEndpoints.of({
+                urls: Effect.succeed({
+                  mcp: "http://127.0.0.1:9/api/v1/mcp",
+                  plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
+                  challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
+                  butlerMcp: "http://127.0.0.1:9/api/v1/butler/mcp",
+                  triagerMcp: "http://127.0.0.1:9/api/v1/triager/mcp",
+                  reviewerMcp: "http://127.0.0.1:9/api/v1/reviewer/mcp",
+                  goalMcp: "http://127.0.0.1:9/api/v1/goal/mcp",
+                  importerMcp: "http://127.0.0.1:9/api/v1/importer/mcp",
+                }),
+              }),
+            ),
+          ),
+        ),
+      ).pipe(Layer.provideMerge(loggers)),
+    );
+    return { root, runtime };
+  };
+
+  for (const refuse of ["open", "prompt"] as const) {
+    test(`refused at ${refuse}: one warning, tagged source: harness and the instance, with the refusal`, async () => {
+      const probe = await reportingProbe();
+      const { root, runtime } = refusingWorld(refuse, probe.layer);
+      try {
+        await runtime.runPromise(
+          Effect.gen(function* () {
+            const registry = yield* FleetStore;
+            yield* registry.register({
+              targetId: "alpha",
+              name: "alpha",
+              scopeNote: "",
+            });
+            yield* registry.migrateFleet();
+            yield* seedEveryTargetsTestAgents;
+          }).pipe(Effect.orDie),
+        );
+        const refusal = await runtime.runPromise(
+          Effect.gen(function* () {
+            const supervisor = yield* RunSupervisor;
+            const refused = yield* Effect.result(
+              supervisor.start(yield* draft(root, "alpha", "probe it")),
+            );
+            yield* waitFor(
+              supervisor.running,
+              (running) => running.length === 0,
+            );
+            return refused;
+          }).pipe(Effect.orDie),
+        );
+        expect(refusal._tag).toBe("Failure");
+        const events = await probe.events();
+        expect(events).toHaveLength(1);
+        expect(events[0]?.["level"]).toBe("warning");
+        expect(events[0]?.["tags"]).toMatchObject({
+          source: "harness",
+          instance: STUB_INSTANCE.instanceId,
+        });
+        expect(JSON.stringify(events[0])).toContain(
+          "the provider refused the key",
+        );
+      } finally {
+        await runtime.dispose();
+        await probe.close();
+      }
+    });
+  }
 });

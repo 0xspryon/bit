@@ -90,6 +90,7 @@ import {
   Redacted,
 } from "effect";
 
+import { logRefusedOpen } from "../harness/harnessFailure";
 import { agentNamed } from "../agent/promptTexts";
 import { resolveThinkingOptions } from "../harness/modelOptions";
 import { askHarnessModels, HarnessResolver } from "../harness/resolver";
@@ -764,11 +765,17 @@ export const reportReviewLayer = (options?: {
                 : { options: thinking.options }),
             }),
           );
-          if (created._tag === "Failure")
-            return none(
-              "failed",
-              `its session on ${ranOn} would not open: ${created.failure.message}`,
+          if (created._tag === "Failure") {
+            const reason = `its session on ${ranOn} would not open: ${created.failure.message}`;
+            // The harness's refusal, to the error reporter (er fix 1, M3).
+            yield* logRefusedOpen(
+              "a report check's session would not open",
+              { targetId, reportId, runId, stage, reason },
+              harness.instance.instanceId,
+              created.failure,
             );
+            return none("failed", reason);
+          }
           const session = created.success;
           if (session.id !== sessionId)
             yield* Effect.ignore(store.bindReportRunSession(runId, session.id));
@@ -866,11 +873,17 @@ export const reportReviewLayer = (options?: {
           const prompted = yield* Effect.result(
             harness.prompt(session.id, message),
           );
-          if (prompted._tag === "Failure")
-            return none(
-              "failed",
-              `${ranOn} would not take its message: ${prompted.failure.message}`,
+          if (prompted._tag === "Failure") {
+            const reason = `${ranOn} would not take its message: ${prompted.failure.message}`;
+            // The harness's refusal, to the error reporter (er fix 1, M3).
+            yield* logRefusedOpen(
+              "a report check's session would not take its message",
+              { targetId, reportId, runId, stage, reason },
+              harness.instance.instanceId,
+              prompted.failure,
             );
+            return none("failed", reason);
+          }
 
           // 5. Its verdict, the end of its turn without one, or the budget.
           const waited = yield* Effect.raceFirst(
