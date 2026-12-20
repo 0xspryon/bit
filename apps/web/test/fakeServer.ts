@@ -16,7 +16,7 @@
  *
  * **It holds the token too.** {@link ServerClient} puts `setToken` and `storedToken` on
  * the same seam as the calls, so this double keeps them in two plain fields and no test
- * needs a working `sessionStorage` to find out how a wrong password is classified.
+ * needs a working `localStorage` to find out how a wrong password is classified.
  *
  * It is deliberately *not* a simulated server. Nothing in here checks a token against
  * what `setToken` was given, or refuses a duplicate folder because it already holds one.
