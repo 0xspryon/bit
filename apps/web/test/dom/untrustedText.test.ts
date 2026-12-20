@@ -199,6 +199,14 @@ describe("the ledger row", () => {
   });
 });
 
+describe("empty text", () => {
+  test("renders as nothing, not as the word undefined (er, D2)", () => {
+    expect(renderMarkdown("")).toBe("");
+    expect(renderMarkdown(" \n ")).toBe("");
+    expect(renderMarkdown("said")).toBe("<p>said</p>");
+  });
+});
+
 describe("a link's title", () => {
   test("has its bidi controls written out, since a tooltip cannot hold a marker", () => {
     const html = renderMarkdown(

@@ -841,12 +841,19 @@
             >
           </dd>
         {/if}
-        {#if finding === undefined || ended.verdict !== "inconclusive" || reasonLabel(ended.inconclusiveReason) === undefined}
-          <dt>Reason</dt>
+        <!--
+          The worker's prose, rendered as the chat renders its replies (fix 2, N2). An end
+          recorded with no reason has no Reason line at all (er, D2): never an empty one.
+        -->
+        {#if ended.reason.trim() !== ""}
+          {#if finding === undefined || ended.verdict !== "inconclusive" || reasonLabel(ended.inconclusiveReason) === undefined}
+            <dt>Reason</dt>
+          {/if}
+          <dd class="reason prose" data-part="end-reason">
+            <Markdown text={ended.reason} />
+          </dd>
         {/if}
-        <!-- The worker's prose, rendered as the chat renders its replies (fix 2, N2). -->
-        <dd class="reason prose"><Markdown text={ended.reason} /></dd>
-        {#if ended.verdict !== "positive" && ended.summary !== null}
+        {#if ended.verdict !== "positive" && ended.summary !== null && ended.summary.trim() !== ""}
           <dd class="wide">
             <details class="summary" open>
               <summary>

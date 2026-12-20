@@ -640,14 +640,29 @@ const blank = (tree: Root): boolean =>
       : isElement(node) && TEXT_ONLY.has(node.tagName) && textless(node),
   );
 
+/**
+ * The text being rendered. Not `String(file.value)`: unified's `VFile` takes `""` as "no
+ * value" and leaves `value` undefined, so an empty text read as the word `undefined` — an
+ * attempt's end with no reason printed "Reason undefined" (er, D2).
+ */
+const sourceOf = (file: { readonly value: unknown }): string =>
+  typeof file.value === "string"
+    ? file.value
+    : file.value === undefined || file.value === null
+      ? ""
+      : String(file.value);
+
 const finish = () => (tree: Root, file: { readonly value: unknown }) => {
+  const source = sourceOf(file);
   tree.children = tree.children.flatMap((node): RootContent[] =>
-    node.type === "doctype" ? [node] : rewrite(node, false, String(file.value)),
+    node.type === "doctype" ? [node] : rewrite(node, false, source),
   );
   if (blank(tree)) {
-    tree.children = [
-      element("p", {}, markProse({ type: "text", value: String(file.value) })),
-    ];
+    // Nothing said renders as nothing; bookkeeping-only text is shown as written.
+    tree.children =
+      source.trim() === ""
+        ? []
+        : [element("p", {}, markProse({ type: "text", value: source }))];
   }
 };
 

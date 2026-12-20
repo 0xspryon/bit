@@ -626,6 +626,36 @@ describe("the stream (A12 W1–W3)", () => {
     expect(head).not.toContain("Missing account");
   });
 
+  for (const end of [
+    { verdict: "positive", reason: "", summary: null },
+    { verdict: "negative", reason: "", summary: "" },
+    {
+      verdict: "inconclusive",
+      inconclusiveReason: "missing_account",
+      reason: "   ",
+      summary: "Ask for an admin account.",
+    },
+    { verdict: null, reason: "", summary: null },
+  ] as const) {
+    test(`an end recorded with no reason (${String(end.verdict)}) has no Reason line, never "Reason undefined" (er, D2)`, async () => {
+      await arrived({
+        attempt: {
+          result: end.verdict,
+          end: { ...end, at: AT + 2_000 },
+        },
+      });
+      const said = (
+        page()?.querySelector(".end-card")?.textContent ?? ""
+      ).replace(/\s+/g, " ");
+      expect(said).toContain("Ended the attempt end_attempt");
+      expect(said).not.toContain("Reason");
+      expect(said).not.toContain("undefined");
+      expect(said.includes("Handoff summary")).toBe(
+        end.summary !== null && end.summary.trim() !== "",
+      );
+    });
+  }
+
   test("a fact check that disagreed with an earlier version of its fact says so on the card, with the Facts page linked (ST4 fix 1, RV-M2)", async () => {
     await arrived({
       attempt: {
