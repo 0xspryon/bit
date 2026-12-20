@@ -22,6 +22,7 @@
   let {
     label,
     placeholder,
+    title,
     query = $bindable(""),
     open = $bindable(false),
     width = 324,
@@ -37,6 +38,11 @@
     /** What the list is, for a screen reader: "Switch target". */
     label: string;
     placeholder: string;
+    /**
+     * The trigger's tooltip: what the crumb names. Said when its own text is not drawn —
+     * a tablet's breadcrumb draws an earlier crumb as "…" (Follow-ups T, C).
+     */
+    title?: string | undefined;
     query?: string;
     open?: boolean;
     width?: number;
@@ -151,6 +157,7 @@
   <button
     bind:this={button}
     class={["crumb", open && "open", chip && "chip", long && "long"]}
+    title={title === "" ? undefined : title}
     aria-haspopup="dialog"
     aria-expanded={open}
     onclick={() => (open ? close(false) : (open = true))}
