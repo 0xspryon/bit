@@ -272,7 +272,7 @@
         return elapsedLead;
       },
     },
-    footer: { agent: "Agent", model: "fake-model" },
+    footer: { agent: "Agent" },
     sentNowTitle: "",
   };
 </script>

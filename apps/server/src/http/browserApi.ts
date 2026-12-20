@@ -639,7 +639,7 @@ export const describeTarget = Effect.fnUntraced(function* (
       ...base,
       available: false,
       unavailableReason: "folder_missing",
-      detail: `${dataDirectory} is not on disk. Nothing has been deleted from the registry; this target becomes readable again as soon as the folder is back.`,
+      detail: `${dataDirectory} is not on disk. bit created nothing in its place and nothing has been deleted from the registry; this target becomes readable again once the folder is back and bit is restarted.`,
     } satisfies TargetSummary;
   }
   if (!databasePresent) {
@@ -3128,7 +3128,6 @@ const fleetHandlers = HttpApiBuilder.group(
             endedAt: session.endedAt,
             confirmedAt: session.confirmedAt,
             agentId: session.agentId,
-            model: session.model,
           },
         });
       }),
@@ -3207,7 +3206,6 @@ const fleetHandlers = HttpApiBuilder.group(
           attemptId: params.attemptId,
           harnessSessionId: found.attempt.harness_session_id,
           harnessInstanceId: found.attempt.harness_instance_id,
-          model: found.attempt.model_id,
           running: found.attempt.status === "running",
           endAt: found.attempt.end_at,
           serverStopped: serverStoppedRun(found.attempt),
@@ -3352,7 +3350,6 @@ const fleetHandlers = HttpApiBuilder.group(
           attemptId: run.runId,
           harnessSessionId: run.harnessSessionId,
           harnessInstanceId: run.instanceId,
-          model: run.model,
           running: run.endedAt === null,
           startedAt: run.startedAt,
           endedAt: run.endedAt,
@@ -3413,7 +3410,6 @@ const fleetHandlers = HttpApiBuilder.group(
           attemptId: run.runId,
           harnessSessionId: run.harnessSessionId,
           harnessInstanceId: run.instanceId,
-          model: run.model,
           running: run.endedAt === null,
           startedAt: run.startedAt,
           endedAt: run.endedAt,
@@ -6176,7 +6172,7 @@ const fleetHandlers = HttpApiBuilder.group(
                   : found.round.status,
             harnessSessionId: stage?.harnessSessionId ?? null,
             harnessInstanceId: stage?.ran?.instanceId ?? null,
-            // The stage's own model, as it was chosen (fur, item 1).
+            // The stage's own model, as it was chosen.
             modelId: stage?.ran?.modelId ?? null,
           },
           stage:

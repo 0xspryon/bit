@@ -20,7 +20,7 @@
   import { untrack } from "svelte";
 
   import type { App } from "../app.svelte";
-  import { modelNameIn } from "../modelNames";
+  import { turnModelNameIn } from "../modelNames";
   import { returnedCheckWords } from "../reportsText";
   import { applyPlace, pathOf, type Place } from "../place";
   import { routedInApp } from "../placeLink";
@@ -164,9 +164,8 @@
     words: WORDS,
     footer: () => ({
       agent: kind,
-      model: view?.run.model ?? "",
       name: (model: string) =>
-        modelNameIn(
+        turnModelNameIn(
           app.harnesses,
           { instanceId: view?.run.instanceId ?? null },
           model,

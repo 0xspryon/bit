@@ -97,7 +97,7 @@
   } from "../importerChat";
   import { STARTERS, type StarterKey } from "../importerSessions.svelte";
   import { composing } from "../composing";
-  import { modelNameIn } from "../modelNames";
+  import { modelNameIn, turnModelNameIn } from "../modelNames";
   import {
     panelOverlays,
     railGivesWay,
@@ -443,9 +443,9 @@
     maxChars: IMPORTER_MESSAGE_MAX_CHARS,
     // Attachment chips in this thread ask this target's server for their files (A6 U13).
     loadFile: (path) => app.loadUploadedFile(path),
-    // The footer's models by their labels, never an alias (follow-ups A).
+    // A turn's model as the harness spelled it, never a menu alias (Follow-ups T, B).
     modelName: (on, model) =>
-      modelNameIn(
+      turnModelNameIn(
         app.harnesses,
         { instanceId: on.harnessInstanceId, harness: on.harness },
         model,

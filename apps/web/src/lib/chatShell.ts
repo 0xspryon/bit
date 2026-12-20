@@ -335,7 +335,7 @@ export interface ChatSession<Subject extends ThreadTurn = ThreadTurn> {
   readonly words: ChatWords;
   /**
    * The first word of a finished turn's footer, the agent's label (D4's "Importer · …"), and
-   * the model said where a turn's items name none.
+   * how a turn's model is worded.
    */
   readonly footer: TurnFooterSource;
   /** The title on a bubble's "sent now" mark: what the harness cut (`sentNowTitle`). */
@@ -348,13 +348,15 @@ export interface ChatSession<Subject extends ThreadTurn = ThreadTurn> {
 }
 
 /**
- * What a turn's footer is made from: the agent's label, the session's model, and how a
- * model is worded (`modelNames.ts`: its label, never an alias). Without `name`, a model is
- * said as its id.
+ * What a turn's footer is made from: the agent's label, and how a turn's model is worded
+ * (`turnModelNameIn` in `modelNames.ts`: as the harness spells it, never a menu alias).
+ * Without `name`, a model is said as its id.
+ *
+ * No session model: a turn whose items name none says no model rather than the session's
+ * current one, which a switch may have moved since (Follow-ups T, B).
  */
 export interface TurnFooterSource {
   readonly agent: string;
-  readonly model: string;
   readonly name?: ((model: string) => string) | undefined;
 }
 
@@ -371,8 +373,8 @@ export const clockLabel = (at: number): string =>
  *
  * - **The models are the turn's own** (`turnModels`, from each item's `model`), so an
  *   earlier turn keeps the model that answered it after a switch, and a turn switched
- *   mid-way names both: `claude-sonnet-4-5 → claude-haiku-4-5`. The session's current
- *   model only where the harness named none.
+ *   mid-way names both: `claude-sonnet-4-5 → claude-haiku-4-5`. Where the harness named
+ *   none, no model is said: the session's current one is a guess (Follow-ups T, B).
  * - **The duration** runs from when the agent started on the message — accepted, or
  *   taken off the queue, on the server's clock; stored, on a replay — to the turn's last
  *   item, which the server or the harness stamped. Both ends one clock, so it is a length
@@ -382,14 +384,8 @@ export const turnFooterText = (
   group: ChatGroup<ThreadTurn>,
   footer: TurnFooterSource,
 ): string => {
-  const models = turnModels(group);
   const name = footer.name ?? ((model: string) => model);
-  const model =
-    models.length > 0
-      ? models.map(name).join(" → ")
-      : footer.model === ""
-        ? ""
-        : name(footer.model);
+  const model = turnModels(group).map(name).join(" → ");
   const ended = turnEndedAt(group);
   const started = group.subject.startedAt;
   const took =

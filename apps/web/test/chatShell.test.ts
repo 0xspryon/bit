@@ -90,16 +90,14 @@ const group = (
 describe("turnFooterText", () => {
   test("the agent, the turn's own model and how long it took", () => {
     const done = group(turn(), [item({ model: "claude-haiku-4-5" })]);
-    expect(turnFooterText(done, { agent: "Planner", model: "other" })).toBe(
+    expect(turnFooterText(done, { agent: "Planner" })).toBe(
       "Planner · claude-haiku-4-5 · 41s",
     );
   });
 
-  test("the session's model where the turn names none, and no duration without a start", () => {
+  test("no model where the turn names none (Follow-ups T, B), and no duration without a start", () => {
     const done = group(turn({ startedAt: null }), [item({})]);
-    expect(turnFooterText(done, { agent: "Worker", model: "glm-5.3" })).toBe(
-      "Worker · glm-5.3",
-    );
+    expect(turnFooterText(done, { agent: "Worker" })).toBe("Worker");
     expect(replyText(done)).toBe("Done.");
   });
 });
@@ -129,7 +127,7 @@ const session = (
     countTitle: "",
     questionsAsked: () => "",
   },
-  footer: { agent: "", model: "" },
+  footer: { agent: "" },
   sentNowTitle: "",
   ...over,
 });

@@ -19,13 +19,15 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
+  copyFileSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 
-import { Cause, Effect, Exit } from "effect";
+import { Cause, Effect, Exit, Layer } from "effect";
 import { SqlClient } from "effect/sql";
 
 import { AWKWARD_TEXT } from "./fixtures";
@@ -73,6 +75,12 @@ const withFleet = <A, E>(
     ),
   );
 
+/** One target's store through the registry at `root`: one layer, provided once. */
+const targetLayerAt = (root: string, targetId: string) =>
+  targetStoreLayer(targetId).pipe(
+    Layer.provide(FleetStore.layer(fleetRootsAt(root))),
+  );
+
 /** Opens one target's store through the registry, as a consumer has to. */
 const withTarget = <A, E>(
   root: string,
@@ -82,8 +90,7 @@ const withTarget = <A, E>(
   Effect.runPromise(
     Effect.scoped(
       Effect.flatMap(ObservationStore, use).pipe(
-        Effect.provide(targetStoreLayer(targetId)),
-        Effect.provide(FleetStore.layer(fleetRootsAt(root))),
+        Effect.provide(targetLayerAt(root, targetId)),
       ),
     ),
   );
@@ -487,8 +494,16 @@ describe("the fleet migration runner", () => {
     await withFleet(root, (fleet) => fleet.migrateFleet());
 
     // The repair, in the only form available: there is no `down`, so the file is
-    // replaced and the next sweep migrates it from nothing.
-    rmSync(sabotaged);
+    // replaced — here by a fresh one from another target — and the next sweep migrates
+    // it. Deleting it instead no longer works: a swept target whose database is gone is
+    // refused, never given an empty one (Follow-ups T, A).
+    await withFleet(root, (fleet) =>
+      Effect.gen(function* () {
+        yield* register(fleet, "spare");
+        yield* fleet.migrateTarget("spare");
+      }),
+    );
+    copyFileSync(join(root, "targets", "spare", "hunt.sqlite"), sabotaged);
 
     const outcome = await withFleet(root, (fleet) =>
       Effect.gen(function* () {
@@ -501,6 +516,182 @@ describe("the fleet migration runner", () => {
     );
     expect(outcome.swept[0]?.state).toBe("ready");
     expect(outcome.open._tag).toBe("Success");
+  });
+});
+
+describe("a registered target missing from disk (Follow-ups T, A)", () => {
+  /** Two swept targets, beta holding one observation. */
+  const twoTargets = async (root: string) => {
+    await withFleet(root, (fleet) =>
+      Effect.gen(function* () {
+        yield* register(fleet, "alpha");
+        yield* register(fleet, "beta");
+        yield* fleet.migrateFleet();
+      }),
+    );
+    await withTarget(root, "beta", (store) =>
+      Effect.gen(function* () {
+        yield* seed(store, "beta");
+        yield* store.recordObservation(
+          callerFor("beta"),
+          observationInput("beta-1"),
+        );
+      }),
+    );
+  };
+
+  const failureOf = (result: {
+    readonly _tag: string;
+    readonly failure?: unknown;
+  }) =>
+    result._tag === "Failure" ? (result.failure as FleetError) : undefined;
+
+  test("a folder missing at start is unavailable with its path, nothing is created, and its neighbour is served", async () => {
+    const root = newRoot();
+    await twoTargets(root);
+    const beta = join(root, "targets", "beta");
+    const away = join(root, "beta-away");
+    renameSync(beta, away);
+
+    const outcome = await withFleet(root, (fleet) =>
+      Effect.gen(function* () {
+        const swept = yield* fleet.migrateFleet();
+        return {
+          swept,
+          state: yield* fleet.schemaState("beta"),
+          alpha: yield* Effect.result(fleet.huntFileFor("alpha")),
+          beta: yield* Effect.result(fleet.huntFileFor("beta")),
+          goal: yield* Effect.result(
+            fleet.ensureGoalDirectory("beta", "goal_1"),
+          ),
+          round: yield* Effect.result(
+            fleet.ensurePlanningDirectory("beta", "rnd_1"),
+          ),
+        };
+      }),
+    );
+    const store = await Effect.runPromise(
+      Effect.result(
+        Effect.scoped(
+          Effect.flatMap(ObservationStore, (each) =>
+            each.observationsForIntent("intent-beta"),
+          ).pipe(Effect.provide(targetLayerAt(root, "beta"))),
+        ),
+      ),
+    );
+
+    expect(outcome.swept.map((row) => [row.targetId, row.state])).toEqual([
+      ["alpha", "ready"],
+      ["beta", "unavailable"],
+    ]);
+    const swept = outcome.swept[1];
+    expect(swept?.detail).toContain(`${beta} is not on disk`);
+    expect(swept?.applied).toEqual([]);
+    // The same row a failed migration leaves (L7), so it is refused by the same check.
+    expect(outcome.state?.state).toBe("unavailable");
+    expect(outcome.state?.detail).toContain(beta);
+    expect(outcome.alpha._tag).toBe("Success");
+    for (const refused of [outcome.beta, outcome.goal, outcome.round, store]) {
+      expect(failureOf(refused)?.reason).toBe("target_unavailable");
+      expect(failureOf(refused)?.detail).toContain(beta);
+    }
+    // Neither the sweep nor any lazy open made a folder or a database in its place.
+    expect(existsSync(beta)).toBe(false);
+    expect(readdirSync(join(root, "targets"))).toEqual(["alpha"]);
+  });
+
+  test("once the folder is back, the next start serves it with its data intact", async () => {
+    const root = newRoot();
+    await twoTargets(root);
+    const beta = join(root, "targets", "beta");
+    const away = join(root, "beta-away");
+    renameSync(beta, away);
+    await withFleet(root, (fleet) => fleet.migrateFleet());
+    renameSync(away, beta);
+
+    const swept = await withFleet(root, (fleet) => fleet.migrateFleet());
+    expect(swept.map((row) => [row.targetId, row.state])).toEqual([
+      ["alpha", "ready"],
+      ["beta", "ready"],
+    ]);
+    const rows = await withTarget(root, "beta", (store) =>
+      store.observationsForIntent("intent-beta"),
+    );
+    expect(rows).toHaveLength(1);
+  });
+
+  test("a swept target whose folder holds no database is not given an empty one", async () => {
+    const root = newRoot();
+    await twoTargets(root);
+    const file = join(root, "targets", "beta", "hunt.sqlite");
+    renameSync(file, join(root, "beta-hunt.sqlite"));
+
+    const outcome = await withFleet(root, (fleet) =>
+      Effect.gen(function* () {
+        const swept = yield* fleet.migrateFleet();
+        return { swept, open: yield* Effect.result(fleet.huntFileFor("beta")) };
+      }),
+    );
+    expect(outcome.swept[1]?.state).toBe("unavailable");
+    expect(outcome.swept[1]?.detail).toContain(`${file} is not there`);
+    expect(failureOf(outcome.open)?.reason).toBe("target_unavailable");
+    expect(existsSync(file)).toBe(false);
+  });
+
+  test("a folder that goes away while bit runs is refused by the next open, not recreated", async () => {
+    const root = newRoot();
+    await twoTargets(root);
+    const beta = join(root, "targets", "beta");
+    const file = join(beta, "hunt.sqlite");
+
+    // The sweep said ready; then the database alone goes, then the whole folder.
+    renameSync(file, join(root, "beta-hunt.sqlite"));
+    const noFile = await Effect.runPromise(
+      Effect.result(
+        Effect.scoped(
+          Effect.flatMap(ObservationStore, (each) =>
+            each.observationsForIntent("intent-beta"),
+          ).pipe(Effect.provide(targetLayerAt(root, "beta"))),
+        ),
+      ),
+    );
+    expect(failureOf(noFile)?.reason).toBe("target_unavailable");
+    expect(failureOf(noFile)?.detail).toContain(`${file} is not there`);
+    expect(existsSync(file)).toBe(false);
+
+    renameSync(beta, join(root, "beta-away"));
+    const noFolder = await withFleet(root, (fleet) =>
+      Effect.gen(function* () {
+        return {
+          open: yield* Effect.result(fleet.huntFileFor("beta")),
+          goal: yield* Effect.result(
+            fleet.ensureGoalDirectory("beta", "goal_1"),
+          ),
+          importing: yield* Effect.result(
+            fleet.ensureImportDirectory("beta", "imp_1"),
+          ),
+        };
+      }),
+    );
+    for (const refused of [noFolder.open, noFolder.goal, noFolder.importing]) {
+      expect(failureOf(refused)?.reason).toBe("target_unavailable");
+      expect(failureOf(refused)?.detail).toContain(`${beta} is not on disk`);
+    }
+    expect(existsSync(beta)).toBe(false);
+  });
+
+  test("the create flow still makes a new target's first database", async () => {
+    const root = newRoot();
+    const outcome = await withFleet(root, (fleet) =>
+      Effect.gen(function* () {
+        yield* register(fleet, "fresh");
+        return yield* fleet.migrateTarget("fresh");
+      }),
+    );
+    expect(outcome.state).toBe("ready");
+    expect(existsSync(join(root, "targets", "fresh", "hunt.sqlite"))).toBe(
+      true,
+    );
   });
 });
 

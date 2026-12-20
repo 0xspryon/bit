@@ -5,15 +5,11 @@ import { join } from "node:path";
 
 import { Effect } from "effect";
 
-import { InstanceId } from "../harness/identity";
-import { HarnessResolver } from "../harness/resolver";
-import { STUB_INSTANCE, stubHarness } from "../harness/stubHarness";
 import { ObservationStore } from "../persistence/store";
 import {
   READ_ATTEMPT_DESCRIPTION,
   attemptWire,
   steerWire,
-  transcriptOf,
 } from "./attemptReads";
 import { GoalAttemptWire, ListAttempts as GoalListAttempts } from "./goalTools";
 
@@ -254,58 +250,5 @@ describe("read_attempt's steers", () => {
     expect(shown.message).toContain("STEER-MARK-8812");
     expect(shown.message).not.toContain("</bit_message>");
     expect(shown.message).toContain("&lt;/bit_message>");
-  });
-});
-
-describe("read_attempt's transcript (fur review R1-L3)", () => {
-  test("asks the harness under the model the attempt's row stored", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "bit-attempt-model-"));
-    directories.push(directory);
-    const reads: { id: string; model: string | undefined }[] = [];
-    const resolver = HarnessResolver.fromEntries([
-      {
-        instance: {
-          ...STUB_INSTANCE,
-          instanceId: InstanceId.make("claude-code"),
-        },
-        harness: stubHarness({
-          messages: (id, read) => {
-            reads.push({ id, model: read?.model });
-            return Effect.succeed([]);
-          },
-        }),
-      },
-    ]);
-    await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const store = yield* ObservationStore;
-          yield* store.seedAttempt({
-            targetId: "t",
-            goalId: "g",
-            goal: "Coupons are single use.",
-            intentId: "i",
-            question: "Can a coupon be reused?",
-            attemptId: "att-1",
-            workerId: "w",
-            harnessInstanceId: "claude-code",
-            providerId: "anthropic",
-            modelId: "claude-opus-5-5",
-            modelOptions: null,
-            harnessSessionId: "ses_with_a_model",
-          });
-          const row = yield* store.loadAttempt("att-1", "t");
-          if (row === undefined) throw new Error("no attempt");
-          return yield* transcriptOf(row, resolver);
-        }).pipe(
-          Effect.provide(
-            ObservationStore.layer(join(directory, "hunt.sqlite")),
-          ),
-        ),
-      ),
-    );
-    expect(reads).toEqual([
-      { id: "ses_with_a_model", model: "claude-opus-5-5" },
-    ]);
   });
 });

@@ -50,7 +50,7 @@
   import { readOnlyChat, readOnlyGroups } from "../readOnlyConversation";
   import Markdown from "./Markdown.svelte";
   import { ageText, whenText, workersText } from "../goalFormat";
-  import { modelNameIn } from "../modelNames";
+  import { turnModelNameIn } from "../modelNames";
   import { carriedLine, notesCarried } from "../plannerChannels";
   import {
     PlannerView,
@@ -387,10 +387,9 @@
     },
     footer: () => ({
       agent: stage === undefined ? "Planner" : stageLabel(stage),
-      model: stage === undefined ? "" : stageModel(stage, app.harnesses),
-      // A turn's own model, as the session reported it, by its label (fix 1, N4).
+      // A turn's own model, as the session reported it (fix 1, N4; Follow-ups T, B).
       name: (model: string) =>
-        modelNameIn(
+        turnModelNameIn(
           app.harnesses,
           {
             instanceId:

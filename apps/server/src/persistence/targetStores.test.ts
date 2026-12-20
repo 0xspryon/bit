@@ -360,16 +360,16 @@ describe("a target that will not open", () => {
   });
 
   test("a target fixed by a later sweep opens without a restart", async () => {
-    // What the uncached refusal buys. The corrupt file is replaced, one target is
-    // re-migrated — `migrateTarget` recreates the directory and runs the chain, which is
-    // also why a data directory deleted out from under a live server comes back empty —
-    // and the very next resolution succeeds. With the failure cached this would have kept
-    // refusing for the idle TTL, reporting a migration error about a file that no longer
-    // exists.
-    rmSync(join(fleetRoot, "targets", "broken"), {
-      recursive: true,
-      force: true,
-    });
+    // What the uncached refusal buys. The corrupt file is replaced by a good one (here a
+    // blank database), one target is re-migrated, and the very next resolution succeeds.
+    // With the failure cached this would have kept refusing for the idle TTL, reporting a
+    // migration error about a file that no longer exists. Deleting the folder instead no
+    // longer repairs anything: `migrateTarget` never recreates a registered target's
+    // folder, so a deleted one stays unavailable rather than coming back empty
+    // (Follow-ups T, A; `fleet.test.ts`).
+    const file = join(fleetRoot, "targets", "broken", HUNT_FILE);
+    rmSync(file);
+    new Database(file, { create: true }).close();
 
     const counts = await runtime.runPromise(
       Effect.gen(function* () {

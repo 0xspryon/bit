@@ -646,11 +646,8 @@ const readScope = Effect.fnUntraced(function* () {
   });
 });
 
-/**
- * An attempt's transcript, as far as the harness that ran it can give it. Exported so the
- * model it asks under — the row's stored choice — is held by a test (fur review R1-L3).
- */
-export const transcriptOf = Effect.fnUntraced(function* (
+/** An attempt's transcript, as far as the harness that ran it can give it. */
+const transcriptOf = Effect.fnUntraced(function* (
   row: AttemptRow,
   resolver: HarnessResolver["Service"] | undefined,
   intentAttempts: readonly AttemptRow[] = [row],
@@ -678,7 +675,6 @@ export const transcriptOf = Effect.fnUntraced(function* (
       // The whole session: a compaction must not drop where each part begins (C4 fix 1).
       resolved.success.harness.messages(row.harness_session_id, {
         wholeSession: true,
-        model: row.model_id,
       }),
       "15 seconds",
     ),

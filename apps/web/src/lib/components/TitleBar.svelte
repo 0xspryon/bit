@@ -239,312 +239,332 @@
         <span class="waiting-dot" aria-hidden="true"></span>
       {/if}
     </button>
+  {/if}
 
-    <CrumbPicker
-      label="Switch target"
-      placeholder="Find target…"
-      bind:open={targetOpen}
-      bind:query={targetQuery}
-      onenter={() => {
-        const first = targetRows[0];
-        if (first !== undefined) pickTarget(first.id);
-      }}
-    >
-      {#snippet trigger()}
-        <Badge name={app.selected?.name ?? "?"} size={16} tone="current" />
-        <span class="crumb-text" title={app.selected?.name ?? ""}
-          >{app.selected?.name ?? ""}</span
-        >
-      {/snippet}
-      {#snippet rows()}
-        {#each targetRows as target (target.id)}
-          {@const current = target.id === app.selectedId}
-          {@const missing = target.status === "missing"}
-          <button
-            class="option"
-            aria-current={current}
-            onclick={() => pickTarget(target.id)}
+  <!--
+    The crumbs, each a direct child with the separators between them, so the tablet rule
+    below can count from the end (Follow-ups T, C): under 1280 px every crumb but the last
+    two is drawn as "…", keeping its own control and naming itself in its tooltip.
+  -->
+  <nav class="crumbs" aria-label="Breadcrumb">
+    {#if app.screen === "target"}
+      <CrumbPicker
+        label="Switch target"
+        placeholder="Find target…"
+        title={app.selected?.name ?? ""}
+        bind:open={targetOpen}
+        bind:query={targetQuery}
+        onenter={() => {
+          const first = targetRows[0];
+          if (first !== undefined) pickTarget(first.id);
+        }}
+      >
+        {#snippet trigger()}
+          <Badge name={app.selected?.name ?? "?"} size={16} tone="current" />
+          <span class="crumb-text" title={app.selected?.name ?? ""}
+            >{app.selected?.name ?? ""}</span
           >
-            <Badge
-              name={target.name}
-              size={28}
-              letters={2}
-              tone={current ? "current" : missing ? "quiet" : "plain"}
-            />
-            <span class="option-main">
-              <span class={["option-name", missing && "dim"]}>
-                {target.name}
-              </span>
-              {#if missing}
-                <span class="option-sub warn" title={target.detail}>
-                  cannot be opened
+        {/snippet}
+        {#snippet rows()}
+          {#each targetRows as target (target.id)}
+            {@const current = target.id === app.selectedId}
+            {@const missing = target.status === "missing"}
+            <button
+              class="option"
+              aria-current={current}
+              onclick={() => pickTarget(target.id)}
+            >
+              <Badge
+                name={target.name}
+                size={28}
+                letters={2}
+                tone={current ? "current" : missing ? "quiet" : "plain"}
+              />
+              <span class="option-main">
+                <span class={["option-name", missing && "dim"]}>
+                  {target.name}
                 </span>
-              {:else}
-                <span class="option-sub">{targetFact(target.lastActivity)}</span
-                >
+                {#if missing}
+                  <span class="option-sub warn" title={target.detail}>
+                    cannot be opened
+                  </span>
+                {:else}
+                  <span class="option-sub"
+                    >{targetFact(target.lastActivity)}</span
+                  >
+                {/if}
+              </span>
+              {#if current}
+                <IconCheck class="option-end" width="14" height="14" />
+              {:else if missing}
+                <IconWarning class="option-end warn" width="14" height="14" />
               {/if}
-            </span>
-            {#if current}
-              <IconCheck class="option-end" width="14" height="14" />
-            {:else if missing}
-              <IconWarning class="option-end warn" width="14" height="14" />
-            {/if}
+            </button>
+          {:else}
+            <p class="none">No target matches.</p>
+          {/each}
+        {/snippet}
+        {#snippet footer()}
+          <button
+            class="foot-item"
+            onclick={() => {
+              targetOpen = false;
+              app.openNewTarget();
+            }}
+          >
+            <IconPlus width="14" height="14" />
+            New target
           </button>
-        {:else}
-          <p class="none">No target matches.</p>
-        {/each}
-      {/snippet}
-      {#snippet footer()}
-        <button
-          class="foot-item"
-          onclick={() => {
-            targetOpen = false;
-            app.openNewTarget();
-          }}
-        >
-          <IconPlus width="14" height="14" />
-          New target
-        </button>
-        <button
-          class="foot-item"
-          onclick={() => {
-            targetOpen = false;
-            app.toAllTargets();
-          }}
-        >
-          All targets
-          <IconAngleRight width="13" height="13" />
-        </button>
-      {/snippet}
-    </CrumbPicker>
+          <button
+            class="foot-item"
+            onclick={() => {
+              targetOpen = false;
+              app.toAllTargets();
+            }}
+          >
+            All targets
+            <IconAngleRight width="13" height="13" />
+          </button>
+        {/snippet}
+      </CrumbPicker>
 
-    <!--
+      <!--
       The section crumb, which is how A6 draws the way back from the Auto-load page
       (`acme_corp › Assets › Auto-load`). It shows with the rail hidden, as it always has,
       and on this page whatever the rail is doing: the page has no header of its own to
       carry a "back" button, so its way out is where the design puts it.
     -->
-    {#if (goalPageShown || attemptShown) && !app.drawerHidden}
-      <!-- A goal's page with the rail showing (A9 H1): Goals is a plain crumb, the way back
+      {#if (goalPageShown || attemptShown) && !app.drawerHidden}
+        <!-- A goal's page with the rail showing (A9 H1): Goals is a plain crumb, the way back
            to the list; the rail is the section switcher. -->
-      <IconAngleRight class="sep" width="12" height="12" />
-      <button
-        type="button"
-        class="crumb-plain"
-        onclick={() => app.toSection("goals")}>Goals</button
-      >
-    {:else if app.drawerHidden || importerShown || goalPageShown || settingsShown}
-      <IconAngleRight class="sep" width="12" height="12" />
-      <CrumbPicker
-        label="Switch section"
-        placeholder="Find section…"
-        width={260}
-        bind:open={sectionOpen}
-        bind:query={sectionQuery}
-        onenter={() => {
-          const first = sectionRows[0];
-          if (first !== undefined) pickSection(first.id);
-        }}
-      >
-        {#snippet trigger()}
-          {#if SectionGlyph}<SectionGlyph
-              class="crumb-icon"
-              width="13"
-              height="13"
-            />{/if}
-          <span class="crumb-text">{section?.label ?? "Settings"}</span>
-        {/snippet}
-        {#snippet rows()}
-          {#each sectionRows as item (item.id)}
-            {@const Glyph = navGlyphs[item.icon]}
-            {@const count = app.navCount(item.id)}
-            <button
-              class="option"
-              aria-current={item.id === app.navItem}
-              onclick={() => pickSection(item.id)}
-            >
-              {#if Glyph}<Glyph width="15" height="15" />{/if}
-              <span class="option-main">
-                <span class="option-name">{item.label}</span>
-              </span>
-              {#if count !== undefined}
-                <span
-                  class={[
-                    "section-count",
-                    item.attention && "attention",
-                    app.navWaiting(item.id) && "waiting",
-                  ]}
-                >
-                  {count}
-                </span>
-              {/if}
-            </button>
-          {:else}
-            <p class="none">No section matches.</p>
-          {/each}
-        {/snippet}
-      </CrumbPicker>
-    {/if}
-
-    {#if goal !== undefined}
-      <IconAngleRight class="sep" width="12" height="12" />
-      <CrumbPicker
-        label="Switch goal"
-        long
-        placeholder="Find goal…"
-        width={560}
-        bind:open={goalOpen}
-        bind:query={goalQuery}
-        onenter={() => {
-          const first = goalRows[0];
-          if (first !== undefined) pickGoal(first.goalId);
-        }}
-      >
-        {#snippet trigger()}
-          <span class="crumb-text" title={goalName}>{goalName}</span>
-        {/snippet}
-        {#snippet rows()}
-          {#each goalRows as row (row.goalId)}
-            {@const current = row.goalId === app.openGoalId}
-            {@const ended = !goalIsOpen(row.status)}
-            <button
-              class="option goal-option"
-              aria-current={current}
-              onclick={() => pickGoal(row.goalId)}
-            >
-              <span class="option-mark" aria-hidden="true">
-                {#if current}<IconCheck width="12" height="12" />{/if}
-              </span>
-              <span
-                class={["option-name", "goal-name", ended && "dim"]}
-                title={goalTitle(row)}
-              >
-                {goalTitle(row)}
-              </span>
-              {#if row.attention.needed}
-                <span class="goal-state attention">
-                  <IconWarning width="10" height="10" />
-                  {attentionLine(row)}
-                </span>
-              {:else}
-                <span
-                  class={[
-                    "goal-state",
-                    ended && "dim",
-                    row.status === "running" && "running",
-                  ]}
-                >
-                  {#if row.status === "running"}
-                    <span class="state-dot" aria-hidden="true"></span>
-                  {:else if row.status === "paused"}
-                    <IconPause width="9" height="9" />
-                  {:else if row.status === "completed_met"}
-                    <IconCheck width="10" height="10" />
-                  {/if}
-                  {statusLabel(row.status)}
-                </span>
-              {/if}
-            </button>
-          {:else}
-            <p class="none">No goal matches.</p>
-          {/each}
-        {/snippet}
-        {#snippet footer()}
-          <button
-            class="foot-item all-goals"
-            onclick={() => {
-              goalOpen = false;
-              app.toSection("goals");
-            }}
-          >
-            All goals
-            <span class="all-count">{goals.length}</span>
-          </button>
-        {/snippet}
-      </CrumbPicker>
-      <IconAngleRight class="sep" width="12" height="12" />
-      {#if attemptShown}
-        <!-- A12 W1: Intents, then the intent, lead back; the attempt is the leaf. -->
+        <IconAngleRight class="sep" width="12" height="12" />
         <button
           type="button"
           class="crumb-plain"
-          onclick={() => app.showAllIntents()}>Intents</button
+          title="Goals"
+          onclick={() => app.toSection("goals")}>Goals</button
         >
-        {#if attemptIntent !== undefined}
-          {@const back = attemptIntent}
-          <IconAngleRight class="sep" width="12" height="12" />
+      {:else if app.drawerHidden || importerShown || goalPageShown || settingsShown}
+        <IconAngleRight class="sep" width="12" height="12" />
+        <CrumbPicker
+          label="Switch section"
+          placeholder="Find section…"
+          title={section?.label ?? "Settings"}
+          width={260}
+          bind:open={sectionOpen}
+          bind:query={sectionQuery}
+          onenter={() => {
+            const first = sectionRows[0];
+            if (first !== undefined) pickSection(first.id);
+          }}
+        >
+          {#snippet trigger()}
+            {#if SectionGlyph}<SectionGlyph
+                class="crumb-icon"
+                width="13"
+                height="13"
+              />{/if}
+            <span class="crumb-text">{section?.label ?? "Settings"}</span>
+          {/snippet}
+          {#snippet rows()}
+            {#each sectionRows as item (item.id)}
+              {@const Glyph = navGlyphs[item.icon]}
+              {@const count = app.navCount(item.id)}
+              <button
+                class="option"
+                aria-current={item.id === app.navItem}
+                onclick={() => pickSection(item.id)}
+              >
+                {#if Glyph}<Glyph width="15" height="15" />{/if}
+                <span class="option-main">
+                  <span class="option-name">{item.label}</span>
+                </span>
+                {#if count !== undefined}
+                  <span
+                    class={[
+                      "section-count",
+                      item.attention && "attention",
+                      app.navWaiting(item.id) && "waiting",
+                    ]}
+                  >
+                    {count}
+                  </span>
+                {/if}
+              </button>
+            {:else}
+              <p class="none">No section matches.</p>
+            {/each}
+          {/snippet}
+        </CrumbPicker>
+      {/if}
+
+      {#if goal !== undefined}
+        <IconAngleRight class="sep" width="12" height="12" />
+        <CrumbPicker
+          label="Switch goal"
+          long
+          placeholder="Find goal…"
+          title={goalName}
+          width={560}
+          bind:open={goalOpen}
+          bind:query={goalQuery}
+          onenter={() => {
+            const first = goalRows[0];
+            if (first !== undefined) pickGoal(first.goalId);
+          }}
+        >
+          {#snippet trigger()}
+            <span class="crumb-text" title={goalName}>{goalName}</span>
+          {/snippet}
+          {#snippet rows()}
+            {#each goalRows as row (row.goalId)}
+              {@const current = row.goalId === app.openGoalId}
+              {@const ended = !goalIsOpen(row.status)}
+              <button
+                class="option goal-option"
+                aria-current={current}
+                onclick={() => pickGoal(row.goalId)}
+              >
+                <span class="option-mark" aria-hidden="true">
+                  {#if current}<IconCheck width="12" height="12" />{/if}
+                </span>
+                <span
+                  class={["option-name", "goal-name", ended && "dim"]}
+                  title={goalTitle(row)}
+                >
+                  {goalTitle(row)}
+                </span>
+                {#if row.attention.needed}
+                  <span class="goal-state attention">
+                    <IconWarning width="10" height="10" />
+                    {attentionLine(row)}
+                  </span>
+                {:else}
+                  <span
+                    class={[
+                      "goal-state",
+                      ended && "dim",
+                      row.status === "running" && "running",
+                    ]}
+                  >
+                    {#if row.status === "running"}
+                      <span class="state-dot" aria-hidden="true"></span>
+                    {:else if row.status === "paused"}
+                      <IconPause width="9" height="9" />
+                    {:else if row.status === "completed_met"}
+                      <IconCheck width="10" height="10" />
+                    {/if}
+                    {statusLabel(row.status)}
+                  </span>
+                {/if}
+              </button>
+            {:else}
+              <p class="none">No goal matches.</p>
+            {/each}
+          {/snippet}
+          {#snippet footer()}
+            <button
+              class="foot-item all-goals"
+              onclick={() => {
+                goalOpen = false;
+                app.toSection("goals");
+              }}
+            >
+              All goals
+              <span class="all-count">{goals.length}</span>
+            </button>
+          {/snippet}
+        </CrumbPicker>
+        <IconAngleRight class="sep" width="12" height="12" />
+        {#if attemptShown}
+          <!-- A12 W1: Intents, then the intent, lead back; the attempt is the leaf. -->
           <button
             type="button"
-            class="crumb-plain crumb-intent mono"
-            title={back.question}
-            onclick={() =>
-              app.showIntent(back.intentId, undefined, app.transcriptAttemptId)}
-            >{back.question}</button
+            class="crumb-plain"
+            title="Intents"
+            onclick={() => app.showAllIntents()}>Intents</button
+          >
+          {#if attemptIntent !== undefined}
+            {@const back = attemptIntent}
+            <IconAngleRight class="sep" width="12" height="12" />
+            <button
+              type="button"
+              class="crumb-plain crumb-intent mono"
+              title={back.question}
+              onclick={() =>
+                app.showIntent(
+                  back.intentId,
+                  undefined,
+                  app.transcriptAttemptId,
+                )}>{back.question}</button
+            >
+          {/if}
+          <IconAngleRight class="sep" width="12" height="12" />
+          <span class="crumb-leaf" aria-current="page">{attemptLabel}</span>
+        {:else}
+          <span class="crumb-leaf" aria-current="page"
+            >{TAB_LABELS[app.openGoalTab] ?? "Overview"}</span
           >
         {/if}
-        <IconAngleRight class="sep" width="12" height="12" />
-        <span class="crumb-leaf" aria-current="page">{attemptLabel}</span>
-      {:else}
-        <span class="crumb-leaf" aria-current="page"
-          >{TAB_LABELS[app.openGoalTab] ?? "Overview"}</span
-        >
       {/if}
-    {/if}
 
-    {#if settingsShown}
-      <IconAngleRight class="sep" width="12" height="12" />
-      {#if app.targetSettingsPage === "agents" && app.openAgentName !== ""}
-        <!-- A definition read-only (A10 T5): Agents is the way back, the name the leaf. -->
-        <button
-          type="button"
-          class="crumb-plain"
-          onclick={() => app.openAgent("")}>Agents</button
-        >
+      {#if settingsShown}
         <IconAngleRight class="sep" width="12" height="12" />
-        <span class="crumb-leaf mono-leaf">{app.openAgentName}</span>
-      {:else if app.targetSettingsPage === "briefs" && app.openBriefMoment !== ""}
-        <!-- A brief read-only (A10 B4): Briefs is the way back, the moment the leaf. -->
-        <button
-          type="button"
-          class="crumb-plain"
-          onclick={() => app.openBrief("")}>Briefs</button
-        >
-        <IconAngleRight class="sep" width="12" height="12" />
-        <span class="crumb-leaf mono-leaf">{app.openBriefMoment}</span>
-      {:else}
-        <span class="crumb-leaf"
-          >{SETTINGS_PAGE_LABELS[app.targetSettingsPage] ??
-            "Goal defaults"}</span
-        >
+        {#if app.targetSettingsPage === "agents" && app.openAgentName !== ""}
+          <!-- A definition read-only (A10 T5): Agents is the way back, the name the leaf. -->
+          <button
+            type="button"
+            class="crumb-plain"
+            title="Agents"
+            onclick={() => app.openAgent("")}>Agents</button
+          >
+          <IconAngleRight class="sep" width="12" height="12" />
+          <span class="crumb-leaf mono-leaf">{app.openAgentName}</span>
+        {:else if app.targetSettingsPage === "briefs" && app.openBriefMoment !== ""}
+          <!-- A brief read-only (A10 B4): Briefs is the way back, the moment the leaf. -->
+          <button
+            type="button"
+            class="crumb-plain"
+            title="Briefs"
+            onclick={() => app.openBrief("")}>Briefs</button
+          >
+          <IconAngleRight class="sep" width="12" height="12" />
+          <span class="crumb-leaf mono-leaf">{app.openBriefMoment}</span>
+        {:else}
+          <span class="crumb-leaf"
+            >{SETTINGS_PAGE_LABELS[app.targetSettingsPage] ??
+              "Goal defaults"}</span
+          >
+        {/if}
       {/if}
-    {/if}
 
-    <!-- The Auto-load page is a sub-page of Assets, the way an open goal is of Goals, so
+      <!-- The Auto-load page is a sub-page of Assets, the way an open goal is of Goals, so
          it is one more crumb: where you are, with the target still the first. -->
-    {#if importerShown}
-      <IconAngleRight class="sep" width="12" height="12" />
-      <span class="crumb-leaf">Auto-load</span>
-    {/if}
-  {:else if app.screen === "new-target"}
-    <!--
+      {#if importerShown}
+        <IconAngleRight class="sep" width="12" height="12" />
+        <span class="crumb-leaf">Auto-load</span>
+      {/if}
+    {:else if app.screen === "new-target"}
+      <!--
       Above target scope, and two crumbs rather than one — the only place that happens up
       here. The first is a way back out, which matters on this screen because it is the one
       page above target scope that the operator can be *in* rather than at: A3 shows
       exactly this, and without the first crumb Cancel is the only exit.
     -->
-    <button class="chip-back" onclick={() => app.cancelNewTarget()}>
-      <IconGrid width="13" height="13" />
-      All targets
-    </button>
-    <IconAngleRight class="sep" width="12" height="12" />
-    <span class="crumb-leaf">New target</span>
-  {:else}
-    <!-- Above target scope: one chip, and nothing to switch it to. -->
-    <span class="chip-all">
-      <IconGrid width="13" height="13" />
-      All targets
-    </span>
-  {/if}
+      <button class="chip-back" onclick={() => app.cancelNewTarget()}>
+        <IconGrid width="13" height="13" />
+        All targets
+      </button>
+      <IconAngleRight class="sep" width="12" height="12" />
+      <span class="crumb-leaf">New target</span>
+    {:else}
+      <!-- Above target scope: one chip, and nothing to switch it to. -->
+      <span class="chip-all">
+        <IconGrid width="13" height="13" />
+        All targets
+      </span>
+    {/if}
+  </nav>
 
   <div class="right">
     {#if goal !== undefined && (goal.status !== "running" || goal.windDown != null)}
@@ -800,6 +820,59 @@
   .bar-action:hover {
     background: var(--overlay-hover);
     color: var(--icon-base);
+  }
+
+  /*
+   * The crumbs' row. It shrinks, and never clips: a picker's list hangs below it.
+   */
+  .crumbs {
+    display: flex;
+    flex: 0 1 auto;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  /*
+   * A tablet (Follow-ups T, C): every crumb but the last two is "…" — the separators stay,
+   * so the depth still shows. Counted from the end over the row's elements, separators
+   * included: the last crumb is the last child, the one before it the third from last.
+   *
+   * A collapsed crumb keeps its own control, so a tap does what it did — a picker opens on
+   * its list, a plain crumb goes back — and its tooltip (`title`) names it. Its content is
+   * hidden visually, not from a screen reader, so its accessible name is unchanged. From
+   * 1280 px the row is as it was.
+   */
+  @media (max-width: 1279px) {
+    .titlebar .crumbs > .crumb-plain:nth-last-child(n + 4),
+    .titlebar .crumbs > :global(.crumb-picker:nth-last-child(n + 4) > .crumb) {
+      display: inline-flex;
+      flex: none;
+      max-width: none;
+      font-size: 0;
+    }
+    .titlebar .crumbs > .crumb-plain:nth-last-child(n + 4)::before,
+    .titlebar
+      .crumbs
+      > :global(.crumb-picker:nth-last-child(n + 4) > .crumb)::before {
+      content: "…";
+      font: 500 12px/16px var(--font-sans);
+    }
+    .titlebar .crumbs > :global(.crumb-picker:nth-last-child(n + 4)) {
+      flex: none;
+      min-width: 0;
+      max-width: none;
+    }
+    /* Hidden visually only: the trigger's name stays its accessible name. */
+    .titlebar
+      .crumbs
+      > :global(.crumb-picker:nth-last-child(n + 4) > .crumb > *) {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
   }
 
   .crumb-text {
