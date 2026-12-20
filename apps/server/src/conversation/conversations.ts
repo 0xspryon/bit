@@ -415,8 +415,15 @@ export interface Conversations<Meta, NotFound, Refused, Accepted> {
     readonly before: Effect.Effect<void>;
     /** The registry's plan, built when the turn runs. `narrate` is the core's. */
     readonly plan: Omit<OpenPlan<Meta>, "narrate">;
-    /** The open failed, with this sentence: the owner's view says so. Must not fail. */
-    readonly failed: (detail: string) => Effect.Effect<void>;
+    /**
+     * The open failed, with this sentence: the owner's view says so. Must not fail. The
+     * failure itself rides along (er), so the owner's log can hand it to the error
+     * reporter; `undefined` when nothing failed but a session was already open.
+     */
+    readonly failed: (
+      detail: string,
+      failure: LiveSessionOpenFailure | undefined,
+    ) => Effect.Effect<void>;
   }) => Effect.Effect<void>;
   /** An accepted message's core fields, from the entry it landed in. */
   readonly acceptedOf: (
@@ -842,7 +849,10 @@ export const makeConversations = <
       readonly plan: Omit<OpenPlan<Meta>, "narrate">;
       readonly opening: ConversationOpening<Meta, Refused> | undefined;
       readonly predecessor: string | undefined;
-      readonly failed: (detail: string) => Effect.Effect<void>;
+      readonly failed: (
+        detail: string,
+        failure: LiveSessionOpenFailure | undefined,
+      ) => Effect.Effect<void>;
     }) {
       const harness = input.plan.harness;
       const opened = yield* Effect.result(
@@ -896,7 +906,10 @@ export const makeConversations = <
       if (opened._tag === "Failure" || opened.success === undefined) {
         const detail =
           opened._tag === "Failure" ? opened.failure.message : alreadyOpen;
-        yield* input.failed(detail);
+        yield* input.failed(
+          detail,
+          opened._tag === "Failure" ? opened.failure : undefined,
+        );
         // `open_failed` unless the registry already recorded `refused` for a prompt the
         // harness would not take: the first end wins.
         if (opened._tag === "Failure") {
