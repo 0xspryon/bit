@@ -863,6 +863,26 @@ const makeFleet = Effect.fnUntraced(function* (roots: FleetRoots) {
       WHERE id = ${targetId}`.pipe(Effect.mapError(query));
   });
 
+  /**
+   * What of a registered target's data is not on disk, as a sentence naming the path, or
+   * `undefined` when it is all there (Follow-ups T, A).
+   *
+   * The folder always counts. The database counts once `swept` — once a sweep has
+   * recorded the target — because before that the file not existing yet is the create
+   * flow's ordinary state, and the sweep makes it (`migrateTarget`).
+   */
+  const missingOnDisk = (
+    targetId: string,
+    swept: boolean,
+  ): string | undefined => {
+    const directory = paths.targetDirectory(targetId);
+    if (!existsSync(directory)) return `${directory} is not on disk`;
+    const file = paths.huntFile(targetId);
+    if (swept && !existsSync(file))
+      return `${file} is not there; the target's folder exists but holds no database`;
+    return undefined;
+  };
+
   const recordSchemaState = Effect.fnUntraced(function* (
     state: TargetSchemaState,
   ) {
@@ -908,6 +928,18 @@ const makeFleet = Effect.fnUntraced(function* (roots: FleetRoots) {
    * A failure is caught and turned into an `unavailable` row. That is the whole of the
    * partial-failure policy in one place — the sweep carries on to the next target, and
    * this one is refused by name until a later sweep finds it fixed.
+   *
+   * **It never creates a registered target's folder, and creates its database only for a
+   * target no sweep has seen** (Follow-ups T, A). Only `register` makes the folder. A
+   * folder that is not on disk — an unmounted disk, a folder moved away — is the same
+   * `unavailable` row as a failed migration, with the missing path as its reason, so its
+   * neighbours are served and it comes back, data intact, at the first start that finds
+   * it. Making it here instead turned an unmounted `HUNT_ROOT` into a fleet of empty
+   * targets (fus review 1, L6). A folder without its `hunt.sqlite` is refused the same way
+   * once a sweep has recorded the target: the database that was there is somewhere else,
+   * and an empty one in its place would read as an engagement with nothing in it. Only a
+   * target with no schema-state row yet — the create flow's own call, or a creation cut
+   * off between `register` and this — has its first file made here.
    */
   const migrateTarget = Effect.fn("FleetStore.migrateTarget")(function* (
     targetId: string,
@@ -919,7 +951,27 @@ const makeFleet = Effect.fnUntraced(function* (roots: FleetRoots) {
         detail: `the registry holds an id that cannot be a directory name: '${targetId}'`,
       });
     }
-    yield* ensureDirectory(paths.targetDirectory(targetId), targetId);
+    const missing = missingOnDisk(
+      targetId,
+      (yield* schemaState(targetId)) !== undefined,
+    );
+    if (missing !== undefined) {
+      const detail = `${missing}; bit created nothing in its place, and the target is unavailable until it is back and bit is restarted`;
+      yield* recordSchemaState({
+        targetId,
+        state: "unavailable",
+        appliedThrough: undefined,
+        detail,
+        checkedAt: yield* Clock.currentTimeMillis,
+      });
+      return {
+        targetId,
+        state: "unavailable",
+        applied: [],
+        appliedThrough: undefined,
+        detail,
+      };
+    }
     const run = Effect.scoped(
       migrate.pipe(Effect.provide(sqliteLayer(paths.huntFile(targetId)))),
     );
@@ -1028,6 +1080,18 @@ const makeFleet = Effect.fnUntraced(function* (roots: FleetRoots) {
         detail: `target ${targetId} has not been migrated in this installation; run the fleet migration before opening it`,
       });
     }
+    // The disk before the recorded state: a folder that went away after the sweep must
+    // not be opened, since SQLite would make an empty `hunt.sqlite` in a folder that is
+    // still there (Follow-ups T, A), and a folder the sweep found missing says so here
+    // rather than as a failed migration.
+    const missing = missingOnDisk(targetId, true);
+    if (missing !== undefined) {
+      return yield* new FleetError({
+        reason: "target_unavailable",
+        targetId,
+        detail: `target ${targetId} is unavailable: ${missing}`,
+      });
+    }
     if (state.state !== "ready") {
       return yield* new FleetError({
         reason: "target_unavailable",
@@ -1079,6 +1143,15 @@ const makeFleet = Effect.fnUntraced(function* (roots: FleetRoots) {
         reason: "unknown_target",
         targetId,
         detail: `no target ${targetId} is registered in ${CONTROL_FILE}`,
+      });
+    }
+    // `mkdir -p` below would make the target's own folder too (Follow-ups T, A).
+    const missing = missingOnDisk(targetId, false);
+    if (missing !== undefined) {
+      return yield* new FleetError({
+        reason: "target_unavailable",
+        targetId,
+        detail: `target ${targetId} is unavailable: ${missing}`,
       });
     }
     const path =

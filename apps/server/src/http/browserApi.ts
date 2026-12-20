@@ -639,7 +639,7 @@ export const describeTarget = Effect.fnUntraced(function* (
       ...base,
       available: false,
       unavailableReason: "folder_missing",
-      detail: `${dataDirectory} is not on disk. Nothing has been deleted from the registry; this target becomes readable again as soon as the folder is back.`,
+      detail: `${dataDirectory} is not on disk. bit created nothing in its place and nothing has been deleted from the registry; this target becomes readable again once the folder is back and bit is restarted.`,
     } satisfies TargetSummary;
   }
   if (!databasePresent) {
