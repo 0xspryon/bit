@@ -67,7 +67,7 @@ import { Clock, Effect, Semaphore } from "effect";
 import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
-import type { FleetStore } from "../persistence/fleet";
+import { readyForPickup, type FleetStore } from "../persistence/fleet";
 import type {
   AgentUsageSnapshot,
   RetiredPromptEdit,
@@ -805,6 +805,10 @@ export const initialiseAgents = (
 /**
  * The launch scan (A10 T2): every target's folder, {@link LAUNCH_SCAN_DELAY_MS} after the
  * server starts. One target's failure is logged and skipped.
+ *
+ * A target that is not ready — its folder missing, its migration failed — is passed by
+ * ({@link readyForPickup}), as the start-up pickups pass it (er fix 1, M2): the UI already
+ * calls it unavailable, and trying it logged an Error, so a report, at every start.
  */
 export const scanEveryTargetsAgents = (fleet: Fleet, stores: Stores) =>
   Effect.gen(function* () {
@@ -812,7 +816,9 @@ export const scanEveryTargetsAgents = (fleet: Fleet, stores: Stores) =>
     yield* Effect.forEach(
       targets.filter((target) => target.archivedAt === undefined),
       (target) =>
-        refreshAgents(fleet, stores, target.targetId).pipe(
+        Effect.flatMap(readyForPickup(fleet, target.targetId), (ready) =>
+          ready ? refreshAgents(fleet, stores, target.targetId) : Effect.void,
+        ).pipe(
           Effect.catchCause((cause) =>
             Effect.logError(
               "a target's agent definitions could not be scanned; it keeps the records it holds",
