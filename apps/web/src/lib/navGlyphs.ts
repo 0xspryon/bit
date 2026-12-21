@@ -6,7 +6,6 @@
  */
 import {
   IconBlocked,
-  IconClipboard,
   IconCube,
   IconEye,
   IconFacts,
@@ -16,7 +15,6 @@ import {
   IconSearch,
   IconShield,
   IconSurface,
-  IconUser,
 } from "./icons";
 
 export const navGlyphs: Record<string, typeof IconGoal> = {
@@ -27,8 +25,6 @@ export const navGlyphs: Record<string, typeof IconGoal> = {
   findings: IconSearch,
   observations: IconEye,
   assets: IconCube,
-  evidence: IconClipboard,
-  workers: IconUser,
   blockers: IconBlocked,
   events: IconList,
   "agent-sessions": IconRobot,

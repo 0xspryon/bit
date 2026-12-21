@@ -34,6 +34,14 @@
  *   data-integrity signal, not a bad request.
  */
 import {
+  eventGroupOf,
+  eventLabel,
+  type EventGroup,
+  type ObservationAssetView,
+  type ObservationDimensionView,
+  type ObservationOutcomeFilter,
+  type TargetObservationRow,
+  type TargetObservationsView,
   MAX_TRIAGE_DISMISSALS,
   RecordObservationInput as RecordObservationInputSchema,
   RESULT_CLAIM_KEY_PREFIX,
@@ -195,7 +203,11 @@ import {
 import { INTENT_WORKER_PARKED_SQL } from "./parked";
 import { BIT_WORKER_SKILLS } from "../skills/catalogue";
 import { makeReportOperations, type ReportOperations } from "./reportStore";
-import { makeTriageOperations, type TriageOperations } from "./triageStore";
+import {
+  makeTriageOperations,
+  type StoredTriage,
+  type TriageOperations,
+} from "./triageStore";
 import {
   ChainWriteRefused,
   decodeRoundChain,
@@ -10877,6 +10889,555 @@ const makeStore = Effect.fnUntraced(function* () {
     },
   );
 
+  /* ── The Observations page (A17, round obev) ──────────────────────────────────── */
+
+  /**
+   * One listed observation as the page query reads it: the row the list draws, with its
+   * goal and the triage state behind it. A positive's own triage row is the one
+   * `subject = 'observation'` row for it (unique, `0036`).
+   */
+  interface ObservationListRow {
+    readonly id: string;
+    readonly sequence: number;
+    readonly outcome: "positive" | "negative" | "inconclusive";
+    readonly inconclusive_reason: string | null;
+    readonly tested_claim: string;
+    readonly result_line: string | null;
+    readonly recorded_at: number;
+    readonly attempt_id: string;
+    readonly intent_id: string;
+    readonly goal_id: string | null;
+    readonly goal_title: string | null;
+    readonly triage_id: string | null;
+    readonly triage_status: string | null;
+    readonly triage_cause: TriageCause | null;
+    readonly triage_decided_by: "triager" | "operator" | null;
+    readonly triage_reason: string | null;
+    readonly triage_checking: number;
+  }
+
+  /** A search pattern for `LIKE … ESCAPE '\\'`, or null for no search. */
+  const likePattern = (text: string | undefined): string | null => {
+    const trimmed = (text ?? "").trim();
+    return trimmed === ""
+      ? null
+      : `%${trimmed.replace(/[\\%_]/gu, (each) => `\\${each}`)}%`;
+  };
+
+  interface ObservationFilter {
+    readonly pattern: string | null;
+    readonly outcome: ObservationOutcomeFilter | null;
+    readonly goal: string | null;
+    readonly id: string | null;
+  }
+
+  /**
+   * Every observation of the target, dismissed ones included — the `observations` table,
+   * not `counted_observations` — filtered on the server and newest first.
+   */
+  const selectObservationList = (
+    filter: ObservationFilter,
+    limit: number,
+    offset: number,
+  ) =>
+    sql<ObservationListRow>`SELECT o.id AS id, o.sequence AS sequence,
+          o.outcome AS outcome, o.inconclusive_reason AS inconclusive_reason,
+          o.tested_claim AS tested_claim, o.result_line AS result_line,
+          o.recorded_at AS recorded_at, o.attempt_id AS attempt_id,
+          o.intent_id AS intent_id, i.goal_id AS goal_id, g.title AS goal_title,
+          t.id AS triage_id, t.status AS triage_status, t.cause AS triage_cause,
+          t.decided_by AS triage_decided_by, t.verdict_reason AS triage_reason,
+          (t.id IS NOT NULL AND EXISTS (
+             SELECT 1 FROM triage_runs AS r
+              WHERE r.triage_id = t.id AND r.ended_at IS NULL)) AS triage_checking
+        FROM observations /* operator read: dismissed included */ AS o
+        LEFT JOIN intents AS i ON i.id = o.intent_id
+        LEFT JOIN goals AS g ON g.id = i.goal_id
+        LEFT JOIN observation_triage AS t
+          ON t.observation_id = o.id AND t.subject = 'observation'
+        WHERE (${filter.pattern} IS NULL
+               OR o.tested_claim LIKE ${filter.pattern} ESCAPE '\\'
+               OR COALESCE(o.result_line, '') LIKE ${filter.pattern} ESCAPE '\\')
+          AND (${filter.outcome} IS NULL
+               OR (${filter.outcome} = 'triage_pending'
+                   AND o.outcome = 'positive' AND t.status = 'pending')
+               OR o.outcome = ${filter.outcome})
+          AND (${filter.goal} IS NULL OR i.goal_id = ${filter.goal})
+          AND (${filter.id} IS NULL OR o.id = ${filter.id})
+        ORDER BY o.sequence DESC
+        LIMIT ${limit} OFFSET ${offset}`.pipe(
+      Effect.mapError(asDatabaseError("query")),
+    );
+
+  const countObservationList = (filter: ObservationFilter) =>
+    sql<{ n: number }>`SELECT COUNT(*) AS n
+        FROM observations /* operator read: dismissed included */ AS o
+        LEFT JOIN intents AS i ON i.id = o.intent_id
+        LEFT JOIN observation_triage AS t
+          ON t.observation_id = o.id AND t.subject = 'observation'
+        WHERE (${filter.pattern} IS NULL
+               OR o.tested_claim LIKE ${filter.pattern} ESCAPE '\\'
+               OR COALESCE(o.result_line, '') LIKE ${filter.pattern} ESCAPE '\\')
+          AND (${filter.outcome} IS NULL
+               OR (${filter.outcome} = 'triage_pending'
+                   AND o.outcome = 'positive' AND t.status = 'pending')
+               OR o.outcome = ${filter.outcome})
+          AND (${filter.goal} IS NULL OR i.goal_id = ${filter.goal})`.pipe(
+      Effect.map((rows) => Number(rows[0]?.n ?? 0)),
+      Effect.mapError(asDatabaseError("query")),
+    );
+
+  /** Stored rows by id, any format, dismissed included. */
+  const selectObservationsByIds = SqlSchema.findAll({
+    Request: Schema.Array(Schema.String),
+    Result: StoredObservationRow,
+    execute: (ids) =>
+      sql.unsafe(
+        `SELECT ${observationColumns} FROM observations /* operator read: dismissed included */ WHERE id IN (SELECT value FROM json_each(?))`,
+        [JSON.stringify(ids)],
+      ),
+  });
+
+  /** Stored rows by id, any format, dismissed included, in the order asked. */
+  const observationsByIds = Effect.fnUntraced(function* (
+    ids: readonly string[],
+  ) {
+    if (ids.length === 0) return [] as Observation[];
+    const rows = yield* selectObservationsByIds(ids).pipe(
+      Effect.mapError(lift("observations", "by id")),
+    );
+    const decoded = yield* Effect.forEach(rows, toObservation);
+    const byId = new Map(decoded.map((each) => [each.observationId, each]));
+    return ids.flatMap((id) => {
+      const found = byId.get(id);
+      return found === undefined ? [] : [found];
+    });
+  });
+
+  /**
+   * One list row with its triage in one of the five states (design review 2): dismissed
+   * by you or a re-check, being checked (a run open), pending, valid — and contested,
+   * the mark {@link withEvidence} puts on a valid one.
+   */
+  const toListRow = (
+    row: ObservationListRow,
+    contested: NonNullable<Observation["triage"]>["contested"] | undefined,
+  ) => {
+    const status: "valid" | "pending" | "checking" | "dismissed" | null =
+      row.triage_id === null
+        ? null
+        : row.triage_status === "dismissed"
+          ? "dismissed"
+          : row.triage_status === "running" || Number(row.triage_checking) === 1
+            ? "checking"
+            : row.triage_status === "valid"
+              ? "valid"
+              : "pending";
+    return {
+      observationId: row.id,
+      sequence: Number(row.sequence),
+      outcome: row.outcome,
+      ...(row.inconclusive_reason === null
+        ? {}
+        : {
+            inconclusiveReason:
+              row.inconclusive_reason as typeof InconclusiveReason.Type,
+          }),
+      testedClaim: row.tested_claim,
+      resultLine: row.result_line,
+      goalId: row.goal_id,
+      goalTitle: row.goal_title,
+      recordedAt: Number(row.recorded_at),
+      ...(status === null || row.triage_id === null
+        ? {}
+        : {
+            triage: {
+              triageId: row.triage_id,
+              status,
+              cause: row.triage_cause,
+              decidedBy: row.triage_decided_by,
+              reason: status === "dismissed" ? row.triage_reason : null,
+              ...(status === "valid" && contested !== undefined
+                ? {
+                    contested: {
+                      decidedBy: contested.decidedBy,
+                      requestIds: [...(contested.requestIds ?? [])],
+                      reason: contested.reason,
+                    },
+                  }
+                : {}),
+            },
+          }),
+    };
+  };
+
+  /** The contested marks of some listed rows, read as every observation read reads them. */
+  const contestedOf = Effect.fnUntraced(function* (
+    rows: readonly ObservationListRow[],
+  ) {
+    const valid = rows
+      .filter((row) => row.triage_status === "valid")
+      .map((row) => row.id);
+    const read = yield* withEvidence(yield* observationsByIds(valid));
+    return new Map(
+      read.flatMap((each) =>
+        each.triage?.contested === undefined
+          ? []
+          : [[each.observationId, each.triage.contested] as const],
+      ),
+    );
+  });
+
+  /**
+   * One page of the target's observations (A17), newest first, filtered here: the search
+   * over claim and result line, the outcome (or `triage_pending`), the goal. A page past
+   * the end is the last page.
+   */
+  const targetObservationsPage = Effect.fn(
+    "ObservationStore.targetObservationsPage",
+  )(function* (input: {
+    readonly q?: string | undefined;
+    readonly outcome?: ObservationOutcomeFilter | undefined;
+    readonly goal?: string | undefined;
+    readonly page: number;
+    readonly pageSize: number;
+  }) {
+    const filter: ObservationFilter = {
+      pattern: likePattern(input.q),
+      outcome: input.outcome ?? null,
+      goal: input.goal === undefined || input.goal === "" ? null : input.goal,
+      id: null,
+    };
+    const total = yield* countObservationList(filter);
+    const all = yield* countObservationList({
+      pattern: null,
+      outcome: null,
+      goal: null,
+      id: null,
+    });
+    const pages = Math.max(1, Math.ceil(total / input.pageSize));
+    const page = Math.min(Math.max(1, Math.floor(input.page)), pages);
+    const rows = yield* selectObservationList(
+      filter,
+      input.pageSize,
+      (page - 1) * input.pageSize,
+    );
+    const contested = yield* contestedOf(rows);
+    const goals = yield* sql<{
+      id: string;
+      title: string;
+    }>`SELECT id, title FROM goals ORDER BY created_at DESC, id DESC`.pipe(
+      Effect.mapError(asDatabaseError("query")),
+    );
+    return {
+      observations: rows.map((row) => toListRow(row, contested.get(row.id))),
+      total,
+      all,
+      page,
+      pageSize: input.pageSize,
+      goals: goals.map((goal) => ({ goalId: goal.id, title: goal.title })),
+    };
+  });
+
+  /**
+   * One observation in full for the page's panel (A17 O3/O4), dismissed or not: its row,
+   * the stored record with its cited requests and asset links, its dimensions with the node
+   * each names, each asset's Surface graph node, its triage claim with the claim's runs,
+   * and the intent and attempt it was recorded under. `undefined` for an id the target
+   * does not hold.
+   */
+  const targetObservationDetail = Effect.fn(
+    "ObservationStore.targetObservationDetail",
+  )(function* (observationId: string) {
+    const rows = yield* selectObservationList(
+      { pattern: null, outcome: null, goal: null, id: observationId },
+      1,
+      0,
+    );
+    const row = rows[0];
+    if (row === undefined) return undefined;
+    const [stored] = yield* observationsByIds([observationId]);
+    if (stored === undefined) return undefined;
+    const links = yield* sql<
+      typeof ObservationAssetRow.Type & { node_id: string | null }
+    >`SELECT oa.observation_id AS observation_id, oa.asset_id AS asset_id,
+            a.kind AS kind, a.identity AS identity, oa.relation AS relation,
+            sna.node_id AS node_id
+          FROM observation_assets oa
+          JOIN assets a ON a.id = oa.asset_id
+          LEFT JOIN surface_node_assets sna ON sna.asset_id = oa.asset_id
+          WHERE oa.observation_id = ${observationId}
+          ORDER BY oa.position IS NULL, oa.position, oa.relation, a.identity`.pipe(
+      Effect.mapError(asDatabaseError("query")),
+    );
+    const [observation] = yield* withEvidence(withAssetLinks([stored], links));
+    if (observation === undefined) return undefined;
+    const paths = new Map<string, string>();
+    for (const nodeId of new Set(
+      links.flatMap((link) => (link.node_id === null ? [] : [link.node_id])),
+    ))
+      paths.set(nodeId, yield* surfaceOperations.nodePath(nodeId));
+    const dimensionRows = yield* sql<
+      typeof StoredDimensionRow.Type
+    >`SELECT id, observation_id, position, text, created_at, node_id
+          FROM observation_dimensions
+          WHERE observation_id = ${observationId}
+          ORDER BY position`.pipe(Effect.mapError(asDatabaseError("query")));
+    const dimensions = yield* storedDimensions(dimensionRows);
+    const triage =
+      row.triage_id === null
+        ? undefined
+        : yield* triageOperations.triage(row.triage_id);
+    const intent = yield* sql<{
+      question: string;
+    }>`SELECT question FROM intents WHERE id = ${row.intent_id}`.pipe(
+      Effect.mapError(asDatabaseError("query")),
+    );
+    const attempt = yield* sql<{
+      definition_id: string | null;
+      status: string;
+    }>`SELECT definition_id, status FROM attempts WHERE id = ${row.attempt_id}`.pipe(
+      Effect.mapError(asDatabaseError("query")),
+    );
+    const contested = observation.triage?.contested;
+    return {
+      row: toListRow(row, contested),
+      observation,
+      dimensions: dimensions.map((dimension) => ({
+        address: dimension.address,
+        text: dimension.text,
+        ...(dimension.about === undefined ? {} : { about: dimension.about }),
+      })),
+      assets: links.map((link) => {
+        const path =
+          link.node_id === null ? undefined : paths.get(link.node_id);
+        return {
+          assetId: link.asset_id,
+          kind: link.kind,
+          identity: link.identity,
+          relation: link.relation,
+          nodePath: path === undefined || path === "" ? null : path,
+        };
+      }),
+      triage,
+      intent: {
+        intentId: row.intent_id,
+        question: intent[0]?.question ?? "",
+      },
+      attempt: {
+        attemptId: row.attempt_id,
+        definitionId: attempt[0]?.definition_id ?? null,
+        running: attempt[0]?.status === "running",
+      },
+    };
+  });
+
+  /* ── The Event log page (A18, round obev) ─────────────────────────────────────── */
+
+  interface EventListRow {
+    readonly id: string;
+    readonly sequence: number;
+    readonly kind: string;
+    readonly payload: string;
+    readonly caller_scope: string | null;
+    readonly intent_id: string | null;
+    readonly attempt_id: string | null;
+    readonly subject_id: string;
+    readonly recorded_at: number;
+  }
+
+  /**
+   * One page of the target's events (A18), newest first. The kind groups and the search
+   * run here: the groups through the kinds the log holds (each in exactly one group, by
+   * {@link eventGroupOf}), the search over the kind, its label, the payload and the caller
+   * scope. Also the names the rows link to: goals, intents, attempts with their worker
+   * definition, observations by number, and planner rounds by their number in their goal.
+   */
+  const eventsPage = Effect.fn("ObservationStore.eventsPage")(
+    function* (input: {
+      readonly q?: string | undefined;
+      readonly groups: readonly EventGroup[];
+      readonly page: number;
+      readonly pageSize: number;
+    }) {
+      const kinds = (yield* sql<{
+        kind: string;
+      }>`SELECT DISTINCT kind FROM events`.pipe(
+        Effect.mapError(asDatabaseError("query")),
+      )).map((row) => row.kind);
+      const wanted = new Set(input.groups);
+      const kindFilter =
+        wanted.size === 0
+          ? null
+          : JSON.stringify(
+              kinds.filter((kind) => wanted.has(eventGroupOf(kind))),
+            );
+      const pattern = likePattern(input.q);
+      const asked = (input.q ?? "").trim().toLowerCase();
+      const labelled = JSON.stringify(
+        asked === ""
+          ? []
+          : kinds.filter((kind) =>
+              eventLabel(kind).toLowerCase().includes(asked),
+            ),
+      );
+      const where = {
+        kinds: kindFilter,
+        pattern,
+        labelled,
+      };
+      const counted = yield* sql<{ n: number }>`SELECT COUNT(*) AS n FROM events
+        WHERE (${where.kinds} IS NULL
+               OR kind IN (SELECT value FROM json_each(${where.kinds})))
+          AND (${where.pattern} IS NULL
+               OR kind LIKE ${where.pattern} ESCAPE '\\'
+               OR payload LIKE ${where.pattern} ESCAPE '\\'
+               OR COALESCE(caller_scope, '') LIKE ${where.pattern} ESCAPE '\\'
+               OR kind IN (SELECT value FROM json_each(${where.labelled})))`.pipe(
+        Effect.mapError(asDatabaseError("query")),
+      );
+      const total = Number(counted[0]?.n ?? 0);
+      const everything = yield* sql<{
+        n: number;
+      }>`SELECT COUNT(*) AS n FROM events`.pipe(
+        Effect.mapError(asDatabaseError("query")),
+      );
+      const pages = Math.max(1, Math.ceil(total / input.pageSize));
+      const page = Math.min(Math.max(1, Math.floor(input.page)), pages);
+      const rows = yield* sql<EventListRow>`SELECT id, sequence, kind, payload,
+          caller_scope, intent_id, attempt_id, subject_id, recorded_at
+        FROM events
+        WHERE (${where.kinds} IS NULL
+               OR kind IN (SELECT value FROM json_each(${where.kinds})))
+          AND (${where.pattern} IS NULL
+               OR kind LIKE ${where.pattern} ESCAPE '\\'
+               OR payload LIKE ${where.pattern} ESCAPE '\\'
+               OR COALESCE(caller_scope, '') LIKE ${where.pattern} ESCAPE '\\'
+               OR kind IN (SELECT value FROM json_each(${where.labelled})))
+        ORDER BY sequence DESC
+        LIMIT ${input.pageSize} OFFSET ${(page - 1) * input.pageSize}`.pipe(
+        Effect.mapError(asDatabaseError("query")),
+      );
+      const events = rows.map((row) => {
+        let payload: unknown;
+        try {
+          payload = JSON.parse(row.payload) as unknown;
+        } catch {
+          payload = null;
+        }
+        return {
+          eventId: row.id,
+          sequence: Number(row.sequence),
+          kind: row.kind,
+          payload,
+          callerScope: row.caller_scope,
+          intentId: row.intent_id,
+          attemptId: row.attempt_id,
+          subjectId: row.subject_id,
+          recordedAt: Number(row.recorded_at),
+        };
+      });
+      // Every id the page names, wherever it was found: the columns, the payload, the subject.
+      const ids = new Set<string>();
+      for (const event of events) {
+        for (const id of [event.intentId, event.attemptId, event.subjectId])
+          if (id !== null) ids.add(id);
+        if (event.payload !== null && typeof event.payload === "object")
+          for (const value of Object.values(event.payload))
+            if (typeof value === "string" && value.length < 200) ids.add(value);
+        const scope = event.callerScope ?? "";
+        for (const part of scope.split("/")) if (part !== "") ids.add(part);
+      }
+      const list = JSON.stringify([...ids]);
+      const goals = yield* sql<{ id: string; title: string }>`SELECT id, title
+        FROM goals WHERE id IN (SELECT value FROM json_each(${list}))`.pipe(
+        Effect.mapError(asDatabaseError("query")),
+      );
+      const intents = yield* sql<{
+        id: string;
+        question: string;
+        goal_id: string;
+      }>`SELECT id, question, goal_id FROM intents
+        WHERE id IN (SELECT value FROM json_each(${list}))`.pipe(
+        Effect.mapError(asDatabaseError("query")),
+      );
+      const attempts = yield* sql<{
+        id: string;
+        definition_id: string | null;
+        intent_id: string;
+        goal_id: string | null;
+      }>`SELECT a.id AS id, a.definition_id AS definition_id, a.intent_id AS intent_id,
+            i.goal_id AS goal_id
+        FROM attempts AS a LEFT JOIN intents AS i ON i.id = a.intent_id
+        WHERE a.id IN (SELECT value FROM json_each(${list}))`.pipe(
+        Effect.mapError(asDatabaseError("query")),
+      );
+      const observations = yield* sql<{
+        id: string;
+        sequence: number;
+      }>`SELECT id, sequence FROM observations /* operator read: dismissed included */
+        WHERE id IN (SELECT value FROM json_each(${list}))`.pipe(
+        Effect.mapError(asDatabaseError("query")),
+      );
+      const rounds = yield* sql<{
+        id: string;
+        goal_id: string;
+        number: number;
+      }>`SELECT r.id AS id, r.goal_id AS goal_id,
+            (SELECT COUNT(*) FROM planner_rounds AS earlier
+              WHERE earlier.goal_id = r.goal_id
+                AND (earlier.started_at < r.started_at
+                     OR (earlier.started_at = r.started_at AND earlier.id <= r.id)))
+              AS number
+        FROM planner_rounds AS r
+        WHERE r.id IN (SELECT value FROM json_each(${list}))`.pipe(
+        Effect.mapError(asDatabaseError("query")),
+      );
+      return {
+        events,
+        total,
+        all: Number(everything[0]?.n ?? 0),
+        page,
+        pageSize: input.pageSize,
+        goals: new Map(goals.map((goal) => [goal.id, goal.title] as const)),
+        intents: new Map(
+          intents.map(
+            (intent) =>
+              [
+                intent.id,
+                { question: intent.question, goalId: intent.goal_id },
+              ] as const,
+          ),
+        ),
+        attempts: new Map(
+          attempts.map(
+            (attempt) =>
+              [
+                attempt.id,
+                {
+                  definitionId: attempt.definition_id,
+                  intentId: attempt.intent_id,
+                  goalId: attempt.goal_id,
+                },
+              ] as const,
+          ),
+        ),
+        observations: new Map(
+          observations.map((each) => [each.id, Number(each.sequence)] as const),
+        ),
+        rounds: new Map(
+          rounds.map(
+            (round) =>
+              [
+                round.id,
+                { goalId: round.goal_id, number: Number(round.number) },
+              ] as const,
+          ),
+        ),
+      };
+    },
+  );
+
   const selectLinksForGoal = SqlSchema.findAll({
     Request: Schema.String,
     Result: DimensionLinkRow,
@@ -15172,7 +15733,9 @@ const makeStore = Effect.fnUntraced(function* () {
             (SELECT COUNT(*) FROM attempts) AS attempts,
             (SELECT COUNT(*) FROM attempts
               WHERE status IN ('running', 'uncertain')) AS unsettled_attempts,
-            (SELECT COUNT(*) FROM counted_observations AS observations) AS observations,
+            -- Every record, a dismissed positive included: the Observations page lists
+            -- them all, and the rail's count is that list's (round obev).
+            (SELECT COUNT(*) FROM observations /* operator read: dismissed included */) AS observations,
             (SELECT COUNT(*) FROM assets) AS assets,
             (SELECT COUNT(*) FROM events) AS events`,
   });
@@ -15355,6 +15918,9 @@ const makeStore = Effect.fnUntraced(function* () {
     dimensionsForIntent,
     dimensionSchedulesForIntent,
     observationsForGoal,
+    targetObservationsPage,
+    targetObservationDetail,
+    eventsPage,
     dimensionLinksForGoal,
     dimensionsForGoal,
     dimensionText,
@@ -15506,6 +16072,61 @@ export interface StoredStageSession {
   readonly endedAt: number | null;
   readonly goalId: string;
   readonly goalName: string;
+}
+
+/** One observation in full for the Observations page's panel (A17, round obev). */
+export interface StoredObservationDetail {
+  readonly row: TargetObservationRow;
+  readonly observation: Observation;
+  readonly dimensions: readonly ObservationDimensionView[];
+  readonly assets: readonly ObservationAssetView[];
+  readonly triage: StoredTriage | undefined;
+  readonly intent: { readonly intentId: string; readonly question: string };
+  readonly attempt: {
+    readonly attemptId: string;
+    readonly definitionId: string | null;
+    readonly running: boolean;
+  };
+}
+
+/** One event as the Event log reads it (A18, round obev): the row, its payload parsed. */
+export interface StoredEventRow {
+  readonly eventId: string;
+  readonly sequence: number;
+  readonly kind: string;
+  readonly payload: unknown;
+  readonly callerScope: string | null;
+  readonly intentId: string | null;
+  readonly attemptId: string | null;
+  readonly subjectId: string;
+  readonly recordedAt: number;
+}
+
+/** One page of the Event log, with the names its rows link to. */
+export interface StoredEventsPage {
+  readonly events: readonly StoredEventRow[];
+  readonly total: number;
+  readonly all: number;
+  readonly page: number;
+  readonly pageSize: number;
+  readonly goals: ReadonlyMap<string, string>;
+  readonly intents: ReadonlyMap<
+    string,
+    { readonly question: string; readonly goalId: string }
+  >;
+  readonly attempts: ReadonlyMap<
+    string,
+    {
+      readonly definitionId: string | null;
+      readonly intentId: string;
+      readonly goalId: string | null;
+    }
+  >;
+  readonly observations: ReadonlyMap<string, number>;
+  readonly rounds: ReadonlyMap<
+    string,
+    { readonly goalId: string; readonly number: number }
+  >;
 }
 
 export class ObservationStore extends Context.Service<
@@ -16040,6 +16661,31 @@ export class ObservationStore extends Context.Service<
         readonly Observation[],
         DatabaseError | StoredRowError
       >;
+      /** One page of the target's observations, dismissed included (A17, round obev). */
+      readonly targetObservationsPage: (input: {
+        readonly q?: string | undefined;
+        readonly outcome?: ObservationOutcomeFilter | undefined;
+        readonly goal?: string | undefined;
+        readonly page: number;
+        readonly pageSize: number;
+      }) => Effect.Effect<
+        TargetObservationsView,
+        DatabaseError | StoredRowError
+      >;
+      /** One observation in full for the page's panel; `undefined` for an unknown id. */
+      readonly targetObservationDetail: (
+        observationId: string,
+      ) => Effect.Effect<
+        StoredObservationDetail | undefined,
+        DatabaseError | StoredRowError
+      >;
+      /** One page of the target's event log, newest first (A18, round obev). */
+      readonly eventsPage: (input: {
+        readonly q?: string | undefined;
+        readonly groups: readonly EventGroup[];
+        readonly page: number;
+        readonly pageSize: number;
+      }) => Effect.Effect<StoredEventsPage, DatabaseError>;
       readonly dimensionLinksForGoal: (
         goalId: string,
       ) => Effect.Effect<

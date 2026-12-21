@@ -51,6 +51,8 @@ import {
   type AgentSessionKind,
   type AgentSessionsTab,
   type ConversationModelDraft,
+  type EventGroup,
+  type ObservationOutcomeFilter,
   type GoalDraft,
   type GoalEndDraft,
   type GoalPauseDraft,
@@ -256,6 +258,9 @@ export const REFUSAL_TAGS = new Set([
   // — a blank reason, or one already withdrawn in another tab (findings loop F6a): the page
   // says so in the server's sentence.
   "FindingNotFound",
+  // An observation this target does not hold — a stale `?o=` link on the Observations page:
+  // the panel says so in the server's sentence instead of the record.
+  "ObservationNotFound",
   "FindingWithdrawRefused",
   // A decision on a report whose review failed that cannot be taken (findings loop F6b):
   // it is no longer waiting, a Return without notes, or a re-run already started.
@@ -1860,6 +1865,64 @@ export const server = {
     ),
 
   /**
+   * One page of the target's observations across every goal, newest first (A17, round
+   * obev): the search, the outcome or triage-pending filter and the goal run on the server.
+   */
+  observations: (
+    baseUrl: string,
+    targetId: string,
+    query: ObservationsRequest = {},
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.observations({
+          params: { targetId },
+          query: {
+            ...(query.q === undefined || query.q.trim() === ""
+              ? {}
+              : { q: query.q.trim() }),
+            ...(query.outcome === undefined ? {} : { outcome: query.outcome }),
+            ...(query.goal === undefined ? {} : { goal: query.goal }),
+            ...(query.page === undefined ? {} : { page: query.page }),
+            ...(query.pageSize === undefined
+              ? {}
+              : { pageSize: String(query.pageSize) as "25" | "50" | "100" }),
+          },
+        }),
+      ),
+    ),
+
+  /** One observation in full, for the Observations page's panel. */
+  observation: (baseUrl: string, targetId: string, observationId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.observation({ params: { targetId, observationId } }),
+      ),
+    ),
+
+  /** One page of the target's event log, newest first (A18, round obev). */
+  events: (baseUrl: string, targetId: string, query: EventsRequest = {}) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.events({
+          params: { targetId },
+          query: {
+            ...(query.q === undefined || query.q.trim() === ""
+              ? {}
+              : { q: query.q.trim() }),
+            ...(query.groups === undefined || query.groups.length === 0
+              ? {}
+              : { groups: query.groups.join(",") }),
+            ...(query.page === undefined ? {} : { page: query.page }),
+            ...(query.pageSize === undefined
+              ? {}
+              : { pageSize: String(query.pageSize) as "25" | "50" | "100" }),
+          },
+        }),
+      ),
+    ),
+
+  /**
    * The harness sessions this target's imports have run on, newest first, with what each
    * wrote. An index of the harness's storage: nothing that was said in them.
    */
@@ -2392,4 +2455,21 @@ export interface AgentSessionsRequest {
   readonly titles?: boolean | undefined;
   /** Show check sessions among the rest: the Hide checks toggle turned off (F4, A7 E9). */
   readonly checks?: boolean | undefined;
+}
+
+/** What the Observations page asks the server for (`observations`). */
+export interface ObservationsRequest {
+  readonly q?: string | undefined;
+  readonly outcome?: ObservationOutcomeFilter | undefined;
+  readonly goal?: string | undefined;
+  readonly page?: number | undefined;
+  readonly pageSize?: number | undefined;
+}
+
+/** What the Event log asks the server for (`events`). */
+export interface EventsRequest {
+  readonly q?: string | undefined;
+  readonly groups?: readonly EventGroup[] | undefined;
+  readonly page?: number | undefined;
+  readonly pageSize?: number | undefined;
 }

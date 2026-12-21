@@ -45,6 +45,17 @@
  * `App.arrivalNote`, which the shell renders. This module only decides what a string
  * means, and has no opinion about whether the thing it names is still there.
  */
+import {
+  DEFAULT_EVENT_PAGE_SIZE,
+  DEFAULT_OBSERVATION_PAGE_SIZE,
+  EVENT_GROUPS,
+  EVENT_PAGE_SIZES,
+  OBSERVATION_PAGE_SIZES,
+  ObservationOutcomeFilter,
+  parseEventGroups,
+  type EventGroup,
+} from "@bit/contracts";
+
 import type { App, EstateFilter } from "./app.svelte";
 
 /**
@@ -113,11 +124,7 @@ export const PLAIN_SECTIONS = [
   // A target's constraints (surface tree ST3b-2): `/t/<id>/constraints`.
   "constraints",
   "findings",
-  "observations",
-  "evidence",
-  "workers",
   "blockers",
-  "events",
   "agent-sessions",
 ] as const;
 
@@ -219,6 +226,17 @@ export type Place =
       readonly node?: string | undefined;
     }
   | { readonly kind: "scope"; readonly targetId: string }
+  /**
+   * The Observations page (A17, round obev): `/t/<id>/observations`, with its search,
+   * outcome, goal, page and page size, and the observation open in the panel, in the query
+   * string — `?q=&outcome=&goal=&page=&size=&o=`. A default is never written.
+   */
+  | ObservationsPlace
+  /**
+   * The Event log (A18, round obev): `/t/<id>/events`, with its search, kind groups, page and
+   * page size in the query string — `?q=&kinds=planner,attempts&page=&size=`.
+   */
+  | EventsPlace
   /** The Auto-load page on one of the importer's sessions: the AI asset chat. */
   | {
       readonly kind: "chat";
@@ -259,6 +277,30 @@ export interface EstatePlace {
   readonly filter: EstateFilter;
 }
 
+export interface ObservationsPlace {
+  readonly kind: "observations";
+  readonly targetId: string;
+  readonly q?: string | undefined;
+  readonly outcome?: ObservationOutcomeFilter | undefined;
+  readonly goal?: string | undefined;
+  /** From 2; page 1 is the absent form. */
+  readonly page?: number | undefined;
+  /** Anything but the default 25. */
+  readonly pageSize?: number | undefined;
+  readonly open?: string | undefined;
+}
+
+export interface EventsPlace {
+  readonly kind: "events";
+  readonly targetId: string;
+  readonly q?: string | undefined;
+  /** In menu order; absent for all kinds. */
+  readonly groups?: readonly EventGroup[] | undefined;
+  readonly page?: number | undefined;
+  /** Anything but the default 50. */
+  readonly pageSize?: number | undefined;
+}
+
 /** The target prefix. One letter, because it is in every path this app will ever write. */
 const TARGET = "t";
 
@@ -267,9 +309,8 @@ const TARGET = "t";
  *
  * An attempt transcript is `/t/<id>/attempts/<attemptId>`: the resource is named, not the
  * rail it is reached through. The consequence is that this one second segment is a resource
- * collection where every other is a nav id, and that replaying such a path has to set
- * `navItem` to `workers` itself, because the path never says so. One documented exception
- * is the price of a path that does not misname what it points at.
+ * collection where every other is a nav id. One documented exception is the price of a path
+ * that does not misname what it points at.
  */
 const ATTEMPTS = "attempts";
 
@@ -290,6 +331,16 @@ const SURFACE = "surface";
 const SURFACE_GOAL_PARAM = "goal";
 const SURFACE_QUERY_PARAM = "q";
 const SURFACE_NODE_PARAM = "node";
+/** The Observations page's segment and parameters (round obev). */
+const OBSERVATIONS = "observations";
+const EVENTS = "events";
+const Q_PARAM = "q";
+const OUTCOME_PARAM = "outcome";
+const GOAL_PARAM = "goal";
+const PAGE_PARAM = "page";
+const SIZE_PARAM = "size";
+const OPEN_PARAM = "o";
+const KINDS_PARAM = "kinds";
 
 const ESTATE_FILTERS: readonly EstateFilter[] = [
   "all",
@@ -397,30 +448,6 @@ export const placeOf = (app: App): Place => {
       : { kind: "estate", targetId, filter: app.estateFilter };
   }
 
-  /*
-   * A transcript is the one resource whose place is not implied by its section, so it is
-   * read off the pair the design's decision 1 names: the rail on Workers, and an attempt
-   * being read.
-   *
-   * **The design called this guard unreachable, and it was not**, before this slice or
-   * after it: `loadTranscript` is what the Goals transcript panel calls for the attempt
-   * this tab started, `transcriptAttemptId` is cleared only by `reset()`, and clicking
-   * Workers afterwards satisfies both halves of the condition. What S3 changed is that
-   * the emission is now coherent rather than accidental — `Target.svelte` renders the
-   * transcript panel on Workers for the attempt in hand, so this path is written exactly
-   * when an attempt's transcript is the thing on screen there, which is what a reflected
-   * URL is supposed to mean.
-   *
-   * Still true, and the part the design was right about: nothing *produces* this link by
-   * clicking. There is no attempt to click on — Workers lists none until Flow B does — so
-   * a link to an attempt is written by hand or by a bookmark, and {@link applyPlace} is
-   * the end that matters.
-   *
-   * `transcriptAttemptId` is never cleared except by `reset()`, so leaving Workers and
-   * coming back shows the last transcript read, with the URL agreeing about it. The
-   * design noted that staleness while it was invisible; it is now visible, and whichever
-   * slice puts the attempt list on Workers still owns closing it.
-   */
   // A finding's page (A14, findings loop F6a); the list is the plain section below.
   if (app.navItem === "findings" && app.findings.openId !== "") {
     return {
@@ -445,8 +472,36 @@ export const placeOf = (app: App): Place => {
     };
   }
 
-  if (app.navItem === "workers" && app.transcriptAttemptId !== "") {
-    return { kind: "attempt", targetId, attemptId: app.transcriptAttemptId };
+  // The Observations page (round obev): its filters, page and open record.
+  if (app.navItem === OBSERVATIONS) {
+    const page = app.observations;
+    return {
+      kind: "observations",
+      targetId,
+      ...(page.q.trim() === "" ? {} : { q: page.q }),
+      ...(page.outcome === "" ? {} : { outcome: page.outcome }),
+      ...(page.goal === "" ? {} : { goal: page.goal }),
+      ...(page.page > 1 ? { page: page.page } : {}),
+      ...(page.pageSize === DEFAULT_OBSERVATION_PAGE_SIZE
+        ? {}
+        : { pageSize: page.pageSize }),
+      ...(page.openId === "" ? {} : { open: page.openId }),
+    };
+  }
+
+  // The Event log (round obev): its search, kind groups and page.
+  if (app.navItem === EVENTS) {
+    const log = app.eventLog;
+    return {
+      kind: "events",
+      targetId,
+      ...(log.q.trim() === "" ? {} : { q: log.q }),
+      ...(log.groups.length === 0 ? {} : { groups: log.groups }),
+      ...(log.page > 1 ? { page: log.page } : {}),
+      ...(log.pageSize === DEFAULT_EVENT_PAGE_SIZE
+        ? {}
+        : { pageSize: log.pageSize }),
+    };
   }
 
   const section = PLAIN_SECTIONS.find((known) => known === app.navItem);
@@ -540,6 +595,33 @@ export const pathOf = (place: Place): string => {
         params.set(SURFACE_NODE_PARAM, place.node);
       const search = params.toString();
       return `${target}/${SURFACE}${search === "" ? "" : `?${search}`}`;
+    }
+    case "observations": {
+      const params = new URLSearchParams();
+      if (place.q !== undefined && place.q !== "") params.set(Q_PARAM, place.q);
+      if (place.outcome !== undefined) params.set(OUTCOME_PARAM, place.outcome);
+      if (place.goal !== undefined && place.goal !== "")
+        params.set(GOAL_PARAM, place.goal);
+      if (place.page !== undefined && place.page > 1)
+        params.set(PAGE_PARAM, String(place.page));
+      if (place.pageSize !== undefined)
+        params.set(SIZE_PARAM, String(place.pageSize));
+      if (place.open !== undefined && place.open !== "")
+        params.set(OPEN_PARAM, place.open);
+      const search = params.toString();
+      return `${target}/${OBSERVATIONS}${search === "" ? "" : `?${search}`}`;
+    }
+    case "events": {
+      const params = new URLSearchParams();
+      if (place.q !== undefined && place.q !== "") params.set(Q_PARAM, place.q);
+      if (place.groups !== undefined && place.groups.length > 0)
+        params.set(KINDS_PARAM, place.groups.join(","));
+      if (place.page !== undefined && place.page > 1)
+        params.set(PAGE_PARAM, String(place.page));
+      if (place.pageSize !== undefined)
+        params.set(SIZE_PARAM, String(place.pageSize));
+      const search = params.toString();
+      return `${target}/${EVENTS}${search === "" ? "" : `?${search}`}`;
     }
     case "scope":
       return `${target}/assets/scope`;
@@ -697,11 +779,14 @@ export const parsePath = (path: string): Place => {
     };
   }
 
+  if (second === OBSERVATIONS) return observationsPlaceOf(targetId, query);
+  if (second === EVENTS) return eventsPlaceOf(targetId, query);
+
   if (second === ATTEMPTS) {
-    // The collection has no page of its own: the attempts of a target are the Workers
-    // section, which is also where replaying a transcript puts the rail.
+    // The collection has no page of its own (the Workers section that once listed them is
+    // gone, round obev): one level out, the target.
     return third === ""
-      ? { kind: "section", targetId, section: "workers" }
+      ? { kind: "target", targetId }
       : { kind: "attempt", targetId, attemptId: third };
   }
 
@@ -721,6 +806,76 @@ export const parsePath = (path: string): Place => {
 const filterOf = (query: string): EstateFilter => {
   const asked = new URLSearchParams(query).get(FILTER_PARAM);
   return ESTATE_FILTERS.find((known) => known === asked) ?? DEFAULT_FILTER;
+};
+
+/** A page number from 2 the query asks for, or none: page 1 and nonsense are the first. */
+const pageParam = (asked: string | null): number | undefined =>
+  asked !== null && /^[1-9]\d{0,6}$/u.test(asked) && asked !== "1"
+    ? Number(asked)
+    : undefined;
+
+/** A page size the page offers other than its default, or none. */
+const sizeParam = (
+  asked: string | null,
+  sizes: readonly number[],
+  fallback: number,
+): number | undefined => {
+  const size = sizes.find((each) => String(each) === asked);
+  return size === undefined || size === fallback ? undefined : size;
+};
+
+const OUTCOMES = ObservationOutcomeFilter.literals;
+
+/** The Observations page a query string asks for; anything it cannot read is the default. */
+const observationsPlaceOf = (
+  targetId: string,
+  query: string,
+): ObservationsPlace => {
+  const params = new URLSearchParams(query);
+  const q = params.get(Q_PARAM) ?? "";
+  const outcome = OUTCOMES.find((known) => known === params.get(OUTCOME_PARAM));
+  const goal = params.get(GOAL_PARAM) ?? "";
+  const page = pageParam(params.get(PAGE_PARAM));
+  const pageSize = sizeParam(
+    params.get(SIZE_PARAM),
+    OBSERVATION_PAGE_SIZES,
+    DEFAULT_OBSERVATION_PAGE_SIZE,
+  );
+  const open = params.get(OPEN_PARAM) ?? "";
+  return {
+    kind: "observations",
+    targetId,
+    ...(q === "" ? {} : { q }),
+    ...(outcome === undefined ? {} : { outcome }),
+    ...(goal === "" ? {} : { goal }),
+    ...(page === undefined ? {} : { page }),
+    ...(pageSize === undefined ? {} : { pageSize }),
+    ...(open === "" ? {} : { open }),
+  };
+};
+
+/** The Event log a query string asks for. */
+const eventsPlaceOf = (targetId: string, query: string): EventsPlace => {
+  const params = new URLSearchParams(query);
+  const q = params.get(Q_PARAM) ?? "";
+  const groups = parseEventGroups(params.get(KINDS_PARAM) ?? undefined);
+  const page = pageParam(params.get(PAGE_PARAM));
+  const pageSize = sizeParam(
+    params.get(SIZE_PARAM),
+    EVENT_PAGE_SIZES,
+    DEFAULT_EVENT_PAGE_SIZE,
+  );
+  return {
+    kind: "events",
+    targetId,
+    ...(q === "" ? {} : { q }),
+    // Every group is all kinds, as none is: the absent form.
+    ...(groups.length === 0 || groups.length === EVENT_GROUPS.length
+      ? {}
+      : { groups }),
+    ...(page === undefined ? {} : { page }),
+    ...(pageSize === undefined ? {} : { pageSize }),
+  };
 };
 
 const segment = (value: string): string => encodeURIComponent(value);
@@ -863,6 +1018,26 @@ export const applyPlace = (app: App, place: Place): Promise<void> => {
         goal: place.goal,
         query: place.query,
         node: place.node,
+      });
+      return SETTLED;
+    case "observations":
+      if (app.navItem !== OBSERVATIONS) app.toSection(OBSERVATIONS);
+      app.observations.arrive(targetId, {
+        q: place.q,
+        outcome: place.outcome,
+        goal: place.goal,
+        page: place.page,
+        pageSize: place.pageSize,
+        open: place.open,
+      });
+      return SETTLED;
+    case "events":
+      if (app.navItem !== EVENTS) app.toSection(EVENTS);
+      app.eventLog.arrive(targetId, {
+        q: place.q,
+        groups: place.groups,
+        page: place.page,
+        pageSize: place.pageSize,
       });
       return SETTLED;
     case "scope":

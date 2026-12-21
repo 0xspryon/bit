@@ -42,6 +42,10 @@ import {
   type FindingsView,
   FindingNotFound,
   FindingProofRefused,
+  ObservationNotFound,
+  type EventsView,
+  type TargetObservationDetail,
+  type TargetObservationsView,
   type GoalReadsView,
   type ConstraintsView,
   type GoalSurfaceView,
@@ -1979,6 +1983,55 @@ export class FakeServer implements ServerClient {
     return ok(next);
   };
 
+  /** The Observations page's answer (round obev): a test replaces it or the handler. */
+  observationsPage: TargetObservationsView = {
+    observations: [],
+    total: 0,
+    all: 0,
+    page: 1,
+    pageSize: 25,
+    goals: [],
+  };
+  onObservations: (
+    ...args: Parameters<ServerClient["observations"]>
+  ) => Answer<"observations"> = (_baseUrl, _targetId, query = {}) =>
+    // The page and size asked for, as the server answers a page inside the set.
+    ok({
+      ...this.observationsPage,
+      page: query.page ?? this.observationsPage.page,
+      pageSize: query.pageSize ?? this.observationsPage.pageSize,
+    });
+  /** One observation in full by id; one not here answers `ObservationNotFound`. */
+  observationDetails = new Map<string, TargetObservationDetail>();
+  onObservation: (
+    ...args: Parameters<ServerClient["observation"]>
+  ) => Answer<"observation"> = (_baseUrl, _targetId, observationId) => {
+    const detail = this.observationDetails.get(observationId);
+    return detail === undefined
+      ? refused(
+          new ObservationNotFound({
+            observationId,
+            detail: `${observationId} is not an observation of this target.`,
+          }),
+        )
+      : ok(detail);
+  };
+  /** The Event log's answer (round obev). */
+  eventsPage: EventsView = {
+    events: [],
+    total: 0,
+    all: 0,
+    page: 1,
+    pageSize: 50,
+  };
+  onEvents: (...args: Parameters<ServerClient["events"]>) => Answer<"events"> =
+    (_baseUrl, _targetId, query = {}) =>
+      ok({
+        ...this.eventsPage,
+        page: query.page ?? this.eventsPage.page,
+        pageSize: query.pageSize ?? this.eventsPage.pageSize,
+      });
+
   /** The target's facts page (findings loop F2): a test replaces it, or its writes. */
   factsPage: FactsView = {
     targetId: "acme-corp",
@@ -2729,6 +2782,12 @@ export class FakeServer implements ServerClient {
     this.record("findingProof", args, () => this.onFindingProof(...args));
   withdrawFinding = (...args: Parameters<ServerClient["withdrawFinding"]>) =>
     this.record("withdrawFinding", args, () => this.onWithdrawFinding(...args));
+  observations = (...args: Parameters<ServerClient["observations"]>) =>
+    this.record("observations", args, () => this.onObservations(...args));
+  observation = (...args: Parameters<ServerClient["observation"]>) =>
+    this.record("observation", args, () => this.onObservation(...args));
+  events = (...args: Parameters<ServerClient["events"]>) =>
+    this.record("events", args, () => this.onEvents(...args));
   facts = (...args: Parameters<ServerClient["facts"]>) =>
     this.record("facts", args, () => this.onFacts(...args));
   writeFact = (...args: Parameters<ServerClient["writeFact"]>) =>

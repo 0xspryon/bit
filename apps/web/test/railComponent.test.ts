@@ -69,8 +69,14 @@ describe("the rail of a target with nothing in it", () => {
 
     // Nothing has counted these. The prototype's figures used to be shown here.
     expect(badge(html, "findings")).toBeUndefined();
-    expect(badge(html, "evidence")).toBeUndefined();
-    expect(badge(html, "workers")).toBeUndefined();
     expect(badge(html, "blockers")).toBeUndefined();
+  });
+
+  test("has no Evidence and no Workers item (round obev)", async () => {
+    const html = await railOfEmptyTarget();
+    expect(html).not.toContain('data-item="evidence"');
+    expect(html).not.toContain('data-item="workers"');
+    expect(html).toContain('data-item="observations"');
+    expect(html).toContain('data-item="events"');
   });
 });

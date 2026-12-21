@@ -47,6 +47,8 @@ export * from "./plannerChannels";
 export * from "./goalAgent";
 export * from "./messageUpload";
 export * from "./event";
+export * from "./eventLog";
+export * from "./targetObservations";
 export * from "./live";
 export * from "./question";
 export * from "./subagent";

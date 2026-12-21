@@ -34,6 +34,7 @@ import { Triage, noTriage, type TriageUnavailable } from "../run/triageApi";
 import { ReportReview, noReportReview } from "../run/reportReviewApi";
 import type { StoredTriage, TriageRefused } from "../persistence/triageStore";
 import { triageRunView, triageView } from "./triageViews";
+import { eventRowView } from "./eventLogViews";
 import {
   SettingsConflict,
   SettingsGoalMissing,
@@ -117,6 +118,10 @@ import {
   type ConstraintsView,
   TriageActionRefused,
   TriageNotFound,
+  ObservationNotFound,
+  DEFAULT_EVENT_PAGE_SIZE,
+  DEFAULT_OBSERVATION_PAGE_SIZE,
+  parseEventGroups,
   TriageRunNotFound,
   ReportRunNotFound,
   type TriageSessionView,
@@ -4259,6 +4264,81 @@ const fleetHandlers = HttpApiBuilder.group(
       }),
 
       /** A target's findings (findings loop F6a): needs the operator first, then newest. */
+      /**
+       * One page of the target's observations across all goals (A17, round obev): every
+       * record, dismissed ones included, filtered and paged here, newest first.
+       */
+      observations: Effect.fn(function* ({ params, query }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* withTargetStore(stores, row.targetId, (store) =>
+          store.targetObservationsPage({
+            q: query.q,
+            outcome: query.outcome,
+            goal: query.goal,
+            page:
+              query.page === undefined || !Number.isFinite(query.page)
+                ? 1
+                : query.page,
+            pageSize:
+              query.pageSize === undefined
+                ? DEFAULT_OBSERVATION_PAGE_SIZE
+                : Number(query.pageSize),
+          }),
+        ).pipe(Effect.orDie);
+      }),
+
+      /** One observation in full, for the page's panel (A17 O3/O4). */
+      observation: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const detail = yield* withTargetStore(stores, row.targetId, (store) =>
+          store.targetObservationDetail(params.observationId),
+        ).pipe(Effect.orDie);
+        if (detail === undefined)
+          return yield* new ObservationNotFound({
+            observationId: params.observationId,
+            detail: `No observation '${params.observationId}' is recorded on this target.`,
+          });
+        return {
+          row: detail.row,
+          observation: detail.observation,
+          dimensions: detail.dimensions,
+          assets: detail.assets,
+          ...(detail.triage === undefined
+            ? {}
+            : { triage: triageView(detail.triage) }),
+          intent: detail.intent,
+          attempt: detail.attempt,
+        };
+      }),
+
+      /** One page of the target's event log, newest first (A18, round obev). */
+      events: Effect.fn(function* ({ params, query }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const page = yield* withTargetStore(stores, row.targetId, (store) =>
+          store.eventsPage({
+            q: query.q,
+            groups: parseEventGroups(query.groups),
+            page:
+              query.page === undefined || !Number.isFinite(query.page)
+                ? 1
+                : query.page,
+            pageSize:
+              query.pageSize === undefined
+                ? DEFAULT_EVENT_PAGE_SIZE
+                : Number(query.pageSize),
+          }),
+        ).pipe(Effect.orDie);
+        return {
+          events: page.events.map((event) =>
+            eventRowView(row.targetId, page, event),
+          ),
+          total: page.total,
+          all: page.all,
+          page: page.page,
+          pageSize: page.pageSize,
+        };
+      }),
+
       findings: Effect.fn(function* ({ params }) {
         const row = yield* openableTarget(fleet, params.targetId);
         return yield* withTargetStore(stores, row.targetId, (store) =>

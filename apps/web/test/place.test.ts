@@ -110,6 +110,33 @@ const INVENTORY: readonly (readonly [string, Place])[] = [
       intentId: "intent-1",
     },
   ],
+  // The Observations page and the Event log (round obev), bare and with every filter.
+  ["/t/acme-corp/observations", { kind: "observations", targetId: T }],
+  [
+    "/t/acme-corp/observations?q=refund+twice&outcome=triage_pending&goal=goal_2&page=3&size=50&o=obs_000145_a",
+    {
+      kind: "observations",
+      targetId: T,
+      q: "refund twice",
+      outcome: "triage_pending",
+      goal: "goal_2",
+      page: 3,
+      pageSize: 50,
+      open: "obs_000145_a",
+    },
+  ],
+  ["/t/acme-corp/events", { kind: "events", targetId: T }],
+  [
+    "/t/acme-corp/events?q=refund&kinds=planner%2Cattempts&page=2&size=100",
+    {
+      kind: "events",
+      targetId: T,
+      q: "refund",
+      groups: ["planner", "attempts"],
+      page: 2,
+      pageSize: 100,
+    },
+  ],
   [
     "/t/acme-corp/settings/goal-defaults",
     { kind: "targetSettings", targetId: T, page: "goal-defaults" },
@@ -157,6 +184,9 @@ describe("the addressable inventory", () => {
         item.id === "goals" ||
         item.id === "assets" ||
         item.id === "surface" ||
+        // Their own places, with filters in the query (round obev).
+        item.id === "observations" ||
+        item.id === "events" ||
         PLAIN_SECTIONS.some((section) => section === item.id);
       expect(addressable).toBe(true);
     }
@@ -279,16 +309,10 @@ const GARBAGE: readonly (readonly [string, Place])[] = [
   // A chat with no session named is the importer on an empty session (U8), not the Estate
   // tab it used to fall to.
   ["/t/acme-corp/assets/chat/", { kind: "newChat", targetId: T }],
-  // `attempts` is a collection with no page of its own, and Workers is where its rows will
-  // be listed — which is also where replaying one puts the rail.
-  [
-    "/t/acme-corp/attempts",
-    { kind: "section", targetId: T, section: "workers" },
-  ],
-  [
-    "/t/acme-corp/attempts/",
-    { kind: "section", targetId: T, section: "workers" },
-  ],
+  // `attempts` is a collection with no page of its own; with Workers gone (round obev) it is
+  // one level out, the target.
+  ["/t/acme-corp/attempts", { kind: "target", targetId: T }],
+  ["/t/acme-corp/attempts/", { kind: "target", targetId: T }],
   [
     "/t/acme-corp/attempts/attempt-7/raw",
     { kind: "attempt", targetId: T, attemptId: "attempt-7" },
@@ -810,14 +834,14 @@ describe("replaying a place", () => {
     const app = await landed({
       kind: "section",
       targetId: T,
-      section: "events",
+      section: "facts",
     });
     applyPlace(app, { kind: "targets" });
-    applyPlace(app, { kind: "section", targetId: T, section: "events" });
+    applyPlace(app, { kind: "section", targetId: T, section: "facts" });
     await settle();
     expect(app.screen).toBe("target");
     expect(app.viewTargetId).toBe(T);
-    expect(app.navItem).toBe("events");
+    expect(app.navItem).toBe("facts");
   });
 });
 
@@ -912,5 +936,33 @@ describe("a finding's revision in the address (findings loop F6a)", () => {
         targetId: T,
         findingId: "F-6",
       });
+  });
+});
+
+describe("the Observations page and the Event log in the URL (round obev)", () => {
+  test("a default is never written, and nonsense reads as the default", () => {
+    expect(
+      parsePath(
+        "/t/acme-corp/observations?page=1&size=25&outcome=maybe&page=x",
+      ),
+    ).toEqual({ kind: "observations", targetId: T });
+    expect(parsePath("/t/acme-corp/events?size=50&kinds=nope&page=0")).toEqual({
+      kind: "events",
+      targetId: T,
+    });
+    // Every group checked is all kinds, as none is.
+    expect(
+      parsePath(
+        "/t/acme-corp/events?kinds=goals,planner,intents,attempts,observations,triage,findings,facts,assets,scope,other",
+      ),
+    ).toEqual({ kind: "events", targetId: T });
+  });
+
+  test("the groups are read in menu order, unknown ones dropped", () => {
+    expect(parsePath("/t/acme-corp/events?kinds=scope,bogus,goals")).toEqual({
+      kind: "events",
+      targetId: T,
+      groups: ["goals", "scope"],
+    });
   });
 });

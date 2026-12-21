@@ -296,10 +296,10 @@ describe("the link the shell used to write", () => {
   test("a path wins over a stale parameter beside it", () => {
     // Not a disagreement to resolve: a path form says where it goes, and a `?target=` left
     // on it is a parameter riding along from a link that was edited by hand.
-    expect(placeArrivedAt("/t/acme-corp/events", "?target=scratch")).toEqual({
+    expect(placeArrivedAt("/t/acme-corp/facts", "?target=scratch")).toEqual({
       kind: "section",
       targetId: T,
-      section: "events",
+      section: "facts",
     });
   });
 
