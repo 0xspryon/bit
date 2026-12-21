@@ -66,7 +66,6 @@ export { default as IconGoal } from "line-awesome/svg/bullseye-solid.svg?compone
 export { default as IconFacts } from "./glyphs/facts.svg?component";
 export { default as IconCube } from "line-awesome/svg/cube-solid.svg?component";
 export { default as IconWave } from "line-awesome/svg/wave-square-solid.svg?component";
-export { default as IconClipboard } from "line-awesome/svg/clipboard-list-solid.svg?component";
 export { default as IconUser } from "line-awesome/svg/user-solid.svg?component";
 export { default as IconList } from "line-awesome/svg/list-solid.svg?component";
 export { default as IconBug } from "line-awesome/svg/bug-solid.svg?component";

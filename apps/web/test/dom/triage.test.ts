@@ -487,6 +487,11 @@ describe("the triage-pending card on an intent (A9b K6)", () => {
     expect(calls(fake, "intents").length).toBeGreaterThan(before);
     // The page still shows the claim as it was (one run, ended): the check is not over.
     expect(cardButton("Checking…").disabled).toBe(true);
+    // The card says so too, not the cause of the run before (obev review 1, L3).
+    const checkingText = text(card());
+    expect(checkingText).toContain("being checked");
+    expect(checkingText).toContain("The triager is checking this positive now");
+    expect(checkingText).not.toContain("could not be checked");
     // The second run ended pending again: the button is Re-triage once more.
     const again = triageView({
       ...PENDING,
@@ -504,6 +509,7 @@ describe("the triage-pending card on an intent (A9b K6)", () => {
     await settle();
     await settle();
     expect(cardButton("Re-triage").disabled).toBe(false);
+    expect(text(card())).toContain("could not be checked");
   });
 
   test("a refusal is shown on the card in the server's sentence", async () => {

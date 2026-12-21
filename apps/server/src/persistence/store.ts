@@ -11349,10 +11349,6 @@ const makeStore = Effect.fnUntraced(function* () {
         for (const part of scope.split("/")) if (part !== "") ids.add(part);
       }
       const list = JSON.stringify([...ids]);
-      const goals = yield* sql<{ id: string; title: string }>`SELECT id, title
-        FROM goals WHERE id IN (SELECT value FROM json_each(${list}))`.pipe(
-        Effect.mapError(asDatabaseError("query")),
-      );
       const intents = yield* sql<{
         id: string;
         question: string;
@@ -11391,6 +11387,16 @@ const makeStore = Effect.fnUntraced(function* () {
               AS number
         FROM planner_rounds AS r
         WHERE r.id IN (SELECT value FROM json_each(${list}))`.pipe(
+        Effect.mapError(asDatabaseError("query")),
+      );
+      // A goal is often reached only through the row's intent, attempt or round, never named on
+      // the page itself (a Kind filter on Observations or Triage leaves no goal.* row to name it).
+      const goalIds = new Set(ids);
+      for (const each of [...intents, ...attempts, ...rounds])
+        if (each.goal_id !== null) goalIds.add(each.goal_id);
+      const goalList = JSON.stringify([...goalIds]);
+      const goals = yield* sql<{ id: string; title: string }>`SELECT id, title
+        FROM goals WHERE id IN (SELECT value FROM json_each(${goalList}))`.pipe(
         Effect.mapError(asDatabaseError("query")),
       );
       return {

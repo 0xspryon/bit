@@ -434,5 +434,15 @@ describe("the Event log's read", () => {
     // The names the rows link to: the attempt's goal, through its intent.
     expect(read.all.attempts.get("att-a")?.goalId).toBe(GOAL_A.id);
     expect(read.all.goals.get(GOAL_B.id)).toBe(GOAL_B.title);
+    // A filtered page names no goal itself; each row's goal still comes through its attempt.
+    expect(read.observations.events.length).toBeGreaterThan(0);
+    for (const event of read.observations.events) {
+      const goalId = read.observations.attempts.get(
+        event.attemptId ?? "",
+      )?.goalId;
+      expect(goalId).toBeDefined();
+      expect(read.observations.goals.get(goalId ?? "")).toBeDefined();
+    }
+    expect(read.observations.goals.get(GOAL_A.id)).toBe(GOAL_A.title);
   });
 });
