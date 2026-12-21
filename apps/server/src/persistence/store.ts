@@ -11319,7 +11319,7 @@ const makeStore = Effect.fnUntraced(function* () {
         Effect.mapError(asDatabaseError("query")),
       );
       const events = rows.map((row) => {
-        let payload: unknown = null;
+        let payload: unknown;
         try {
           payload = JSON.parse(row.payload) as unknown;
         } catch {
