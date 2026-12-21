@@ -1,0 +1,27 @@
+/**
+ * A positive's triage in bit's words (findings loop F4; round obev): the one wording the
+ * intent page's triage records and the Observations page share, so the two cannot drift.
+ */
+import { TRIAGE_CAUSE_LABELS, type TriageCause } from "@bit/contracts";
+
+/** Where one claim's triage stands, as either page holds it. */
+export interface TriageWordsInput {
+  /** `running` is a claim's own status; `checking` is the Observations row's. */
+  readonly status: "valid" | "dismissed" | "running" | "checking" | "pending";
+  readonly decidedBy: string | null;
+  readonly cause: TriageCause | null;
+}
+
+/** "valid", "marked valid by you", "dismissed by you", "being checked", "pending · timed out". */
+export const triageWord = (claim: TriageWordsInput): string =>
+  claim.status === "valid"
+    ? claim.decidedBy === "operator"
+      ? "marked valid by you"
+      : "valid"
+    : claim.status === "dismissed"
+      ? claim.decidedBy === "operator"
+        ? "dismissed by you"
+        : "dismissed"
+      : claim.status === "running" || claim.status === "checking"
+        ? "being checked"
+        : `pending${claim.cause === null ? "" : ` · ${TRIAGE_CAUSE_LABELS[claim.cause].toLowerCase()}`}`;

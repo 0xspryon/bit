@@ -8,12 +8,12 @@
    */
   import {
     MAX_TRIAGE_DISMISSALS,
-    TRIAGE_CAUSE_LABELS,
     triageClaimKey,
     type TriageView,
   } from "@bit/contracts";
 
   import { IconAngleRight } from "../icons";
+  import { triageWord } from "../triageWords";
   import When from "./When.svelte";
 
   let {
@@ -27,18 +27,7 @@
     worker: string;
   } = $props();
 
-  const word = (claim: TriageView): string =>
-    claim.status === "valid"
-      ? claim.decidedBy === "operator"
-        ? "marked valid by you"
-        : "valid"
-      : claim.status === "dismissed"
-        ? claim.decidedBy === "operator"
-          ? "dismissed by you"
-          : "dismissed"
-        : claim.status === "running"
-          ? "being checked"
-          : `pending${claim.cause === null ? "" : ` · ${TRIAGE_CAUSE_LABELS[claim.cause].toLowerCase()}`}`;
+  const word = (claim: TriageView): string => triageWord(claim);
 
   let dismissed = $derived(
     claims.filter((claim) => claim.status === "dismissed").length,
