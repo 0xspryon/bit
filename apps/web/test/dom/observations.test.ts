@@ -15,7 +15,7 @@ import type {
   TargetObservationsView,
 } from "@bit/contracts";
 
-import { App, GOALS_REFRESH_MS } from "../../src/lib/app.svelte";
+import { App, OBSERVATIONS_REFRESH_MS } from "../../src/lib/app.svelte";
 import Sidebar from "../../src/lib/components/Sidebar.svelte";
 import Observations from "../../src/lib/screens/Observations.svelte";
 import { pathOf, placeOf } from "../../src/lib/place";
@@ -482,7 +482,9 @@ describe("live", () => {
       liveItem({ id: "record:o1", sequence: 1, kind: "observation.recorded" }),
     );
     await settle();
-    const timers = clock.live.filter((armed) => armed.ms === GOALS_REFRESH_MS);
+    const timers = clock.live.filter(
+      (armed) => armed.ms === OBSERVATIONS_REFRESH_MS,
+    );
     expect(timers).toHaveLength(1);
     timers[0]?.fire();
     await settle();
@@ -518,7 +520,9 @@ describe("live", () => {
       liveItem({ id: "record:t1", sequence: 1, kind: "triage.valid" }),
     );
     await settle();
-    clock.live.filter((armed) => armed.ms === GOALS_REFRESH_MS)[0]?.fire();
+    clock.live
+      .filter((armed) => armed.ms === OBSERVATIONS_REFRESH_MS)[0]
+      ?.fire();
     await settle();
     expect(text('[data-observation="obs_145"] [data-triage]')).toBe(
       "marked valid by you",

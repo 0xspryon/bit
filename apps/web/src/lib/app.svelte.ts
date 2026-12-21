@@ -222,6 +222,14 @@ export const AGENT_SESSIONS_REFRESH_MS = 2_500;
  */
 export const GOALS_REFRESH_MS = 500;
 
+/**
+ * How long the observations read waits behind an `observation.recorded` or `triage.*`
+ * record (round obev). Its own delay, not {@link GOALS_REFRESH_MS}: every other list's
+ * tests tell their read from the rest by its delay, and an observation's record is the
+ * one they send to show that it moves nothing of theirs.
+ */
+export const OBSERVATIONS_REFRESH_MS = 400;
+
 /** How long a failed planner-channels read waits before it is tried again (slice 4b L3). */
 export const PLANNER_CHANNELS_RETRY_MS = 5_000;
 
@@ -7764,7 +7772,7 @@ export class App {
    * Re-reads the target's observations when the record says one was recorded or a
    * positive's triage moved (round obev): the rail's count on any screen, and the
    * Observations page — its list and its open record — when it is open. The same live path
-   * as {@link #refreshFindingsFor}: the record frame, debounced by {@link GOALS_REFRESH_MS},
+   * as {@link #refreshFindingsFor}: the record frame, debounced by {@link OBSERVATIONS_REFRESH_MS},
    * once the history has arrived.
    */
   #refreshObservationsFor(targetId: string, frame: LiveItem) {
@@ -7776,12 +7784,15 @@ export class App {
     )
       return;
     if (this.#observationsRefresh !== undefined) return;
-    this.#observationsRefresh = this.countdown.after(GOALS_REFRESH_MS, () => {
-      this.#observationsRefresh = undefined;
-      if (this.viewTargetId !== targetId) return;
-      void this.#refreshCountsQuietly(targetId);
-      if (this.navItem === "observations") void this.observations.refresh();
-    });
+    this.#observationsRefresh = this.countdown.after(
+      OBSERVATIONS_REFRESH_MS,
+      () => {
+        this.#observationsRefresh = undefined;
+        if (this.viewTargetId !== targetId) return;
+        void this.#refreshCountsQuietly(targetId);
+        if (this.navItem === "observations") void this.observations.refresh();
+      },
+    );
   }
 
   /**

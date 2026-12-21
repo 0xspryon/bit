@@ -150,7 +150,7 @@ const choose = (select: HTMLSelectElement, value: string) => {
 };
 
 describe("the Agent sessions tab", () => {
-  test("is in the rail under Operations, between Workers and Blockers (A7 E6)", async () => {
+  test("is first in the rail under Operations, before Blockers (A7 E6; Workers left the rail in round obev)", async () => {
     const fake = new FakeServer();
     const app = new App(fake, new FakeCountdown());
     app.password = "correct-horse";
@@ -165,7 +165,7 @@ describe("the Agent sessions tab", () => {
     );
     const tab = labels.findIndex((each) => each?.startsWith("Agent sessions"));
     expect(tab).toBeGreaterThan(-1);
-    expect(labels[tab - 1]?.startsWith("Workers")).toBe(true);
+    expect(labels[tab - 1]?.startsWith("Assets")).toBe(true);
     expect(labels[tab + 1]?.startsWith("Blockers")).toBe(true);
     // It has a glyph: the rail draws one svg per item.
     expect(
