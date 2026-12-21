@@ -306,13 +306,13 @@
                     {#if triage.status === "pending"}<span
                         class="glyph"
                         aria-hidden="true">!</span
-                      >{/if}<span class="words">{triageLine(triage)}</span></span
+                      >{/if}<span class="words">{triageLine(triage)}</span
+                    ></span
                   >
                   {#if triage.contested !== undefined}
                     <span class="triage contested" data-contested
-                      ><span class="glyph" aria-hidden="true">!</span
-                      ><span class="words"
-                        >{contestedLine(triage.contested)}</span
+                      ><span class="glyph" aria-hidden="true">!</span><span
+                        class="words">{contestedLine(triage.contested)}</span
                       ></span
                     >
                   {/if}
