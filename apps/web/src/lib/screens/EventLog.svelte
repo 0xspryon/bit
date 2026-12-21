@@ -30,6 +30,7 @@
   } from "../icons";
   import type { App } from "../app.svelte";
   import {
+    aboutShown,
     clockTime,
     countText,
     eventLines,
@@ -418,7 +419,7 @@
                 {/if}
               </div>
               <div role="gridcell" class="about">
-                {#if event.about.goal !== null}
+                {#if aboutShown(event).goal && event.about.goal !== null}
                   {@const goal = goalPlace(event.about.goal.goalId)}
                   <span class="link"
                     ><span class="faint">goal</span><a
@@ -429,7 +430,7 @@
                     ></span
                   >
                 {/if}
-                {#if event.about.intent !== null && event.about.goal !== null}
+                {#if aboutShown(event).intent && event.about.intent !== null && event.about.goal !== null}
                   {@const intent = intentPlace(
                     event.about.goal.goalId,
                     event.about.intent.intentId,
@@ -443,7 +444,7 @@
                     ></span
                   >
                 {/if}
-                {#if event.about.attempt !== null}
+                {#if aboutShown(event).attempt && event.about.attempt !== null}
                   {@const attempt = attemptPlace(
                     event,
                     event.about.attempt.attemptId,
@@ -458,7 +459,7 @@
                     ></span
                   >
                 {/if}
-                {#if event.about.observation !== null}
+                {#if aboutShown(event).observation && event.about.observation !== null}
                   {@const observation = observationPlace(
                     event.about.observation.observationId,
                   )}
@@ -889,6 +890,7 @@
     align-items: baseline;
     gap: 4px;
     min-width: 0;
+    overflow: hidden;
     max-width: 100%;
     font: 400 12px/16px var(--font-sans);
   }

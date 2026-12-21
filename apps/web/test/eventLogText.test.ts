@@ -6,6 +6,7 @@ import { describe, expect, test } from "bun:test";
 import type { EventCause, EventRowView } from "@bit/contracts";
 
 import {
+  aboutShown,
   eventLines,
   kindButtonLabel,
   noEventMatch,
@@ -87,4 +88,44 @@ test("the Kind button's words and the no-match sentence", () => {
   expect(noEventMatch("refund", ["triage"])).toBe(
     "Nothing in Triage matches “refund”.",
   );
+});
+
+describe("aboutShown", () => {
+  const about = {
+    goal: { goalId: "goal_1", title: "IDOR across customers" },
+    intent: { intentId: "int_1", question: "Can B read A's order?" },
+    attempt: { attemptId: "att_1", definitionId: "worker" },
+    observation: { observationId: "obs_1", sequence: 1 },
+  };
+  const row = (kind: string, over: Partial<EventRowView["about"]> = {}) =>
+    ({
+      eventId: "evt_1",
+      sequence: 1,
+      kind,
+      recordedAt: 0,
+      cause: { kind: "bit" },
+      about: { ...about, ...over },
+      chips: [],
+      pairs: [],
+    }) as EventRowView;
+  const names = (shown: ReturnType<typeof aboutShown>) =>
+    Object.entries(shown)
+      .filter(([, on]) => on)
+      .map(([name]) => name);
+
+  test("each kind shows the links the canvas draws for it", () => {
+    expect(names(aboutShown(row("observation.recorded")))).toEqual([
+      "goal",
+      "attempt",
+      "observation",
+    ]);
+    expect(names(aboutShown(row("observation.triage.pending")))).toEqual([
+      "goal",
+      "observation",
+    ]);
+    expect(names(aboutShown(row("asset.recorded")))).toEqual(["attempt"]);
+    expect(
+      names(aboutShown(row("attempt.settled", { observation: null }))),
+    ).toEqual(["goal", "intent", "attempt"]);
+  });
 });

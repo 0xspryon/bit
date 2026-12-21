@@ -5,6 +5,7 @@
  */
 import {
   EVENT_GROUP_LABELS,
+  eventGroupOf,
   type EventCause,
   type EventGroup,
   type EventRowView,
@@ -141,3 +142,45 @@ export const noEventMatch = (
 
 /** A count the way the page writes it: "1,284 events", "0 of 1,284". */
 export const countText = (n: number): string => n.toLocaleString("en-GB");
+
+/** Which of an event's About links its row shows. */
+export interface AboutShown {
+  readonly goal: boolean;
+  readonly intent: boolean;
+  readonly attempt: boolean;
+  readonly observation: boolean;
+}
+
+/**
+ * The links a row's About cell shows, as the canvas draws them per kind (E1): a triage
+ * event names its goal and observation, an asset its attempt, an event about an
+ * observation its goal, attempt and observation, and any other its goal, intent and
+ * attempt. Four links never fit the cell — the goal and the intent came out as one letter
+ * each — and the expanded row still lists every id.
+ */
+export const aboutShown = (event: EventRowView): AboutShown => {
+  const { goal, intent, attempt, observation } = event.about;
+  const group = eventGroupOf(event.kind);
+  if (group === "triage")
+    return {
+      goal: goal !== null,
+      intent: false,
+      attempt: observation === null && attempt !== null,
+      observation: observation !== null,
+    };
+  if (group === "assets" && attempt !== null)
+    return { goal: false, intent: false, attempt: true, observation: false };
+  if (observation !== null)
+    return {
+      goal: goal !== null,
+      intent: false,
+      attempt: attempt !== null,
+      observation: true,
+    };
+  return {
+    goal: goal !== null,
+    intent: intent !== null && goal !== null,
+    attempt: attempt !== null,
+    observation: false,
+  };
+};

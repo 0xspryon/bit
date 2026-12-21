@@ -142,9 +142,9 @@ describe("the rows", () => {
     expect(text('[data-event="evt_60"] .cause')).toBe(
       "pentester · att_1a298dd0…",
     );
+    // An observation's event names its goal, attempt and observation; not its intent.
     expect(all('[data-event="evt_60"] .about a')).toEqual([
       "IDOR across customers",
-      "Can B read A's order?",
       "att_1a298dd0…",
       "#148",
     ]);
