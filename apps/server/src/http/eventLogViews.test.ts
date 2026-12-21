@@ -263,26 +263,31 @@ const sourceFiles = (directory: string): string[] =>
     return name.endsWith(".ts") && !name.endsWith(".test.ts") ? [path] : [];
   });
 
-/** Dotted literals of the event words that are not event kinds. */
+/** Dotted literals in the stores that are not event kinds (file names are skipped by extension). */
 const NOT_KINDS = new Set([
-  "report.md",
-  "report.pdf",
   "asset.enrich",
   "agent.continue",
+  "notification.deliver",
 ]);
+
+/** A dotted literal that names a file, not an event. */
+const FILE_NAME = /\.(?:sqlite|json|md|pdf|ts|txt|html|log)$/u;
 
 describe("every kind the server writes", () => {
   test("has a label and a group that is not Other unless it is listed as Other", () => {
     const kinds = new Set<string>();
-    const literal =
-      /"((?:goal|plan|intent|attempt|observation|asset|scope|fact|constraint|finding|report|agent|brief|surface)\.[a-z_.]+)"/gu;
-    for (const file of sourceFiles(join(import.meta.dir, ".."))) {
+    // Every event is written from a store, so every dotted literal there counts, whatever its
+    // first word: a kind under a new prefix must fail here, not show its raw name in Other.
+    const literal = /"([a-z]+(?:\.[a-z_]+)+)"/gu;
+    for (const file of sourceFiles(
+      join(import.meta.dir, "..", "persistence"),
+    )) {
       for (const match of readFileSync(file, "utf8").matchAll(literal)) {
         const kind = match[1] ?? "";
-        // A prefix (`"intent.chain."`), the live feed's own `intent.chain`, a file name.
+        // The live feed's own `intent.chain`, a file name, a listed non-kind.
         if (
-          kind.endsWith(".") ||
           kind === "intent.chain" ||
+          FILE_NAME.test(kind) ||
           NOT_KINDS.has(kind)
         )
           continue;

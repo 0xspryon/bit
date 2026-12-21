@@ -1048,8 +1048,10 @@
     }
   }
 
-  /* A list under 920 px (E2: 768 px, or 1024 px with the rail open): each event becomes two lines. */
-  @container rows (max-width: 919px) {
+  /* A list under 1000 px (E2: 768 px, 1024 px with the rail open or closed): each event becomes two
+     lines. At 1024 px with the rail closed the list is about 944 px, where the wide row left About
+     about 200 px and its links read "F.". */
+  @container rows (max-width: 999px) {
     .head-row {
       display: none;
     }

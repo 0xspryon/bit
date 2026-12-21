@@ -68,22 +68,26 @@
 >
   <p class="head">
     <strong>Triage pending</strong>
-    <span class="what"
-      >· {label} could not be checked · holds this intent open</span
-    >
-    {#if triage.cause !== null}
+    {#if checking}
+      <span class="what">· {label} being checked · holds this intent open</span>
+    {:else}
+      <span class="what"
+        >· {label} could not be checked · holds this intent open</span
+      >
+    {/if}
+    {#if triage.cause !== null && !checking}
       <span class="cause">{TRIAGE_CAUSE_LABELS[triage.cause]}</span>
     {/if}
   </p>
   <p class="why">
-    {#if triage.status === "running"}
+    {#if checking}
       The triager is checking this {isResult ? "result" : "positive"} now. The intent
       stays open until it answers.
     {:else}
       {triagePendingSentence(triage.cause, workerRunning)}
     {/if}
   </p>
-  {#if triage.reason !== null && triage.status !== "running"}
+  {#if triage.reason !== null && !checking}
     <p class="detail">{triage.reason}</p>
   {/if}
   <p class="claim">{triage.testedClaim}</p>

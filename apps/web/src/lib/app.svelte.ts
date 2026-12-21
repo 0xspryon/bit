@@ -2912,18 +2912,10 @@ export class App {
    *
    * **A read transcript is closed for the same reason, and that is not a second rule.** A
    * transcript is a record showing inside a section, exactly as an open goal is, so leaving
-   * the section puts it away. The symmetry was missing: `transcriptAttemptId` used to be
-   * cleared only by {@link reset}, so a transcript read on Goals went on being the
-   * *addressable place* of the Workers section for the rest of the visit — `placeOf` reads
-   * the pair `navItem === "workers" && transcriptAttemptId !== ""` — and the URL kept
-   * claiming `/t/<id>/attempts/<id>` over a section that had no attempt in hand.
-   *
-   * S4 made that visible and unacceptable. With history navigation, traversing onto a plain
-   * `/t/<id>/workers` entry applied the section, `placeOf` answered with the stale attempt,
-   * and the reflection pushed the attempt path straight back — so Back could not pass that
-   * entry at all. Clearing here is what makes `placeOf` honest, and honest is what Back
-   * needs: a section the operator chose names no attempt, and the Workers transcript panel
-   * goes back to being what its own comment says it is, the attempt a *link* named.
+   * the section puts it away. If `transcriptAttemptId` outlived the section, the URL would
+   * go on claiming `/t/<id>/attempts/<id>` over a section with no attempt in hand, and Back
+   * could not pass a plain section entry: the stale attempt path would be pushed straight
+   * back. A section the operator chose names no attempt.
    *
    * The attempt itself is not forgotten: it is on its intent's attempt card, from which it
    * is read again. What is dropped is the reading, not the attempt.
