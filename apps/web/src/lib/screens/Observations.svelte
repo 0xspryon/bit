@@ -306,12 +306,14 @@
                     {#if triage.status === "pending"}<span
                         class="glyph"
                         aria-hidden="true">!</span
-                      >{/if}{triageLine(triage)}</span
+                      >{/if}<span class="words">{triageLine(triage)}</span></span
                   >
                   {#if triage.contested !== undefined}
                     <span class="triage contested" data-contested
                       ><span class="glyph" aria-hidden="true">!</span
-                      >{contestedLine(triage.contested)}</span
+                      ><span class="words"
+                        >{contestedLine(triage.contested)}</span
+                      ></span
                     >
                   {/if}
                 {/if}
@@ -518,6 +520,9 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    /* The rows fold on the list's own width, not the window's: at 1024 px with the rail
+       open the list is about 700 px, narrower than at 768 px with it closed. */
+    container: rows / inline-size;
   }
   .row {
     display: grid;
@@ -622,6 +627,13 @@
     font: 500 11px/16px var(--font-sans);
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  /* The words, not the flex box, carry the ellipsis: a flex container's bare text is
+     never cut with one. */
+  .triage .words {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .triage.pending,
   .triage.contested {
@@ -729,7 +741,7 @@
     font-size: 13px;
   }
 
-  /* 768 px, rail closed (O2): the columns fold into the row. */
+  /* A narrow window: the page keeps 24 px a side. */
   @media (max-width: 999px) {
     .head,
     .filters,
@@ -740,6 +752,10 @@
     .search {
       width: 100%;
     }
+  }
+
+  /* A list under 820 px (O2: 768 px, or 1024 px with the rail open): the columns fold into the row. */
+  @container rows (max-width: 819px) {
     .head-row {
       display: none;
     }

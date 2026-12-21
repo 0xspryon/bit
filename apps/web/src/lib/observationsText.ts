@@ -34,6 +34,13 @@ export const triageLine = (triage: ObservationTriageState): string => {
 };
 
 /**
+ * A cited request's id as the page shows it: the proxy's numeric ids read "#344", and an id
+ * a worker named itself ("curl-2") is shown as written, not as "#curl-2".
+ */
+export const requestLabel = (caidoId: string): string =>
+  /^\d+$/.test(caidoId) ? `#${caidoId}` : caidoId;
+
+/**
  * A valid positive's warning when its attempt's result was later dismissed over a request
  * it cites (review 2): "Contested: you dismissed the result over #344."
  */
@@ -43,7 +50,7 @@ export const contestedLine = (
   `Contested: ${contested.decidedBy === "operator" ? "you" : "the triager"} dismissed the result over ${
     contested.requestIds.length === 0
       ? "a request it cites"
-      : contested.requestIds.map((id) => `#${id}`).join(", ")
+      : contested.requestIds.map(requestLabel).join(", ")
   }.`;
 
 /** The rows a filter names, in words: "inconclusive observations". */

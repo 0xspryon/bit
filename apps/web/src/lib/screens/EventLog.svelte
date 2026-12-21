@@ -750,14 +750,16 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    /* The rows fold on the list's own width, not the window's: at 1024 px with the rail
+       open the list is about 700 px, narrower than at 768 px with it closed. */
+    container: rows / inline-size;
   }
   .row {
     position: relative;
     display: grid;
-    grid-template-columns: 84px 184px 156px minmax(0, 1fr) minmax(
-        0,
-        270px
-      ) 28px;
+    grid-template-columns:
+      84px 184px 156px minmax(0, 1fr) minmax(0, 270px)
+      28px;
     align-items: center;
     min-height: 38px;
     border-bottom: 1px solid var(--border-muted);
@@ -889,6 +891,12 @@
     min-width: 0;
     max-width: 100%;
     font: 400 12px/16px var(--font-sans);
+  }
+  /* The goal and the intent share what the ids leave evenly, each up to its own length:
+     shrinking by length squeezed a long goal title to "F…" beside its intent. */
+  .link:not(.fixed) {
+    flex: 1 1 0;
+    max-width: max-content;
   }
   .link.fixed {
     flex: none;
@@ -1025,7 +1033,7 @@
     font-size: 13px;
   }
 
-  /* 768 px, rail closed (E2): each event becomes two lines. */
+  /* A narrow window: the page keeps 24 px a side. */
   @media (max-width: 999px) {
     .head,
     .filters,
@@ -1036,6 +1044,10 @@
     .search {
       width: 100%;
     }
+  }
+
+  /* A list under 920 px (E2: 768 px, or 1024 px with the rail open): each event becomes two lines. */
+  @container rows (max-width: 919px) {
     .head-row {
       display: none;
     }

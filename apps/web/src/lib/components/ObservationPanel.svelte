@@ -22,7 +22,7 @@
   import type { App } from "../app.svelte";
   import { clockText } from "../dates";
   import { IconClose } from "../icons";
-  import { contestedLine, triageLine } from "../observationsText";
+  import { contestedLine, requestLabel, triageLine } from "../observationsText";
   import { pathOf, placeOf, type Place } from "../place";
   import CopyButton from "./CopyButton.svelte";
   import TriagePendingCard from "./TriagePendingCard.svelte";
@@ -365,7 +365,7 @@
           <ul class="plain">
             {#each observation.requests ?? [] as request (request.caidoId)}
               <li>
-                <span class="mono strong">#{request.caidoId}</span>
+                <span class="mono strong">{requestLabel(request.caidoId)}</span>
                 <span class="faint">{request.kind}</span>
                 {#if request.identifies !== undefined}
                   <span class="tag" data-identifies={request.identifies}
