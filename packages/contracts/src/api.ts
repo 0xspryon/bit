@@ -56,6 +56,13 @@ import {
   BriefNotFound,
 } from "./briefFiles";
 import { SkillFolderView } from "./skillFiles";
+import { EventsQuery, EventsView } from "./eventLog";
+import {
+  ObservationNotFound,
+  TargetObservationDetail,
+  TargetObservationsQuery,
+  TargetObservationsView,
+} from "./targetObservations";
 import {
   FactDraft,
   FactEdit,
@@ -2713,6 +2720,37 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
         ],
       },
     ),
+    /**
+     * One page of a target's observations across all its goals, newest first (A17, round
+     * obev), filtered and paged here: search over claim and result line, outcome (or
+     * triage pending), and goal. Dismissed positives included, marked so.
+     */
+    HttpApiEndpoint.get("observations", "/targets/:targetId/observations", {
+      params: { targetId: Schema.String },
+      query: TargetObservationsQuery,
+      success: TargetObservationsView,
+      error: [TargetNotFound, TargetUnavailable],
+    }),
+    /** One observation in full, for the Observations page's panel (A17 O3/O4). */
+    HttpApiEndpoint.get(
+      "observation",
+      "/targets/:targetId/observations/:observationId",
+      {
+        params: { targetId: Schema.String, observationId: Schema.String },
+        success: TargetObservationDetail,
+        error: [ObservationNotFound, TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /**
+     * One page of the target's event log, newest first (A18, round obev): search and the
+     * kind groups are applied here. Read-only.
+     */
+    HttpApiEndpoint.get("events", "/targets/:targetId/events", {
+      params: { targetId: Schema.String },
+      query: EventsQuery,
+      success: EventsView,
+      error: [TargetNotFound, TargetUnavailable],
+    }),
     /**
      * A target's findings (findings loop F6a): what its finding intents confirmed, needs the
      * operator first, then newest; withdrawn ones included. `needsYou` is the rail's count.
