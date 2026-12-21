@@ -10950,7 +10950,7 @@ const makeStore = Effect.fnUntraced(function* () {
           (t.id IS NOT NULL AND EXISTS (
              SELECT 1 FROM triage_runs AS r
               WHERE r.triage_id = t.id AND r.ended_at IS NULL)) AS triage_checking
-        FROM observations AS o
+        FROM observations /* operator read: dismissed included */ AS o
         LEFT JOIN intents AS i ON i.id = o.intent_id
         LEFT JOIN goals AS g ON g.id = i.goal_id
         LEFT JOIN observation_triage AS t
@@ -10971,7 +10971,7 @@ const makeStore = Effect.fnUntraced(function* () {
 
   const countObservationList = (filter: ObservationFilter) =>
     sql<{ n: number }>`SELECT COUNT(*) AS n
-        FROM observations AS o
+        FROM observations /* operator read: dismissed included */ AS o
         LEFT JOIN intents AS i ON i.id = o.intent_id
         LEFT JOIN observation_triage AS t
           ON t.observation_id = o.id AND t.subject = 'observation'
@@ -10993,7 +10993,7 @@ const makeStore = Effect.fnUntraced(function* () {
     Result: StoredObservationRow,
     execute: (ids) =>
       sql.unsafe(
-        `SELECT ${observationColumns} FROM observations WHERE id IN (SELECT value FROM json_each(?))`,
+        `SELECT ${observationColumns} FROM observations /* operator read: dismissed included */ WHERE id IN (SELECT value FROM json_each(?))`,
         [JSON.stringify(ids)],
       ),
   });
@@ -11375,7 +11375,7 @@ const makeStore = Effect.fnUntraced(function* () {
       const observations = yield* sql<{
         id: string;
         sequence: number;
-      }>`SELECT id, sequence FROM observations
+      }>`SELECT id, sequence FROM observations /* operator read: dismissed included */
         WHERE id IN (SELECT value FROM json_each(${list}))`.pipe(
         Effect.mapError(asDatabaseError("query")),
       );
@@ -15735,7 +15735,7 @@ const makeStore = Effect.fnUntraced(function* () {
               WHERE status IN ('running', 'uncertain')) AS unsettled_attempts,
             -- Every record, a dismissed positive included: the Observations page lists
             -- them all, and the rail's count is that list's (round obev).
-            (SELECT COUNT(*) FROM observations) AS observations,
+            (SELECT COUNT(*) FROM observations /* operator read: dismissed included */) AS observations,
             (SELECT COUNT(*) FROM assets) AS assets,
             (SELECT COUNT(*) FROM events) AS events`,
   });

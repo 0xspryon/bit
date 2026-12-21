@@ -1177,16 +1177,34 @@ describe("every read of observations goes through the counted view", () => {
       "goalSessionStore.ts",
       "plannerChannelsStore.ts",
     ];
+    // The one exception is a read for the operator's own pages that must list a dismissed
+    // record too (the Observations page and its rail count, the Event log's links, round
+    // obev). It says so in the statement, so a stray read cannot pass by accident.
+    const OPERATOR_READ = "/* operator read: dismissed included */";
     const strays = files.flatMap((file) =>
       readFileSync(join(import.meta.dir, file), "utf8")
         .split("\n")
         .flatMap((line, index) =>
-          /\b(FROM|JOIN) observations\b/.test(line)
+          /\b(FROM|JOIN) observations\b/.test(line) &&
+          !line.includes(`FROM observations ${OPERATOR_READ}`)
             ? [`${file}:${String(index + 1)}: ${line.trim()}`]
             : [],
         ),
     );
     expect(strays).toEqual([]);
+  });
+
+  test("the operator-read mark is only ever on a read of the observations table", () => {
+    const OPERATOR_READ = "/* operator read: dismissed included */";
+    const marked = readFileSync(join(import.meta.dir, "store.ts"), "utf8")
+      .split("\n")
+      .filter((line) => line.includes(OPERATOR_READ));
+    expect(marked.length).toBeGreaterThan(0);
+    expect(
+      marked.filter(
+        (line) => !line.includes(`FROM observations ${OPERATOR_READ}`),
+      ),
+    ).toEqual([]);
   });
 
   test("the view holds a column added to observations after it was created", async () => {
