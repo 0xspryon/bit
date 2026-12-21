@@ -9,7 +9,8 @@ A release is one file, `releases/bit-<version>.tgz`, that `bun add -g` installs 
 From a clean checkout of merged develop:
 
 ```sh
-bun run release 1.2.0
+cd /run/media/hbt/work/bit
+systemd-run --user --scope -q -p MemoryMax=2G -p MemorySwapMax=0 timeout 1800 bun run release 0.1.0
 ```
 
 It refuses a dirty tree, a version that is not semver, and a version whose tag exists.
