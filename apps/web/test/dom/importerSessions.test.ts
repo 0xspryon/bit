@@ -172,8 +172,7 @@ describe("the last-session strip", () => {
     // The newest one's tally, not the older one's "wrote nothing".
     expect(said).toContain("wrote 7 in · 3 out · 14 assets.");
     expect(said).not.toContain("ended without");
-    // Across the column, as D1 draws it under the empty state: there is no list or Add bar
-    // there for it to keep the 760px reading width of.
+    // Across the column, as D1 draws it under the empty state.
     expect(found?.className ?? "").toContain("wide");
     // Under the empty state, which is where D1 draws it.
     const empty = document.querySelector(".scope-empty");

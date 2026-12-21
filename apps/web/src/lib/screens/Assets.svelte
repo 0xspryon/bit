@@ -1439,13 +1439,9 @@
    * Add form can stay under them. PageFrame's body is itself the scroller, and a tab that
    * only grew to its content would push "Add an entry" off the bottom of a long list.
    *
-   * The tab is the page's whole column, and the 760px reading cap sits on each list and the
-   * Add bar rather than here. A cap here pinned every list to the column's left edge —
-   * which is where the rows belong — but it pinned the *empty state* with them, so the one
-   * centred composition on the tab was centred in the 760px the lists want rather than in
-   * the column the title and the Estate tab's empty state answer to: 140px left of centre
-   * on a 1040px column, and further left the wider the window. The empty state centres in
-   * `.lists`, which now spans the column.
+   * The tab is the page's whole column, and so are the lists, the Add bar and the importer
+   * strip (operator, 2026-12-21: the scope table runs full width; it was held to 760px). The
+   * empty state centres in `.lists`, which spans the column.
    */
   .scope {
     display: flex;
@@ -1489,9 +1485,6 @@
     flex: 0 1 auto;
     flex-direction: column;
     gap: var(--gap);
-    /* The reading width the lists are held to. See `.scope` for why it is here and not on
-       the tab. */
-    max-width: 760px;
     min-height: calc(
       var(--head) + var(--gap) + var(--lead) + var(--rows) * var(--row) +
         max(var(--rows) - 1, 0) * var(--row-gap)
@@ -1547,8 +1540,8 @@
     background: var(--overlay-hover);
   }
   .entry-value {
-    flex: none;
-    width: 200px;
+    /* A third of the row, so a long host reads on one line now the row is the column's width. */
+    flex: 0 0 clamp(200px, 33%, 480px);
     font: 500 13px/18px var(--font-mono);
     color: var(--text-base);
     overflow-wrap: anywhere;
@@ -1596,8 +1589,6 @@
     flex: none;
     flex-direction: column;
     gap: 10px;
-    /* The reading width the lists are held to; it sat on `.scope` before. See `.scope`. */
-    max-width: 760px;
     padding: 16px;
     border: 1px solid var(--border-base);
     border-radius: var(--radius-lg);
@@ -1802,8 +1793,6 @@
   .last-session {
     display: flex;
     flex: none;
-    /* The reading width the lists are held to; it sat on `.scope` before. See `.scope`. */
-    max-width: 760px;
     align-items: center;
     gap: 10px;
     padding: 11px 13px;
