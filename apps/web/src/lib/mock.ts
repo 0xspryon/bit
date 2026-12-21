@@ -167,7 +167,7 @@ export interface NavItem {
    *
    * **Not a count, and never shown as one.** It was `count`, and the rail read it as a
    * fallback whenever the real figure was unavailable — so a brand-new target with an
-   * empty database showed Findings 2, Evidence 9, Workers 2, Blockers 1 in its rail.
+   * empty database showed a placeholder count beside every undesigned section in its rail.
    * Invented numbers on an empty target are worse than no numbers: they put every real
    * figure beside them in doubt. The rail now shows only counts it has read
    * (`App.navCount`), and this stays what it always was — how many grey rows
@@ -181,7 +181,7 @@ export interface NavItem {
 /**
  * The rail, trimmed to the things being investigated.
  *
- * Eleven items rather than fifteen: Policy, Quota and Notifications are configuration and
+ * Ten items rather than fifteen (Evidence and Workers went in round obev): Policy, Quota and Notifications are configuration and
  * live under Settings, and Traffic and Reports wait for the flows that design them. Settings
  * and Help are the rail's footer, not entries here.
  */
@@ -209,20 +209,13 @@ export const navGroups: ReadonlyArray<{
       { id: "findings", label: "Findings", icon: "findings" },
       { id: "observations", label: "Observations", icon: "observations" },
       { id: "assets", label: "Assets", icon: "assets" },
-      {
-        id: "evidence",
-        label: "Evidence",
-        icon: "evidence",
-        placeholderRows: 9,
-      },
     ],
   },
   {
     label: "Operations",
     items: [
-      { id: "workers", label: "Workers", icon: "workers", placeholderRows: 2 },
-      // Between Workers and Blockers (A7 E6): how the machinery is behaving, next to the
-      // other two things that can need the operator.
+      // Before Blockers (A7 E6): how the machinery is behaving, next to the other thing
+      // that can need the operator. Workers was here until round obev removed it.
       { id: "agent-sessions", label: "Agent sessions", icon: "agent-sessions" },
       {
         id: "blockers",

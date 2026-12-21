@@ -112,7 +112,9 @@ import { GoalSettingsState } from "./goalSettings.svelte";
 import { AgentFolderState } from "./agentFolder.svelte";
 import { BriefFolderState } from "./briefFolder.svelte";
 import { FactsState } from "./facts.svelte";
+import { EventLogState } from "./eventLog.svelte";
 import { FindingsState } from "./findings.svelte";
+import { ObservationsState } from "./observations.svelte";
 import { ConstraintsState } from "./constraints.svelte";
 import { SurfaceGraphState } from "./surfaceGraph.svelte";
 import { TriageState } from "./triage.svelte";
@@ -349,7 +351,7 @@ export interface Scenario {
  * and no suffix — `2m`, `7h`, `6d`. "now" rather than `0s` because a target created a
  * moment ago reading `0s` looks like a missing value.
  */
-const relative = (at: number, now: number): string => {
+export const relative = (at: number, now: number): string => {
   const seconds = Math.max(0, Math.round((now - at) / 1000));
   if (seconds < 45) return "now";
   const minutes = Math.round(seconds / 60);
@@ -995,6 +997,47 @@ export class App {
       },
     }))(this),
   );
+  /**
+   * The Observations page (A17, round obev): the target's observations across every goal,
+   * read on arrival and re-read by live records.
+   */
+  readonly observations = new ObservationsState(
+    ((app: App) => ({
+      get client() {
+        return app.client;
+      },
+      get serverUrl() {
+        return app.serverUrl;
+      },
+      get viewTargetId() {
+        return app.viewTargetId;
+      },
+      signOut(reason: "expired") {
+        app.signOut(reason);
+      },
+    }))(this),
+  );
+  /** The Event log (A18, round obev): read on arrival; new events wait behind a pill. */
+  readonly eventLog = new EventLogState(
+    ((app: App) => ({
+      get client() {
+        return app.client;
+      },
+      get serverUrl() {
+        return app.serverUrl;
+      },
+      get viewTargetId() {
+        return app.viewTargetId;
+      },
+      signOut(reason: "expired") {
+        app.signOut(reason);
+      },
+    }))(this),
+  );
+  /** The pending re-read of the Observations page and the rail's count, or none. */
+  #observationsRefresh: (() => void) | undefined;
+  /** The pending read of new events behind the Event log, or none. */
+  #eventLogRefresh: (() => void) | undefined;
   /** Titles already read, by row key, which a refresh that asks for none keeps. */
   #agentTitles = new Map<string, string>();
   /** The newest read of the list: an older answer that lands after it is dropped. */
@@ -2924,6 +2967,12 @@ export class App {
         void this.surfaceGraph.refresh();
       else this.surfaceGraph.arrive(this.viewTargetId, {});
     }
+    // The Observations page and the Event log (round obev): the list as it was left, re-read.
+    // A link's own filters follow, from `applyPlace`.
+    if (id === "observations" && this.viewTargetId !== "")
+      this.observations.visit(this.viewTargetId);
+    if (id === "events" && this.viewTargetId !== "")
+      this.eventLog.visit(this.viewTargetId);
     // Read on every visit: workers propose constraints while the operator is elsewhere.
     if (id === "constraints" && this.viewTargetId !== "") {
       void this.constraints.load(this.viewTargetId);
@@ -2993,6 +3042,8 @@ export class App {
     this.briefFolder.clear();
     this.facts.clear();
     this.findings.clear();
+    this.observations.clear();
+    this.eventLog.clear();
     this.constraints.clear();
     this.surfaceGraph.clear();
     this.goalSettings.clear();
@@ -7571,6 +7622,8 @@ export class App {
     this.#refreshFactsFor(targetId, frame);
     this.#refreshConstraintsFor(targetId, frame);
     this.#refreshFindingsFor(targetId, frame);
+    this.#refreshObservationsFor(targetId, frame);
+    this.#refreshEventLogFor(targetId, frame);
     if (sessionFrame(frame)) this.#agentSessionsStale(targetId);
   }
 
@@ -7705,6 +7758,57 @@ export class App {
       if (this.navItem === "findings" && this.findings.openId !== "")
         void this.findings.reload();
     });
+  }
+
+  /**
+   * Re-reads the target's observations when the record says one was recorded or a
+   * positive's triage moved (round obev): the rail's count on any screen, and the
+   * Observations page — its list and its open record — when it is open. The same live path
+   * as {@link #refreshFindingsFor}: the record frame, debounced by {@link GOALS_REFRESH_MS},
+   * once the history has arrived.
+   */
+  #refreshObservationsFor(targetId: string, frame: LiveItem) {
+    if (!this.liveCaughtUp || this.viewTargetId !== targetId) return;
+    if (
+      frame.origin !== "record" ||
+      (frame.kind !== "observation.recorded" &&
+        !frame.kind.startsWith("triage."))
+    )
+      return;
+    if (this.#observationsRefresh !== undefined) return;
+    this.#observationsRefresh = this.countdown.after(GOALS_REFRESH_MS, () => {
+      this.#observationsRefresh = undefined;
+      if (this.viewTargetId !== targetId) return;
+      void this.#refreshCountsQuietly(targetId);
+      if (this.navItem === "observations") void this.observations.refresh();
+    });
+  }
+
+  /**
+   * Any record while the Event log is open (round obev): page 1 is read behind the rows on
+   * screen, for the "N new events" pill. Nothing the operator is reading moves.
+   */
+  #refreshEventLogFor(targetId: string, frame: LiveItem) {
+    if (!this.liveCaughtUp || this.viewTargetId !== targetId) return;
+    if (frame.origin !== "record" || this.navItem !== "events") return;
+    if (this.#eventLogRefresh !== undefined) return;
+    this.#eventLogRefresh = this.countdown.after(GOALS_REFRESH_MS, () => {
+      this.#eventLogRefresh = undefined;
+      if (this.viewTargetId !== targetId || this.navItem !== "events") return;
+      void this.eventLog.noteNew();
+    });
+  }
+
+  /**
+   * The rail's counts re-read without the "reading" state {@link refreshTarget} shows
+   * between two targets: the same target's numbers, one newer. A failed read keeps the
+   * counts it had.
+   */
+  async #refreshCountsQuietly(targetId: string): Promise<void> {
+    if (this.viewTargetId !== targetId) return;
+    const call = await this.client.target(this.serverUrl, targetId);
+    if (this.viewTargetId !== targetId || call._tag !== "Ok") return;
+    this.counts = call.value.counts;
   }
 
   /**

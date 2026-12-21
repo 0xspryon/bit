@@ -370,15 +370,14 @@ describe("a place that is reached across a round trip", () => {
 });
 
 describe("a section entry with a transcript read behind it", () => {
-  test("Back passes through /t/<id>/workers instead of bouncing off it", async () => {
+  test("Back passes through a section entry instead of bouncing off it", async () => {
     /*
      * The regression guard for the defect S4 found. `transcriptAttemptId` used to be
-     * cleared only by `reset()`, and `placeOf` reads the pair `navItem === "workers" &&
+     * cleared only by `reset()`, and `placeOf` read the pair `navItem === "workers" &&
      * transcriptAttemptId !== ""` — so once a transcript had been read, *every* arrival on
-     * Workers answered with the attempt. Traversing onto a plain `/t/alpha/workers` entry
-     * applied the section, `placeOf` returned the stale attempt, and the reflection pushed
-     * the attempt path straight back: Back could not pass that entry, in either direction,
-     * for the rest of the visit.
+     * Workers answered with the attempt, and Back could not pass that entry. Workers is gone
+     * (round obev); the guard stays, on another section: a section entry with a transcript
+     * read behind it is still the section.
      *
      * `toSection` now closes the transcript, as it already closed an open goal. The stack
      * below is built with a direct `loadTranscript` because that is the minimal way to
@@ -403,24 +402,19 @@ describe("a section entry with a transcript read behind it", () => {
       app.openTarget("alpha");
     });
     await act(() => {
-      app.toSection("workers");
+      app.toSection("facts");
     });
     await act(() => {
       void app.loadTranscript("alpha", "att_7");
     });
 
     const page = "/t/alpha/goals/goal_1/intents/int_1/attempts/att_7";
-    expect(history.entries).toEqual([
-      "/",
-      "/t/alpha",
-      "/t/alpha/workers",
-      page,
-    ]);
+    expect(history.entries).toEqual(["/", "/t/alpha", "/t/alpha/facts", page]);
 
     await traverse(-1);
 
     // The entry is reached and stays reached: no attempt in hand, so no attempt in the URL.
-    expect(history.here).toBe("/t/alpha/workers");
+    expect(history.here).toBe("/t/alpha/facts");
     expect(history.index).toBe(2);
     expect(history.length).toBe(4);
     expect(app.transcriptAttemptId).toBe("");

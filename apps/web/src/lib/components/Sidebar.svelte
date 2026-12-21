@@ -20,15 +20,10 @@
 
   let { app }: { app: App } = $props();
   /**
-   * The item the rail marks: the section, except on an attempt's transcript page
-   * (bug-forge C1), which is a goal's work and reads `target › Goals › goal › Attempt N`,
-   * so Goals is marked, as A7 marks a session's surface rather than where it was opened.
+   * The item the rail marks: the section. An attempt's transcript page (bug-forge C1) is a
+   * goal's work and is reached with the rail on Goals, so Goals is marked there too.
    */
-  let highlighted = $derived(
-    app.navItem === "workers" && app.transcriptAttemptId !== ""
-      ? "goals"
-      : app.navItem,
-  );
+  let highlighted = $derived(app.navItem);
 </script>
 
 <nav class="sidebar" aria-label="Target navigation">
