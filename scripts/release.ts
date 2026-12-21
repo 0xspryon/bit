@@ -4,7 +4,8 @@
  *
  * In order, stopping at the first failure:
  *
- * 1. Refuses a dirty tree, a version that is not semver, or one whose tag exists.
+ * 1. Refuses a dirty tree, a checkout not on develop, a version that is not semver, one
+ *    whose tag exists, or one whose `release/<version>` branch exists here or on origin.
  * 2. Builds the web app (unminified, `apps/web/vite.config.ts`).
  * 3. Bundles the CLI and the server's three entries in one `bun build`, with the version
  *    stamped in (`--define __BIT_RELEASE_VERSION__`, read by `apps/server/src/release.ts`:
@@ -15,9 +16,13 @@
  * 5. **Smoke test:** installs the package into a throwaway Bun prefix, runs `bit serve` on a
  *    throwaway config folder and port, checks health (with the version) and that `/` is the
  *    web app, and stops it.
- * 6. `bun pm pack` into `releases/`, a `.sha256` and `releases/bit-<version>.md` (the
- *    commit and the log since the previous release tag).
- * 7. Tags the commit `bit-v<version>`, locally. Never pushed.
+ * 6. `bun pm pack` into `releases/` and a `.sha256`.
+ * 7. Cuts `release/<version>` from develop with one commit: the version in the root
+ *    `package.json` and a `CHANGELOG.md` section (develop's first-parent log since the
+ *    previous release tag). Tags that commit `bit-v<version>`, locally, and fast-forwards
+ *    develop to it, so the next release starts from this changelog. Writes
+ *    `releases/bit-<version>.md` (the commit and the log since the previous tag).
+ * 8. Pushes `release/<version>` to origin. The tag is not pushed.
  *
  * The full gates are not re-run here: they belong to the work merged into develop.
  *
@@ -91,7 +96,28 @@ if (run(["git", "status", "--porcelain"]).trim() !== "") {
 if (run(["git", "tag", "--list", tag]).trim() !== "") {
   fail(`the tag ${tag} exists: this version was released already`);
 }
-const commit = run(["git", "rev-parse", "HEAD"]).trim();
+const current = run(["git", "rev-parse", "--abbrev-ref", "HEAD"]).trim();
+if (current !== "develop") {
+  fail(
+    `a release is cut from develop, and this checkout is on ${current}: git switch develop`,
+  );
+}
+const branch = `release/${version}`;
+if (run(["git", "branch", "--list", branch]).trim() !== "") {
+  fail(`the branch ${branch} exists here: this version was cut already`);
+}
+// Asked before anything is built, so an unreachable origin is known at once.
+if (
+  run([
+    "git",
+    "ls-remote",
+    "--heads",
+    "origin",
+    `refs/heads/${branch}`,
+  ]).trim() !== ""
+) {
+  fail(`origin already has the branch ${branch}`);
+}
 
 const work =
   process.env["BIT_RELEASE_WORK"] ??
@@ -305,6 +331,89 @@ const previous = run(["git", "tag", "--list", "bit-v*", "--sort=-creatordate"])
   .split("\n")
   .map((line) => line.trim())
   .find((line) => line !== "");
+
+/* ── 7. The release commit: version, changelog, branch, tag ──────────────────── */
+
+// develop's own line (merges and direct commits), not every commit of every round.
+const entries = run(
+  previous === undefined
+    ? ["git", "log", "--first-parent", "--format=- %s (%h)", "-n", "50", "HEAD"]
+    : [
+        "git",
+        "log",
+        "--first-parent",
+        "--format=- %s (%h)",
+        `${previous}..HEAD`,
+      ],
+).trimEnd();
+
+step(`cutting ${branch} from develop`);
+run(["git", "switch", "-c", branch]);
+
+const rootPackagePath = join(repositoryRoot, "package.json");
+const rootPackage = JSON.parse(readFileSync(rootPackagePath, "utf8")) as Record<
+  string,
+  unknown
+>;
+writeFileSync(
+  rootPackagePath,
+  `${JSON.stringify(
+    {
+      name: rootPackage["name"],
+      version,
+      ...Object.fromEntries(
+        Object.entries(rootPackage).filter(
+          ([key]) => key !== "name" && key !== "version",
+        ),
+      ),
+    },
+    null,
+    2,
+  )}\n`,
+);
+
+const changelogPath = join(repositoryRoot, "CHANGELOG.md");
+const changelog = existsSync(changelogPath)
+  ? readFileSync(changelogPath, "utf8")
+  : "# Changelog\n\nEach release of bit, newest first. `bun run release` writes it.\n";
+const section = [
+  `## ${version} (${new Date().toISOString().slice(0, 10)})`,
+  "",
+  previous === undefined
+    ? "First release. The last 50 changes on develop:"
+    : `Since ${previous}:`,
+  "",
+  entries,
+  "",
+].join("\n");
+const firstSection = changelog.indexOf("\n## ");
+writeFileSync(
+  changelogPath,
+  firstSection === -1
+    ? `${changelog.trimEnd()}\n\n${section}`
+    : `${changelog.slice(0, firstSection + 1)}${section}\n${changelog.slice(firstSection + 1)}`,
+);
+run(["bunx", "prettier", "--write", "package.json", "CHANGELOG.md"]);
+
+const unexpected = run(["git", "status", "--porcelain"])
+  .split("\n")
+  .map((line) => line.slice(3).trim())
+  .filter(
+    (path) => path !== "" && path !== "package.json" && path !== "CHANGELOG.md",
+  );
+if (unexpected.length > 0) {
+  fail(
+    `the build changed tracked files (${unexpected.join(", ")}); nothing was committed. You are on ${branch}: git switch develop, then look`,
+  );
+}
+run(["git", "add", "package.json", "CHANGELOG.md"]);
+run(["git", "commit", "--quiet", "-m", `release: bit ${version}`]);
+const commit = run(["git", "rev-parse", "HEAD"]).trim();
+run(["git", "tag", tag]);
+// develop keeps the version and the changelog, so the next release builds on them.
+run(["git", "switch", "--quiet", "develop"]);
+run(["git", "merge", "--quiet", "--ff-only", branch]);
+
 const log = run(
   previous === undefined
     ? ["git", "log", "--oneline", "-n", "50", "HEAD"]
@@ -331,9 +440,8 @@ writeFileSync(
   ].join("\n"),
 );
 
-/* ── 7. Tag, and tidy up ─────────────────────────────────────────────────────── */
+/* ── 8. Tidy up, and push the branch ─────────────────────────────────────────── */
 
-run(["git", "tag", tag]);
 const trash = Bun.which("bit-trash");
 if (trash !== null) {
   run([trash, work]);
@@ -344,4 +452,17 @@ console.log(`release: ${packed}`);
 console.log(
   `release:   ${packed}.sha256, ${join(releases, `bit-${version}.md`)}`,
 );
-console.log(`release:   tagged ${tag} (local; not pushed)`);
+console.log(
+  `release:   ${branch} at ${commit.slice(0, 8)} (package.json ${version}, CHANGELOG.md), tagged ${tag} (local), develop moved to it`,
+);
+step(`pushing ${branch} to origin`);
+const pushed = Bun.spawnSync(
+  ["git", "push", "--quiet", "--set-upstream", "origin", branch],
+  { cwd: repositoryRoot, stdout: "pipe", stderr: "pipe" },
+);
+if (pushed.exitCode !== 0) {
+  fail(
+    `the release is built, committed and tagged, but pushing ${branch} failed (${String(pushed.exitCode)}): ${pushed.stderr.toString().trim()}. Push it yourself: git push -u origin ${branch}`,
+  );
+}
+console.log(`release:   pushed ${branch} to origin (the tag stays local)`);

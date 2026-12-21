@@ -23,9 +23,12 @@
   `HUNT_ROOT` as both). **Never let a test, recipe or live check reach `~/.bit`** or the
   real Bun global prefix: use `--config-dir <throwaway>` and `BUN_INSTALL=<throwaway>`.
 - Release routine (`docs/release.md`): from a clean, merged develop,
-  `bun run release <version>` builds, smoke-tests and tags `releases/bit-<version>.tgz`;
+  `bun run release <version>` builds and smoke-tests `releases/bit-<version>.tgz`, then cuts
+  `release/<version>` from develop (version in `package.json`, a `CHANGELOG.md` section),
+  tags it `bit-v<version>`, fast-forwards develop to it and pushes that branch to origin;
   first install `bun add -g releases/bit-<version>.tgz && bit start`, later
-  `bit upgrade releases/bit-<version>.tgz`. Tags stay local; nothing is pushed.
+  `bit upgrade releases/bit-<version>.tgz`. The tag and develop stay local: the release
+  branch is the one thing a release pushes.
 - Keep TypeScript strict and ESM. Verify Effect v4 APIs against installed types;
   v3 examples are not reliable. Use Effect Schema, not a direct Zod dependency.
 - The Effect devtools are advisory and sit beside the gates, not inside them.

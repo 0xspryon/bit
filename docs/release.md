@@ -13,13 +13,25 @@ cd /run/media/hbt/work/bit
 systemd-run --user --scope -q -p MemoryMax=2G -p MemorySwapMax=0 timeout 1800 bun run release 0.1.0
 ```
 
-It refuses a dirty tree, a version that is not semver, and a version whose tag exists.
-Then it builds the web app, bundles the CLI and the server with the version stamped in,
-packs the package, and **smoke-tests it**: it installs it into a throwaway Bun prefix, runs
+It refuses a dirty tree, a checkout not on develop, a version that is not semver, a version
+whose tag exists, and one whose `release/<version>` branch exists here or on origin. Then it
+builds the web app, bundles the CLI and the server with the version stamped in, packs the
+package, and **smoke-tests it**: it installs it into a throwaway Bun prefix, runs
 `bit serve` on a throwaway folder, and checks that health reports the version and that `/`
-is the web app. Only a package that passed lands in `releases/`, beside its `.sha256` and
-`bit-<version>.md` (the commit and the log since the previous `bit-v*` tag). The commit is
-tagged `bit-v<version>` locally; nothing is pushed.
+is the web app. Only a package that passed lands in `releases/`, beside its `.sha256`.
+
+Then it records the release in git:
+
+1. It cuts the branch `release/<version>` from develop, with one commit, `release: bit <version>`.
+   That commit writes the version into the root `package.json` and adds a section to
+   `CHANGELOG.md`, newest first: develop's own history (its merges and direct commits)
+   since the previous `bit-v*` tag, or its last 50 changes for the first release.
+2. It tags that commit `bit-v<version>`. The tag stays local.
+3. It fast-forwards develop to that commit, so develop carries the version and the changelog
+   and the next release adds to them. develop itself is not pushed.
+4. It writes `releases/bit-<version>.md` (the commit and the log since the previous tag).
+5. It pushes `release/<version>` to origin. If the push fails, everything above is kept and it
+   prints the `git push -u origin release/<version>` to run.
 
 `BIT_RELEASE_WORK` moves the work folder (default: `bit-release-work/<version>` beside the
 repository), and `BIT_RELEASE_SMOKE_PORT` fixes the smoke test's port.
