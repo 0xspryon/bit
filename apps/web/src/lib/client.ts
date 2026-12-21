@@ -258,6 +258,9 @@ export const REFUSAL_TAGS = new Set([
   // — a blank reason, or one already withdrawn in another tab (findings loop F6a): the page
   // says so in the server's sentence.
   "FindingNotFound",
+  // An observation this target does not hold — a stale `?o=` link on the Observations page:
+  // the panel says so in the server's sentence instead of the record.
+  "ObservationNotFound",
   "FindingWithdrawRefused",
   // A decision on a report whose review failed that cannot be taken (findings loop F6b):
   // it is no longer waiting, a Return without notes, or a re-run already started.
