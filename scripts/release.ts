@@ -434,7 +434,7 @@ writeFileSync(
     log.trimEnd(),
     "```",
     "",
-    "Install: `bun add -g releases/bit-" + version + ".tgz`, then `bit start`.",
+    `Install: \`bun add -g ${packed}\`, then \`bit start\`.`,
     "Upgrade: `bit upgrade releases/bit-" + version + ".tgz`.",
     "",
   ].join("\n"),
@@ -466,3 +466,6 @@ if (pushed.exitCode !== 0) {
   );
 }
 console.log(`release:   pushed ${branch} to origin (the tag stays local)`);
+console.log(
+  `release: install with  bun add -g ${packed}  (first time, then bit start), or  bit upgrade ${packed}`,
+);

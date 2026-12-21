@@ -39,9 +39,14 @@ repository), and `BIT_RELEASE_SMOKE_PORT` fixes the smoke test's port.
 ## Installing
 
 ```sh
-bun add -g releases/bit-1.2.0.tgz
+bun add -g "$PWD/releases/bit-1.2.0.tgz"
 bit start
 ```
+
+Give `bun add -g` an absolute path. Bun 1.4.3 refuses a relative one
+(`Invalid dependency name "./releases/…"`).
+`bun run release` prints the exact command. `bit upgrade` takes a relative path: it
+resolves it itself.
 
 The first `bit start` writes `~/.bit/bit.env`: every setting, commented out. It then starts
 the service and prints the URL and **the generated browser password, once**. That password

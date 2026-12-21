@@ -26,7 +26,8 @@
   `bun run release <version>` builds and smoke-tests `releases/bit-<version>.tgz`, then cuts
   `release/<version>` from develop (version in `package.json`, a `CHANGELOG.md` section),
   tags it `bit-v<version>`, fast-forwards develop to it and pushes that branch to origin;
-  first install `bun add -g releases/bit-<version>.tgz && bit start`, later
+  first install `bun add -g "$PWD/releases/bit-<version>.tgz" && bit start` (an absolute
+  path: Bun refuses a relative one in `add -g`), later
   `bit upgrade releases/bit-<version>.tgz`. The tag and develop stay local: the release
   branch is the one thing a release pushes.
 - Keep TypeScript strict and ESM. Verify Effect v4 APIs against installed types;
