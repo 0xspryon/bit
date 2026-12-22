@@ -651,3 +651,77 @@ describe("a gRPC method, native and under a REST prefix (ptree measurement 2)", 
     );
   });
 });
+
+describe("an MCP tool (ptree measurement 2, step 5)", () => {
+  const MCP = `POST ${HOST}/mcp`;
+  const READ = carried("/mcp", "mcp", "tools/call vault_read", {
+    members: ["body: vault_pin"],
+  });
+  const NODES = [
+    HOST,
+    `${HOST}/mcp`,
+    MCP,
+    `${MCP} mcp:tools/call`,
+    `${MCP} mcp:tools/call vault_read`,
+    `${MCP} mcp:tools/call vault_read body: vault_pin`,
+  ];
+  let id = "";
+
+  beforeAll(async () => {
+    const answer = await call(
+      "record_observation",
+      observation(
+        "op-mcp-siblings",
+        [
+          carried("/mcp", "mcp", "tools/call vault_list"),
+          carried("/mcp", "mcp", "tools/call notes_search"),
+          carried("/mcp", "mcp", "prompts/get summary"),
+        ],
+        HOST,
+      ),
+      two,
+    );
+    expect(answer.isError ? answer.text : "recorded").toBe("recorded");
+  });
+
+  test("without a node it is refused with the host, the transport, the MCP method, the tool and the member", async () => {
+    expect(await refusedRecord("op-mcp", [READ])).toEqual(NODES);
+  });
+
+  test("a sibling tool, another MCP method and another endpoint are refused with the same list", async () => {
+    for (const node of [
+      `${MCP} mcp:tools/call vault_list`,
+      `${MCP} mcp:tools/call notes_search`,
+      `${MCP} mcp:prompts/get`,
+      GQL,
+    ])
+      expect(await refusedRecord("op-mcp", [READ], node)).toEqual(NODES);
+  });
+
+  test("the MCP method is taken and covers every tool; each listed node is spelled as the tree prints it", async () => {
+    const answer = await recorded("op-mcp", [READ], `${MCP} mcp:tools/call`);
+    id = answer.id;
+    expect(answer.placed).toBe(receipt(`${MCP} mcp:tools/call`, 3, 1, id));
+    const printed = await tree();
+    for (const node of NODES) expect(printed).toContain(node);
+    expect(await above(`${MCP} mcp:tools/call vault_list`)).toContain(
+      `${id} @ ${MCP} mcp:tools/call`,
+    );
+    expect(await above(`${MCP} mcp:prompts/get summary`)).not.toContain(
+      `${id} @ ${MCP} mcp:tools/call`,
+    );
+  });
+
+  test("it moves to the tool and its member; the prompts method is refused with its nodes", async () => {
+    expect(await moved(id, `${MCP} mcp:tools/call vault_read`)).toBe(
+      receipt(`${MCP} mcp:tools/call vault_read`, 1, 1, id),
+    );
+    expect(
+      await moved(id, `${MCP} mcp:tools/call vault_read body: vault_pin`),
+    ).toBe(
+      receipt(`${MCP} mcp:tools/call vault_read body: vault_pin`, 1, 1, id),
+    );
+    expect(await refusedMove(id, `${MCP} mcp:prompts/get`)).toEqual(NODES);
+    expect(await moved(id, MCP)).toBe(receipt(MCP, 4, 1, id));
+  });
+});
