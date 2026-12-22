@@ -288,6 +288,14 @@ const stored = (observationId: string) =>
       ),
   );
 
+/** Its asset links as the Observations panel reads them: each asset with the node it is on. */
+const links = (observationId: string) =>
+  withStore((store) =>
+    store
+      .targetObservationDetail(observationId)
+      .pipe(Effect.map((detail) => JSON.stringify(detail?.assets))),
+  );
+
 let overviewId = "";
 let adminId = "";
 
@@ -528,6 +536,7 @@ describe("every read by node reads the placement (round ptree)", () => {
 describe("move_observation (round ptree)", () => {
   test("the session that recorded it moves it: only the node changes, and the move is an event", async () => {
     const before = await stored(adminId);
+    const linksBefore = await links(adminId);
     const answer = await call("move_observation", {
       observation_id: adminId,
       node: `${HOST}/api`,
@@ -546,6 +555,9 @@ describe("move_observation (round ptree)", () => {
     );
     // The claim, outcome, evidence, links and triage read back exactly as before.
     expect(await stored(adminId)).toBe(before);
+    // Its asset links stay where they were: the operations it tested still read it.
+    expect(await links(adminId)).toBe(linksBefore);
+    expect(await onNode(`GET ${HOST}/api/admin/users`)).toContain(adminId);
     expect(await placedOn(adminId)).toBe(`${HOST}/api`);
     expect(await onNode(`${HOST}/api/admin`)).toEqual([]);
     expect(await onNode(`${HOST}/api`)).toEqual([adminId]);
