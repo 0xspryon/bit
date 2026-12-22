@@ -70,6 +70,7 @@ import {
   type MemberIdentity,
   type ObservationAssetRelation,
   type OperationIdentity,
+  type SurfaceNodeStep,
   type SurfaceNodeView,
   type SurfaceStructureNode,
 } from "@bit/contracts";
@@ -459,6 +460,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
             (SELECT COUNT(*) FROM surface_nodes WHERE parent_id = ${nodeId}) AS children,
             (SELECT COUNT(*) FROM surface_node_assets WHERE node_id = ${nodeId}) AS assets,
             (SELECT COUNT(*) FROM observation_nodes WHERE node_id = ${nodeId})
+              + (SELECT COUNT(*) FROM observation_placements WHERE node_id = ${nodeId})
               AS observations,
             (SELECT COUNT(*) FROM constraints WHERE node_id = ${nodeId}
                 AND status IN ('pending', 'operator_review', 'approved')) AS constraints,
@@ -523,6 +525,17 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
   const readableGoalIds = deps.readableGoals;
 
   /**
+   * What an observation is **on**, for every read of observations by node: the nodes its
+   * tested links landed on, and the node its worker placed it on (round ptree) — a
+   * namespace no asset hangs on among them, which is how a claim about `/api/admin` is read
+   * on `/api/admin` and, by the ancestor read, from every node below it.
+   */
+  const testedOrPlaced = sql`(SELECT observation_id, node_id FROM observation_nodes
+                               WHERE relation = 'tested'
+                              UNION
+                              SELECT observation_id, node_id FROM observation_placements)`;
+
+  /**
    * The observations of some goals (a goal and those it reads) on some nodes: one row per
    * (observation, node), by sequence. An observation is on the nodes it **tested**. One that
    * only passed through a node — every observation logs in — is not on it, or the login node
@@ -538,10 +551,10 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
       readonly node_id: string;
     }>`SELECT DISTINCT o.id AS observation_id, o.sequence AS sequence,
               n.node_id AS node_id
-         FROM observation_nodes n
+         FROM ${testedOrPlaced} n
          JOIN counted_observations o ON o.id = n.observation_id
          JOIN intents i ON i.id = o.intent_id
-        WHERE i.goal_id IN ${sql.in(goalIds)} AND n.relation = 'tested'
+        WHERE i.goal_id IN ${sql.in(goalIds)}
           AND n.node_id IN ${sql.in(nodeIds)}
         ORDER BY o.sequence, n.node_id`;
 
@@ -557,10 +570,10 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     }),
     execute: (goalIds) =>
       sql`SELECT DISTINCT n.node_id AS node_id, n.observation_id AS observation_id
-            FROM observation_nodes n
+            FROM ${testedOrPlaced} n
             JOIN counted_observations o ON o.id = n.observation_id
             JOIN intents i ON i.id = o.intent_id
-           WHERE i.goal_id IN ${sql.in(goalIds)} AND n.relation = 'tested'`,
+           WHERE i.goal_id IN ${sql.in(goalIds)}`,
   });
 
   /**
@@ -625,18 +638,20 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     }),
     execute: (targetId) =>
       sql`SELECT DISTINCT n.node_id AS node_id, n.observation_id AS observation_id
-            FROM observation_nodes n
+            FROM (SELECT observation_id, node_id FROM observation_nodes
+                  UNION SELECT observation_id, node_id FROM observation_placements) n
             JOIN counted_observations o ON o.id = n.observation_id
            WHERE o.target_id = ${targetId}`,
   });
 
-  /** The nodes one asset's observation rows sit on. */
+  /** The nodes one asset's observation rows sit on, its placements' (ptree) among them. */
   const selectAssetObservationNodes = SqlSchema.findAll({
     Request: Schema.String,
     Result: Schema.Struct({ node_id: Schema.String }),
     execute: (assetId) =>
-      sql`SELECT DISTINCT node_id FROM observation_nodes
-           WHERE asset_id = ${assetId}`,
+      sql`SELECT node_id FROM observation_nodes WHERE asset_id = ${assetId}
+          UNION
+          SELECT node_id FROM observation_placements WHERE asset_id = ${assetId}`,
   });
 
   /** A goal's observation → node rows, in the order each observation's links were sent. */
@@ -961,6 +976,11 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     );
     yield* inTx(
       sql`DELETE FROM observation_nodes
+           WHERE asset_id = ${assetId} AND node_id = ${from}`,
+    );
+    // A placement made through that asset goes with it (round ptree): one per observation.
+    yield* inTx(
+      sql`UPDATE observation_placements SET node_id = ${to}
            WHERE asset_id = ${assetId} AND node_id = ${from}`,
     );
   });
@@ -1564,6 +1584,309 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
       refused: `about '${input.about}' names neither a member this observation's assets name${keys.length === 0 ? " (they name none: list it in that asset entry's members)" : ` (they name ${keys.join(", ")})`} nor a node of the surface tree${found.failure.nearest.length === 0 ? "" : ` (the nearest: ${found.failure.nearest.join("; ")})`}`,
     };
   });
+
+  /* ── Where an observation's claim sits (round ptree) ───────────────────── */
+
+  const selectAssetId = SqlSchema.findOneOption({
+    Request: Schema.Struct({
+      targetId: Schema.String,
+      kind: Schema.String,
+      identity: Schema.String,
+    }),
+    Result: Schema.Struct({ id: Schema.String }),
+    execute: ({ targetId, kind, identity }) =>
+      sql`SELECT id FROM assets
+           WHERE target_id = ${targetId} AND kind = ${kind}
+             AND identity = ${identity}`,
+  });
+
+  const stepOf = (node: LoadedNode): SurfaceNodeStep => ({
+    level: node.level,
+    protocol: node.protocol,
+    key: node.key,
+  });
+
+  /**
+   * The REST namespaces one URL path is, or will be, under a host — read, never written:
+   * the steps {@link ensureRestNamespaces} would take, by the same rules in the same order
+   * (an operator's rule, the parent's inferred template for an id-like segment, a child by
+   * key), with a new literal or template from the first segment nothing holds yet.
+   */
+  const namespaceStepsOf = Effect.fnUntraced(function* (
+    tree: LoadedTree,
+    hostId: string | undefined,
+    path: string,
+  ) {
+    const steps: SurfaceNodeStep[] = [];
+    let at = hostId;
+    for (const segment of pathSegments(path)) {
+      const { key, inferred } = segmentKeyOf(segment);
+      if (at !== undefined) {
+        const rule = yield* inTx(selectRule({ parentId: at, segment }));
+        const ruled = Option.isSome(rule)
+          ? tree.nodes.get(rule.value.node_id)
+          : undefined;
+        const template = inferred
+          ? (tree.children.get(at) ?? []).find((child) => child.inferred)
+          : undefined;
+        const existing =
+          ruled ??
+          template ??
+          (tree.children.get(at) ?? []).find((child) => child.key === key);
+        if (existing !== undefined) {
+          steps.push(stepOf(existing));
+          at = existing.id;
+          continue;
+        }
+        at = undefined;
+      }
+      steps.push({ level: "namespace", protocol: "rest", key });
+    }
+    return steps;
+  });
+
+  /**
+   * The paths of every node on the way to what one observation's asset links are recorded
+   * on (round ptree), host first, each once, in the order sent — read before anything is
+   * written: the host, each namespace on the way down, the operation (an endpoint's method,
+   * or a declared operation and the nodes above it) and each member an entry names. What
+   * `record_observation`'s `node` may name. An asset already placed is read where it hangs;
+   * one not yet recorded, where its write will put it.
+   */
+  const placementCandidates = Effect.fnUntraced(function* (input: {
+    readonly targetId: string;
+    readonly links: readonly {
+      readonly identity: AssetIdentity;
+      readonly operations: readonly OperationIdentity[];
+      readonly members: readonly {
+        readonly member: MemberIdentity;
+        readonly operation: string | undefined;
+      }[];
+    }[];
+  }) {
+    const tree = yield* loadTree(input.targetId);
+    const chains: SurfaceNodeStep[][] = [];
+    for (const link of input.links) {
+      const hostKey = surfaceHostKeyOf(link.identity);
+      const hostId = tree.hosts.find((host) => host.key === hostKey)?.id;
+      const hostStep: SurfaceNodeStep = {
+        level: "host",
+        protocol: null,
+        key: hostKey,
+      };
+      const stored = yield* inTx(
+        selectAssetId({
+          targetId: input.targetId,
+          kind: link.identity.kind,
+          identity: link.identity.identity,
+        }),
+      );
+      const placed = Option.isSome(stored)
+        ? yield* inTx(selectPlacement(stored.value.id))
+        : Option.none<NodeRow>();
+      const own: SurfaceNodeStep[] = Option.isSome(placed)
+        ? tree.chainOf(placed.value.id).map(stepOf)
+        : link.identity.kind === "host" ||
+            link.identity.path === null ||
+            link.identity.method === null
+          ? [hostStep]
+          : [
+              hostStep,
+              ...(yield* namespaceStepsOf(tree, hostId, link.identity.path)),
+              { level: "operation", protocol: "rest", key: link.identity.method },
+            ];
+      chains.push(own);
+      const declared = new Map<string, SurfaceNodeStep[]>();
+      for (const operation of link.operations) {
+        if (operation.steps.length === 0 || link.identity.kind === "host")
+          continue;
+        const below = operation.steps.map(
+          (step): SurfaceNodeStep => ({
+            level: step.level,
+            protocol: operation.protocol,
+            key: step.key,
+          }),
+        );
+        const chain =
+          operation.protocol === "grpc"
+            ? [
+                hostStep,
+                ...(operation.prefix === ""
+                  ? []
+                  : yield* namespaceStepsOf(tree, hostId, operation.prefix)),
+                ...below,
+              ]
+            : [...own, ...below];
+        chains.push(chain);
+        declared.set(`${operation.protocol}:${operation.key}`, chain);
+      }
+      for (const named of link.members) {
+        const parent = memberHangsOnHost(named.member.kind)
+          ? [hostStep]
+          : named.operation === undefined
+            ? own
+            : (declared.get(named.operation) ?? own);
+        chains.push([
+          ...parent,
+          { level: "member", protocol: "rest", key: named.member.key },
+        ]);
+      }
+    }
+    const paths: string[] = [];
+    for (const chain of chains)
+      for (let end = 1; end <= chain.length; end += 1) {
+        const path = surfaceNodePath(chain.slice(0, end));
+        if (!paths.includes(path)) paths.push(path);
+      }
+    return paths as readonly string[];
+  });
+
+  const selectObservationPlacement = SqlSchema.findOneOption({
+    Request: Schema.String,
+    Result: Schema.Struct({ node_id: Schema.String }),
+    execute: (observationId) =>
+      sql`SELECT node_id FROM observation_placements
+           WHERE observation_id = ${observationId}`,
+  });
+
+  const selectObservationLinkRows = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: Schema.Struct({
+      node_id: Schema.String,
+      asset_id: Schema.String,
+      relation: Schema.Literals(["tested", "used"]),
+    }),
+    execute: (observationId) =>
+      sql`SELECT node_id, asset_id, relation FROM observation_nodes
+           WHERE observation_id = ${observationId}
+           ORDER BY position, node_id`,
+  });
+
+  /**
+   * Places one observation on the node a path names (round ptree), in the caller's
+   * transaction: the observation's own placement, written or replaced. Only a node on the
+   * way to what its asset links are recorded on is taken — the host, a namespace on the way
+   * down, the operation, a member an entry named — read from its stored rows, so it holds
+   * for `record_observation` after its links are written and for `move_observation` alike.
+   * Otherwise `refused`, with the paths it takes. Nothing about the observation but its
+   * placement changes; a node the old placement alone held goes if nothing else does.
+   */
+  const placeObservation = Effect.fnUntraced(function* (input: {
+    readonly targetId: string;
+    readonly observationId: string;
+    readonly path: string;
+    readonly at: number;
+  }) {
+    const tree = yield* loadTree(input.targetId);
+    const rows = yield* inTx(selectObservationLinkRows(input.observationId));
+    const accepted: {
+      readonly path: string;
+      readonly nodeId: string;
+      readonly assetId: string;
+    }[] = [];
+    // A tested link first: the asset a split takes the placement with is one it tested.
+    for (const row of [
+      ...rows.filter((each) => each.relation === "tested"),
+      ...rows.filter((each) => each.relation === "used"),
+    ])
+      for (const node of tree.chainOf(row.node_id))
+        if (!accepted.some((each) => each.nodeId === node.id))
+          accepted.push({
+            path: tree.pathOf(node.id),
+            nodeId: node.id,
+            assetId: row.asset_id,
+          });
+    const ordered = [...accepted].sort(
+      (a, b) =>
+        tree.chainOf(a.nodeId).length - tree.chainOf(b.nodeId).length ||
+        a.path.localeCompare(b.path),
+    );
+    const wanted = normalisedPath(input.path);
+    // An asset's own raw path names the node it hangs on, as in every read (`nodeAt`).
+    const holder = tree.assets.find((asset) => asset.raw.includes(wanted));
+    const hit =
+      accepted.find((each) => each.path === wanted) ??
+      (holder === undefined
+        ? undefined
+        : accepted.find((each) => each.nodeId === holder.nodeId));
+    if (hit === undefined) {
+      const refusal: {
+        readonly refused: string;
+        readonly accepted: readonly string[];
+      } = { refused: wanted, accepted: ordered.map((each) => each.path) };
+      return refusal;
+    }
+    const before = yield* inTx(selectObservationPlacement(input.observationId));
+    const from = Option.isSome(before)
+      ? tree.pathOf(before.value.node_id)
+      : null;
+    yield* inTx(sql`INSERT INTO observation_placements
+        (observation_id, node_id, asset_id, placed_at)
+      VALUES (${input.observationId}, ${hit.nodeId}, ${hit.assetId}, ${input.at})
+      ON CONFLICT (observation_id) DO UPDATE SET
+        node_id = excluded.node_id, asset_id = excluded.asset_id,
+        placed_at = excluded.placed_at`);
+    if (Option.isSome(before) && before.value.node_id !== hit.nodeId)
+      yield* pruneUp(before.value.node_id);
+    const moved: { readonly from: string | null; readonly to: string } = {
+      from,
+      to: hit.path,
+    };
+    return moved;
+  });
+
+  /**
+   * What a placement covers (round ptree): the operations under the node it is on, and how
+   * many of them the observation's tested links landed on. A member covers what its parent
+   * covers: a cookie the host's operations, a query parameter its operation. A tested link
+   * on a member counts its operation; one on a host counts none.
+   */
+  const placementReceipt = Effect.fnUntraced(function* (input: {
+    readonly targetId: string;
+    readonly observationId: string;
+  }) {
+    const placed = yield* inTx(selectObservationPlacement(input.observationId));
+    if (Option.isNone(placed)) return undefined;
+    const tree = yield* loadTree(input.targetId);
+    const chain = tree.chainOf(placed.value.node_id);
+    const base = [...chain].reverse().find((node) => node.level !== "member");
+    const under = new Set<string>();
+    const stack = base === undefined ? [] : [base.id];
+    while (stack.length > 0) {
+      const id = stack.pop() ?? "";
+      under.add(id);
+      for (const child of tree.children.get(id) ?? []) stack.push(child.id);
+    }
+    const covers = [...under].filter(
+      (id) => tree.nodes.get(id)?.level === "operation",
+    ).length;
+    const tested = new Set<string>();
+    for (const row of yield* inTx(
+      selectObservationLinkRows(input.observationId),
+    )) {
+      if (row.relation !== "tested") continue;
+      const operation = [...tree.chainOf(row.node_id)]
+        .reverse()
+        .find((node) => node.level === "operation");
+      if (operation !== undefined && under.has(operation.id))
+        tested.add(operation.id);
+    }
+    return {
+      path: tree.pathOf(placed.value.node_id),
+      covers,
+      tested: tested.size,
+    };
+  });
+
+  /** The path of the node one observation is placed on, or null (round ptree). */
+  const observationPlacement = Effect.fn("SurfaceStore.observationPlacement")(
+    function* (observationId: string) {
+      const placed = yield* query(selectObservationPlacement(observationId));
+      return Option.isNone(placed)
+        ? null
+        : yield* nodePath(placed.value.node_id);
+    },
+  );
 
   /* ── Reads ─────────────────────────────────────────────────────────────── */
 
@@ -2334,6 +2657,11 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
              WHERE node_id = ${from}`,
       );
       yield* inTx(sql`DELETE FROM observation_nodes WHERE node_id = ${from}`);
+      // A claim placed on the node is on the one that survives (round ptree).
+      yield* inTx(
+        sql`UPDATE observation_placements SET node_id = ${into}
+             WHERE node_id = ${from}`,
+      );
       // A question about the node is about the one that survives (encv).
       yield* inTx(
         sql`UPDATE observation_dimensions SET node_id = ${into}
@@ -2819,6 +3147,13 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     linkObservationNodes,
     /** The node an untested dimension is about; inside the caller's transaction. */
     dimensionNode,
+    /** The nodes an observation's links name, read before its write; inside the caller's. */
+    placementCandidates,
+    /** Places one observation on a node; inside the caller's transaction. */
+    placeObservation,
+    /** What one observation's placement covers; inside the caller's transaction. */
+    placementReceipt,
+    observationPlacement,
     surfaceTree,
     assetMembers,
     resolveSurfacePath,

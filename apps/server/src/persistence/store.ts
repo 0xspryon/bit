@@ -60,6 +60,9 @@ import {
   ImportAssetResult,
   RecordAssetResult,
   RecordObservationResult,
+  misplacedNodeRefusal,
+  placementLine,
+  type MoveObservationResult,
   EndAttemptResult,
   InconclusiveReason,
   IntentKind,
@@ -4619,6 +4622,50 @@ const makeStore = Effect.fnUntraced(function* () {
       );
     }
 
+    // Where its claim sits (round ptree): the node it named, on the path of what its links
+    // were just recorded on. Checked before the write (`refuseMisplacedNode`); a positive
+    // that settles after the tree moved under it is recorded unplaced rather than lost, and
+    // its receipt says so.
+    let placed: string | undefined;
+    if (input.node !== undefined) {
+      const placing = yield* surfaceOperations.placeObservation({
+        targetId: worker.targetId,
+        observationId,
+        path: input.node,
+        at: recordedAt,
+      });
+      if ("refused" in placing) {
+        const detail = misplacedNodeRefusal({
+          node: placing.refused,
+          accepted: placing.accepted,
+          consequence:
+            triage === undefined ? "Nothing was recorded" : "It was not placed",
+          again:
+            triage === undefined
+              ? "Send the observation again under the same operation_id with one of them as node."
+              : `Place it with move_observation(observation_id: "${observationId}", node: <one of them>).`,
+        });
+        if (triage === undefined)
+          return yield* new MutationError({ reason: "invalid", detail });
+        yield* Effect.logWarning(
+          "a triaged positive's node was no longer on its links' paths when it settled; it was recorded unplaced",
+          { observationId, node: placing.refused },
+        );
+        placed = `not placed: ${detail}`;
+      } else {
+        const receipt = yield* surfaceOperations.placementReceipt({
+          targetId: worker.targetId,
+          observationId,
+        });
+        placed = placementLine({
+          path: receipt?.path ?? placing.to,
+          covers: receipt?.covers ?? 0,
+          tested: receipt?.tested ?? 0,
+          observationId,
+        });
+      }
+    }
+
     // The stored proxy requests it cites (findings loop F4), in the order given: plain
     // data, kept as sent.
     for (const [position, request] of (input.requests ?? []).entries()) {
@@ -4636,6 +4683,7 @@ const makeStore = Effect.fnUntraced(function* () {
       replayed: false,
       provenance,
       ...(input.assets === undefined ? {} : { assets: linked }),
+      ...(placed === undefined ? {} : { placed }),
       ...(triage === undefined ? {} : { triage }),
     };
 
@@ -4693,6 +4741,184 @@ const makeStore = Effect.fnUntraced(function* () {
     // result, never in it: the receipt replays the result, and the caller tells them once.
     return { result, treeChanges };
   });
+
+  /**
+   * Refuses an observation whose `node` is not on the path of a url it lists (round ptree),
+   * naming the nodes it takes — before anything is written and before a triage run is
+   * spent. The nodes are read, not written: where each listed asset hangs, or where its
+   * write will put it ({@link SurfaceOperations.placementCandidates}). A call that names no
+   * node passes here: the tool refuses one that lists assets without it, and the store
+   * places such an observation nowhere — nothing is filled in from the intent.
+   *
+   * Its own step and not part of {@link checkedObservation}, for the reason
+   * {@link refuseContradictingOperations} is: a triaged positive settles after the tree may
+   * have moved, and its placement is then made from what was written (see `insertObservation`).
+   */
+  const refuseMisplacedNode = Effect.fnUntraced(function* (
+    worker: AttemptCaller,
+    input: RecordObservationInput,
+  ) {
+    if (input.node === undefined) return;
+    const accepted = yield* nodeCandidates(worker.targetId, input.assets ?? []);
+    const wanted = input.node.trim().replace(/\s+/gu, " ");
+    if (accepted.paths.includes(wanted) || accepted.raw.includes(wanted))
+      return;
+    return yield* new MutationError({
+      reason: "invalid",
+      detail: misplacedNodeRefusal({
+        node: wanted,
+        accepted: accepted.paths,
+        consequence: "Nothing was recorded",
+        again:
+          "Send the observation again under the same operation_id with one of them as node.",
+      }),
+    });
+  });
+
+  /**
+   * The nodes an observation listing these assets may be placed on (round ptree), and the
+   * raw `METHOD host:port/path` of each endpoint, which names the node it hangs on as it
+   * does in every read.
+   */
+  const nodeCandidates = Effect.fnUntraced(function* (
+    targetId: string,
+    assets: readonly ObservationAssetInput[],
+  ) {
+    const links = yield* resolveObservationAssets(assets);
+    const paths = yield* surfaceOperations.placementCandidates({
+      targetId,
+      links: links.map((link) => ({
+        identity: link.identity,
+        operations: link.operations,
+        members: link.members,
+      })),
+    });
+    const raw = links.flatMap((link) =>
+      link.identity.path === null || link.identity.method === null
+        ? []
+        : [
+            `${link.identity.method} ${surfaceHostKeyOf(link.identity)}${link.identity.path}`,
+          ],
+    );
+    return { paths, raw };
+  });
+
+  /**
+   * What `record_observation` names when a call lists assets and no node (round ptree): the
+   * nodes it takes for those assets, or none when a url cannot be read — the call is then
+   * refused for that url as well, once it names a node.
+   */
+  const observationNodeCandidates = Effect.fn(
+    "ObservationStore.observationNodeCandidates",
+  )(function* (targetId: string, assets: readonly ObservationAssetInput[]) {
+    return yield* nodeCandidates(targetId, assets).pipe(
+      Effect.map((found) => found.paths),
+      Effect.catchTag("MutationError", () =>
+        Effect.succeed([] as readonly string[]),
+      ),
+    );
+  });
+
+  /**
+   * A worker moves one of its observations to another node (round ptree): only the node
+   * changes — claim, outcome, evidence, links and triage stay as recorded — and only to a
+   * node on the path of a url the observation lists. Only the harness session that recorded
+   * it may, while that session's attempt runs: the attempt's authority is the caller's, and
+   * the observation's attempt must be the caller's or one the caller's session continued
+   * (paused and resumed under a new attempt), as the contested mark follows the session.
+   * Writes `observation.moved` when the node changed; a move to where it already sits
+   * answers the same receipt and writes nothing.
+   */
+  const moveObservation = Effect.fn("ObservationStore.moveObservation")(
+    function* (
+      caller: CallerContext,
+      input: { readonly observationId: string; readonly node: string },
+    ) {
+      const worker = yield* attemptCallerOrFail(caller, "move an observation");
+      const at = yield* Clock.currentTimeMillis;
+      return yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* checkAttemptAuthority(worker);
+            const rows = yield* sql<{
+              attempt_id: string;
+              target_id: string;
+            }>`SELECT attempt_id, target_id FROM observations
+                WHERE id = ${input.observationId}`.pipe(
+              Effect.mapError(asDatabaseError("transaction")),
+            );
+            const row = rows[0];
+            if (row === undefined || row.target_id !== worker.targetId)
+              return yield* new MutationError({
+                reason: "invalid",
+                detail: `'${input.observationId}' is not an observation of this target, so nothing was moved. move_observation takes the observation_id record_observation returned.`,
+              });
+            const session = yield* sessionAttempts(worker.attemptId);
+            if (!session.includes(row.attempt_id))
+              return yield* new MutationError({
+                reason: "unauthorized",
+                detail: `${input.observationId} was recorded by another worker session (attempt ${row.attempt_id}). Only the session that recorded an observation may move it, while its attempt runs, so nothing was moved. If it sits on the wrong node, record what you found as an observation of your own, placed where it holds.`,
+              });
+            const placed = yield* surfaceOperations.placeObservation({
+              targetId: worker.targetId,
+              observationId: input.observationId,
+              path: input.node,
+              at,
+            });
+            if ("refused" in placed)
+              return yield* new MutationError({
+                reason: "invalid",
+                detail: misplacedNodeRefusal({
+                  node: placed.refused,
+                  accepted: placed.accepted,
+                  consequence: "Nothing was moved",
+                  again: "Send move_observation again with one of them.",
+                }),
+              });
+            const receipt = yield* surfaceOperations.placementReceipt({
+              targetId: worker.targetId,
+              observationId: input.observationId,
+            });
+            if (placed.from !== placed.to)
+              yield* appendEvent({
+                kind: "observation.moved",
+                targetId: worker.targetId,
+                callerScope: worker.callerScope,
+                intentId: worker.intentId,
+                attemptId: worker.attemptId,
+                operation: "move_observation",
+                operationId: null,
+                subjectId: input.observationId,
+                payload: {
+                  observationId: input.observationId,
+                  from: placed.from,
+                  to: placed.to,
+                },
+                recordedAt: at,
+              });
+            const result: MoveObservationResult = {
+              observationId: input.observationId,
+              from: placed.from,
+              to: placed.to,
+              placed: placementLine({
+                path: receipt?.path ?? placed.to,
+                covers: receipt?.covers ?? 0,
+                tested: receipt?.tested ?? 0,
+                observationId: input.observationId,
+              }),
+            };
+            return result;
+          }),
+        )
+        .pipe(
+          Effect.mapError((error) =>
+            error._tag === "SqlError"
+              ? asDatabaseError("transaction")(error)
+              : error,
+          ),
+        );
+    },
+  );
 
   /** One call's receipt, in the transaction that made its result. */
   const insertObservationReceipt = (input: {
@@ -4753,6 +4979,7 @@ const makeStore = Effect.fnUntraced(function* () {
 
             yield* checkAttemptAuthority(worker);
             yield* refuseContradictingOperations(worker, input);
+            yield* refuseMisplacedNode(worker, input);
 
             const { result, treeChanges } = yield* insertObservation(
               worker,
@@ -4861,6 +5088,7 @@ const makeStore = Effect.fnUntraced(function* () {
           yield* checkAttemptAuthority(worker);
           yield* checkedObservation(worker, input);
           yield* refuseContradictingOperations(worker, input);
+          yield* refuseMisplacedNode(worker, input);
 
           const claimKey = triageClaimKey(input.testedClaim);
           const counted = yield* dismissalCount(
@@ -15815,6 +16043,9 @@ const makeStore = Effect.fnUntraced(function* () {
     intentNodesForGoal: surfaceOperations.intentNodesForGoal,
     surfaceStructure: surfaceOperations.surfaceStructure,
     nodeObservations: surfaceOperations.nodeObservations,
+    observationPlacement: surfaceOperations.observationPlacement,
+    observationNodeCandidates,
+    moveObservation,
     mergeSurfaceNodes: surfaceOperations.mergeSurfaceNodes,
     splitSurfaceTemplate: surfaceOperations.splitSurfaceTemplate,
     roundStages: chainOperations.roundStages,
@@ -16155,6 +16386,9 @@ export class ObservationStore extends Context.Service<
       | "releaseNode"
       | "writeIntentNodes"
       | "copyIntentNodes"
+      | "placementCandidates"
+      | "placeObservation"
+      | "placementReceipt"
     > &
     TriageOperations &
     ReportOperations &
@@ -16579,6 +16813,19 @@ export class ObservationStore extends Context.Service<
         RecordObservationResult,
         MutationError | DatabaseError | StoredRowError
       >;
+      /** A worker moves one of its observations to another node (round ptree). */
+      readonly moveObservation: (
+        caller: CallerContext,
+        input: { readonly observationId: string; readonly node: string },
+      ) => Effect.Effect<
+        MoveObservationResult,
+        MutationError | DatabaseError | StoredRowError
+      >;
+      /** The nodes an observation listing these assets may be placed on (round ptree). */
+      readonly observationNodeCandidates: (
+        targetId: string,
+        assets: readonly ObservationAssetInput[],
+      ) => Effect.Effect<readonly string[], DatabaseError>;
       /** A positive's claim persisted as triage running (findings loop F4). */
       readonly beginTriage: (
         caller: CallerContext,

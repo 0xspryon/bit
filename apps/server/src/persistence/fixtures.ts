@@ -211,6 +211,8 @@ export const multiCaseWireArgs = (
   assets: [
     { url: "http://127.0.0.1:9/login", method: "POST", relation: "tested" },
   ],
+  // Where the claim sits (round ptree): required with assets over MCP, never defaulted.
+  node: "POST 127.0.0.1:9/login",
   // A positive must cite a stored request over MCP (findings loop F4): the one it sent,
   // and the identity request of its one actor with an account (Follow-ups M).
   requests: [

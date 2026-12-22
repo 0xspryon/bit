@@ -484,6 +484,17 @@ export const ResultLine = Schema.String.check(
 export type ResultLine = typeof ResultLine.Type;
 
 /**
+ * What `node` says of itself (round ptree, operator 2026-12-21): the placement rule and its
+ * three examples. Taught here, in the tool, and nowhere else: no skill, no prompt line.
+ */
+export const OBSERVATION_NODE_DESCRIPTION = [
+  "The node your claim is about: the highest node it holds for, across everything under it. Only a node on the path of a URL you list here is accepted: its host, a namespace on the way down, its operation, or a member its entry names. Required whenever you list assets. Spell it as the surface tree prints a node, <host> being the host and port (127.0.0.1:8080): <host>, <host>/path, METHOD <host>/path, or a member as its parent's path then <kind>: <name>.",
+  "- Every route under /api/admin fails auth unless the request carries x-admin-id with the admin's id → <host>/api/admin. It holds for /api/admin and all its children, not only the route you called.",
+  "- /api allows 100 requests a minute, then throttles → <host>/api. The limit covers the whole /api branch.",
+  "- On GET /app/article, the search query value is reflected in the body and the response is not cached → GET <host>/app/article query: search. It is about one parameter of one operation.",
+].join("\n");
+
+/**
  * What a worker submits.
  *
  * Provenance is deliberately absent: caller target, intent, attempt and session are
@@ -563,6 +574,17 @@ const recordObservationInputFields = {
   assets: optionalNone(Schema.Array(ObservationAssetInput), {
     description:
       "Every endpoint (url + method) or host (url, no method) this observation tested (relation 'tested') and every one the test needed, such as a login or token call (relation 'used'). One entry per asset and relation; not per case. An asset not yet recorded is recorded by this call. A URL that cannot be read refuses the whole call and nothing is recorded.",
+  }),
+  /**
+   * The surface-tree node the claim is about (round ptree), by its canonical path: the
+   * observation's **placement**, beside the asset links that stay the evidence of what was
+   * called. Never filled in from the intent's nodes — a default would pull a claim that
+   * holds for a parent down onto the child the intent named. The tool refuses a call that
+   * lists assets without it; the store takes one without it (fixtures, links-free writes)
+   * and then places the observation nowhere.
+   */
+  node: optionalNone(Schema.String, {
+    description: OBSERVATION_NODE_DESCRIPTION,
   }),
 };
 
@@ -794,6 +816,12 @@ export const RecordObservationResult = Schema.Struct({
    */
   assets: Schema.optionalKey(Schema.Array(LinkedAssetResult)),
   /**
+   * Where it was placed (round ptree), in one line: the node, what it covers and how much of
+   * that this call tested, and how to move it ({@link placementLine}). Absent on a call that
+   * named no node, and on a receipt written before placements existed.
+   */
+  placed: Schema.optionalKey(Schema.String),
+  /**
    * What the triager made of a positive (findings loop F4): `valid`, or `pending` with the
    * cause when it could not be checked. Absent for any other outcome. A dismissal is never
    * here: it fails the call.
@@ -897,3 +925,73 @@ export const dimensionsOf = (observation: {
     address: dimensionAddress(observation.observationId, index),
     dimension,
   }));
+
+/* ── Placement (round ptree) ─────────────────────────────────────────────────── */
+
+/** "1 endpoint", "3 endpoints". */
+const endpoints = (count: number): string =>
+  `${String(count)} endpoint${count === 1 ? "" : "s"}`;
+
+/**
+ * The receipt's line (round ptree): where an observation was placed, the operations under
+ * that node, how many of them its tested links reached, and how to move it.
+ */
+export const placementLine = (input: {
+  readonly path: string;
+  readonly covers: number;
+  readonly tested: number;
+  readonly observationId: string;
+}): string =>
+  `placed on ${input.path}: covers ${endpoints(input.covers)}, you tested ${String(input.tested)}. If that is not the level your claim holds for, move it with move_observation(observation_id: "${input.observationId}", node: <the node it holds for>).`;
+
+/** The nodes a refusal of a placement lists, one per line. */
+const acceptedList = (accepted: readonly string[]): string =>
+  accepted.length === 0
+    ? "none: list the urls the claim is about in assets"
+    : accepted.map((path) => `\n- ${path}`).join("");
+
+/** `record_observation` listed assets and named no node (round ptree). */
+export const missingNodeRefusal = (accepted: readonly string[]): string =>
+  `record_observation lists assets, so it needs node: the node of the surface tree your claim is about, the highest one it holds for. Nothing was recorded. For this call it is one of:${acceptedList(accepted)}\nSend the observation again under the same operation_id with node set.`;
+
+/**
+ * A node that is not on the path of a url the observation lists (round ptree): what the
+ * refusal says, with the nodes this call or this observation takes.
+ */
+export const misplacedNodeRefusal = (input: {
+  readonly node: string;
+  readonly accepted: readonly string[];
+  /** What did not happen: "Nothing was recorded" or "Nothing was moved". */
+  readonly consequence: string;
+  /** How to send it again. */
+  readonly again: string;
+}): string =>
+  `node '${input.node}' is not on the path of a url this observation lists. ${input.consequence}. It takes the host, a namespace on the way down, the operation, or a member an entry names, of a url in its assets:${acceptedList(input.accepted)}\n${input.again}`;
+
+/** What `move_observation` takes (round ptree). */
+export const MoveObservationInputWire = Schema.Struct({
+  observation_id: Schema.NonEmptyString.annotate({
+    description:
+      "The observation to move, by the observation_id record_observation returned.",
+  }),
+  node: Schema.NonEmptyString.annotate({
+    description:
+      "The node it now sits on, spelled as for record_observation's node: the highest node the claim holds for, on the path of a url the observation lists.",
+  }),
+});
+export type MoveObservationInputWire = typeof MoveObservationInputWire.Type;
+
+/** What `move_observation` answers (round ptree). */
+export const MoveObservationResult = Schema.Struct({
+  observationId: Schema.String,
+  /** The node it was on, or null when it was on none. */
+  from: Schema.NullOr(Schema.String),
+  to: Schema.String,
+  /** The same line `record_observation`'s receipt carries ({@link placementLine}). */
+  placed: Schema.String,
+});
+export type MoveObservationResult = typeof MoveObservationResult.Type;
+
+export const MoveObservationResultWire = MoveObservationResult.pipe(
+  Schema.encodeKeys({ observationId: "observation_id" }),
+);

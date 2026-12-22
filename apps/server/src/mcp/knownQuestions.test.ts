@@ -258,6 +258,7 @@ const observation = (
     assets: [
       { url: CART, method: "GET", relation: "tested", members: [...members] },
     ],
+    node: "GET 127.0.0.1:9/cart",
     untested_dimensions: [...untested],
   });
 
