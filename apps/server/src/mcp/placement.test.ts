@@ -459,7 +459,9 @@ describe("record_observation places the claim (round ptree)", () => {
       observation("op-host", [tested("/api/orders/17")], HOST),
     );
     expect(host.isError ? host.text : "recorded").toBe("recorded");
-    expect(String(host.data["placed"])).toStartWith(`placed on ${HOST}: covers`);
+    expect(String(host.data["placed"])).toStartWith(
+      `placed on ${HOST}: covers`,
+    );
     const raw = await call(
       "record_observation",
       observation(

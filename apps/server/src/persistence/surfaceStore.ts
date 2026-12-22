@@ -1693,20 +1693,22 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
           : [
               hostStep,
               ...(yield* namespaceStepsOf(tree, hostId, link.identity.path)),
-              { level: "operation", protocol: "rest", key: link.identity.method },
+              {
+                level: "operation",
+                protocol: "rest",
+                key: link.identity.method,
+              },
             ];
       chains.push(own);
       const declared = new Map<string, SurfaceNodeStep[]>();
       for (const operation of link.operations) {
         if (operation.steps.length === 0 || link.identity.kind === "host")
           continue;
-        const below = operation.steps.map(
-          (step): SurfaceNodeStep => ({
-            level: step.level,
-            protocol: operation.protocol,
-            key: step.key,
-          }),
-        );
+        const below = operation.steps.map((step): SurfaceNodeStep => ({
+          level: step.level,
+          protocol: operation.protocol,
+          key: step.key,
+        }));
         const chain =
           operation.protocol === "grpc"
             ? [

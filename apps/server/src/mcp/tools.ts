@@ -1433,58 +1433,58 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
                       ),
                     )
                   : // A positive rests on stored requests (findings loop F4): one that cites
-                  // none is refused here, before a triager is spent on it.
-                  input.outcome === "positive" &&
-                    (input.requests ?? []).length === 0
-                  ? Effect.fail(
-                      new RecordObservationRefused({
-                        reason: "invalid",
-                        detail: NO_CITED_REQUEST_REFUSAL,
-                      }),
-                    )
-                  : // A session is tied by an identity request (Follow-ups M): a positive
-                    // names one for each authenticated actor of its cases, refused here
-                    // before a triager is spent on it.
-                    identityProblem(input) !== undefined
+                    // none is refused here, before a triager is spent on it.
+                    input.outcome === "positive" &&
+                      (input.requests ?? []).length === 0
                     ? Effect.fail(
                         new RecordObservationRefused({
                           reason: "invalid",
-                          detail: identityProblem(input) ?? "",
+                          detail: NO_CITED_REQUEST_REFUSAL,
                         }),
                       )
-                    : // Questions already open on what its dimensions are about (encv),
-                      // shown once per call before a triager is spent on it.
-                      knownQuestions(caller, input).pipe(
-                        Effect.flatMap((shown) =>
-                          shown !== undefined
-                            ? Effect.fail(
-                                new RecordObservationRefused({
-                                  reason: "known_questions",
-                                  detail: shown,
-                                }),
-                              )
-                            : input.outcome === "positive" &&
-                                Option.isSome(triage)
-                              ? triaged(triage.value, caller, input)
-                              : onWorkersStore(
-                                  stores,
-                                  {
-                                    targetId: caller.targetId,
-                                    tool: "record_observation",
-                                    consequence:
-                                      "this observation was NOT recorded",
-                                    refuse: (refusal) =>
-                                      new RecordObservationRefused(refusal),
-                                  },
-                                  (store) =>
-                                    store.recordObservation(caller, input),
-                                ).pipe(
-                                  Effect.flatMap((written) =>
-                                    told(caller.targetId, written),
+                    : // A session is tied by an identity request (Follow-ups M): a positive
+                      // names one for each authenticated actor of its cases, refused here
+                      // before a triager is spent on it.
+                      identityProblem(input) !== undefined
+                      ? Effect.fail(
+                          new RecordObservationRefused({
+                            reason: "invalid",
+                            detail: identityProblem(input) ?? "",
+                          }),
+                        )
+                      : // Questions already open on what its dimensions are about (encv),
+                        // shown once per call before a triager is spent on it.
+                        knownQuestions(caller, input).pipe(
+                          Effect.flatMap((shown) =>
+                            shown !== undefined
+                              ? Effect.fail(
+                                  new RecordObservationRefused({
+                                    reason: "known_questions",
+                                    detail: shown,
+                                  }),
+                                )
+                              : input.outcome === "positive" &&
+                                  Option.isSome(triage)
+                                ? triaged(triage.value, caller, input)
+                                : onWorkersStore(
+                                    stores,
+                                    {
+                                      targetId: caller.targetId,
+                                      tool: "record_observation",
+                                      consequence:
+                                        "this observation was NOT recorded",
+                                      refuse: (refusal) =>
+                                        new RecordObservationRefused(refusal),
+                                    },
+                                    (store) =>
+                                      store.recordObservation(caller, input),
+                                  ).pipe(
+                                    Effect.flatMap((written) =>
+                                      told(caller.targetId, written),
+                                    ),
                                   ),
-                                ),
+                          ),
                         ),
-                      ),
               (detail) =>
                 new RecordObservationRefused({ reason: "task_unread", detail }),
             ),
@@ -1509,7 +1509,9 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
                 refuse: (refusal) =>
                   new MoveObservationRefused({
                     reason:
-                      refusal.reason === "conflict" ? "invalid" : refusal.reason,
+                      refusal.reason === "conflict"
+                        ? "invalid"
+                        : refusal.reason,
                     detail: refusal.detail,
                   }),
               },
