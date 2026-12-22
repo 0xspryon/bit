@@ -300,22 +300,22 @@ let overviewId = "";
 let adminId = "";
 
 describe("the node field teaches the rule (round ptree)", () => {
-  test("the description gives the lowest-covering-node rule, the path rule and the four examples", () => {
+  test("the description gives the lowest-covering-node rule and the path rule, and says the first record returns the guide instead of examples (placement guide round)", () => {
     expect(OBSERVATION_NODE_DESCRIPTION).toContain(
       "the lowest node that still covers everything your claim says",
     );
     expect(OBSERVATION_NODE_DESCRIPTION).toContain(
       "Only a node on the path of a URL you list here is accepted",
     );
-    expect(OBSERVATION_NODE_DESCRIPTION).toContain("→ <host>/api/admin.");
-    expect(OBSERVATION_NODE_DESCRIPTION).toContain("→ <host>/api.");
     expect(OBSERVATION_NODE_DESCRIPTION).toContain(
-      "- The search value is reflected in the body → GET <host>/app/article query: search. It is about one parameter.",
+      "Required whenever you list assets",
     );
     expect(OBSERVATION_NODE_DESCRIPTION).toContain(
-      "- The response is not cached → GET <host>/app/article. It is about the whole operation.",
+      "The first record_observation of your session returns a guide to placement before anything is recorded.",
     );
+    expect(OBSERVATION_NODE_DESCRIPTION).not.toContain("→");
     expect(OBSERVATION_NODE_DESCRIPTION).not.toContain("highest");
+    expect(OBSERVATION_NODE_DESCRIPTION.split("\n")).toHaveLength(2);
   });
 
   test("the advertised schema carries it on record_observation, and move_observation is a worker tool", async () => {

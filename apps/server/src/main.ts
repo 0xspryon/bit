@@ -1246,6 +1246,9 @@ const endpoint = Layer.unwrap(
       ControlPlaneEndpoint.layer({
         port: PORT,
         host: HOST,
+        // A worker session's first record_observation is answered with the placement
+        // guide and records nothing (placement guide round, `mcp/placementGuide.ts`).
+        placementGuide: true,
         // Bun's 128 MiB, or the upload total and 8 MiB for the message and the form's own
         // framing when an operator raised the total past it.
         maxRequestBodySize: Math.max(

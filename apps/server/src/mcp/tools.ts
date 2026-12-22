@@ -440,7 +440,8 @@ export class MoveObservationRefused extends Schema.TaggedError<MoveObservationRe
 
 export const MOVE_OBSERVATION_DESCRIPTION = [
   "Move one of your observations to another node of the surface tree: the node its claim",
-  "is about, the highest one it holds for, as record_observation's node describes.",
+  "is about, the lowest one that still covers everything it says, as record_observation's",
+  "node describes.",
   "Only the node changes: the claim, the outcome, the evidence and the triage stay as",
   "recorded. Only a node on the path of a url the observation lists is accepted, and",
   "only you, in the session that recorded it, may move it while your attempt runs.",

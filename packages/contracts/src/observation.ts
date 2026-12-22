@@ -484,17 +484,90 @@ export const ResultLine = Schema.String.check(
 export type ResultLine = typeof ResultLine.Type;
 
 /**
- * What `node` says of itself (round ptree, operator 2026-12-21; the rule's wording and the
- * article examples revised after measurement 1, 2026-12-22): the placement rule and its
- * examples. Taught here, in the tool, and nowhere else: no skill, no prompt line.
+ * What `node` says of itself (round ptree, operator 2026-12-21; the rule's wording revised
+ * after measurement 1, 2026-12-22): the placement rule and the spelling. The examples are in
+ * {@link OBSERVATION_PLACEMENT_GUIDE}, which the first `record_observation` of a worker
+ * session answers with (placement guide round, operator 2026-12-22).
  */
 export const OBSERVATION_NODE_DESCRIPTION = [
   "The node your claim is about: the lowest node that still covers everything your claim says. Only a node on the path of a URL you list here is accepted: its host, a namespace on the way down, its operation, or a member its entry names. Required whenever you list assets. Spell it as the surface tree prints a node, <host> being the host and port (127.0.0.1:8080): <host>, <host>/path, METHOD <host>/path, or a member as its parent's path then <kind>: <name>.",
-  "- Every route under /api/admin fails auth unless the request carries x-admin-id with the admin's id → <host>/api/admin. It holds for /api/admin and all its children, not only the route you called.",
-  "- /api allows 100 requests a minute, then throttles → <host>/api. The limit covers the whole /api branch.",
-  "- The search value is reflected in the body → GET <host>/app/article query: search. It is about one parameter.",
-  "- The response is not cached → GET <host>/app/article. It is about the whole operation.",
+  "The first record_observation of your session returns a guide to placement before anything is recorded.",
 ].join("\n");
+
+/**
+ * Where a claim sits on the surface tree, for every API type the tree models (placement
+ * guide round, operator 2026-12-22). The first `record_observation` of a worker session
+ * records nothing and answers with this (`mcp/placementGuide.ts`); every later call goes
+ * through. It replaces measurement 2's `placing-observations` skill, whose body it starts
+ * from: Pi read that skill every time and Claude Code never opened it, so the tool now
+ * hands it over itself.
+ *
+ * Its examples are deliberately none of the measurement lab's behaviours (a header check on
+ * a path prefix, a reflected search parameter, auth on every mutation, a session on a
+ * method family, a key on one gRPC service, a PIN on one MCP tool family), so a
+ * measurement of it measures the rule and not copying.
+ */
+export const OBSERVATION_PLACEMENT_GUIDE = `# Placing an observation
+
+Every record_observation that lists assets names a node: the place on the surface tree its claim is about. Later workers and the operator read observations by node, so a claim on the wrong node is missed by whoever looks where it belongs.
+
+## The rule
+
+- Place a claim on the lowest node that still covers everything the claim says. If it holds for every route under a path, that path's namespace. If it holds for one operation, that operation. If it is about one parameter, that parameter's member.
+- One property per observation. Two properties of one request (say, an open redirect and a missing security header) are two observations, each on its own node.
+- A claim that contrasts members ("X does it, Y doesn't") is two observations, one per side, each on its own lowest node. Not one observation on the parent that holds both.
+- Only a node on the path of a URL you list is accepted: the host, a namespace on the way down, the operation, or a member the entry names. A refusal lists the nodes the call takes.
+
+## Spelling a node
+
+<host> is host and port, e.g. 127.0.0.1:8080.
+- host: <host>
+- REST namespace: <host>/v1/orders (an id segment is {id})
+- REST operation: GET <host>/v1/orders/{id}
+- GraphQL, JSON-RPC, MCP: POST <host>/graphql (the endpoint), then graphql:Query, graphql:Query.invoices
+- gRPC: <host> grpc:/pkg.Service/Method, or under a gateway prefix <host>/prefix grpc:/pkg.Service/Method
+- member: its parent's node, then <kind>: <name>
+
+## Where members hang
+
+- A cookie or a header hangs under the host: <host> cookie: theme, <host> header: x-tenant.
+- A query, body or path parameter hangs under the operation: GET <host>/login query: redirect, POST <host>/graphql graphql:Query.invoices body: userId.
+- A member is a node only when the asset entry names it in members.
+
+## Declared operations
+
+A GraphQL type or field, a JSON-RPC namespace or method, a gRPC service or method and an MCP tool exist on the tree only when the asset entry names its operation: operation: { protocol, key }. Without it the endpoint is just POST <host>/graphql, and nothing below it can be named.
+
+## Worked examples
+
+REST
+- Files under /files are served with the uploader's Content-Type, so an uploaded HTML file renders as a page → <host>/files. It holds for the whole branch.
+- DELETE /v1/orders/{id} deletes an order of another account → DELETE <host>/v1/orders/{id}. It is about that one operation, not the GET beside it.
+- The redirect parameter of GET /login is followed to any outside host → GET <host>/login query: redirect, with members: ["query: redirect"] on the entry.
+- The theme cookie is set without HttpOnly → <host> cookie: theme.
+
+GraphQL — entry { url: "…/graphql", method: "POST", operation: { protocol: "graphql", key: "Query.invoices" }, members: ["body: userId"] }
+- Every field of Query accepts first: 100000 and returns that many rows → POST <host>/graphql graphql:Query. The type, because it holds for all its fields.
+- Query.invoices returns another account's invoices when userId is changed → POST <host>/graphql graphql:Query.invoices body: userId. One argument of one field.
+
+JSON-RPC — entry { url: "…/rpc", method: "POST", operation: { protocol: "jsonrpc", key: "files.read" } }
+- Every files.* method accepts a path with ../ and reads outside the upload folder → POST <host>/rpc jsonrpc:files. The dotted prefix is the namespace.
+- users.delete deletes any user by id → POST <host>/rpc jsonrpc:users.delete.
+- A contrast: files.* follow ../ and users.* reject it → two observations, a positive on POST <host>/rpc jsonrpc:files and a negative on POST <host>/rpc jsonrpc:users. Not one on POST <host>/rpc.
+
+gRPC — the key is the method's path without a gateway prefix
+- Native: StockService/Adjust accepts a negative quantity → <host> grpc:/acme.inventory.v1.StockService/Adjust; entry { url: "…/acme.inventory.v1.StockService/Adjust", method: "POST", operation: { protocol: "grpc", key: "/acme.inventory.v1.StockService/Adjust" } }.
+- Under a gRPC-web gateway at /rpc-web: every StockService method returns stack traces in its error details → <host>/rpc-web grpc:/acme.inventory.v1.StockService; entry { url: "…/rpc-web/acme.inventory.v1.StockService/List", method: "POST", operation: { protocol: "grpc", key: "/acme.inventory.v1.StockService/List" } }.
+
+MCP — entry { url: "…/mcp", method: "POST", operation: { protocol: "mcp", key: "tools/call read_file" } }
+- The read_file tool reads any path on the server → POST <host>/mcp mcp:tools/call read_file. A claim about several tools is one observation per tool, each on its own tool node.
+
+## The receipt, and moving
+
+The result says placed on <node>: covers N endpoints, you tested M.
+- N is every operation under that node that bit knows of; M is how many of them you tested.
+- Covers 1 for a claim you wrote about a whole branch: it sits too low. Covers many for a claim about one operation or one parameter: it sits too high.
+- Then call move_observation(observation_id, node) with the node the claim holds for. It changes only the node: the claim, the outcome and the evidence stay.`;
 
 /**
  * What a worker submits.
@@ -954,7 +1027,7 @@ const acceptedList = (accepted: readonly string[]): string =>
 
 /** `record_observation` listed assets and named no node (round ptree). */
 export const missingNodeRefusal = (accepted: readonly string[]): string =>
-  `record_observation lists assets, so it needs node: the node of the surface tree your claim is about, the highest one it holds for. Nothing was recorded. For this call it is one of:${acceptedList(accepted)}\nSend the observation again under the same operation_id with node set.`;
+  `record_observation lists assets, so it needs node: the node of the surface tree your claim is about, the lowest one that still covers everything it says. Nothing was recorded. For this call it is one of:${acceptedList(accepted)}\nSend the observation again under the same operation_id with node set.`;
 
 /**
  * A node that is not on the path of a url the observation lists (round ptree): what the
@@ -978,7 +1051,7 @@ export const MoveObservationInputWire = Schema.Struct({
   }),
   node: Schema.NonEmptyString.annotate({
     description:
-      "The node it now sits on, spelled as for record_observation's node: the highest node the claim holds for, on the path of a url the observation lists.",
+      "The node it now sits on, spelled as for record_observation's node: the lowest node that still covers everything the claim says, on the path of a url the observation lists.",
   }),
 });
 export type MoveObservationInputWire = typeof MoveObservationInputWire.Type;

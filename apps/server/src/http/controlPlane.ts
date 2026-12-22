@@ -325,6 +325,12 @@ export class ControlPlaneEndpoint extends Context.Service<
      */
     readonly tasks?: Layer.Layer<SessionTasks> | undefined;
     /**
+     * Whether a worker session's first `record_observation` is answered with the
+     * placement guide and records nothing (`mcp/placementGuide.ts`). The server turns it
+     * on (`main.ts`); off by default, so a test that records first thing records.
+     */
+    readonly placementGuide?: boolean | undefined;
+    /**
      * Seconds a connection may be idle, overriding {@link CONTROL_PLANE_IDLE_TIMEOUT}.
      *
      * For tests, and only for tests: the claim worth checking is that a heartbeat keeps a
@@ -411,6 +417,7 @@ export class ControlPlaneEndpoint extends Context.Service<
                 ? {}
                 : { workers: options.workers }),
               ...(options.tasks === undefined ? {} : { tasks: options.tasks }),
+              placementGuide: options.placementGuide,
             }),
             listeningRoute,
             options.extraRoutes ?? Layer.empty,
