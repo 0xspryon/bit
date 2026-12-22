@@ -11447,6 +11447,7 @@ const makeStore = Effect.fnUntraced(function* () {
           nodePath: path === undefined || path === "" ? null : path,
         };
       }),
+      placedOn: yield* surfaceOperations.observationPlacement(observationId),
       triage,
       intent: {
         intentId: row.intent_id,
@@ -16317,6 +16318,8 @@ export interface StoredObservationDetail {
   readonly observation: Observation;
   readonly dimensions: readonly ObservationDimensionView[];
   readonly assets: readonly ObservationAssetView[];
+  /** The node its worker placed it on, by path, or null (round ptree). */
+  readonly placedOn: string | null;
   readonly triage: StoredTriage | undefined;
   readonly intent: { readonly intentId: string; readonly question: string };
   readonly attempt: {

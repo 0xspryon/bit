@@ -4303,6 +4303,7 @@ const fleetHandlers = HttpApiBuilder.group(
           observation: detail.observation,
           dimensions: detail.dimensions,
           assets: detail.assets,
+          placedOn: detail.placedOn,
           ...(detail.triage === undefined
             ? {}
             : { triage: triageView(detail.triage) }),
