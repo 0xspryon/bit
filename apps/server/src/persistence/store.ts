@@ -4843,7 +4843,7 @@ const makeStore = Effect.fnUntraced(function* () {
             const rows = yield* sql<{
               attempt_id: string;
               target_id: string;
-            }>`SELECT attempt_id, target_id FROM observations
+            }>`SELECT attempt_id, target_id FROM counted_observations
                 WHERE id = ${input.observationId}`.pipe(
               Effect.mapError(asDatabaseError("transaction")),
             );
