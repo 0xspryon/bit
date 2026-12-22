@@ -484,14 +484,16 @@ export const ResultLine = Schema.String.check(
 export type ResultLine = typeof ResultLine.Type;
 
 /**
- * What `node` says of itself (round ptree, operator 2026-12-21): the placement rule and its
- * three examples. Taught here, in the tool, and nowhere else: no skill, no prompt line.
+ * What `node` says of itself (round ptree, operator 2026-12-21; the rule's wording and the
+ * article examples revised after measurement 1, 2026-12-22): the placement rule and its
+ * examples. Taught here, in the tool, and nowhere else: no skill, no prompt line.
  */
 export const OBSERVATION_NODE_DESCRIPTION = [
-  "The node your claim is about: the highest node it holds for, across everything under it. Only a node on the path of a URL you list here is accepted: its host, a namespace on the way down, its operation, or a member its entry names. Required whenever you list assets. Spell it as the surface tree prints a node, <host> being the host and port (127.0.0.1:8080): <host>, <host>/path, METHOD <host>/path, or a member as its parent's path then <kind>: <name>.",
+  "The node your claim is about: the lowest node that still covers everything your claim says. Only a node on the path of a URL you list here is accepted: its host, a namespace on the way down, its operation, or a member its entry names. Required whenever you list assets. Spell it as the surface tree prints a node, <host> being the host and port (127.0.0.1:8080): <host>, <host>/path, METHOD <host>/path, or a member as its parent's path then <kind>: <name>.",
   "- Every route under /api/admin fails auth unless the request carries x-admin-id with the admin's id → <host>/api/admin. It holds for /api/admin and all its children, not only the route you called.",
   "- /api allows 100 requests a minute, then throttles → <host>/api. The limit covers the whole /api branch.",
-  "- On GET /app/article, the search query value is reflected in the body and the response is not cached → GET <host>/app/article query: search. It is about one parameter of one operation.",
+  "- The search value is reflected in the body → GET <host>/app/article query: search. It is about one parameter.",
+  "- The response is not cached → GET <host>/app/article. It is about the whole operation.",
 ].join("\n");
 
 /**

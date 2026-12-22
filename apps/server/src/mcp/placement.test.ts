@@ -300,9 +300,9 @@ let overviewId = "";
 let adminId = "";
 
 describe("the node field teaches the rule (round ptree)", () => {
-  test("the description gives the highest-node rule, the path rule and the three examples", () => {
+  test("the description gives the lowest-covering-node rule, the path rule and the four examples", () => {
     expect(OBSERVATION_NODE_DESCRIPTION).toContain(
-      "the highest node it holds for, across everything under it",
+      "the lowest node that still covers everything your claim says",
     );
     expect(OBSERVATION_NODE_DESCRIPTION).toContain(
       "Only a node on the path of a URL you list here is accepted",
@@ -310,8 +310,12 @@ describe("the node field teaches the rule (round ptree)", () => {
     expect(OBSERVATION_NODE_DESCRIPTION).toContain("→ <host>/api/admin.");
     expect(OBSERVATION_NODE_DESCRIPTION).toContain("→ <host>/api.");
     expect(OBSERVATION_NODE_DESCRIPTION).toContain(
-      "→ GET <host>/app/article query: search.",
+      "- The search value is reflected in the body → GET <host>/app/article query: search. It is about one parameter.",
     );
+    expect(OBSERVATION_NODE_DESCRIPTION).toContain(
+      "- The response is not cached → GET <host>/app/article. It is about the whole operation.",
+    );
+    expect(OBSERVATION_NODE_DESCRIPTION).not.toContain("highest");
   });
 
   test("the advertised schema carries it on record_observation, and move_observation is a worker tool", async () => {
@@ -349,7 +353,7 @@ describe("the node field teaches the rule (round ptree)", () => {
     const tools = body.result?.tools ?? [];
     const record = tools.find((each) => each.name === "record_observation");
     expect(record?.inputSchema.properties?.["node"]?.description).toContain(
-      "the highest node it holds for",
+      "the lowest node that still covers everything your claim says",
     );
     expect(tools.map((each) => each.name)).toContain("move_observation");
   });
