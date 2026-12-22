@@ -1651,7 +1651,8 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
    * written: the host, each namespace on the way down, the operation (an endpoint's method,
    * or a declared operation and the nodes above it) and each member an entry names. What
    * `record_observation`'s `node` may name. An asset already placed is read where it hangs;
-   * one not yet recorded, where its write will put it.
+   * one not yet recorded, where its write will put it — and one that declares a gRPC method
+   * on that method, where the write hangs it whether or not it was placed before.
    */
   const placementCandidates = Effect.fnUntraced(function* (input: {
     readonly targetId: string;
@@ -1684,41 +1685,73 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
       const placed = Option.isSome(stored)
         ? yield* inTx(selectPlacement(stored.value.id))
         : Option.none<NodeRow>();
-      const own: SurfaceNodeStep[] = Option.isSome(placed)
-        ? tree.chainOf(placed.value.id).map(stepOf)
-        : link.identity.kind === "host" ||
-            link.identity.path === null ||
-            link.identity.method === null
-          ? [hostStep]
-          : [
-              hostStep,
-              ...(yield* namespaceStepsOf(tree, hostId, link.identity.path)),
-              {
-                level: "operation",
-                protocol: "rest",
-                key: link.identity.method,
-              },
-            ];
+      const grpcChainOf = Effect.fnUntraced(function* (
+        operation: OperationIdentity,
+      ) {
+        return [
+          hostStep,
+          ...(operation.prefix === ""
+            ? []
+            : yield* namespaceStepsOf(tree, hostId, operation.prefix)),
+          ...operation.steps.map((step): SurfaceNodeStep => ({
+            level: step.level,
+            protocol: operation.protocol,
+            key: step.key,
+          })),
+        ];
+      });
+      // A declared gRPC method is the whole endpoint: the write hangs the asset on it
+      // (`placeOne`), re-hanging one that hung on its plain REST chain, so that REST chain
+      // is no node the call can name (ptree measurement 2). One already on a gRPC method
+      // stays where it hangs.
+      const grpc =
+        link.identity.kind === "host"
+          ? undefined
+          : link.operations.find(
+              (operation) =>
+                operation.protocol === "grpc" && operation.steps.length > 0,
+            );
+      const own: SurfaceNodeStep[] =
+        Option.isSome(placed) &&
+        (grpc === undefined || placed.value.protocol === "grpc")
+          ? tree.chainOf(placed.value.id).map(stepOf)
+          : grpc !== undefined
+            ? yield* grpcChainOf(grpc)
+            : link.identity.kind === "host" ||
+                link.identity.path === null ||
+                link.identity.method === null
+              ? [hostStep]
+              : [
+                  hostStep,
+                  ...(yield* namespaceStepsOf(
+                    tree,
+                    hostId,
+                    link.identity.path,
+                  )),
+                  {
+                    level: "operation",
+                    protocol: "rest",
+                    key: link.identity.method,
+                  },
+                ];
       chains.push(own);
       const declared = new Map<string, SurfaceNodeStep[]>();
       for (const operation of link.operations) {
         if (operation.steps.length === 0 || link.identity.kind === "host")
           continue;
-        const below = operation.steps.map((step): SurfaceNodeStep => ({
-          level: step.level,
-          protocol: operation.protocol,
-          key: step.key,
-        }));
         const chain =
           operation.protocol === "grpc"
-            ? [
-                hostStep,
-                ...(operation.prefix === ""
-                  ? []
-                  : yield* namespaceStepsOf(tree, hostId, operation.prefix)),
-                ...below,
-              ]
-            : [...own, ...below];
+            ? operation === grpc
+              ? own
+              : yield* grpcChainOf(operation)
+            : [
+                ...own,
+                ...operation.steps.map((step): SurfaceNodeStep => ({
+                  level: step.level,
+                  protocol: operation.protocol,
+                  key: step.key,
+                })),
+              ];
         chains.push(chain);
         declared.set(`${operation.protocol}:${operation.key}`, chain);
       }
