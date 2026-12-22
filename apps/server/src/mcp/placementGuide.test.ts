@@ -99,13 +99,15 @@ const reporter: ErrorReporter = {
 };
 
 const hub = Layer.fresh(AttemptEnds.layer);
+/** The guided set, handed to the endpoint as `main.ts` hands it the process's one. */
+const guidedSet = makeGuidedSessions();
 
 const testLayer = Layer.unwrap(
   Effect.map(AttemptEnds, (ends) =>
     Layer.mergeAll(
       ControlPlaneEndpoint.layer({
         workers: Layer.succeed(AttemptEnds, ends),
-        placementGuide: true,
+        placementGuide: guidedSet,
       }),
       ...CREDENTIALS.map((each) => each.layer),
     ),
@@ -469,6 +471,23 @@ describe("the guided set (in memory, bounded)", () => {
     expect(guided.firstRecord(caller(2))).toBe(true);
     expect(guided.firstRecord(caller(1, 1))).toBe(true);
     expect(guided.firstRecord(caller(1, 0, "ses_replacement"))).toBe(true);
+  });
+
+  test("rearm forgets every session of one attempt, and only that attempt's", () => {
+    const guided = makeGuidedSessions();
+    guided.firstRecord(caller(1));
+    guided.firstRecord(caller(1, 1));
+    guided.firstRecord(caller(2));
+    // attempt-1 must not match attempt-10 by prefix.
+    guided.firstRecord({ ...caller(10), attemptId: "attempt-10" });
+    expect(guided.rearm("attempt-1")).toBe(2);
+    expect(guided.firstRecord(caller(1))).toBe(true);
+    expect(guided.firstRecord(caller(1, 1))).toBe(true);
+    expect(guided.firstRecord(caller(2))).toBe(false);
+    expect(guided.firstRecord({ ...caller(10), attemptId: "attempt-10" })).toBe(
+      false,
+    );
+    expect(guided.rearm("attempt-9")).toBe(0);
   });
 
   test("past its bound the oldest session is forgotten, and guided once more", () => {

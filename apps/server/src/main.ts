@@ -99,6 +99,7 @@ import { chmodSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { SessionTasks } from "./agent/sessionTasks";
+import { PlacementGuide } from "./mcp/placementGuide";
 import {
   LAUNCH_SCAN_DELAY_MS,
   scanEveryTargetsAgents,
@@ -965,6 +966,8 @@ const withoutHarness = Layer.mergeAll(
   RunNarrations.layer,
   // No session runs, so no task is held (goal port slice F).
   SessionTasks.none,
+  // No worker records; present so the endpoint's shape is the same (placement guide round).
+  PlacementGuide.layer,
   // Nothing runs, so nothing publishes; present so the goal loop's shape is the same.
   LoopSignals.layer,
   // No worker runs, so no end is committed; present so the endpoint's shape is the same.
@@ -1118,6 +1121,10 @@ const agent =
         // the goal conversations register into it, `bit_read_task` and the gated tools read
         // it. One instance, handed to the listener below as a value.
         Layer.provideMerge(SessionTasks.layer),
+        // The placement guide's guided set (placement guide round): the run supervisor
+        // re-arms a session on a compaction, the worker endpoint reads it. One instance,
+        // handed to the listener below as a value.
+        Layer.provideMerge(PlacementGuide.layer),
         // bit's skills (thin briefing D6): every session the supervisors and the
         // conversations open is handed its role's, checked against the build first.
         Layer.provideMerge(BitSkills.layer(SKILLS_DIRECTORY)),
@@ -1222,6 +1229,8 @@ const endpoint = Layer.unwrap(
       | ScopeImportProgress
       // Every live session's task and write gate (goal port slice F).
       | SessionTasks
+      // The placement guide's guided set (placement guide round).
+      | PlacementGuide
       // The goal loop's one signal hub (slice 6c): the browser API's approvals, reopens,
       // settings saves and pauses publish into the hub the loop reads.
       | LoopSignals
@@ -1248,7 +1257,8 @@ const endpoint = Layer.unwrap(
         host: HOST,
         // A worker session's first record_observation is answered with the placement
         // guide and records nothing (placement guide round, `mcp/placementGuide.ts`).
-        placementGuide: true,
+        // The one guided set, which the run supervisor re-arms on a compaction.
+        placementGuide: Context.get(shared, PlacementGuide),
         // Bun's 128 MiB, or the upload total and 8 MiB for the message and the form's own
         // framing when an operator raised the total past it.
         maxRequestBodySize: Math.max(

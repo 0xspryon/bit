@@ -3,6 +3,7 @@
  * it tests): the scripted harness, a world of a real run supervisor and target store, and
  * the helpers more than one file uses. Moved here unchanged.
  */
+import { PlacementGuide } from "../mcp/placementGuide";
 import { SessionTasks } from "../agent/sessionTasks";
 import { seedEveryTargetsTestAgents } from "../agent/testAgents";
 import { type InconclusiveReason } from "@bit/contracts";
@@ -582,6 +583,8 @@ export const newWorld = (
     Layer.provideMerge(LoopSignals.layer),
     // Every live session's task (goal port slice F): what bit_read_task answers.
     Layer.provideMerge(SessionTasks.layer),
+    // The placement guide's guided set (placement guide round): the supervisor re-arms it.
+    Layer.provideMerge(PlacementGuide.layer),
     Layer.provideMerge(
       Layer.succeed(
         WorkerEndpoints,

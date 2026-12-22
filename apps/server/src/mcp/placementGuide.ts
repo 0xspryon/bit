@@ -32,8 +32,20 @@
  * new attempt (a Resume, a retry) or a replacement worker after a recovery is guided again.
  * A server restart forgets the set, which costs a worker one more showing of the guide.
  * Past {@link MAX_GUIDED_SESSIONS} sessions the oldest is forgotten, at the same cost.
+ *
+ * ## Re-armed by a compaction
+ *
+ * A compaction can summarise the guide away while the set still counts the session as
+ * guided. So the run supervisor, which reads every worker session's one compaction signal
+ * (`run/compactions.ts`: Claude Code's `compact_boundary`, Pi's `compaction_end`), calls
+ * {@link GuidedSessions.rearm} on a newly recorded compaction, and the session's next
+ * `record_observation` is answered with the guide again. One instance is built in `main.ts`
+ * ({@link PlacementGuide}) and handed to the worker endpoint as a value, the way the task
+ * registry is: one built inside the router's own memo map would be a second set the
+ * supervisor never clears.
  */
 import { OBSERVATION_PLACEMENT_GUIDE } from "@bit/contracts";
+import { Context, Layer } from "effect";
 
 import type { AttemptCaller } from "../persistence/store";
 
@@ -47,6 +59,21 @@ export interface GuidedSessions {
    * this call on. True once per session.
    */
   readonly firstRecord: (caller: AttemptCaller) => boolean;
+  /**
+   * Forgets every session of `attemptId` (its session was compacted): its next
+   * `record_observation` is answered with the guide again. How many were forgotten.
+   */
+  readonly rearm: (attemptId: string) => number;
+}
+
+/** The one guided set of this process: the worker endpoint's and the run supervisor's. */
+export class PlacementGuide extends Context.Service<
+  PlacementGuide,
+  GuidedSessions
+>()("bit/mcp/PlacementGuide") {
+  static readonly layer = Layer.sync(PlacementGuide, () =>
+    makeGuidedSessions(),
+  );
 }
 
 const sessionKey = (caller: AttemptCaller): string =>
@@ -62,6 +89,9 @@ export const makeGuidedSessions = (
    * connection to bit, and so its credential. If the worker has already seen the guide,
    * the sub-agent's first record_observation goes straight through without it. Review this
    * when bit starts supporting sub-agents.
+   *
+   * A compaction re-arms it (`rearm`, called by the run supervisor on both harnesses'
+   * compaction signal), so a guide a compaction summarised away is shown again.
    */
   const guided = new Set<string>();
   return {
@@ -76,6 +106,15 @@ export const makeGuidedSessions = (
         guided.delete(oldest);
       }
       return true;
+    },
+    rearm: (attemptId) => {
+      let forgotten = 0;
+      for (const key of [...guided])
+        if (key.startsWith(`${attemptId}#`)) {
+          guided.delete(key);
+          forgotten += 1;
+        }
+      return forgotten;
     },
   };
 };

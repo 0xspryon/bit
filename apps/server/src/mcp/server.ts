@@ -102,7 +102,7 @@ import {
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import { McpCredentials, callerOf } from "./credentials";
-import { makeGuidedSessions, placementGuideAnswer } from "./placementGuide";
+import { placementGuideAnswer, type GuidedSessions } from "./placementGuide";
 import {
   GoalBriefingCeiling,
   GoalPlanning,
@@ -466,18 +466,15 @@ const ROLE_NAMES: Readonly<Record<CallerContext["_tag"], string>> = {
  */
 const authMiddlewareFor = (
   serves: CallerContext["_tag"],
-  options?: { readonly placementGuide?: boolean | undefined },
+  options?: { readonly placementGuide?: GuidedSessions | undefined },
 ) =>
   HttpRouter.middleware<{ provides: McpInvocation }>()(
     Effect.gen(function* () {
       const credentials = yield* McpCredentials;
       const counter = yield* McpCallCounter;
-      // The worker sessions answered with the placement guide (`mcp/placementGuide.ts`):
-      // one set per worker endpoint, so per server process.
-      const guided =
-        options?.placementGuide === true && serves === "attempt"
-          ? makeGuidedSessions()
-          : undefined;
+      // The worker sessions answered with the placement guide (`mcp/placementGuide.ts`): the
+      // process's one set, handed in, which the run supervisor re-arms on a compaction.
+      const guided = serves === "attempt" ? options?.placementGuide : undefined;
       return Effect.fnUntraced(function* (
         httpEffect: Effect.Effect<
           HttpServerResponse.HttpServerResponse,
@@ -737,7 +734,7 @@ const roleEndpoint = <RIn>(options: {
   readonly path: HttpRouter.PathInput;
   readonly serves: CallerContext["_tag"];
   readonly registration: Layer.Layer<never, never, RIn>;
-  readonly placementGuide?: boolean | undefined;
+  readonly placementGuide?: GuidedSessions | undefined;
 }) =>
   options.registration
     .pipe(
@@ -831,11 +828,13 @@ export const mcpApplicationLayer = (options?: {
    */
   readonly tasks?: Layer.Layer<SessionTasks> | undefined;
   /**
-   * Whether a worker session's first `record_observation` is answered with the placement
-   * guide and records nothing (`mcp/placementGuide.ts`). `main.ts` turns it on; off by
-   * default, so a test that records first thing records.
+   * The placement guide's guided set (`mcp/placementGuide.ts`), as the built value the run
+   * supervisor re-arms, for `tasks`' reason: a set built inside the router's memo map would
+   * be one no compaction clears. Given, a worker session's first `record_observation` is
+   * answered with the guide and records nothing; absent, no guide, so a test that records
+   * first thing records.
    */
-  readonly placementGuide?: boolean | undefined;
+  readonly placementGuide?: GuidedSessions | undefined;
 }) =>
   Layer.mergeAll(
     roleEndpoint({
