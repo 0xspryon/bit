@@ -90,6 +90,7 @@ const KIND_LABELS: Record<string, string | undefined> = {
   "plan.question.asked": "Question for you",
   "plan.question.answered": "Answer recorded",
   "plan.question.reopened": "Question reopened",
+  "plan.question.dismissed": "Question dismissed",
   "plan.note.sent": "Note to the planner",
   "plan.note.resolved": "Note resolved",
   /** A target's facts moved (findings loop F2): the body says what happened to which. */

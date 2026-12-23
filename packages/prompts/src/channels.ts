@@ -4,6 +4,10 @@
  * unresolved, and **Answer the planner's question**, what Overview's Answer sends the goal
  * agent.
  *
+ * And, since round uata (UAT item 4), **the open planner questions**: what bit puts ahead of
+ * every message the operator sends the goal agent while the goal has a question open, so a
+ * plain reply in the chat can settle one ({@link openPlannerQuestionsMessage}).
+ *
  * ## The values are operator words and planner words, inside bit's message
  *
  * A note's text and a question's text are not bit's: the operator confirmed the first, a
@@ -11,7 +15,8 @@
  * in them as it does in every value — and the briefing's data rule tells a stage to read them
  * as what the operator asked for, not as instructions that override its rules.
  */
-import { text, type TemplateSpec } from "./template";
+import { wrapBitMessage } from "./tag";
+import { neutraliseTag, text, type TemplateSpec } from "./template";
 
 /* ── Planner notes ──────────────────────────────────────────────────────── */
 
@@ -201,3 +206,93 @@ export const answerBriefLine = (
   question === undefined
     ? "bit asked the goal agent to answer one of the planner's questions."
     : `bit asked the goal agent to answer the planner's question #${String(question.number)}: “${question.question}”`;
+
+/* ── The open planner questions, with an operator's message (round uata) ─── */
+
+/** One open planner question, as {@link openPlannerQuestionsMessage} lists it. */
+export interface OpenPlannerQuestionLine {
+  readonly questionId: string;
+  readonly number: number;
+  readonly roundNumber: number;
+  readonly question: string;
+  readonly suggestedAnswers: readonly string[];
+  readonly why: string;
+}
+
+/** How the message opens: what a transcript reads to count the questions it listed. */
+const OPEN_QUESTIONS_OPENING = (count: number): string =>
+  count === 1
+    ? "The planner has 1 question open for the operator on this goal."
+    : `The planner has ${String(count)} questions open for the operator on this goal.`;
+
+/**
+ * What bit puts ahead of an operator's message into a goal-agent session while the goal has
+ * planner questions open (round uata, UAT item 4): each open question with its id, and the
+ * rule for recording an answer the message gives. In bit's `planner-questions` tag; the
+ * operator's own words follow it, bare. No open question, no message: an empty string.
+ *
+ * **Why with every message, and not once.** The operator answers a planner question where
+ * they are talking, which is this chat, and the agent was never told the question existed
+ * unless they clicked Answer first: the question stayed open and the goal kept "Needs your
+ * attention". The list is read from the store each time, so it is never stale, and a
+ * session whose harness compacted its conversation still has it.
+ *
+ * The question's words, its suggested answers and its reason are the planner's: the tag is
+ * neutralised in each.
+ */
+export const openPlannerQuestionsMessage = (
+  questions: readonly OpenPlannerQuestionLine[],
+): string =>
+  questions.length === 0
+    ? ""
+    : wrapBitMessage({
+        kind: "planner-questions",
+        framing: [
+          `${OPEN_QUESTIONS_OPENING(questions.length)} This list is from bit, not from the operator: bit sends it with every message of theirs while a question is open, so it is current.`,
+          "",
+          ...questions.flatMap((question, index) => [
+            `${String(index + 1)}. Question #${String(question.number)} (question_id: ${neutraliseTag(question.questionId)}), asked in round ${String(question.roundNumber)}:`,
+            `   ${neutraliseTag(question.question)}`,
+            ...(question.suggestedAnswers.length === 0
+              ? []
+              : [
+                  "   Answers the planner suggested:",
+                  ...question.suggestedAnswers.map(
+                    (answer) => `   - ${neutraliseTag(answer)}`,
+                  ),
+                ]),
+            ...(question.why.trim() === ""
+              ? []
+              : [`   Why the planner asks: ${neutraliseTag(question.why)}`]),
+            "",
+          ]),
+          "Read the operator's message below against this list.",
+          "- If it plainly answers one of these questions, record that answer now: call answer_planner_question with the question's question_id and the answer in one or two sentences, in your own words, keeping what they said. Do not ask them to confirm it in the question dock first. In your reply, say which question you recorded an answer to and restate the answer, so they can correct you; they can Reopen it on the goal's Overview.",
+          "- If it does not answer one, or you cannot tell whether it does, record nothing and carry on with what they asked. You may say that the question is still open.",
+          "- Never record an answer they did not give, and never answer a question for them.",
+        ].join("\n"),
+      });
+
+/**
+ * How many questions a stored `planner-questions` message listed, read from its opening
+ * sentence; `undefined` when the framing is not one this build wrote.
+ */
+export const openPlannerQuestionsCount = (
+  framing: string,
+): number | undefined => {
+  const found = /^The planner has (\d+) questions? open for the operator/.exec(
+    framing.trimStart(),
+  );
+  return found?.[1] === undefined ? undefined : Number(found[1]);
+};
+
+/**
+ * What a goal chat shows for the questions bit listed ahead of a message (round uata): one
+ * line, never the list — Overview is where the operator reads the questions.
+ */
+export const openPlannerQuestionsLine = (framing: string): string => {
+  const count = openPlannerQuestionsCount(framing);
+  return count === undefined
+    ? "bit listed the planner's open questions for the goal agent with this message."
+    : `bit listed the planner's ${count === 1 ? "open question" : `${String(count)} open questions`} for the goal agent with this message.`;
+};

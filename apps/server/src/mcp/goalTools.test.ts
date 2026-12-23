@@ -616,7 +616,7 @@ const readStore = <A>(
 /* ── The toolkit this role is actually given ─────────────────────────────────── */
 
 describe("the goal agent's tool surface", () => {
-  test("it is offered exactly its twenty-three tools (read_task since goal port slice F, read_observation since G2, read_intent since F5, the three surface reads since ST2, read_constraints since ST3b-2, read_facts since ST4, list_findings and read_finding since F6a; register_fact went with ST3b-2) and neither write the other roles have", async () => {
+  test("it is offered exactly its twenty-four tools (read_task since goal port slice F, read_observation since G2, read_intent since F5, the three surface reads since ST2, read_constraints since ST3b-2, read_facts since ST4, list_findings and read_finding since F6a, read_scope since round uata; register_fact went with ST3b-2) and neither write the other roles have", async () => {
     const names = await toolNames(goalUrl, goalToken);
     expect(names).toEqual([
       "answer_planner_question",
@@ -639,6 +639,8 @@ describe("the goal agent's tool surface", () => {
       "read_intent",
       "read_node_observations",
       "read_observation",
+      // The target's scope entries (round uata, UAT item 2): the importer's read.
+      "read_scope",
       // The tree itself, whole or under one node (surface tree ST2).
       "read_surface",
       "read_task",

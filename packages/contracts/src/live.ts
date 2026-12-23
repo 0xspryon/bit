@@ -283,6 +283,8 @@ export const LIVE_ITEM_KINDS = [
   "plan.question.asked",
   "plan.question.answered",
   "plan.question.reopened",
+  /** The operator dismissed an open planner question (round uata, UAT item 4). */
+  "plan.question.dismissed",
   "plan.note.sent",
   "plan.note.resolved",
   /**

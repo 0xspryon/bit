@@ -16067,6 +16067,7 @@ const makeStore = Effect.fnUntraced(function* () {
     askOperator: channelOperations.askOperator,
     answerQuestion: channelOperations.answerQuestion,
     reopenQuestion: channelOperations.reopenQuestion,
+    dismissQuestion: channelOperations.dismissQuestion,
     plannerNotes: channelOperations.plannerNotes,
     waitingNotes: channelOperations.waitingNotes,
     sendNote: channelOperations.sendNote,

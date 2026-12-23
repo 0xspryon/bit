@@ -701,6 +701,79 @@ describe("a retry after Reopen (fix 1, M3)", () => {
   });
 });
 
+describe("Dismiss on a planner question (round uata, UAT item 4)", () => {
+  const dismiss = (goalId: string, questionId: string) =>
+    read((store) =>
+      Effect.result(
+        store.dismissQuestion({
+          targetId: TARGET,
+          goalId,
+          questionId,
+          callerScope: operatorScope(TARGET),
+        }),
+      ),
+    );
+  const second = async () =>
+    (await read((store) => store.plannerQuestions(GOAL))).find(
+      (question) => question.number === 2,
+    );
+
+  test("an unknown question, another goal's and one already answered are refused, and nothing changes", async () => {
+    const open = await second();
+    expect(open?.state).toBe("open");
+    const unknown = await dismiss(GOAL, "pq_nope");
+    expect(unknown._tag).toBe("Failure");
+    expect(JSON.stringify(unknown)).toContain("unknown_question");
+    // Another goal's id with this goal's question: the same refusal, never a write.
+    const foreign = await dismiss(OTHER_GOAL, open?.questionId ?? "");
+    expect(JSON.stringify(foreign)).toContain("unknown_question");
+    const answered = (await read((store) => store.plannerQuestions(GOAL))).find(
+      (question) => question.number === 1,
+    );
+    expect(answered?.state).toBe("answered");
+    const settled = await dismiss(GOAL, answered?.questionId ?? "");
+    expect(JSON.stringify(settled)).toContain("question_not_open");
+    expect((await second())?.state).toBe("open");
+    const goal = await read((store) => store.loadGoal(GOAL));
+    expect(goal?.openPlannerQuestions).toBe(1);
+    expect(goal?.attention.reasons).toContain("planner_questions");
+  });
+
+  test("an open one is withdrawn with no answer recorded: the goal no longer needs attention for it, and the briefing stops listing it", async () => {
+    const open = await second();
+    const done = await dismiss(GOAL, open?.questionId ?? "");
+    expect(done._tag).toBe("Success");
+    const after = await second();
+    expect(after?.state).toBe("withdrawn");
+    expect(after?.answer).toBeNull();
+    const goal = await read((store) => store.loadGoal(GOAL));
+    expect(goal?.openPlannerQuestions).toBe(0);
+    expect(goal?.attention.reasons).not.toContain("planner_questions");
+    const briefing = await read((store) =>
+      buildGoalBriefing(GOAL).pipe(
+        Effect.provideService(ObservationStore, store),
+      ),
+    );
+    expect(briefing.rendered).toContain("## Questions to the operator (1)");
+    expect(briefing.rendered).not.toContain("Are the v1 routes in scope?");
+  });
+
+  test("a dismissed question takes no answer and no second dismissal, and each refusal says it was dismissed", async () => {
+    const dismissed = await second();
+    const answer = await goalAgent("answer_planner_question", {
+      operation_id: "op-a-dismissed",
+      question_id: dismissed?.questionId,
+      answer: "Yes, in scope.",
+    });
+    expect(answer.data["reason"]).toBe("question_not_open");
+    expect(String(answer.data["detail"])).toContain("dismissed");
+    const again = await dismiss(GOAL, dismissed?.questionId ?? "");
+    expect(JSON.stringify(again)).toContain("question_not_open");
+    expect(JSON.stringify(again)).toContain("already dismissed");
+    expect((await second())?.answer).toBeNull();
+  });
+});
+
 describe("a note sent while a round runs", () => {
   test("send_planner_note answers waiting, its number, and the running round it will not reach", async () => {
     const sent = await goalAgent("send_planner_note", {

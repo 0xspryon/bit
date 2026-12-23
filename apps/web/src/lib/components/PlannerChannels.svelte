@@ -5,9 +5,12 @@
    * - **Questions from the planner** — whenever any exist, as one bordered list. Open ones
    *   each with who asked, when, the answers the planner suggested and **Answer**, which
    *   sends the goal agent the question in Chat; it works the answer out with the operator
-   *   and records the one they confirm. With none open the header is one line, "No open
-   *   questions · N answered". The answered ones fold under "N answered": each with its
-   *   answer, "confirmed by you", when, the chat it was settled in, and **Reopen**. A
+   *   and records the one they confirm — and **Dismiss** (round uata), for one that became
+   *   moot: it is no longer asked and nothing is recorded as its answer. A plain message in
+   *   the goal chat that answers one is recorded by the goal agent too. With none open the
+   *   header is one line, "No open questions · N answered". The settled ones fold under
+   *   "N answered · M dismissed": an answered one with its answer, "your answer", when, the
+   *   chat it was settled in, and **Reopen**; a dismissed one with "dismissed by you". A
    *   question holds nothing back.
    * - **Notes to the planner** — whenever any exist. Each with its chat (by title), when it
    *   was sent, and its state on the right — the shared words of `noteState` (fix 1, M1), so
@@ -35,6 +38,7 @@
     noteAnchor,
     noteGroups,
     questionGroups,
+    settledQuestionsText,
   } from "../plannerChannels";
   import type { App } from "../app.svelte";
 
@@ -48,6 +52,10 @@
       app.openGoalView.status === "paused",
   );
   let questions = $derived(questionGroups(channels?.questions ?? []));
+  /** The fold's count: the answered and the dismissed ones, in words. */
+  let settledText = $derived(
+    settledQuestionsText(questions.answered.length, questions.dismissed.length),
+  );
   let notes = $derived(noteGroups(channels?.notes ?? []));
   let showAnswered = $state(false);
   let showResolved = $state(false);
@@ -82,6 +90,17 @@
       ?.focus();
   }
 
+  /**
+   * Dismiss, then focus on the section's heading: the row and its buttons are gone, which
+   * would drop focus to the page.
+   */
+  async function dismiss(questionId: string): Promise<void> {
+    await app.dismissPlannerQuestion(questionId);
+    await tick();
+    if (!questions.open.some((question) => question.questionId === questionId))
+      document.getElementById("planner-questions")?.focus();
+  }
+
   /** Answer, then focus on the goal chat's box, where the answer is worked out. */
   async function answer(questionId: string): Promise<void> {
     await app.answerPlannerQuestion(questionId);
@@ -112,7 +131,7 @@
   <section class="channel" aria-labelledby="planner-questions">
     <header class="head">
       <IconHelp width="13" height="13" aria-hidden="true" />
-      <h2 id="planner-questions">Questions from the planner</h2>
+      <h2 id="planner-questions" tabindex="-1">Questions from the planner</h2>
       {#if questions.open.length > 0}
         <span class="chip" data-tint="warning"
           >{questions.open.length} open</span
@@ -127,11 +146,13 @@
         {/if}
       {:else}
         <span class="sub one-line"
-          >No open questions · {questions.answered.length} answered</span
+          >No open questions{settledText === ""
+            ? ""
+            : ` · ${settledText}`}</span
         >
         <span class="spacer"></span>
       {/if}
-      {#if questions.answered.length > 0}
+      {#if settledText !== ""}
         <Button
           size="sm"
           variant="quiet"
@@ -140,8 +161,10 @@
         >
           <span class="fold"
             >{showAnswered
-              ? "Hide answered"
-              : `${questions.answered.length} answered`}<span
+              ? questions.dismissed.length === 0
+                ? "Hide answered"
+                : "Hide settled"
+              : settledText}<span
               class={["chevron", showAnswered && "open"]}
               aria-hidden="true"><IconAngleDown width="11" height="11" /></span
             ></span
@@ -181,17 +204,30 @@
               <p class="error" role="alert">{said}</p>
             {/if}
           </div>
-          <!-- An ended goal's open question takes no answer (slice 4b nits). -->
-          <div class="side" hidden={!goalOpen}>
+          <div class="side">
+            <!-- An ended goal's open question takes no answer (slice 4b nits). -->
+            {#if goalOpen}
+              <Button
+                size="sm"
+                variant="outline"
+                loading={busy}
+                ariaLabel={`Answer question ${String(question.number)}`}
+                title="Opens the goal chat, where the goal agent works the answer out with you and records the one you confirm. A plain message in the goal chat that answers it is recorded too."
+                onclick={() => void answer(question.questionId)}
+              >
+                Answer
+              </Button>
+            {/if}
+            <!-- Dismiss (round uata): for a question that became moot, on an ended goal too. -->
             <Button
               size="sm"
-              variant="outline"
-              loading={busy}
-              ariaLabel={`Answer question ${String(question.number)}`}
-              title="Opens the goal chat, where the goal agent works the answer out with you and records the one you confirm"
-              onclick={() => void answer(question.questionId)}
+              variant="quiet"
+              disabled={busy}
+              ariaLabel={`Dismiss question ${String(question.number)}`}
+              title="This question no longer matters: stop asking it. Nothing is recorded as its answer, and the planner may ask it again."
+              onclick={() => void dismiss(question.questionId)}
             >
-              Answer
+              Dismiss
             </Button>
           </div>
         </li>
@@ -217,7 +253,7 @@
               {#if question.answer !== null}
                 <p class="answer">{question.answer.answer}</p>
                 <p class="meta">
-                  confirmed by you ·
+                  your answer ·
                   <time title={whenText(question.answer.answeredAt)}
                     >{ago(question.answer.answeredAt)}</time
                   >
@@ -246,6 +282,21 @@
               >
                 Reopen
               </Button>
+            </div>
+          </li>
+        {/each}
+      {/if}
+
+      {#if showAnswered && questions.dismissed.length > 0}
+        <li class="group-head" aria-hidden="true">Dismissed</li>
+        {#each questions.dismissed as question (question.questionId)}
+          <li class="row answered">
+            <div class="main">
+              <p class="text">{question.question}</p>
+              <p class="meta">
+                <span class="mono">Planner · round {question.roundNumber}</span>
+                · dismissed by you: no longer asked, no answer recorded
+              </p>
             </div>
           </li>
         {/each}

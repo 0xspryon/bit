@@ -43,7 +43,8 @@
  * `list_harnesses`; a goal agent is offered `steer_planner`, `wake_planner` and reads (no
  * `end_goal`: ending a goal is the operator's), and **no `create_exploration_intent`**; the scope importer is offered `add_scope_entry`,
  * `record_imported_asset` and `read_scope`, and **nothing else is**. No role sees
- * another's. That is the slice-7 ruling extended to the fourth role, and the shape it takes
+ * another's (a goal agent has a scope read of its own, round uata: the same answer, its own
+ * tool on its own path, and neither of the importer's writes). That is the slice-7 ruling extended to the fourth role, and the shape it takes
  * here is **one `McpServer` per path** — {@link MCP_PATH}, {@link PLANNER_MCP_PATH},
  * {@link GOAL_MCP_PATH}, {@link IMPORTER_MCP_PATH} — each with its own `Toolkit` and its own
  * auth middleware.
@@ -910,7 +911,8 @@ export const mcpApplicationLayer = (options?: {
     }),
     /**
      * The scope importer's endpoint: `add_scope_entry`, `record_imported_asset`,
-     * `read_scope`, and nothing else anywhere else (D13).
+     * `read_scope`, and nothing else anywhere else (D13) — the two writes on this path
+     * only; the goal endpoint has a read of the same name and answer (round uata).
      *
      * The fourth `Layer.fresh` pair. This module's header records what happens without it
      * — one merged toolkit on every path — and that failure mode is worse here than for

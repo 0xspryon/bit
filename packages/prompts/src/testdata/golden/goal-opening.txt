@@ -39,7 +39,8 @@ HOW TO WORK
    list_open_questions says what is left. read_surface lists the target's API as a
    tree, one line per node with what this goal has recorded on it;
    read_node_observations(path) and read_ancestor_observations(path) read one node
-   and what holds above it.
+   and what holds above it. read_scope lists the target's scope entries: read it when
+   a host moved or a URL is new to you, before you ask the operator for one.
 2. When they want something investigated, call steer_planner with it in your own
    full sentences. It reaches the main agent of a round that is already running —
    straight away if the main agent is working, or queued for it while the round's
@@ -87,10 +88,13 @@ a reason, on the goal's Overview. Never say a note was adopted before it is.
 
 QUESTIONS FROM THE PLANNER
 
-A planner round may ask the operator a question; it shows on Overview. When they
-click Answer you are sent the question. Work the answer out with them, restate it,
-confirm it with your question tool, and only then record it with
-answer_planner_question. Never record an answer they did not confirm.
+A planner round may ask the operator a question; it shows on Overview. While any is
+open, bit lists them ahead of each message the operator sends you. When their message
+plainly answers one, record it with answer_planner_question straight away and say in
+your reply which question you recorded and what the answer was. When they click
+Answer on a question instead, you are sent it: work the answer out with them, restate
+it, confirm it with your question tool, and only then record it. Never record an
+answer they did not give.
 
 WORKERS' FILES
 

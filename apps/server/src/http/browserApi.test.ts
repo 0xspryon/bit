@@ -468,6 +468,16 @@ const bitMessagesSent: {
   newSession: boolean;
 }[] = [];
 
+/**
+ * What each New session request named for the session to open on (round uata, UAT item
+ * 10), as the route handed it to the conversation service: `null` when it named nothing.
+ */
+const newSessionsAsked: {
+  goalId: string;
+  text: string;
+  openOn: unknown;
+}[] = [];
+
 /** Every round the plan route asked for, before `PlanSupervisor.unavailable` refused it. */
 const plansAsked: PlanInput[] = [];
 
@@ -517,7 +527,15 @@ const conversationsRecordingClose = Layer.effect(
                 acceptedAt: Date.now(),
               };
             })
-          : base.send(input),
+          : Effect.suspend(() => {
+              if (input.newSession === true)
+                newSessionsAsked.push({
+                  goalId: input.goalId,
+                  text: input.text,
+                  openOn: input.openOn ?? null,
+                });
+              return base.send(input);
+            }),
       // A goal-agent session a brief opened is held, as a live one is, until its goal is
       // closed.
       live: (goalSessionId) => {
@@ -7042,6 +7060,133 @@ describe("a goal's planner questions and notes (goal-loop slice 4b)", () => {
         },
       ],
     });
+  });
+
+  test("Dismiss withdraws an open question with no answer: the goal stops counting it and needs no attention for it; a second Dismiss, an Answer and a Reopen are each refused (round uata, UAT item 4)", async () => {
+    const { goalId, questionId } = await seeded();
+    const path = `/targets/${targetId}/goals/${goalId}/planner-questions/${questionId}`;
+    const unknown = await read(
+      await signedIn(
+        `/targets/${targetId}/goals/${goalId}/planner-questions/pq_nope/dismiss`,
+        { method: "POST" },
+      ),
+    );
+    expect(unknown.status).toBe(409);
+    expect(unknown.body).toMatchObject({
+      _tag: "PlannerQuestionRefused",
+      reason: "unknown_question",
+    });
+    const before = bitMessagesSent.length;
+    const dismissed = await read(
+      await signedIn(`${path}/dismiss`, { method: "POST" }),
+    );
+    expect(dismissed.status).toBe(200);
+    expect(dismissed.body).toMatchObject({
+      goalId,
+      questions: [{ questionId, state: "withdrawn", answer: null }],
+    });
+    // Nothing was sent to the goal agent: a dismissal is the operator's alone.
+    expect(bitMessagesSent.slice(before)).toHaveLength(0);
+    const goal = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}`),
+    );
+    expect(goal.body).toMatchObject({ openPlannerQuestions: 0 });
+    expect(
+      (goal.body["attention"] as { reasons: string[] }).reasons,
+    ).not.toContain("planner_questions");
+
+    const again = await read(
+      await signedIn(`${path}/dismiss`, { method: "POST" }),
+    );
+    expect(again.status).toBe(409);
+    expect(again.body).toMatchObject({
+      _tag: "PlannerQuestionRefused",
+      reason: "not_open",
+    });
+    const answer = await read(
+      await signedIn(`${path}/answer`, { method: "POST" }),
+    );
+    expect(answer.body).toMatchObject({ reason: "not_open" });
+    const reopen = await read(
+      await signedIn(`${path}/reopen`, { method: "POST" }),
+    );
+    expect(reopen.body).toMatchObject({ reason: "not_answered" });
+    expect(bitMessagesSent.slice(before)).toHaveLength(0);
+  });
+
+  test("Dismiss after an Answer click lets the question be asked about again later: the click's hold on it goes with the dismissal", async () => {
+    const { goalId, questionId } = await seeded();
+    const path = `/targets/${targetId}/goals/${goalId}/planner-questions/${questionId}`;
+    const clicked = await read(
+      await signedIn(`${path}/answer`, { method: "POST" }),
+    );
+    expect(clicked.status).toBe(202);
+    const dismissed = await read(
+      await signedIn(`${path}/dismiss`, { method: "POST" }),
+    );
+    expect(dismissed.status).toBe(200);
+    // A dismissed question is not open: the refusal is that, never "already sent".
+    const answer = await read(
+      await signedIn(`${path}/answer`, { method: "POST" }),
+    );
+    expect(answer.body).toMatchObject({ reason: "not_open" });
+  });
+
+  test("Dismiss on a goal of another target, and on a goal that does not exist, is a 404 and withdraws nothing", async () => {
+    const { goalId, questionId } = await seeded();
+    const missing = await read(
+      await signedIn(
+        `/targets/${targetId}/goals/goal_nowhere/planner-questions/${questionId}/dismiss`,
+        { method: "POST" },
+      ),
+    );
+    expect(missing.status).toBe(404);
+    const channels = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}/planner-channels`),
+    );
+    expect((channels.body["questions"] as { state: string }[])[0]?.state).toBe(
+      "open",
+    );
+  });
+
+  test("New session hands the conversation what the pill staged, and nothing when the request names none (round uata, UAT item 10)", async () => {
+    const { goalId } = await seeded();
+    const path = `/targets/${targetId}/goals/${goalId}/sessions`;
+    const before = newSessionsAsked.length;
+    await signedIn(path, { method: "POST", body: { text: "plain" } });
+    await signedIn(path, {
+      method: "POST",
+      body: {
+        text: "picked",
+        instanceId: "pi-zai",
+        model: "zai/glm-5.3-flash",
+        modelOptions: [{ id: "thinkingLevel", value: "high" }],
+      },
+    });
+    await signedIn(path, {
+      method: "POST",
+      body: { text: "model only", model: "zai/glm-5.3" },
+    });
+    expect(newSessionsAsked.slice(before)).toEqual([
+      { goalId, text: "plain", openOn: null },
+      {
+        goalId,
+        text: "picked",
+        openOn: {
+          instanceId: "pi-zai",
+          model: "zai/glm-5.3-flash",
+          modelOptions: [{ id: "thinkingLevel", value: "high" }],
+        },
+      },
+      { goalId, text: "model only", openOn: { model: "zai/glm-5.3" } },
+    ]);
+    // An empty id is not a pick: refused before the conversation is asked anything.
+    const empty = await signedIn(path, {
+      method: "POST",
+      body: { text: "empty", instanceId: "" },
+    });
+    expect(empty.status).toBe(400);
+    expect(newSessionsAsked.slice(before)).toHaveLength(3);
   });
 
   test("the goal chat's question routes answer 409 settled when no question waits", async () => {
