@@ -119,7 +119,7 @@ import {
 } from "../persistence/store";
 import { TargetStores } from "../persistence/targetStores";
 import { RUN_STOPPED_BY_SERVER } from "../persistence/triageStore";
-import { makeProxyLookups } from "./proxyLookup";
+import { makeProxyLookups, whyNoVerdict } from "./proxyLookup";
 import {
   AttemptSettlements,
   LoopSignals,
@@ -634,6 +634,8 @@ export const triageLayer = (options?: {
           const status = yield* Effect.result(
             Effect.timeout(harness.sessionStatus(session.id), ASK_TIMEOUT),
           );
+          // What its last tool call was refused with, when it was (round goaldef, part D).
+          const why = yield* whyNoVerdict(harness.messages(session.id));
           return none(
             "triager_failed",
             `its session on ${ranOn} ended without a verdict${
@@ -642,7 +644,7 @@ export const triageLayer = (options?: {
               status.success.outcome !== "succeeded"
                 ? ` (the harness reports it ${status.success.outcome})`
                 : ""
-            }`,
+            }${why}`,
           );
         });
         return Effect.scoped(body).pipe(
