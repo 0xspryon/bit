@@ -5330,3 +5330,155 @@ describe("the planner's open questions travel with each operator message (round 
     await reloaded.runtime.dispose();
   });
 });
+
+/* ── A new session's own harness, model and options (round uata) ────────────── */
+
+describe("a new goal session opens on what its pill staged (round uata, UAT item 10)", () => {
+  const opening = (
+    runtime: ChatRuntime,
+    openOn: {
+      readonly instanceId?: string;
+      readonly model?: string;
+      readonly modelOptions?: readonly ModelOptionSelection[];
+    },
+    over?: { readonly newSession?: boolean },
+  ) =>
+    runtime.runPromise(
+      Effect.result(
+        Effect.flatMap(GoalConversations, (conversations) =>
+          conversations.send({
+            targetId: TARGET,
+            goalId: GOAL,
+            text: "hello",
+            ...(over?.newSession === false ? {} : { newSession: true }),
+            openOn,
+          }),
+        ),
+      ),
+    );
+  const stored = (runtime: ChatRuntime) =>
+    runtime.runPromise(
+      Effect.flatMap(TargetStores, (stores) =>
+        withTargetStore(stores, TARGET, (store) =>
+          Effect.all({
+            settings: store.goalSettings(GOAL),
+            sessions: store.goalSessionsForGoal(GOAL),
+          }),
+        ),
+      ).pipe(Effect.orDie),
+    );
+
+  test("the harness, the model and the thinking level picked are what the session is created on and what its row records; the goal's Settings pill is untouched", async () => {
+    // The goal's pill is the server default, whose first instance is down here: only the
+    // pick can have put the session on the scripted one.
+    const { first, ready } = world({ instances: "firstDown" });
+    await ready;
+    const before = (await stored(first.runtime)).settings;
+    const opened = await opening(first.runtime, {
+      instanceId: STUB_INSTANCE.instanceId,
+      model: "scripted/model",
+      modelOptions: [{ id: "effort", value: "high" }],
+    });
+    expect(opened._tag).toBe("Success");
+    expect(first.recorder.created).toHaveLength(1);
+    expect(first.recorder.created[0]?.model).toBe("scripted/model");
+    expect(first.recorder.created[0]?.options).toEqual([
+      { id: "effort", value: "high" },
+    ]);
+    const after = await stored(first.runtime);
+    // A goal's first session is still named after the goal, by this route too.
+    expect(after.sessions.map((row) => row.goalSessionId)).toEqual([GOAL]);
+    expect(after.sessions[0]?.harnessInstanceId).toBe(STUB_INSTANCE.instanceId);
+    expect(after.sessions[0]?.model).toBe("scripted/model");
+    expect(after.sessions[0]?.modelOptions).toEqual([
+      { id: "effort", value: "high" },
+    ]);
+    expect(after.settings.settings.goalAgent).toEqual(
+      before.settings.goalAgent,
+    );
+    expect(after.settings.version).toBe(before.version);
+    await first.runtime.dispose();
+  });
+
+  test("a model alone is opened on the pill's harness; a second new session may pick another", async () => {
+    const { first, ready } = world();
+    await ready;
+    // With a level its model does not offer: the model is the pick's, the level is dropped
+    // as a switch drops it, never handed on.
+    const one = await opening(first.runtime, {
+      model: "scripted/other",
+      modelOptions: [{ id: "effort", value: "high" }],
+    });
+    expect(one._tag).toBe("Success");
+    expect(first.recorder.created[0]?.options).toBeUndefined();
+    const two = await opening(first.runtime, { model: "scripted/model" });
+    expect(two._tag).toBe("Success");
+    expect(first.recorder.created.map((made) => made.model)).toEqual([
+      "scripted/other",
+      "scripted/model",
+    ]);
+    await first.runtime.dispose();
+  });
+
+  test("a model the picked instance does not list is refused as a switch to it would be, and no session is opened", async () => {
+    const { first, ready } = world();
+    await ready;
+    const refused = await opening(first.runtime, {
+      instanceId: STUB_INSTANCE.instanceId,
+      model: "openai/gpt-5.6-sol",
+    });
+    expect(refused._tag).toBe("Failure");
+    if (refused._tag === "Failure") {
+      expect(refused.failure.reason).toBe("model_unavailable");
+      expect(refused.failure.detail).toContain("openai/gpt-5.6-sol");
+      expect(refused.failure.detail).toContain("no session was opened");
+    }
+    expect(first.recorder.created).toEqual([]);
+    expect((await stored(first.runtime)).sessions).toEqual([]);
+    await first.runtime.dispose();
+  });
+
+  test("an instance this server does not configure is refused by name", async () => {
+    const { first, ready } = world();
+    await ready;
+    const refused = await opening(first.runtime, { instanceId: "cc-nowhere" });
+    expect(refused._tag).toBe("Failure");
+    if (refused._tag === "Failure") {
+      expect(refused.failure.reason).toBe("harness_not_ready");
+      expect(refused.failure.detail).toContain("cc-nowhere");
+    }
+    expect(first.recorder.created).toEqual([]);
+    await first.runtime.dispose();
+  });
+
+  test("a session that exists is never moved by a pick: its harness and model stay its own", async () => {
+    const { first, make, ready } = world();
+    await ready;
+    await sending(first.runtime, "hello");
+    expect(first.recorder.created[0]?.model).toBe("scripted/model");
+    // Into the live session: delivered, nothing created, nothing switched.
+    const live = await opening(
+      first.runtime,
+      { model: "scripted/other" },
+      { newSession: false },
+    );
+    expect(live._tag).toBe("Success");
+    expect(first.recorder.created).toHaveLength(1);
+    expect(first.recorder.switches).toEqual([]);
+    await first.runtime.dispose();
+
+    // And a reopen of its row after a restart: on the row's model, not the pick's.
+    const second = make();
+    const reopened = await opening(
+      second.runtime,
+      { model: "scripted/other" },
+      { newSession: false },
+    );
+    expect(reopened._tag).toBe("Success");
+    expect(second.recorder.created[0]?.model).toBe("scripted/model");
+    expect((await stored(second.runtime)).sessions[0]?.model).toBe(
+      "scripted/model",
+    );
+    await second.runtime.dispose();
+  });
+});

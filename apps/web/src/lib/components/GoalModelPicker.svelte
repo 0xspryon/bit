@@ -16,9 +16,12 @@
    * goal session cannot be opened on a harness from here (a new one opens on the goal's
    * goal-agent pill in Settings), so another harness in the rail is said and not offered.
    *
-   * **A session nothing has been said in yet** has no harness to switch within: the pill is
-   * held and shows what the first message opens on, the goal's goal-agent pill. So is an
-   * ended session's and an ended goal's, whose switch the server would refuse.
+   * **A session nothing has been said in yet** is the one moment its harness can be chosen
+   * (round uata, UAT item 10): the pill opens the same dialog with every harness offered,
+   * and "Use for this session" stages the pick in `App.goalSessionPick` — no call — for the
+   * first message to open the session on. Until something is staged the pill shows the
+   * goal's goal-agent pill in Settings, which staging never changes. An ended session's
+   * pill and an ended goal's are held: the server would refuse their switch.
    */
   import {
     defaultModelPill,
@@ -32,7 +35,12 @@
 
   import { withModelOptionPicked, type App } from "../app.svelte";
   import { modelNameIn } from "../modelNames";
-  import { isFullAccess, resolvePill, thinkingSegment } from "../modelPill";
+  import {
+    isFullAccess,
+    resolvePill,
+    thinkingDescriptor,
+    thinkingSegment,
+  } from "../modelPill";
   import ErrorDialog from "./ErrorDialog.svelte";
   import ModelChip from "./ModelChip.svelte";
   import ModelSelector from "./ModelSelector.svelte";
@@ -63,14 +71,40 @@
   );
 
   /** What a first message opens on: the goal's goal-agent pill, as Settings holds it. */
-  let opensOn = $derived(
-    resolvePill(
-      (app.goalSettings.goalId === app.openGoalId
-        ? app.goalSettings.goal?.settings.goalAgent
-        : undefined) ?? defaultModelPill(),
-      app.harnesses,
-      "goal",
-    ),
+  let goalPill = $derived(
+    (app.goalSettings.goalId === app.openGoalId
+      ? app.goalSettings.goal?.settings.goalAgent
+      : undefined) ?? defaultModelPill(),
+  );
+  let opensOn = $derived(resolvePill(goalPill, app.harnesses, "goal"));
+
+  /**
+   * A session nothing has been said in, on a goal that still takes messages: its pill
+   * stages what the first message opens it on (round uata, UAT item 10).
+   */
+  let fresh = $derived(app.goalChatFresh && goalOpen && !switchable);
+  /** What is staged for it, and the instance that names. */
+  let pick = $derived(app.goalSessionPickStaged);
+  let pickedInstance = $derived(
+    pick === undefined
+      ? undefined
+      : app.harnesses.find((each) => each.instanceId === pick.instanceId),
+  );
+  /**
+   * The pick the session on screen was just opened on, until its own row says so: without
+   * it the pill would fall back to the Settings default for the moment in between.
+   */
+  let openedOn = $derived(
+    view === undefined &&
+      app.goalSessionPick?.openedSession !== undefined &&
+      app.goalSessionPick.openedSession === app.goalChatSession
+      ? app.goalSessionPick
+      : undefined,
+  );
+  let openedOnInstance = $derived(
+    openedOn === undefined
+      ? undefined
+      : app.harnesses.find((each) => each.instanceId === openedOn.instanceId),
   );
 
   /** The session's thinking level, read against its own model's descriptors. */
@@ -118,7 +152,9 @@
     droppedModelOptionIds(stagedDescriptors, stagedSelections),
   );
   let otherHarness = $derived(
-    instance !== undefined && stagedInstanceId !== instance.instanceId,
+    !fresh &&
+      instance !== undefined &&
+      stagedInstanceId !== instance.instanceId,
   );
   let switching = $derived(
     app.goalModelSwitching !== undefined &&
@@ -144,14 +180,71 @@
     open = true;
   }
 
+  /**
+   * A fresh session's dialog opens on what is staged, else on what the first message would
+   * open on anyway: the goal's goal-agent pill, read as Settings reads it.
+   */
+  function openFreshDialog(): void {
+    const from = freshStart();
+    stagedInstanceId = from.instanceId;
+    stagedModel = from.model;
+    stagedOptions = {
+      [`${from.instanceId}\u0000${from.model}`]: from.modelOptions,
+    };
+    query = "";
+    opening += 1;
+    open = true;
+  }
+
+  function freshStart(): {
+    readonly instanceId: string;
+    readonly model: string;
+    readonly modelOptions: readonly ModelOptionSelection[];
+  } {
+    if (pick !== undefined) return pick;
+    const descriptor = thinkingDescriptor(opensOn.descriptors);
+    return {
+      instanceId:
+        opensOn.instance?.instanceId ?? app.harnesses[0]?.instanceId ?? "",
+      model: opensOn.instance === undefined ? "" : opensOn.model,
+      // Only a level Settings names: the model's own default is staged as no pick at all.
+      modelOptions:
+        descriptor === undefined || goalPill.thinking === null
+          ? []
+          : [{ id: descriptor.id, value: goalPill.thinking }],
+    };
+  }
+
   function pickInstance(instanceId: string): void {
     stagedInstanceId = instanceId;
+    const started = fresh ? freshStart() : undefined;
     stagedModel =
-      instanceId === instance?.instanceId && model !== undefined
-        ? (catalogueEntryOf(instance.models, model)?.id ?? model)
-        : (app.harnesses.find((each) => each.instanceId === instanceId)
-            ?.defaultModel ?? "");
+      started !== undefined
+        ? started.instanceId === instanceId && started.model !== ""
+          ? started.model
+          : (app.harnesses.find((each) => each.instanceId === instanceId)
+              ?.defaultModel ?? "")
+        : instanceId === instance?.instanceId && model !== undefined
+          ? (catalogueEntryOf(instance.models, model)?.id ?? model)
+          : (app.harnesses.find((each) => each.instanceId === instanceId)
+              ?.defaultModel ?? "");
     query = "";
+  }
+
+  /**
+   * A fresh session's "Use for this session": staged in the app, no call. The first message
+   * carries it, and the server checks it then as it checks a switch.
+   */
+  function stage(): void {
+    if (stagedModel === "" || stagedInstanceId === "") return;
+    app.stageGoalSessionPick({
+      instanceId: stagedInstanceId,
+      model: stagedModel,
+      modelOptions:
+        explicitModelOptionSelections(stagedDescriptors, stagedSelections) ??
+        [],
+    });
+    open = false;
   }
 
   function pickOption(descriptorId: string, value: string): void {
@@ -218,7 +311,60 @@
   </button>
 {/snippet}
 
-{#if switchable && instance !== undefined && model !== undefined && view !== undefined}
+{#snippet freshFooter()}
+  <p class="foot-note" id={noteId}>
+    This session has not started: its first message opens it on what you pick
+    here. The goal's default in Settings does not change, and once the session
+    has started its harness is fixed.
+  </p>
+  <button class="foot-button" type="button" onclick={() => (open = false)}
+    >Cancel</button
+  >
+  <button
+    class="foot-button primary"
+    type="button"
+    bind:this={confirmButton}
+    aria-describedby={noteId}
+    aria-disabled={stagedModel === "" || stagedInstanceId === ""}
+    onclick={stage}
+  >
+    Use for this session
+  </button>
+{/snippet}
+
+{#if fresh}
+  <ModelSelector
+    chipWrap
+    instances={app.harnesses}
+    active={stagedInstance}
+    role="goal"
+    model={stagedModel}
+    modelView={stagedModelView}
+    descriptors={stagedDescriptors}
+    selections={stagedSelections}
+    dropped={stagedDropped}
+    harness={pick === undefined
+      ? opensOn.harness
+      : (pickedInstance?.displayName ?? pick.instanceId)}
+    chipModel={pick === undefined ? opensOn.model : pick.model}
+    chipSelections={pick?.modelOptions}
+    chipModelName={pick === undefined ? opensOn.modelName : undefined}
+    chipThinking={pick === undefined ? opensOn.thinkingLabel : undefined}
+    bind:open
+    bind:query
+    bind:trigger
+    onOpen={openFreshDialog}
+    onPickInstance={pickInstance}
+    onPickModel={(modelId) => (stagedModel = modelId)}
+    onPickOption={pickOption}
+    subject="This session"
+    chipLabel="This session's harness, model and thinking"
+    chipTitle={pick === undefined
+      ? "What this session's first message opens it on: the goal's goal-agent pill in Settings. Pick another harness, model or thinking level for this session here, before its first message."
+      : "What this session's first message opens it on: your pick for this session. The goal's goal-agent pill in Settings is unchanged."}
+    footer={freshFooter}
+  />
+{:else if switchable && instance !== undefined && model !== undefined && view !== undefined}
   <ModelSelector
     chipWrap
     instances={app.harnesses}
@@ -263,6 +409,26 @@
     thinking={sessionThinking}
     fullAccess={isFullAccess(instance, "goal")}
     title="The model this session ran on. It cannot be switched now."
+  />
+{:else if openedOn !== undefined}
+  <ModelChip
+    kind="held"
+    wrap
+    harness={openedOnInstance?.displayName ?? openedOn.instanceId}
+    model={openedOn.model}
+    modelLabel={modelNameIn(
+      app.harnesses,
+      { instanceId: openedOn.instanceId },
+      openedOn.model,
+    )}
+    thinking={thinkingSegment(
+      modelOptionDescriptors(
+        catalogueEntryOf(openedOnInstance?.models, openedOn.model),
+      ),
+      openedOn.modelOptions,
+    )}
+    fullAccess={isFullAccess(openedOnInstance, "goal")}
+    title="What this session opened on: your pick for it. Its model and thinking level can be switched here once it has started."
   />
 {:else}
   <ModelChip

@@ -468,6 +468,16 @@ const bitMessagesSent: {
   newSession: boolean;
 }[] = [];
 
+/**
+ * What each New session request named for the session to open on (round uata, UAT item
+ * 10), as the route handed it to the conversation service: `null` when it named nothing.
+ */
+const newSessionsAsked: {
+  goalId: string;
+  text: string;
+  openOn: unknown;
+}[] = [];
+
 /** Every round the plan route asked for, before `PlanSupervisor.unavailable` refused it. */
 const plansAsked: PlanInput[] = [];
 
@@ -517,7 +527,15 @@ const conversationsRecordingClose = Layer.effect(
                 acceptedAt: Date.now(),
               };
             })
-          : base.send(input),
+          : Effect.suspend(() => {
+              if (input.newSession === true)
+                newSessionsAsked.push({
+                  goalId: input.goalId,
+                  text: input.text,
+                  openOn: input.openOn ?? null,
+                });
+              return base.send(input);
+            }),
       // A goal-agent session a brief opened is held, as a live one is, until its goal is
       // closed.
       live: (goalSessionId) => {
@@ -7130,6 +7148,47 @@ describe("a goal's planner questions and notes (goal-loop slice 4b)", () => {
       "open",
     );
   });
+
+  test("New session hands the conversation what the pill staged, and nothing when the request names none (round uata, UAT item 10)", async () => {
+    const { goalId } = await seeded();
+    const path = `/targets/${targetId}/goals/${goalId}/sessions`;
+    const before = newSessionsAsked.length;
+    await signedIn(path, { method: "POST", body: { text: "plain" } });
+    await signedIn(path, {
+      method: "POST",
+      body: {
+        text: "picked",
+        instanceId: "pi-zai",
+        model: "zai/glm-5.3-flash",
+        modelOptions: [{ id: "thinkingLevel", value: "high" }],
+      },
+    });
+    await signedIn(path, {
+      method: "POST",
+      body: { text: "model only", model: "zai/glm-5.3" },
+    });
+    expect(newSessionsAsked.slice(before)).toEqual([
+      { goalId, text: "plain", openOn: null },
+      {
+        goalId,
+        text: "picked",
+        openOn: {
+          instanceId: "pi-zai",
+          model: "zai/glm-5.3-flash",
+          modelOptions: [{ id: "thinkingLevel", value: "high" }],
+        },
+      },
+      { goalId, text: "model only", openOn: { model: "zai/glm-5.3" } },
+    ]);
+    // An empty id is not a pick: refused before the conversation is asked anything.
+    const empty = await signedIn(path, {
+      method: "POST",
+      body: { text: "empty", instanceId: "" },
+    });
+    expect(empty.status).toBe(400);
+    expect(newSessionsAsked.slice(before)).toHaveLength(3);
+  });
+
   test("the goal chat's question routes answer 409 settled when no question waits", async () => {
     const { goalId } = await seeded();
     for (const path of ["answer", "dismiss"]) {

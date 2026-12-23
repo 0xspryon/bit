@@ -61,6 +61,34 @@ export const GoalMessageDraft = Schema.Struct({
 export type GoalMessageDraft = typeof GoalMessageDraft.Type;
 
 /**
+ * What a browser sends to open a **new** goal-agent session (round uata, UAT item 10): the
+ * first message, and — optionally — what the session opens on.
+ *
+ * The operator's decision of 2026-12-23: a new session's model pill opens before the first
+ * message, and what is picked there is what the session opens on. So the one request that
+ * creates a session may name a harness instance, a model of it and that model's options;
+ * every later message is still {@link GoalMessageDraft} and names none of them. Left out,
+ * the session opens on the goal's goal-agent pill in Settings, as before — the Settings
+ * default is not changed by a pick.
+ *
+ * The server checks each against what it runs: an instance it does not configure or that is
+ * not ready, or a model that instance's catalogue does not list, is a
+ * {@link GoalConversationRefused} and nothing is opened. Options a model does not offer are
+ * dropped, as a model switch drops them. The directory, the credential and the session id
+ * stay the server's.
+ */
+export const NewGoalSessionDraft = Schema.Struct({
+  ...GoalMessageDraft.fields,
+  /** The harness instance the new session opens on. Absent: the goal-agent pill's. */
+  instanceId: Schema.optional(Schema.NonEmptyString),
+  /** A model of that instance. Absent: the pill's model, else the instance's default. */
+  model: Schema.optional(Schema.NonEmptyString),
+  /** That model's options (its thinking level). Absent with a model: the model's defaults. */
+  modelOptions: Schema.optional(Schema.Array(ModelOptionSelection)),
+});
+export type NewGoalSessionDraft = typeof NewGoalSessionDraft.Type;
+
+/**
  * Whether this message opened the conversation, resumed one, or carried one on.
  *
  * - `opened` — a session was created for this message. The first message on a goal, and
@@ -168,6 +196,8 @@ export type GoalTurnAccepted = typeof GoalTurnAccepted.Type;
  * - `session_ended` — the goal-agent session named was ended from the picker (slice 6a): an
  *   ended session takes no further message. Start a new session instead.
  * - `unknown_session` — no goal-agent session by that id is recorded on this goal.
+ * - `model_unavailable` — a new session named a model its harness instance does not list
+ *   (round uata, {@link NewGoalSessionDraft}). Nothing was opened.
  *
  * `409` for {@link PlanRefused}'s reason: every one of them is a conflict with the state
  * of the goal, the process or the installation rather than a malformed request.
@@ -188,6 +218,8 @@ export class GoalConversationRefused extends Schema.TaggedError<GoalConversation
       "unknown_session",
       // The goal agent's file is not in the target's loaded set (goal port slice F).
       "agent_unavailable",
+      // A new session's picked model is not one its harness lists (round uata).
+      "model_unavailable",
     ]),
     detail: Schema.String,
   },

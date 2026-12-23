@@ -129,6 +129,7 @@ import {
   type SteerUrgency,
   QuestionRefused,
   goalIsOpen,
+  listedModelOf,
   questionAnswersProblem,
 } from "@bit/contracts";
 import {
@@ -159,6 +160,7 @@ import {
   type LiveStatus,
 } from "../harness/liveAgentSessions";
 import {
+  askModels,
   resolveSessionModelOptions,
   resolveThinkingOptions,
 } from "../harness/modelOptions";
@@ -350,6 +352,22 @@ export class GoalConversations extends Context.Service<
       readonly goalSessionId?: string | undefined;
       /** New session (A9 H2b): open a fresh session with this first message. */
       readonly newSession?: boolean | undefined;
+      /**
+       * What a session this message **creates** opens on (round uata, UAT item 10): the
+       * harness instance, model and options the operator staged in the new session's model
+       * pill. Each is optional; what is left out comes from the goal's goal-agent pill, as
+       * before. Read only by an open that has no row yet — a session that exists keeps the
+       * instance and model its row records, whatever this says. An instance that is not
+       * configured or not ready is refused as any open's is; a model the instance does not
+       * list is refused `model_unavailable`, and nothing is opened.
+       */
+      readonly openOn?:
+        | {
+            readonly instanceId?: string | undefined;
+            readonly model?: string | undefined;
+            readonly modelOptions?: readonly ModelOptionSelection[] | undefined;
+          }
+        | undefined;
       /** The operator's words, trimmed by the payload decoder and otherwise untouched. */
       readonly text: string;
       /**
@@ -1963,8 +1981,15 @@ const make = Effect.fnUntraced(function* () {
            * "server default" is the first configured instance — refused by name while it is
            * down, never moved to the first ready one.
            */
+          /*
+           * The operator's own pick for a session this open creates (round uata, UAT item
+           * 10): staged in the new session's model pill, and ahead of the goal-agent pill.
+           * Never for a session that has a row — the harness is that session's for good.
+           */
+          const picked = recorded === undefined ? input.openOn : undefined;
           const instanceId =
             recorded?.harnessInstanceId ??
+            picked?.instanceId ??
             pill?.harness ??
             defaultPillInstance(resolver.instances)?.instance.instanceId;
           const chosen =
@@ -2014,22 +2039,55 @@ const make = Effect.fnUntraced(function* () {
               pill.harness === harness.instance.instanceId)
               ? pill
               : undefined;
+          /*
+           * A picked model is a new choice, so it is checked against the instance's
+           * catalogue as a model switch is (`harness/modelSwitch.ts`): a harness may decode
+           * a model id with a decoder that throws on a malformed one, so a name is handed to
+           * it only once its own list holds it. Refused before anything is built.
+           */
+          if (picked?.model !== undefined) {
+            yield* askModels(harness);
+            if (
+              listedModelOf(harness.instance.models, picked.model) === undefined
+            ) {
+              return yield* new GoalConversationRefused({
+                reason: "model_unavailable",
+                detail:
+                  harness.instance.catalogueRead === false
+                    ? `${harness.instance.displayName} (harness instance '${harness.instance.instanceId}') could not be asked which models it offers, so '${picked.model}' cannot be checked and no session was opened; try again once it answers.`
+                    : `'${picked.model}' is not in the catalogue of ${harness.instance.displayName} (harness instance '${harness.instance.instanceId}'), so no session was opened. Pick one of its models in the model picker.`,
+              });
+            }
+          }
           const model =
-            pinned?.model ?? pillHere?.model ?? harness.instance.defaultModel;
+            pinned?.model ??
+            picked?.model ??
+            pillHere?.model ??
+            harness.instance.defaultModel;
           const options =
-            pinned === undefined
-              ? yield* resolveThinkingOptions(
-                  harness,
-                  model,
-                  pillHere?.thinking ?? null,
-                  "a goal conversation",
-                )
-              : yield* resolveSessionModelOptions(
+            pinned !== undefined
+              ? yield* resolveSessionModelOptions(
                   harness,
                   model,
                   pinned.modelOptions ?? undefined,
                   "a goal conversation's recorded model",
-                );
+                )
+              : picked?.model !== undefined ||
+                  picked?.modelOptions !== undefined
+                ? // The pick's own options, and nothing of the pill's thinking level: the
+                  // dialog staged a model with its options together.
+                  yield* resolveSessionModelOptions(
+                    harness,
+                    model,
+                    picked.modelOptions,
+                    "a new goal session's picked model",
+                  )
+                : yield* resolveThinkingOptions(
+                    harness,
+                    model,
+                    pillHere?.thinking ?? null,
+                    "a goal conversation",
+                  );
           const provenance = harness.modelProvenance(model);
           const resume =
             reopen?.reopen._tag === "resume"

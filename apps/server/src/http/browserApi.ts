@@ -49,6 +49,7 @@ import {
   GoalBriefingRefused,
   GoalNotFound,
   GoalMessageDraft,
+  NewGoalSessionDraft,
   PlannerQuestionRefused,
   type GoalPlannerChannelsView,
   GoalRefused,
@@ -5818,15 +5819,32 @@ const fleetHandlers = HttpApiBuilder.group(
         yield* ownedGoal(stores, row.targetId, params.goalId);
         const { draft, uploads } = yield* messageWithFiles(
           payload,
-          GoalMessageDraft,
+          NewGoalSessionDraft,
           uploadLimitsOf(config),
         );
+        // What the operator staged in the new session's model pill (round uata, UAT item
+        // 10), when they staged anything: checked by the conversation, never trusted here.
+        const openOn =
+          draft.instanceId === undefined &&
+          draft.model === undefined &&
+          draft.modelOptions === undefined
+            ? undefined
+            : {
+                ...(draft.instanceId === undefined
+                  ? {}
+                  : { instanceId: draft.instanceId }),
+                ...(draft.model === undefined ? {} : { model: draft.model }),
+                ...(draft.modelOptions === undefined
+                  ? {}
+                  : { modelOptions: draft.modelOptions }),
+              };
         return yield* conversations.send({
           targetId: row.targetId,
           goalId: params.goalId,
           newSession: true,
           text: draft.text,
           ...(uploads.length === 0 ? {} : { uploads }),
+          ...(openOn === undefined ? {} : { openOn }),
         });
       }),
 
