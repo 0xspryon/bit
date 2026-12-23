@@ -312,7 +312,7 @@ const continuationNote = (
         alreadySaid !== undefined && reopen.detail.startsWith(alreadySaid)
           ? ""
           : `: ${reopen.detail}`
-      }. Your next message starts a new session, and the importer in it will not have read any of this — what this session wrote is on the Scope tab and in the Estate.`;
+      }. Your next message starts a new session, and the importer in it will not have read any of this — what this session wrote is on the Scope page and the Surface graph.`;
 
 const empty = (input: {
   readonly targetId: string;
@@ -532,7 +532,7 @@ export const importerConversation = Effect.fnUntraced(function* (input: {
       continuation: refused ? "refused" : "fresh",
       refusal: refusalOf,
       source: "forgotten",
-      note: `${resolved.failure.message} This conversation's words can only come from the harness, so they are unavailable here. What this import wrote is unaffected: its entries are on the Scope tab and its assets in the Estate.${refusal ?? ""}`,
+      note: `${resolved.failure.message} This conversation's words can only come from the harness, so they are unavailable here. What this import wrote is unaffected: its entries are on the Scope page and its assets on the Surface graph.${refusal ?? ""}`,
     });
   }
   /*
@@ -655,7 +655,7 @@ export const importerConversation = Effect.fnUntraced(function* (input: {
               piGoneDetail !== undefined
                 ? `${piGoneDetail}.`
                 : `${displayName} no longer holds session ${sessionId}. Harnesses keep their own transcripts for a while and then delete them, so this is the normal answer for a session left for a while.`
-            } What it wrote is not affected: its entries are on the Scope tab and its assets in the Estate.`
+            } What it wrote is not affected: its entries are on the Scope page and its assets on the Surface graph.`
           : // A7-Q review 1: nor can it be asked what its agent waits on, and a question
             // offered from what this process last heard would be answered into a harness
             // that is not there (a harness process killed for good is not restarted). So none is
@@ -755,7 +755,7 @@ export const importerConversation = Effect.fnUntraced(function* (input: {
         ephemeral: true,
         note:
           `From ${displayName}, which may delete it. Nothing here can be shown: everything the harness holds for this session is ` +
-          `${String(blank)} empty ${blank === 1 ? "message" : "messages"}. What this import wrote is on the Scope tab and in the Estate.` +
+          `${String(blank)} empty ${blank === 1 ? "message" : "messages"}. What this import wrote is on the Scope page and the Surface graph.` +
           (framingOmitted ? ` ${FRAMING_NOTE}` : "") +
           standingNote,
         items: [],
@@ -818,7 +818,7 @@ export const importerConversation = Effect.fnUntraced(function* (input: {
       source: "harness",
       ephemeral: true,
       note:
-        `From ${displayName}, which may delete it: this build stores no part of a conversation, so what is here lasts exactly as long as the harness keeps it. What the importer *wrote* is durable and is on the Scope tab and in the Estate.` +
+        `From ${displayName}, which may delete it: this build stores no part of a conversation, so what is here lasts exactly as long as the harness keeps it. What the importer *wrote* is durable and is on the Scope page and the Surface graph.` +
         (framingOmitted ? ` ${FRAMING_NOTE}` : "") +
         (blank > 0
           ? ` ${String(blank)} empty ${blank === 1 ? "message is" : "messages are"} left out.`

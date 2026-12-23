@@ -627,7 +627,7 @@ export const mockForgottenSession = (now: number): ImporterSession => {
     harness: "Pi",
     history: {
       source: "forgotten",
-      note: "The harness no longer has this session, so what was said in it is gone. What it recorded is below, and on the Assets page.",
+      note: "The harness no longer has this session, so what was said in it is gone. What it recorded is below, and on the Scope page.",
       truncated: false,
       items: [],
     },

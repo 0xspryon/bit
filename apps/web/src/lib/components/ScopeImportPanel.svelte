@@ -64,14 +64,14 @@
     if (view === undefined) return "Starting the importer…";
     switch (view.status) {
       case "running":
-        return "Written as it reads. Every entry and every asset is editable on the Assets page.";
+        return "Written as it reads. Every entry is editable on the Scope page, and every asset on the Surface graph.";
       case "stopped":
         return "Stopped. Everything written up to that point is kept, and the rest is yours to add.";
       case "failed":
         return view.detail ?? "The importer could not be started.";
       case "finished":
         return view.detail === null
-          ? "Finished. Every entry and every asset is editable on the Assets page."
+          ? "Finished. Every entry is editable on the Scope page, and every asset on the Surface graph."
           : view.detail;
     }
   });

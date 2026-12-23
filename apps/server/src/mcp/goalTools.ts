@@ -966,11 +966,11 @@ export const GOAL_READ_SCOPE_DESCRIPTION = [
   "- BEFORE you ask the operator for a URL or a host. Ask only if it is not here.",
   "",
   "It is a read: you cannot add, change or remove an entry. The operator edits the scope",
-  "on the target's Assets page. If the host the work needs is not in scope, say so and",
+  "on the target's Scope page. If the host the work needs is not in scope, say so and",
   "tell them where that is; do not steer the planner at a host this list does not cover.",
   "",
-  "Entries only. A single host or asset the operator excluded by hand on the Assets",
-  "page is not listed here.",
+  "Entries only. A single host or asset the operator excluded by hand on the Surface",
+  "graph is not listed here.",
 ].join("\n");
 
 /**

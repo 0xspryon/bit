@@ -1031,7 +1031,7 @@ export class ScopeImporter extends Context.Service<
         // Said to a conversation rather than to the form that created a target.
         const consequence =
           request.message === undefined
-            ? " The target is created; author its scope by hand on the Assets screen."
+            ? " The target is created; author its scope by hand on the Scope page."
             : "";
 
         /*
@@ -1157,8 +1157,8 @@ export class ScopeImporter extends Context.Service<
             reason: "no_harness",
             detail:
               request.message === undefined
-                ? "no agent harness on this server is ready, so the program pages could not be read. The target is created; author its scope by hand on the Assets screen, or configure a harness and import it later."
-                : "no agent harness on this server is ready, so there is no importer to talk to. Configure a harness, or author the scope by hand on the Assets screen.",
+                ? "no agent harness on this server is ready, so the program pages could not be read. The target is created; author its scope by hand on the Scope page, or configure a harness and import it later."
+                : "no agent harness on this server is ready, so there is no importer to talk to. Configure a harness, or author the scope by hand on the Scope page.",
           } as const;
         }
 
@@ -1612,7 +1612,7 @@ export class ScopeImporter extends Context.Service<
               ? // One conversation, a second authority period: the same session id, a new
                 // import id, because an import id names one authority period (`0027`).
                 `Import ${input.conversationId}'s authority is not held by this server — ${notHeldBecause(row.endedReason)} — so this message took the conversation back over under import ${entry.id}. The session itself is the same one: ${decided.detail}, and the importer in it has its own history${pages}.`
-              : `Import ${input.conversationId}'s session is not held by this server — ${notHeldBecause(row.endedReason)} — and could not be carried on: ${decided.detail}. So this message opened a new session, under import ${entry.id}. The importer in it has not read the earlier session; what that session wrote is on the Scope tab and in the Estate${pages}.`,
+              : `Import ${input.conversationId}'s session is not held by this server — ${notHeldBecause(row.endedReason)} — and could not be carried on: ${decided.detail}. So this message opened a new session, under import ${entry.id}. The importer in it has not read the earlier session; what that session wrote is on the Scope page and the Surface graph${pages}.`,
           ),
           { added: started.pagesAdded, notAdded: started.pagesNotAdded },
         );
@@ -1734,7 +1734,7 @@ export class ScopeImporter extends Context.Service<
                 _tag: "refused",
                 reason: "no_harness",
                 detail:
-                  "this server is configured with no agent harness, so program pages cannot be read. The target is created; author its scope by hand on the Assets screen.",
+                  "this server is configured with no agent harness, so program pages cannot be read. The target is created; author its scope by hand on the Scope page.",
               },
         ),
       stop: () => Effect.succeed(undefined),
@@ -1838,5 +1838,5 @@ export class ScopeImporter extends Context.Service<
 const noHarness = new ImporterConversationRefused({
   reason: "no_harness",
   detail:
-    "this server is configured with no agent harness, so there is no importer to talk to. Author the scope by hand on the Assets screen.",
+    "this server is configured with no agent harness, so there is no importer to talk to. Author the scope by hand on the Scope page.",
 });

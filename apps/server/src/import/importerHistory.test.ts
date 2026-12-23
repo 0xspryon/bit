@@ -212,7 +212,7 @@ describe("the five answers, each with its own sentence", () => {
     expect(view.note).toContain("no longer holds session");
     expect(view.note).toContain("delete them");
     // What it wrote is unaffected, and that is what makes losing the prose acceptable.
-    expect(view.note).toContain("Scope tab");
+    expect(view.note).toContain("Scope page");
     // And the composer is told the truth about what is left: a new session, not a resume.
     expect(view.continuation).toBe("fresh");
     expect(view.note).toContain("cannot be carried on");
@@ -248,7 +248,7 @@ describe("the five answers, each with its own sentence", () => {
     expect(view.source).toBe("forgotten");
     expect(view.note).toContain(`${gone}.`);
     expect(view.note).not.toContain("delete them");
-    expect(view.note).toContain("Scope tab");
+    expect(view.note).toContain("Scope page");
     // Said once: the continuation sentence does not repeat why (follow-ups B review, 1).
     expect(view.note.split(gone).length - 1).toBe(1);
     expect(view.note).toContain("it cannot be carried on. Your next message");
