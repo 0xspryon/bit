@@ -185,6 +185,17 @@ export const observedText = (asset: AssetView): string =>
     .filter((part) => part !== "")
     .join(" · ");
 
+/**
+ * How many linked observations a card does not list: the server sends the newest five of
+ * each relation, and the counts say how many there are. "" when all are listed.
+ */
+export const unlistedText = (asset: AssetView): string => {
+  const more = asset.testedCount + asset.usedCount - asset.observations.length;
+  return more > 0
+    ? `${String(more)} more not listed: these are the newest of each relation.`
+    : "";
+};
+
 /** An asset as a card names it: an endpoint's method and path, a host's `host:port`. */
 export const assetLabel = (asset: AssetView): string =>
   asset.kind === "endpoint"
@@ -232,7 +243,16 @@ export interface GraphNode {
    * so an in-scope host's forty rows do not each say "in scope".
    */
   readonly scopeShown: boolean;
-  /** It holds assets, and no worker has seen any of them: imported, not yet seen. */
+  /**
+   * What a host's own asset says, when that is not what the host says: a label on the one
+   * asset (`shop.test:8080`) beats the host's for it alone, so the row says both. Undefined
+   * when they agree, and on every other node.
+   */
+  readonly ownScope: ScopeChip | "mixed" | undefined;
+  /**
+   * It holds assets, and no worker has seen any of them: imported, not yet seen. A host is
+   * marked only while nothing under it was seen either.
+   */
   readonly notSeen: boolean;
   readonly childIds: readonly string[];
   /** The whole target's counts. */
@@ -360,6 +380,13 @@ export const buildGraph = (
     while (up !== null && folded.has(up)) up = raw.get(up)?.parentId ?? null;
     drawnParent.set(node.nodeId, up);
   }
+  // The hosts something was seen on, or under: a worker has been there.
+  const seenHosts = new Set(
+    (options.assets ?? []).flatMap((asset) => {
+      const host = asset.nodeId === null ? undefined : hostOf.get(asset.nodeId);
+      return host === undefined || notYetSeen(asset) ? [] : [host];
+    }),
+  );
   const children = new Map<string, string[]>();
   const depthOf = new Map<string, number>();
   const nodes: GraphNode[] = [];
@@ -408,13 +435,14 @@ export const buildGraph = (
     const hostScope = hostScopes.get(host);
     const held = assetsOn.get(node.nodeId) ?? [];
     const hostChip = hostScope === undefined ? undefined : chipOf(hostScope);
+    const heldChips = new Set(held.map((asset) => chipOf(asset.scope)));
+    const heldScope = heldChips.size > 1 ? "mixed" : [...heldChips][0];
     let scope: ScopeChip | "mixed" | undefined;
     if (hostScope === undefined) scope = undefined;
     else if (node.level === "host") scope = hostChip;
-    else if (held.length > 0) {
-      const chips = new Set(held.map((asset) => chipOf(asset.scope)));
-      scope = chips.size === 1 ? [...chips][0] : "mixed";
-    } else scope = parentId === null ? hostChip : scopeOfNode.get(parentId);
+    else
+      scope =
+        heldScope ?? (parentId === null ? hostChip : scopeOfNode.get(parentId));
     scopeOfNode.set(node.nodeId, scope);
     nodes.push({
       nodeId: node.nodeId,
@@ -436,7 +464,14 @@ export const buildGraph = (
       scope,
       scopeShown:
         scope !== undefined && (node.level === "host" || scope !== hostChip),
-      notSeen: held.length > 0 && held.every(notYetSeen),
+      ownScope:
+        node.level === "host" && scope !== undefined && heldScope !== scope
+          ? heldScope
+          : undefined,
+      notSeen:
+        held.length > 0 &&
+        held.every(notYetSeen) &&
+        (node.level !== "host" || !seenHosts.has(host)),
       childIds: [],
       whole: {
         assets: node.assets,

@@ -526,6 +526,29 @@ describe("scope on the graph (round estate)", () => {
     ).toEqual(["shop", "order", "admin", "stray"]);
   });
 
+  test("a host says its own asset's state too, only when that differs from the host's", () => {
+    expect(at(estate(), "shop").ownScope).toBeUndefined();
+    expect(at(estate(), "admin").ownScope).toBeUndefined();
+    const graph = buildGraph(ESTATE_TREE, {
+      scope: SCOPE,
+      assets: ESTATE_ASSETS.map((asset) =>
+        asset.assetId === "a_shop" ? { ...asset, scope: BY_HAND_OUT } : asset,
+      ),
+    });
+    const shop = at(graph, "shop");
+    expect([shop.scope, shop.ownScope, shop.outOfScope]).toEqual([
+      "in",
+      "out",
+      false,
+    ]);
+    // The filter that counts the asset finds the row that now says why.
+    expect(matchesOf(graph, "scope:excluded", undefined)?.has("shop")).toBe(
+      true,
+    );
+    // Any other node says it in its one chip.
+    expect(at(graph, "order").ownScope).toBeUndefined();
+  });
+
   test("with no scope read, no row claims a state and no control is offered", () => {
     const graph = estate({ unread: true });
     expect(graph.nodes.every((each) => each.scope === undefined)).toBe(true);
@@ -612,6 +635,19 @@ describe("where an asset came from (round estate)", () => {
       assets: [...ESTATE_ASSETS, endpoint("a_promo_2", "promo", "/promo?x=1")],
     });
     expect(at(mixed, "promo").notSeen).toBe(false);
+  });
+
+  test("a host is not yet seen only while nothing on it or under it was seen", () => {
+    const unseen = { ...imported, scope: IN };
+    const host = (assets: readonly AssetView[]) =>
+      at(buildGraph(ESTATE_TREE, { scope: SCOPE, assets }), "shop").notSeen;
+    const own = { ...unseen, assetId: "a_shop", nodeId: "shop" };
+    expect(host([own])).toBe(true);
+    expect(host([own, unseen])).toBe(true);
+    // A worker found an endpoint under it, whatever the host's own row says.
+    expect(host([own, unseen, seen])).toBe(false);
+    // What was seen on another host says nothing of this one.
+    expect(host([own, { ...seen, nodeId: "admin" }])).toBe(true);
   });
 
   test("the sentence: the attempt that found it, else the page it was read off", () => {

@@ -30,7 +30,7 @@
    * → ← open and close a node or step into and out of it, Enter opens the sheet, `/`
    * focuses the filter, Esc closes the sheet — or, with no sheet, clears the filter.
    */
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
 
   import Button from "../components/Button.svelte";
   import CopyButton from "../components/CopyButton.svelte";
@@ -46,7 +46,8 @@
     IconWarning,
   } from "../icons";
   import { statusLabel } from "../goalFormat";
-  import { pathOf, placeOf } from "../place";
+  import { applyPlace, pathOf, placeOf, type Place } from "../place";
+  import { routedInApp } from "../placeLink";
   import { ASSET_LABEL_REACH, HOST_LABEL_REACH } from "@bit/contracts";
   import {
     CHIPS,
@@ -119,6 +120,7 @@
   let scroller = $state<HTMLElement | undefined>(undefined);
   let queryInput = $state<HTMLInputElement | undefined>(undefined);
   let pickerHost = $state<HTMLElement | undefined>(undefined);
+  let clearFilters = $state<HTMLButtonElement | undefined>(undefined);
   let scrollTop = $state(0);
   let viewport = $state(0);
   /** The row that holds the keyboard focus (its node id); "" for the first row. */
@@ -262,6 +264,79 @@
   }
 
   /**
+   * The row that holds the cursor can leave under it: with "Not covered" on, an Include
+   * takes its row out of the list. The cursor then goes to the next row that stayed (the
+   * last one before it when none follows), so ↑ ↓ go on from where the operator was, and
+   * the keyboard focus goes with it if the leaving row had it. With no row left, the focus
+   * goes to Clear filters.
+   */
+  let rowsBefore: readonly Row[] = [];
+  $effect.pre(() => {
+    const now = rows;
+    untrack(() => {
+      const before = rowsBefore;
+      rowsBefore = now;
+      if (cursor === "") return;
+      const stayed = new Set(now.map((row) => row.node.nodeId));
+      if (stayed.has(cursor)) return;
+      const at = before.findIndex((row) => row.node.nodeId === cursor);
+      if (at === -1) return;
+      const isHere = (row: Row): boolean => stayed.has(row.node.nodeId);
+      const next =
+        before.slice(at + 1).find(isHere) ??
+        before.slice(0, at).findLast(isHere);
+      // The rows are still drawn as they were: the focus has not been dropped yet.
+      const held =
+        document.activeElement?.closest<HTMLElement>(".row")?.dataset[
+          "node"
+        ] === cursor;
+      cursor = next?.node.nodeId ?? "";
+      if (!held) return;
+      if (next !== undefined) void focusRow(next.node.nodeId);
+      else void tick().then(() => clearFilters?.focus());
+    });
+  });
+
+  /**
+   * A row's Exclude or Include. The focus goes to the row, where ↑ ↓ → ← work: the button
+   * is the row's, and it can change its words or leave with the row.
+   */
+  function labelRow(row: Row, action: ScopeAction): void {
+    void focusRow(row.node.nodeId);
+    void app.labelScope(action.draft);
+  }
+
+  /**
+   * ↑ ↓ from a scope control in the sheet: the list goes on from the open node, and the
+   * sheet with it. When that node's own row has just left the list (a filter it no longer
+   * matches), ↓ takes the row that followed it, which is where the cursor waits.
+   */
+  function onSheetArrow(event: KeyboardEvent): void {
+    const open = rowIndex(graph.selectedNode?.nodeId ?? "");
+    const from = open === -1 ? focusIndex : open;
+    const step = event.key === "ArrowUp" ? -1 : open === -1 ? 0 : 1;
+    const next = rows[Math.max(0, Math.min(rows.length - 1, from + step))];
+    if (next === undefined) return;
+    event.preventDefault();
+    openSheet(next);
+  }
+
+  /** One linked observation, open on the Observations page. */
+  const observationPlace = (observationId: string): Place => ({
+    kind: "observations",
+    targetId: graph.targetId,
+    open: observationId,
+  });
+  const followObservation = (
+    observationId: string,
+    event: MouseEvent,
+  ): void => {
+    if (!routedInApp(event)) return;
+    event.preventDefault();
+    void applyPlace(app, observationPlace(observationId));
+  };
+
+  /**
    * Opens the sheet on a row, and puts the keyboard focus on that row: ↑ ↓ then go on from
    * the row the operator pressed, whatever moved the pointer (a mouse focuses it anyway; a
    * touch or an assistive click may not).
@@ -343,6 +418,14 @@
       queryInput?.focus();
       return;
     }
+    if (
+      (event.key === "ArrowDown" || event.key === "ArrowUp") &&
+      target instanceof Element &&
+      target.closest(".sheet .act") !== null
+    ) {
+      onSheetArrow(event);
+      return;
+    }
     if (event.key !== "Escape") return;
     // A dialog or a menu above the page owns its own Esc.
     if (document.querySelector("dialog[open], [role='dialog']") !== null)
@@ -396,9 +479,9 @@
   )}
   {@const rollUp =
     cell.below !== undefined
-      ? `${String(cell.below)} below`
+      ? { count: cell.below, word: "below" }
       : cell.inAll !== undefined
-        ? `${String(cell.inAll)} in all`
+        ? { count: cell.inAll, word: "in all" }
         : undefined}
   {#if graph.countsPending}
     <!-- The chosen goal's tree has not landed: no figure, not even another view's. -->
@@ -414,7 +497,9 @@
         {#if cell.own > 0}<span class={["own", column === "q" && "warn"]}
             >{cell.own}</span
           >{" "}<span class="sep" aria-hidden="true">·</span>{" "}{/if}<span
-          class="below">{rollUp}</span
+          class="below"
+          >{rollUp.count}<span class="roll-word">{` ${rollUp.word}`}</span
+          ></span
         >
       {:else if cell.own > 0}
         <span class={["own", column === "q" && "warn"]}>{cell.own}</span>
@@ -717,6 +802,7 @@
                 <button
                   type="button"
                   class="clear-filters"
+                  bind:this={clearFilters}
                   onclick={() => (graph.query = "")}
                   >Clear filters <kbd>Esc</kbd></button
                 >
@@ -786,15 +872,25 @@
                       {/if}
                     </span>
                     <SurfaceBadge {node} {selected} />
-                    <span class={["name", node.level === "host" && "host-name"]}
+                    <span
+                      class={["name", node.level === "host" && "host-name"]}
+                      title={node.level === "host" ? node.name : undefined}
                       >{node.name}</span
                     >
                     {#if node.carries !== null}<span class="carries"
                         >{node.carries}</span
                       >{/if}
                     {#if node.scope !== undefined && node.scopeShown}<span
-                        class={["scope", node.scope]}
-                        >{SCOPE_CHIP_LABELS[node.scope]}</span
+                        class={[
+                          "scope",
+                          node.scope,
+                          node.ownScope !== undefined && "with-own",
+                        ]}>{SCOPE_CHIP_LABELS[node.scope]}</span
+                      >{/if}
+                    {#if node.ownScope !== undefined}<span
+                        class={["scope", "own-scope", node.ownScope]}
+                        title={`The host's own asset is labelled by itself: ${SCOPE_CHIP_LABELS[node.ownScope]}. The rest of the host is ${SCOPE_CHIP_LABELS[node.scope ?? "mixed"]}.`}
+                        >itself {SCOPE_CHIP_LABELS[node.ownScope]}</span
                       >{/if}
                     {#if node.notSeen}<span
                         class="not-seen"
@@ -809,12 +905,12 @@
                         type="button"
                         class="row-act"
                         tabindex="-1"
-                        disabled={app.scopeBusy}
+                        aria-disabled={app.scopeBusy}
                         title={reachOf(node, action)}
                         aria-label={reachOf(node, action)}
                         onclick={(event) => {
                           event.stopPropagation();
-                          void app.labelScope(action.draft);
+                          labelRow(row, action);
                         }}>{action.label}</button
                       >
                     {/if}
@@ -879,7 +975,13 @@
       scopeBusy={app.scopeBusy}
       scopeRefusal={app.scopeRefusal}
       scopeRefusalContradiction={app.scopeRefusalContradiction}
-      onlabel={(draft) => void app.labelScope(draft)}
+      observationHref={(id) => pathOf(observationPlace(id))}
+      onobservation={followObservation}
+      onlabel={(draft) => {
+        // The cursor is on the open node, wherever it was opened from.
+        cursor = node.nodeId;
+        void app.labelScope(draft);
+      }}
       onselect={(path) => {
         graph.select(path);
         const target = graph.graph.byPath.get(path);
@@ -1128,6 +1230,7 @@
     color: var(--text-base);
   }
   .table {
+    container: surface-table / inline-size;
     display: flex;
     flex: 1;
     flex-direction: column;
@@ -1287,10 +1390,10 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  /* A host's name gives way last: its count and its "not yet seen" shrink away first on
-     a narrow column, and the name keeps room for a few characters before its ellipsis. */
+  /* On a narrow column a host's "not yet seen" gives way first, then its name, down to a
+     few characters and its ellipsis. Its asset count never does. */
   .host-name {
-    min-width: 9ch;
+    min-width: 5ch;
     font-weight: 500;
   }
   .row.out .name {
@@ -1343,12 +1446,9 @@
     white-space: nowrap;
   }
   .host-assets {
-    flex: 0 1000 auto;
-    min-width: 0;
-    overflow: hidden;
+    flex: none;
     color: var(--text-muted);
     font: 400 11px/16px var(--font-mono);
-    text-overflow: ellipsis;
     white-space: nowrap;
   }
   /* Exclude or Include: on the row under the pointer, the focused row and the open row.
@@ -1374,12 +1474,30 @@
   .row-act:focus {
     display: inline-block;
   }
-  .row-act:hover:not(:disabled) {
+  .row-act:hover:not([aria-disabled="true"]) {
     background: var(--overlay-hover);
   }
-  .row-act:disabled {
+  .row-act[aria-disabled="true"] {
     color: var(--text-faint);
     cursor: default;
+  }
+  /* A narrow table: the count columns keep their numbers and leave the word ("in all",
+     "below") to the legend, so a host's name and count get the room. Beside its own
+     asset's chip a host's chip goes, and the row's button takes the chips' place while it
+     shows — Exclude says the host is in scope, Include that it is not. The sheet has them
+     all. */
+  @container surface-table (max-width: 620px) {
+    .cell.obs,
+    .cell.assets {
+      width: 72px;
+    }
+    .roll-word {
+      display: none;
+    }
+    .scope.with-own,
+    .row:is(:hover, :focus, .selected):has(.host-assets):has(.row-act) .scope {
+      display: none;
+    }
   }
   .match-dot {
     flex: none;

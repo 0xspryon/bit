@@ -10,9 +10,11 @@ import {
   ASSET_LABEL_REACH,
   GoalNotFound,
   HOST_LABEL_REACH,
+  INCONCLUSIVE_REASON_LABELS,
   INCONCLUSIVE_REASON_MEANINGS,
   ScopeRefused,
   TargetUnavailable,
+  type AssetObservationView,
   type AssetView,
   type ConstraintView,
   type ScopeLabelDraft,
@@ -42,7 +44,15 @@ import {
   targetView,
 } from "../fakeServer";
 
-import { click, mountInto, press, settle, type Mounted } from "./dom";
+import {
+  click,
+  clickOn,
+  focused,
+  mountInto,
+  press,
+  settle,
+  type Mounted,
+} from "./dom";
 
 const AT = 1_795_000_000_000;
 
@@ -1816,15 +1826,267 @@ describe("Exclude and Include from a row (round estate)", () => {
     const release = fake.hold("labelScope");
     click(rowOf("n_host").querySelector(".row-act")!);
     await settle();
-    expect(
-      rowOf("n_admin").querySelector<HTMLButtonElement>(".row-act")?.disabled,
-    ).toBe(true);
+    // Said, not `disabled`: a disabled button drops the focus it holds.
+    const waiting = rowOf("n_admin").querySelector(".row-act");
+    expect(waiting?.getAttribute("aria-disabled")).toBe("true");
+    expect(waiting?.hasAttribute("disabled")).toBe(false);
     click(rowOf("n_admin").querySelector(".row-act")!);
     await settle();
     release();
     await settle();
     await settle();
     expect(estate.labels).toHaveLength(1);
+  });
+});
+
+/** The node id of the row holding the keyboard focus, or what holds it instead. */
+const focusedRow = (): string =>
+  (document.activeElement as HTMLElement | null)?.dataset["node"] ?? focused();
+/** A press as a hand makes it: the button takes the focus, then the click. */
+const pressButton = async (element: HTMLElement) => {
+  element.focus();
+  click(element);
+  await settle();
+  await settle();
+};
+const rowAct = (nodeId: string): HTMLButtonElement =>
+  rowOf(nodeId).querySelector<HTMLButtonElement>(".row-act")!;
+
+describe("the keyboard focus after a label (estate fix 1, L1)", () => {
+  test("a row's Exclude and Include leave it on that row, and ↓ goes on from there", async () => {
+    await showEstate();
+    await pressButton(rowAct("n_order"));
+    expect(text(`.row[data-node="n_order"] .scope`)).toBe("excluded");
+    expect(focusedRow()).toBe("n_order");
+    await pressButton(rowAct("n_order"));
+    expect(focusedRow()).toBe("n_order");
+    press("ArrowDown");
+    await settle();
+    expect(focusedRow()).toBe("n_gql");
+    press("ArrowUp");
+    await settle();
+    expect(focusedRow()).toBe("n_order");
+  });
+
+  test("a row that leaves the filter with its label hands the focus to the row after it", async () => {
+    const { app } = await showEstate();
+    click(scopeChip("excluded"));
+    await settle();
+    // The excluded field under its ancestors, then the excluded host.
+    expect(all(".row.match .name").at(-1)).toBe(ADMIN);
+    click(scopeChip("in"));
+    await settle();
+    const names = rowNames();
+    expect(names.slice(0, 3)).toEqual([HOST, "/api/orders/{id}", "/graphql"]);
+    await pressButton(rowAct("n_order"));
+    expect(app.surfaceGraph.query).toBe("scope:in");
+    expect(rowNames()).not.toContain("/api/orders/{id}");
+    expect(focusedRow()).toBe("n_gql");
+    press("ArrowUp");
+    await settle();
+    expect(focusedRow()).toBe("n_host");
+  });
+
+  test("the last row leaving hands it to Clear filters", async () => {
+    await showEstate();
+    click(scopeChip("uncovered"));
+    await settle();
+    expect(rowNames()).toEqual([STRAY]);
+    await pressButton(rowAct("n_stray"));
+    expect(rowNames()).toEqual([]);
+    expect(clean(document.activeElement?.textContent)).toBe(
+      "Clear filters Esc",
+    );
+  });
+
+  test("a row that leaves without the focus takes none from where it is", async () => {
+    await showEstate();
+    await openSheet("n_order");
+    click(rowOf("n_order"));
+    await settle();
+    await type("path:nothing-here");
+    const field = document.querySelector<HTMLInputElement>(
+      'input[aria-label="Filter nodes"]',
+    )!;
+    field.focus();
+    await type("");
+    await type("scope:excluded");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe(
+      "Filter nodes",
+    );
+  });
+
+  test("the sheet's Exclude host keeps it; Clear label, going, hands it to that button", async () => {
+    await showEstate();
+    await openSheet("n_host");
+    await pressButton(button("Exclude host", "aside"));
+    expect(clean(document.activeElement?.textContent)).toBe("Include host");
+    await pressButton(
+      button("Clear label", "aside section[aria-label='Scope']"),
+    );
+    expect(sheet("Scope")).not.toContain("Clear label");
+    expect(clean(document.activeElement?.textContent)).toBe("Exclude host");
+  });
+
+  test("an asset's control keeps it through Exclude and Clear label, and ↓ moves the sheet on", async () => {
+    await showEstate();
+    await openSheet("n_order");
+    await pressButton(button("Exclude this asset", "aside"));
+    expect(clean(document.activeElement?.textContent)).toBe("Clear label");
+    await pressButton(document.activeElement as HTMLElement);
+    expect(clean(document.activeElement?.textContent)).toBe(
+      "Exclude this asset",
+    );
+    press("ArrowDown");
+    await settle();
+    await settle();
+    expect(text("aside h2")).toBe("/graphql");
+    expect(focusedRow()).toBe("n_gql");
+  });
+
+  test("↓ from the sheet, after its node left the filter, takes the row that followed it", async () => {
+    await showEstate();
+    click(scopeChip("in"));
+    await settle();
+    await openSheet("n_order");
+    await pressButton(button("Exclude this asset", "aside"));
+    expect(rowNames()).not.toContain("/api/orders/{id}");
+    // The sheet keeps its node, and its control the focus, until the operator moves on.
+    expect(text("aside h2")).toBe("/api/orders/{id}");
+    expect(clean(document.activeElement?.textContent)).toBe("Clear label");
+    press("ArrowDown");
+    await settle();
+    await settle();
+    expect(focusedRow()).toBe("n_gql");
+    expect(text("aside h2")).toBe("/graphql");
+  });
+});
+
+describe("what a host's row says of itself (estate fix 1, L3, L4)", () => {
+  test("not yet seen only while nothing on or under it was seen", async () => {
+    const unseen = {
+      discoveries: 0,
+      imports: 1,
+      firstAttemptId: null,
+      firstIntentId: null,
+      lastDiscoveredAt: null,
+    };
+    await showEstate((_fake, estate) => {
+      estate.assets = estate.assets.map((asset) =>
+        asset.assetId === "a_host" || asset.assetId === "a_stray"
+          ? { ...asset, ...unseen }
+          : asset,
+      );
+    });
+    // shop.test was only imported, and workers found its endpoints; stray.test is bare.
+    expect(rowOf("n_host").querySelector(".not-seen")).toBeNull();
+    expect(text(`.row[data-node="n_stray"] .not-seen`)).toBe("not yet seen");
+  });
+
+  test("a host whose own asset is excluded says so beside its own state", async () => {
+    await showEstate();
+    expect(rowOf("n_host").querySelector(".own-scope")).toBeNull();
+    await openSheet("n_host");
+    click(button("Exclude this asset", "aside"));
+    await settle();
+    await settle();
+    expect(
+      [...rowOf("n_host").querySelectorAll(".scope")].map((each) =>
+        clean(each.textContent),
+      ),
+    ).toEqual(["in scope", "itself excluded"]);
+    // The host is still in: not struck through, and its button is still the host's.
+    expect(rowOf("n_host").className.split(" ")).not.toContain("out");
+    expect(clean(rowAct("n_host").textContent)).toBe("Exclude");
+  });
+});
+
+describe("an asset's linked observations (estate fix 1, M2)", () => {
+  const link = (
+    observationId: string,
+    over: Partial<AssetObservationView> = {},
+  ): AssetObservationView => ({
+    observationId,
+    relation: "tested",
+    outcome: "positive",
+    testedClaim: `Claim of ${observationId}.`,
+    resultLine: null,
+    intentId: "int_1",
+    goalId: "goal_1",
+    ...over,
+  });
+  const linked = (_fake: FakeServer, estate: Estate): void => {
+    estate.assets = estate.assets.map((asset) =>
+      asset.assetId === "a_order"
+        ? {
+            ...asset,
+            testedCount: 7,
+            usedCount: 1,
+            observations: [
+              link("obs_a", {
+                resultLine: "Another customer's order came back.",
+              }),
+              link("obs_b", {
+                outcome: "inconclusive",
+                inconclusiveReason: "rate_limited",
+              }),
+              link("obs_c", { relation: "used", outcome: "negative" }),
+            ],
+          }
+        : asset,
+    );
+  };
+  const LINES = [
+    "tested +claim held Claim of obs_a. Another customer's order came back.",
+    `tested ?inconclusive · ${INCONCLUSIVE_REASON_LABELS.rate_limited} Claim of obs_b.`,
+    "used −claim refuted Claim of obs_c.",
+  ];
+
+  test("each says how it relates, how it came out and its claim, in one goal's view and the whole target's", async () => {
+    await showEstate(linked);
+    await openSheet("n_order");
+    expect(all("aside .linked li")).toEqual(LINES);
+    // The server sends the newest five of each relation; the rest are counted.
+    expect(text("aside .unlisted")).toBe(
+      "5 more not listed: these are the newest of each relation.",
+    );
+    await pickGoal("Whole target");
+    expect(all("aside .linked li")).toEqual(LINES);
+  });
+
+  test("its link opens the observation, in the app", async () => {
+    const { app } = await showEstate(linked);
+    await openSheet("n_order");
+    const used =
+      document.querySelectorAll<HTMLAnchorElement>("aside .linked a")[2]!;
+    expect(used.getAttribute("href")).toBe("/t/acme-corp/observations?o=obs_c");
+    // A modified click is the browser's: a new tab, the app stays.
+    expect(clickOn(used, { ctrlKey: true }).defaultPrevented).toBe(false);
+    expect(app.navItem).toBe("surface");
+    expect(clickOn(used).defaultPrevented).toBe(true);
+    await settle();
+    expect(app.navItem).toBe("observations");
+    expect(app.observations.openId).toBe("obs_c");
+  });
+
+  test("with all of them listed, or none, no line says there are more", async () => {
+    await showEstate((_fake, estate) => {
+      estate.assets = estate.assets.map((asset) =>
+        asset.assetId === "a_order"
+          ? {
+              ...asset,
+              testedCount: 1,
+              usedCount: 0,
+              observations: [link("o")],
+            }
+          : asset,
+      );
+    });
+    await openSheet("n_order");
+    expect(all("aside .linked li")).toHaveLength(1);
+    expect(document.querySelector("aside .unlisted")).toBeNull();
+    await openSheet("n_gql");
+    expect(document.querySelector("aside .linked")).toBeNull();
   });
 });
 
