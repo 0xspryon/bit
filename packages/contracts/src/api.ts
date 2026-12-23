@@ -151,6 +151,7 @@ import {
   GoalConversationRefused,
   GoalConversationView,
   GoalMessageDraft,
+  NewGoalSessionDraft,
   GoalSessionEnded,
   GoalSessionRefused,
   GoalSessionsView,
@@ -3758,16 +3759,19 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       },
     ),
     /**
-     * New session (A9 H2b): opens a fresh goal-agent session on the goal's goal-agent pill
-     * with this first message. The goal's other sessions are not touched. `202` with the new
-     * session's id in {@link GoalTurnAccepted.goalSessionId}.
+     * New session (A9 H2b): opens a fresh goal-agent session with this first message — on
+     * the harness, model and options the draft names (round uata, UAT item 10: the picks
+     * staged in a new session's model pill), else on the goal's goal-agent pill. The goal's
+     * other sessions are not touched. `202` with the new session's id in
+     * {@link GoalTurnAccepted.goalSessionId}. A goal nobody has talked to yet opens its
+     * first session this way too, named after the goal as it always is.
      */
     HttpApiEndpoint.post(
       "newGoalSession",
       "/targets/:targetId/goals/:goalId/sessions",
       {
         params: { targetId: Schema.String, goalId: Schema.String },
-        payload: [GoalMessageDraft, MessageWithFilesDraft],
+        payload: [NewGoalSessionDraft, MessageWithFilesDraft],
         success: GoalTurnAccepted.pipe(HttpApiSchema.status(202)),
         error: [
           GoalConversationRefused,
@@ -3848,6 +3852,30 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
     HttpApiEndpoint.post(
       "reopenPlannerQuestion",
       "/targets/:targetId/goals/:goalId/planner-questions/:questionId/reopen",
+      {
+        params: {
+          targetId: Schema.String,
+          goalId: Schema.String,
+          questionId: Schema.String,
+        },
+        success: GoalPlannerChannelsView,
+        error: [
+          PlannerQuestionRefused,
+          GoalNotFound,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
+     * Dismiss on an open planner question (round uata, UAT item 4): one that became moot is
+     * withdrawn — no longer open, no longer in Needs your attention, not listed in a later
+     * briefing. Nothing is recorded as its answer. Answers with the goal's channels as they
+     * now stand. An ended goal's open question can be dismissed too.
+     */
+    HttpApiEndpoint.post(
+      "dismissPlannerQuestion",
+      "/targets/:targetId/goals/:goalId/planner-questions/:questionId/dismiss",
       {
         params: {
           targetId: Schema.String,

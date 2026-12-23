@@ -2428,6 +2428,12 @@ export class FakeServer implements ServerClient {
   ) => Answer<"reopenPlannerQuestion"> = (_baseUrl, _targetId, goalId) =>
     ok({ goalId, questions: [], notes: [] });
 
+  /** Dismiss: the channels as they stand, by default unchanged. */
+  onDismissPlannerQuestion: (
+    ...args: Parameters<ServerClient["dismissPlannerQuestion"]>
+  ) => Answer<"dismissPlannerQuestion"> = (_baseUrl, _targetId, goalId) =>
+    ok({ goalId, questions: [], notes: [] });
+
   /** An answer the goal agent's harness took. */
   onAnswerGoalQuestion: (
     ...args: Parameters<ServerClient["answerGoalQuestion"]>
@@ -2962,6 +2968,13 @@ export class FakeServer implements ServerClient {
   ) =>
     this.record("reopenPlannerQuestion", args, () =>
       this.onReopenPlannerQuestion(...args),
+    );
+
+  dismissPlannerQuestion = (
+    ...args: Parameters<ServerClient["dismissPlannerQuestion"]>
+  ) =>
+    this.record("dismissPlannerQuestion", args, () =>
+      this.onDismissPlannerQuestion(...args),
     );
 
   answerGoalQuestion = (

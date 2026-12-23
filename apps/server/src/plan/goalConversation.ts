@@ -129,6 +129,7 @@ import {
   type SteerUrgency,
   QuestionRefused,
   goalIsOpen,
+  listedModelOf,
   questionAnswersProblem,
 } from "@bit/contracts";
 import {
@@ -159,6 +160,7 @@ import {
   type LiveStatus,
 } from "../harness/liveAgentSessions";
 import {
+  askModels,
   resolveSessionModelOptions,
   resolveThinkingOptions,
 } from "../harness/modelOptions";
@@ -202,6 +204,7 @@ import {
   sessionPermissions,
   goalResumeMessage,
   goalTaskReadyMessage,
+  openPlannerQuestionsMessage,
   roleSystemPrompt,
   type GoalRunningState,
   type GoalSessionDeparture,
@@ -353,6 +356,22 @@ export class GoalConversations extends Context.Service<
       readonly goalSessionId?: string | undefined;
       /** New session (A9 H2b): open a fresh session with this first message. */
       readonly newSession?: boolean | undefined;
+      /**
+       * What a session this message **creates** opens on (round uata, UAT item 10): the
+       * harness instance, model and options the operator staged in the new session's model
+       * pill. Each is optional; what is left out comes from the goal's goal-agent pill, as
+       * before. Read only by an open that has no row yet — a session that exists keeps the
+       * instance and model its row records, whatever this says. An instance that is not
+       * configured or not ready is refused as any open's is; a model the instance does not
+       * list is refused `model_unavailable`, and nothing is opened.
+       */
+      readonly openOn?:
+        | {
+            readonly instanceId?: string | undefined;
+            readonly model?: string | undefined;
+            readonly modelOptions?: readonly ModelOptionSelection[] | undefined;
+          }
+        | undefined;
       /** The operator's words, trimmed by the payload decoder and otherwise untouched. */
       readonly text: string;
       /**
@@ -1151,10 +1170,53 @@ const make = Effect.fnUntraced(function* () {
     );
 
   /**
+   * The goal's open planner questions, as the block bit puts ahead of an operator's message
+   * (round uata, UAT item 4), or `undefined` when none is open.
+   *
+   * Read from the store for each message, so the list is the questions as they stand: one
+   * answered or dismissed a moment ago is not in it. Never fails: a list that could not be
+   * read costs this message the block, and the next one asks again — the operator's words
+   * are never held back for it.
+   */
+  const openQuestionsBlockFor = (targetId: string, goalId: string) =>
+    stores.open(targetId).pipe(
+      Effect.flatMap((store) => store.plannerQuestions(goalId)),
+      Effect.scoped,
+      Effect.map((views) => {
+        const block = openPlannerQuestionsMessage(
+          views
+            .filter((view) => view.state === "open")
+            .sort((a, b) => a.number - b.number)
+            .map((view) => ({
+              questionId: view.questionId,
+              number: view.number,
+              roundNumber: view.roundNumber,
+              question: view.question,
+              suggestedAnswers: view.suggestedAnswers,
+              why: view.why,
+            })),
+        );
+        return block === "" ? undefined : block;
+      }),
+      Effect.catchCause((cause) =>
+        Effect.as(
+          Effect.logWarning(
+            "a goal's open planner questions could not be read for a message to its goal agent; it goes without them, and the next one asks again",
+            { goalId, cause },
+          ),
+          undefined,
+        ),
+      ),
+    );
+
+  /**
    * One message into a live session. A session whose harness process has ended (the driver
    * answers not-found) is let go by the spine and answered `gone` rather than refused, so
    * the operator's send can open it again with this same message (fix 1, F review
    * pre-existing: the operator no longer has to send it twice).
+   *
+   * `ahead` is a block of bit's that goes with this message, after the facts and the task
+   * notice and before the words: the goal's open planner questions (round uata).
    */
   const deliverOrGone = Effect.fnUntraced(function* (
     entry: LiveConversation,
@@ -1162,6 +1224,7 @@ const make = Effect.fnUntraced(function* () {
     urgency: SteerUrgency,
     uploads: readonly ReadUpload[] | undefined,
     onTaken: Effect.Effect<void> | undefined,
+    ahead?: string,
   ) {
     /*
      * A new revision of its task it has not read goes with this message, ahead of it, in
@@ -1206,7 +1269,7 @@ const make = Effect.fnUntraced(function* () {
     const accepted = yield* Effect.result(
       sessions.deliver(
         entry,
-        [facts?.text, notice?.text, text]
+        [facts?.text, notice?.text, ahead, text]
           .filter((part) => part !== undefined)
           .join("\n\n"),
         urgency,
@@ -1252,9 +1315,10 @@ const make = Effect.fnUntraced(function* () {
     urgency: SteerUrgency,
     uploads?: readonly ReadUpload[],
     onTaken?: Effect.Effect<void>,
+    ahead?: string,
   ) =>
     Effect.flatMap(
-      deliverOrGone(entry, text, urgency, uploads, onTaken),
+      deliverOrGone(entry, text, urgency, uploads, onTaken, ahead),
       (outcome) =>
         outcome._tag === "delivered"
           ? Effect.succeed(outcome.delivered)
@@ -1688,6 +1752,19 @@ const make = Effect.fnUntraced(function* () {
     // reading still works. Nothing here reopens the goal.
 
     /*
+     * The goal's open planner questions go ahead of the operator's own words (round uata,
+     * UAT item 4), so a plain reply here can settle one. Not ahead of a message of bit's
+     * (Answer's brief, a critical action's answer, a restart's note): those are not the
+     * operator answering. Not on an ended goal: nothing is answered under one.
+     */
+    const questionsAhead =
+      input.bitMessage !== true &&
+      input.fromBit !== true &&
+      goalIsOpen(goal.status)
+        ? yield* openQuestionsBlockFor(input.targetId, input.goalId)
+        : undefined;
+
+    /*
      * The fast path: a conversation that is live **and has had its preamble**.
      *
      * `preambled` is the whole of the second condition and it is not a tidying detail. The
@@ -1749,6 +1826,7 @@ const make = Effect.fnUntraced(function* () {
         input.urgency ?? "queued",
         input.uploads,
         input.onTaken,
+        questionsAhead,
       );
       if (outcome._tag === "delivered") return outcome.delivered;
       // Its harness process had ended: the spine let the session go as `process_gone`, and
@@ -1825,6 +1903,7 @@ const make = Effect.fnUntraced(function* () {
             input.urgency ?? "queued",
             input.uploads,
             input.onTaken,
+            questionsAhead,
           ),
         refuse: refuseOpen,
         prepare: Effect.gen(function* () {
@@ -1933,8 +2012,15 @@ const make = Effect.fnUntraced(function* () {
            * "server default" is the first configured instance — refused by name while it is
            * down, never moved to the first ready one.
            */
+          /*
+           * The operator's own pick for a session this open creates (round uata, UAT item
+           * 10): staged in the new session's model pill, and ahead of the goal-agent pill.
+           * Never for a session that has a row — the harness is that session's for good.
+           */
+          const picked = recorded === undefined ? input.openOn : undefined;
           const instanceId =
             recorded?.harnessInstanceId ??
+            picked?.instanceId ??
             pill?.harness ??
             defaultPillInstance(resolver.instances)?.instance.instanceId;
           const chosen =
@@ -1984,22 +2070,55 @@ const make = Effect.fnUntraced(function* () {
               pill.harness === harness.instance.instanceId)
               ? pill
               : undefined;
+          /*
+           * A picked model is a new choice, so it is checked against the instance's
+           * catalogue as a model switch is (`harness/modelSwitch.ts`): a harness may decode
+           * a model id with a decoder that throws on a malformed one, so a name is handed to
+           * it only once its own list holds it. Refused before anything is built.
+           */
+          if (picked?.model !== undefined) {
+            yield* askModels(harness);
+            if (
+              listedModelOf(harness.instance.models, picked.model) === undefined
+            ) {
+              return yield* new GoalConversationRefused({
+                reason: "model_unavailable",
+                detail:
+                  harness.instance.catalogueRead === false
+                    ? `${harness.instance.displayName} (harness instance '${harness.instance.instanceId}') could not be asked which models it offers, so '${picked.model}' cannot be checked and no session was opened; try again once it answers.`
+                    : `'${picked.model}' is not in the catalogue of ${harness.instance.displayName} (harness instance '${harness.instance.instanceId}'), so no session was opened. Pick one of its models in the model picker.`,
+              });
+            }
+          }
           const model =
-            pinned?.model ?? pillHere?.model ?? harness.instance.defaultModel;
+            pinned?.model ??
+            picked?.model ??
+            pillHere?.model ??
+            harness.instance.defaultModel;
           const options =
-            pinned === undefined
-              ? yield* resolveThinkingOptions(
-                  harness,
-                  model,
-                  pillHere?.thinking ?? null,
-                  "a goal conversation",
-                )
-              : yield* resolveSessionModelOptions(
+            pinned !== undefined
+              ? yield* resolveSessionModelOptions(
                   harness,
                   model,
                   pinned.modelOptions ?? undefined,
                   "a goal conversation's recorded model",
-                );
+                )
+              : picked?.model !== undefined ||
+                  picked?.modelOptions !== undefined
+                ? // The pick's own options, and nothing of the pill's thinking level: the
+                  // dialog staged a model with its options together.
+                  yield* resolveSessionModelOptions(
+                    harness,
+                    model,
+                    picked.modelOptions,
+                    "a new goal session's picked model",
+                  )
+                : yield* resolveThinkingOptions(
+                    harness,
+                    model,
+                    pillHere?.thinking ?? null,
+                    "a goal conversation",
+                  );
           const provenance = harness.modelProvenance(model);
           const resume =
             reopen?.reopen._tag === "resume"
@@ -2201,7 +2320,11 @@ const make = Effect.fnUntraced(function* () {
              * the operator's words after it (`@bit/prompts`).
              */
             openingPrompt: () =>
+              // The open planner questions (round uata), as a live message carries them:
+              // after the facts, in a tag of their own, before the opening and the words.
               `${factsNotice === undefined ? "" : `${factsNotice.text}\n\n`}${
+                questionsAhead === undefined ? "" : `${questionsAhead}\n\n`
+              }${
                 input.bitMessage === true
                   ? // Answer's brief (slice 4b): bit's whole message, after the opening (or the
                     // resume text) in a tag of its own — there are no operator words to frame.

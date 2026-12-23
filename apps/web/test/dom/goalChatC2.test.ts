@@ -12,6 +12,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 
 import {
   ConversationModelRefused,
+  GoalConversationRefused,
   type GoalConversationView,
   type GoalSessionView,
   type GoalView,
@@ -641,16 +642,271 @@ describe("the goal chat's model pill", () => {
     expect(text(pill())).toContain("claude-sonnet-5");
   });
 
-  test("a new session's pill is held and shows what its first message opens on", async () => {
-    const { app } = await openChat({ harnesses: true });
+  const FRESH_TITLE = "What this session's first message opens it on";
+  const dialogText = (): string =>
+    text([...document.querySelectorAll('[role="dialog"]')].at(-1) ?? null);
+  const newSessionCalls = (fake: FakeServer) =>
+    fake.calls.filter((each) => each.method === "newGoalSession");
+
+  test("a new session's pill opens the dialog, on the goal's Settings pill and with every harness offered (round uata, UAT item 10)", async () => {
+    const { app } = await openChat({ harnesses: true, pi: true });
     app.startNewGoalSession();
     await settle();
-    expect(pill()).toBeNull();
-    const held = document.querySelector(
-      '.chat-shell .strip [title^="What this session\'s first message opens it on"]',
+    const chip = pill();
+    expect(chip).not.toBeNull();
+    expect(chip?.getAttribute("title")).toContain(
+      `${FRESH_TITLE}: the goal's goal-agent pill in Settings.`,
     );
-    expect(held).not.toBeNull();
-    expect(text(held)).toContain("Claude Code");
+    expect(text(chip)).toContain("Claude Code");
+    click(chip as HTMLButtonElement);
+    await settle();
+    // No harness is locked: a session that has not started is on none yet.
+    expect(
+      dialogRows(".rail-row").map((row) => row.getAttribute("aria-disabled")),
+    ).toEqual([null, null]);
+    expect(
+      document.querySelectorAll('[role="dialog"] .rail-locked').length,
+    ).toBe(0);
+    expect(dialogText()).toContain(
+      "This session has not started: its first message opens it on what you pick here. The goal's default in Settings does not change, and once the session has started its harness is fixed.",
+    );
+  });
+
+  test("Use for this session stages the pick and asks the server nothing; the first message opens the session on it, once", async () => {
+    const { app, fake } = await openChat({ harnesses: true, pi: true });
+    app.startNewGoalSession();
+    await settle();
+    click(pill() as HTMLButtonElement);
+    await settle();
+    click(
+      dialogRows(".rail-row").find((row) =>
+        text(row).includes(" Pi "),
+      ) as HTMLButtonElement,
+    );
+    await settle();
+    // Pi's own models are listed now, its default picked.
+    expect(
+      dialogRows(".model-row").some((row) =>
+        text(row).startsWith("gpt-5.6-luna"),
+      ),
+    ).toBe(true);
+    click(confirmButton() as HTMLButtonElement);
+    await settle();
+    expect(confirmButton()).toBeUndefined();
+    expect(
+      fake.calls.filter((each) => each.method === "switchGoalModel"),
+    ).toHaveLength(0);
+    expect(newSessionCalls(fake)).toHaveLength(0);
+    expect(
+      fake.calls.filter((each) => each.method === "saveGoalSettings"),
+    ).toHaveLength(0);
+    expect(text(pill())).toContain("Pi");
+    expect(text(pill())).toContain("gpt-5.6-luna");
+    expect(pill()?.getAttribute("title")).toContain(
+      `${FRESH_TITLE}: your pick for this session.`,
+    );
+
+    app.goalMessage = "a fresh look at the export route";
+    await app.sendGoalMessage();
+    for (let index = 0; index < 4; index += 1) await settle();
+    expect(
+      newSessionCalls(fake).map((each) => JSON.stringify(each.args.slice(1))),
+    ).toEqual([
+      JSON.stringify([
+        "acme-corp",
+        "goal_1",
+        "a fresh look at the export route",
+        [],
+        { instanceId: "pi", model: "gpt-5.6-luna", modelOptions: [] },
+      ]),
+    ]);
+    // Until the new session's own row arrives the pill says what it opened on, held.
+    expect(app.goalSessionPickStaged).toBeUndefined();
+    expect(text(document.querySelector(".chat-shell .strip"))).toContain(
+      "gpt-5.6-luna",
+    );
+    // The pick was that session's alone: the next New session starts from Settings again.
+    app.startNewGoalSession();
+    await settle();
+    expect(app.goalSessionPick).toBeUndefined();
+    expect(text(pill())).toContain("Claude Code");
+    app.goalMessage = "and another";
+    await app.sendGoalMessage();
+    await settle();
+    expect(newSessionCalls(fake).at(-1)?.args[5]).toBeUndefined();
+  });
+
+  test("a model and a thinking level picked on the same harness are staged together", async () => {
+    const { app, fake } = await openChat({ harnesses: true });
+    app.startNewGoalSession();
+    await settle();
+    click(pill() as HTMLButtonElement);
+    await settle();
+    click(
+      dialogRows(".model-row").find((row) =>
+        text(row).startsWith("claude-opus-5"),
+      ) as HTMLButtonElement,
+    );
+    await settle();
+    click(
+      dialogRows(".option-row").find(
+        (row) => text(row) === "High",
+      ) as HTMLButtonElement,
+    );
+    await settle();
+    click(confirmButton() as HTMLButtonElement);
+    await settle();
+    expect(text(pill())).toContain("claude-opus-5");
+    expect(text(pill())).toContain("High");
+    app.goalMessage = "hello";
+    await app.sendGoalMessage();
+    await settle();
+    expect(JSON.stringify(newSessionCalls(fake)[0]?.args[5])).toBe(
+      JSON.stringify({
+        instanceId: "claude-code",
+        model: "claude-opus-5",
+        modelOptions: [{ id: "effort", value: "high" }],
+      }),
+    );
+  });
+
+  test("Cancel stages nothing: the message opens the session as before, on the goal's pill", async () => {
+    const { app, fake } = await openChat({ harnesses: true, pi: true });
+    app.startNewGoalSession();
+    await settle();
+    click(pill() as HTMLButtonElement);
+    await settle();
+    click(
+      dialogRows(".rail-row").find((row) =>
+        text(row).includes(" Pi "),
+      ) as HTMLButtonElement,
+    );
+    await settle();
+    const cancel = [
+      ...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ].find((each) => text(each) === "Cancel");
+    click(cancel as HTMLButtonElement);
+    await settle();
+    expect(app.goalSessionPick).toBeUndefined();
+    expect(text(pill())).toContain("Claude Code");
+    app.goalMessage = "hello";
+    await app.sendGoalMessage();
+    await settle();
+    expect(newSessionCalls(fake)[0]?.args[5]).toBeUndefined();
+  });
+
+  test("a goal nobody has talked to yet: its pill stages too, and the first message carries the pick; with none staged it goes the ordinary way", async () => {
+    const first = await openChat({
+      harnesses: true,
+      pi: true,
+      sessions: [],
+      replay: {
+        source: "absent",
+        live: false,
+        harnessSessionId: null,
+        items: [],
+      },
+    });
+    expect(first.app.goalChatFresh).toBe(true);
+    first.app.goalMessage = "hello";
+    await first.app.sendGoalMessage();
+    await settle();
+    expect(newSessionCalls(first.fake)).toHaveLength(0);
+    expect(
+      first.fake.calls.filter((each) => each.method === "sendGoalMessage"),
+    ).toHaveLength(1);
+    // Something was said: the session is no longer fresh, and nothing can be staged.
+    expect(first.app.goalChatFresh).toBe(false);
+    first.app.stageGoalSessionPick({
+      instanceId: "pi",
+      model: "gpt-5.6-luna",
+      modelOptions: [],
+    });
+    expect(first.app.goalSessionPick).toBeUndefined();
+    for (const each of mounted) each.destroy();
+    mounted = [];
+
+    const second = await openChat({
+      harnesses: true,
+      pi: true,
+      sessions: [],
+      replay: {
+        source: "absent",
+        live: false,
+        harnessSessionId: null,
+        items: [],
+      },
+    });
+    click(pill() as HTMLButtonElement);
+    await settle();
+    click(
+      dialogRows(".rail-row").find((row) =>
+        text(row).includes(" Pi "),
+      ) as HTMLButtonElement,
+    );
+    await settle();
+    click(confirmButton() as HTMLButtonElement);
+    await settle();
+    second.app.goalMessage = "hello";
+    await second.app.sendGoalMessage();
+    await settle();
+    expect(
+      second.fake.calls.filter((each) => each.method === "sendGoalMessage"),
+    ).toHaveLength(0);
+    expect(JSON.stringify(newSessionCalls(second.fake)[0]?.args[5])).toBe(
+      JSON.stringify({
+        instanceId: "pi",
+        model: "gpt-5.6-luna",
+        modelOptions: [],
+      }),
+    );
+  });
+
+  test("a pick a session already opened on is never staged again, so no later message can open another session on it", async () => {
+    const { app, fake } = await openChat({ harnesses: true, pi: true });
+    app.startNewGoalSession();
+    await settle();
+    // As it stands once a first message was accepted, in a chat that is fresh again.
+    app.goalSessionPick = {
+      goalId: "goal_1",
+      instanceId: "pi",
+      model: "gpt-5.6-luna",
+      modelOptions: [],
+      openedSession: "gas_earlier",
+    };
+    await settle();
+    expect(app.goalChatFresh).toBe(true);
+    expect(app.goalSessionPickStaged).toBeUndefined();
+    expect(text(pill())).toContain("Claude Code");
+    app.goalMessage = "hello";
+    await app.sendGoalMessage();
+    await settle();
+    expect(newSessionCalls(fake)).toHaveLength(1);
+    expect(newSessionCalls(fake)[0]?.args[5]).toBeUndefined();
+  });
+
+  test("a first message the server refuses keeps the pick staged, to send again or change", async () => {
+    const { app, fake } = await openChat({ harnesses: true, pi: true });
+    app.startNewGoalSession();
+    await settle();
+    app.stageGoalSessionPick({
+      instanceId: "pi",
+      model: "gpt-5.6-luna",
+      modelOptions: [],
+    });
+    fake.onNewGoalSession = () =>
+      refused(
+        new GoalConversationRefused({
+          reason: "model_unavailable",
+          detail: "'gpt-5.6-luna' is not in the catalogue of Pi",
+        }),
+      );
+    app.goalMessage = "hello";
+    await app.sendGoalMessage();
+    await settle();
+    expect(app.goalSessionPickStaged?.model).toBe("gpt-5.6-luna");
+    expect(text(pill())).toContain("gpt-5.6-luna");
+    expect(text()).toContain("is not in the catalogue of Pi");
   });
 
   test("an ended goal's session pill is held: the server would refuse the switch", async () => {

@@ -80,6 +80,9 @@ export const BIT_MESSAGE_KINDS = [
   // transcripts from the harness's store, where no migration reaches, and an unknown kind
   // would draw bit's line as the operator's words.
   "report-verdict-notice",
+  // The goal's open planner questions, ahead of an operator's message to the goal agent
+  // (round uata, UAT item 4).
+  "planner-questions",
 ] as const;
 export type BitMessageKind = (typeof BIT_MESSAGE_KINDS)[number];
 
@@ -150,6 +153,7 @@ const BIT_ONLY_KINDS: ReadonlySet<BitMessageKind> = new Set([
   "planner-butler",
   "report-review",
   "report-verdict-notice",
+  "planner-questions",
 ]);
 
 /**

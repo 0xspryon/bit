@@ -715,6 +715,16 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
         outcome: null,
       };
     }
+    case "plan.question.dismissed": {
+      const number = count(event.payload, "number");
+      return {
+        ...base,
+        kind: "plan.question.dismissed",
+        headline: "Question dismissed",
+        body: `You dismissed the planner's question #${String(number)}: it is no longer asked, and no answer was recorded.`,
+        outcome: null,
+      };
+    }
     case "plan.note.sent": {
       const number = count(event.payload, "number");
       return {

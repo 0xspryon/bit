@@ -1459,6 +1459,26 @@ export class App {
   goalNewSession = $state(false);
   /** The session the server last answered a message or an Answer with: it exists. */
   goalSessionAccepted = $state("");
+  /**
+   * What the operator staged in the model pill of a session nothing has been said in yet
+   * (round uata, UAT item 10): the harness instance, model and options its first message
+   * opens it on. The goal's goal-agent default in Settings is not touched by it.
+   *
+   * `openedSession` is set once that first message was accepted: the pick is then no longer
+   * staged — nothing sends it again — and is kept only so the pill names what the session
+   * opened on until its own row arrives. Gone with the chat it was staged in
+   * ({@link #clearGoalChat}).
+   */
+  goalSessionPick = $state<
+    | {
+        readonly goalId: string;
+        readonly instanceId: string;
+        readonly model: string;
+        readonly modelOptions: readonly ModelOptionSelection[];
+        readonly openedSession?: string;
+      }
+    | undefined
+  >(undefined);
   /** The goal's sessions for the picker, most recently active first. */
   goalSessions = $state<readonly GoalSessionView[]>([]);
   goalSessionsGoalId = $state("");
@@ -1555,6 +1575,41 @@ export class App {
       (session) => session.goalSessionId === this.goalChatSession,
     ),
   );
+
+  /**
+   * Whether the chat on screen is a session nothing has been said in (round uata, UAT item
+   * 10): New session, or a goal that has no goal-agent session at all yet. Its model pill
+   * opens, and what is staged there is what the first message opens the session on. Known
+   * only once the goal's sessions were listed; false from the moment a message was accepted.
+   */
+  goalChatFresh = $derived(
+    this.goalNewSession ||
+      (this.openGoalId !== "" &&
+        this.goalSessionsGoalId === this.openGoalId &&
+        this.goalSessionsDetail === "" &&
+        this.goalSessions.length === 0 &&
+        this.goalSessionAccepted === ""),
+  );
+
+  /** {@link goalSessionPick} while it is still staged for the chat on screen. */
+  goalSessionPickStaged = $derived(
+    this.goalSessionPick !== undefined &&
+      this.goalSessionPick.goalId === this.openGoalId &&
+      this.goalSessionPick.openedSession === undefined &&
+      this.goalChatFresh
+      ? this.goalSessionPick
+      : undefined,
+  );
+
+  /** Stages the fresh session's harness, model and options: its first message opens on them. */
+  stageGoalSessionPick(pick: {
+    readonly instanceId: string;
+    readonly model: string;
+    readonly modelOptions: readonly ModelOptionSelection[];
+  }) {
+    if (this.openGoalId === "" || !this.goalChatFresh) return;
+    this.goalSessionPick = { goalId: this.openGoalId, ...pick };
+  }
 
   /**
    * Whether a live frame is the open chat's: its goal, and its goal-agent session. A frame
@@ -3143,6 +3198,7 @@ export class App {
     this.goalSessionNote = "";
     this.goalAgentRuntime = undefined;
     this.goalTurns = [];
+    this.goalSessionPick = undefined;
     this.goalFiles.clear();
     this.goalQuestion = undefined;
     this.goalQuestionBusy = false;
@@ -5227,6 +5283,53 @@ export class App {
   }
 
   /**
+   * Dismiss on an open planner question (round uata, UAT item 4): one that became moot is
+   * withdrawn. Nothing is recorded as its answer; it leaves the open count and Needs your
+   * attention.
+   */
+  async dismissPlannerQuestion(questionId: string) {
+    const targetId = this.viewTargetId;
+    const goalId = this.openGoalId;
+    if (targetId === "" || goalId === "") return;
+    if (this.plannerQuestionBusy.includes(questionId)) return;
+    this.plannerQuestionBusy = [...this.plannerQuestionBusy, questionId];
+    this.#plannerQuestionSays(questionId, "");
+    const call = await this.client.dismissPlannerQuestion(
+      this.serverUrl,
+      targetId,
+      goalId,
+      questionId,
+    );
+    this.plannerQuestionBusy = this.plannerQuestionBusy.filter(
+      (each) => each !== questionId,
+    );
+    if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
+    if (call._tag === "Unreachable") {
+      this.#plannerQuestionSays(
+        questionId,
+        "No server answered at this address, so the question was not dismissed.",
+      );
+      return;
+    }
+    if (call._tag === "Refused") {
+      if (call.error._tag === "Unauthenticated") {
+        this.signOut("expired");
+        return;
+      }
+      this.#plannerQuestionSays(
+        questionId,
+        this.#refusalText(call.error, "The question was not dismissed."),
+      );
+      // Answered or dismissed elsewhere meanwhile: show the channels as they stand.
+      void this.loadPlannerChannels(goalId);
+      return;
+    }
+    this.plannerChannels = call.value;
+    void this.refreshGoal(goalId);
+    void this.loadGoalBriefing(goalId);
+  }
+
+  /**
    * Sends the operator's answers to the goal agent's question (slice 4b's dock). **Edit
    * first** on "Send this note to the planner?" also puts the quoted note in the composer,
    * so the operator can reword it (A9 H2e).
@@ -5391,26 +5494,40 @@ export class App {
 
     // New session (slice 6a) opens a fresh one; otherwise the session on screen.
     const fresh = this.goalNewSession;
-    const call = fresh
-      ? await this.client.newGoalSession(
-          this.serverUrl,
-          targetId,
-          goalId,
-          text,
-          sending.map((item) => item.file),
-        )
-      : await this.client.sendGoalMessage(
-          this.serverUrl,
-          targetId,
-          goalId,
-          text,
-          undefined,
-          sending.map((item) => item.file),
-          this.goalSessionId ??
-            (this.goalConversation?.goalSessionId === null
+    /*
+     * What the pill staged for a session nothing has been said in (round uata, UAT item
+     * 10). A goal's very first session takes it through New session's route too — the one
+     * request that may name a harness and a model — and is still named after the goal.
+     */
+    const pick = this.goalSessionPickStaged;
+    const call =
+      fresh || pick !== undefined
+        ? await this.client.newGoalSession(
+            this.serverUrl,
+            targetId,
+            goalId,
+            text,
+            sending.map((item) => item.file),
+            pick === undefined
               ? undefined
-              : this.goalConversation?.goalSessionId),
-        );
+              : {
+                  instanceId: pick.instanceId,
+                  model: pick.model,
+                  modelOptions: pick.modelOptions,
+                },
+          )
+        : await this.client.sendGoalMessage(
+            this.serverUrl,
+            targetId,
+            goalId,
+            text,
+            undefined,
+            sending.map((item) => item.file),
+            this.goalSessionId ??
+              (this.goalConversation?.goalSessionId === null
+                ? undefined
+                : this.goalConversation?.goalSessionId),
+          );
     this.#agentSessionsMoved(targetId);
     if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
     if (visit !== this.#goalConversationVisit) return;
@@ -5454,6 +5571,12 @@ export class App {
     this.goalFiles.drop(sending.map((item) => item.id));
     // The session it landed in is the one on screen, and the URL's (slice 6a).
     if (fresh) this.goalNewSession = false;
+    // No longer staged: the session opened on it. Kept for the pill until its row arrives.
+    if (pick !== undefined && this.goalSessionPick === pick)
+      this.goalSessionPick = {
+        ...pick,
+        openedSession: call.value.goalSessionId,
+      };
     this.goalSessionId = call.value.goalSessionId;
     // The model switch's line talks about this message: it goes once it has run (L2).
     if (this.goalModelNotice?.session === call.value.goalSessionId)
@@ -7946,6 +8069,7 @@ export class App {
       frame.kind === "plan.question.asked" ||
       frame.kind === "plan.question.answered" ||
       frame.kind === "plan.question.reopened" ||
+      frame.kind === "plan.question.dismissed" ||
       frame.kind === "plan.note.sent" ||
       frame.kind === "plan.note.resolved";
     // A round takes its notes when it starts, and leaves the unresolved ones when it ends.

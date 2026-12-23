@@ -262,7 +262,7 @@ describe("Overview's Questions from the planner (H1, H1e)", () => {
     click(button("1 answered", section ?? document));
     await settle();
     expect(text(section)).toContain("Only v2.");
-    expect(text(section)).toContain("confirmed by you");
+    expect(text(section)).toContain("your answer");
     expect(text(section)).toContain("via goal chat “Scope chat”");
     expect(byLabel("Reopen question 1").textContent).toContain("Reopen");
   });
@@ -356,10 +356,77 @@ describe("Overview's Questions from the planner (H1, H1e)", () => {
     );
     expect(text(section)).not.toContain("The planner carries on");
     expect(text(section)).toContain("The goal has ended");
-    const answer = document.querySelector<HTMLElement>(
-      '[aria-label="Answer question 2"]',
+    // No Answer on an ended goal; Dismiss stays, so a question nobody will answer can be
+    // taken off the goal (round uata).
+    expect(
+      document.querySelectorAll('[aria-label="Answer question 2"]').length,
+    ).toBe(0);
+    expect(byLabel("Dismiss question 2").textContent).toContain("Dismiss");
+  });
+
+  test("Dismiss asks the server for that question; it leaves the open ones, focus goes to the section's heading, and the fold keeps it as dismissed (round uata, UAT item 4)", async () => {
+    const { fake } = await openGoal("overview");
+    fake.onDismissPlannerQuestion = () =>
+      ok({
+        ...CHANNELS,
+        questions: CHANNELS.questions.map((question) =>
+          question.questionId === "pq_2"
+            ? { ...question, state: "withdrawn" as const }
+            : question,
+        ),
+      });
+    expect(byLabel("Dismiss question 2").getAttribute("title")).toContain(
+      "Nothing is recorded as its answer",
     );
-    expect(answer?.closest("[hidden]")).not.toBeNull();
+    click(byLabel("Dismiss question 2"));
+    await settle();
+    await settle();
+    expect(
+      fake.calls
+        .filter((each) => each.method === "dismissPlannerQuestion")
+        .map((each) => `${String(each.args[2])}|${String(each.args[3])}`),
+    ).toEqual(["goal_1|pq_2"]);
+    // Dismiss never goes to the chat: nothing is asked of the goal agent.
+    expect(
+      fake.calls.filter((each) => each.method === "answerPlannerQuestion"),
+    ).toHaveLength(0);
+    const section = document.querySelector(
+      'section[aria-labelledby="planner-questions"]',
+    );
+    expect(text(section)).toContain(
+      "No open questions · 1 answered · 1 dismissed",
+    );
+    expect(
+      document.querySelectorAll('[aria-label="Dismiss question 2"]').length,
+    ).toBe(0);
+    expect(document.activeElement?.id).toBe("planner-questions");
+    // Folded with the answered one, and said to be dismissed: no answer beside it.
+    expect(text(section)).not.toContain("dismissed by you");
+    click(button("1 answered · 1 dismissed", section ?? document));
+    await settle();
+    expect(text(section)).toContain("Hide settled");
+    expect(text(section)).toContain(
+      "Is account B a test account that workers may change?",
+    );
+    expect(text(section)).toContain(
+      "dismissed by you: no longer asked, no answer recorded",
+    );
+    expect(text(section)).toContain("Only v2.");
+  });
+
+  test("a Dismiss the server refuses says so beside the question, which stays", async () => {
+    const { fake } = await openGoal("overview");
+    fake.onDismissPlannerQuestion = () =>
+      unreachable("TypeError: fetch failed");
+    click(byLabel("Dismiss question 2"));
+    await settle();
+    await settle();
+    const section = document.querySelector(
+      'section[aria-labelledby="planner-questions"]',
+    );
+    expect(text(section)).toContain("so the question was not dismissed");
+    expect(byLabel("Dismiss question 2").textContent).toContain("Dismiss");
+    expect(byLabel("Answer question 2").textContent).toContain("Answer");
   });
 
   test("with none open, the card is one line", async () => {

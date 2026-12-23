@@ -2,10 +2,16 @@
  * The scope importer's toolkit: `add_scope_entry`, `record_imported_asset`, `read_scope`.
  *
  * Three tools, on this endpoint and on no other (D13). A worker, a planner or a goal
- * session offered any of them would be the defect `DECISIONS.md` §5 names — an agent
+ * session offered either **write** would be the defect `DECISIONS.md` §5 names — an agent
  * widening the authorization it is about to be judged against — and `importerTools.test.ts`
  * drives all three credentials at this endpoint and this credential at all three of theirs
  * to say so.
+ *
+ * The read is another matter (round uata, UAT item 2): a goal agent that cannot read the
+ * scope asks the operator for a URL the scope already names. So the goal agent has a
+ * `read_scope` of its own on its own endpoint (`goalTools.ts`), with its own description,
+ * and it answers with {@link scopeEntriesRead} — this file's answer, so the two cannot
+ * drift. The importer's tool, its credential and its progress receipts stay here.
  *
  * ## There is no `fetch_page`, and the absence is the design
  *
@@ -82,6 +88,7 @@ import {
   ImportAssetResultWire,
   ScopeEffect,
   ScopeKind,
+  type ScopeEntry,
   type ScopeImportTool,
 } from "@bit/contracts";
 import { Effect, Schema } from "effect";
@@ -229,6 +236,28 @@ export const ReadScopeOutcome = Schema.Struct({
       note: Schema.NullOr(Schema.String),
     }),
   ),
+});
+
+/**
+ * A target's scope as `read_scope` answers it: the entries, each with what it covers.
+ *
+ * One function for the importer's `read_scope` and the goal agent's (round uata), so both
+ * give the same answer for the same scope. Entries only — not the labels `targetScope` also
+ * returns: see the importer's handler for why.
+ */
+export const scopeEntriesRead = (scope: {
+  readonly entries: readonly ScopeEntry[];
+}): typeof ReadScopeOutcome.Type => ({
+  total: scope.entries.length,
+  entries: scope.entries.map((entry) => ({
+    entry_id: entry.entryId,
+    effect: entry.effect,
+    kind: entry.kind,
+    value: entry.value,
+    covers: describeScopeEntry(entry),
+    source: entry.source,
+    note: entry.note,
+  })),
 });
 
 export const RECORD_IMPORTED_ASSET_DESCRIPTION = [
@@ -719,18 +748,7 @@ export const ImporterToolkitLayer = ImporterToolkit.toLayer(
             // that wrote nothing must not be what marks a link reached.
             sourceUrl: null,
           });
-          return {
-            total: scope.entries.length,
-            entries: scope.entries.map((entry) => ({
-              entry_id: entry.entryId,
-              effect: entry.effect,
-              kind: entry.kind,
-              value: entry.value,
-              covers: describeScopeEntry(entry),
-              source: entry.source,
-              note: entry.note,
-            })),
-          };
+          return scopeEntriesRead(scope);
         }),
       }),
     );

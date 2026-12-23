@@ -69,7 +69,7 @@ describe("the model chip's wrap mode (er fix 1, L4)", () => {
     expect(rule).toMatch(/height:\s*auto;/);
     for (const [file, wraps] of [
       ["screens/AttemptTranscript.svelte", 1],
-      ["components/GoalModelPicker.svelte", 3],
+      ["components/GoalModelPicker.svelte", 5],
       ["components/ImporterModelPicker.svelte", 3],
     ] as const) {
       const caller = await Bun.file(

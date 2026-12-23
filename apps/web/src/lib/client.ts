@@ -41,6 +41,7 @@
 import {
   BitApi,
   GoalMessageDraft,
+  NewGoalSessionDraft,
   IMPORTER_MESSAGE_MAX_CHARS,
   ImporterConversationDraft,
   ImporterMessageDraft,
@@ -1640,17 +1641,37 @@ export const server = {
       ),
     ),
 
-  /** New session (A9 H2b): a fresh goal-agent session opened with this first message. */
+  /**
+   * New session (A9 H2b): a fresh goal-agent session opened with this first message — on
+   * `openOn`, the harness, model and options staged in the new session's model pill (round
+   * uata, UAT item 10), else on the goal's goal-agent pill.
+   */
   newGoalSession: (
     baseUrl: string,
     targetId: string,
     goalId: string,
     text: string,
     files?: readonly File[],
+    openOn?: {
+      readonly instanceId: string;
+      readonly model: string;
+      readonly modelOptions: readonly ModelOptionSelection[];
+    },
   ) =>
     runMessage(
       Effect.flatMap(
-        messageBody(GoalMessageDraft, { text }, files),
+        messageBody(
+          NewGoalSessionDraft,
+          openOn === undefined
+            ? { text }
+            : {
+                text,
+                instanceId: openOn.instanceId,
+                model: openOn.model,
+                modelOptions: openOn.modelOptions,
+              },
+          files,
+        ),
         (payload) =>
           Effect.flatMap(client(baseUrl), (api) =>
             payload instanceof FormData
@@ -2119,6 +2140,21 @@ export const server = {
     run(
       Effect.flatMap(client(baseUrl), (api) =>
         api.fleet.reopenPlannerQuestion({
+          params: { targetId, goalId, questionId },
+        }),
+      ),
+    ),
+
+  /** Dismiss on an open planner question (round uata): withdrawn, no answer recorded. */
+  dismissPlannerQuestion: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    questionId: string,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.dismissPlannerQuestion({
           params: { targetId, goalId, questionId },
         }),
       ),

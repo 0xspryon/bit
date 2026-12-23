@@ -49,6 +49,7 @@ import {
   GoalBriefingRefused,
   GoalNotFound,
   GoalMessageDraft,
+  NewGoalSessionDraft,
   PlannerQuestionRefused,
   type GoalPlannerChannelsView,
   GoalRefused,
@@ -5835,15 +5836,32 @@ const fleetHandlers = HttpApiBuilder.group(
         yield* ownedGoal(stores, row.targetId, params.goalId);
         const { draft, uploads } = yield* messageWithFiles(
           payload,
-          GoalMessageDraft,
+          NewGoalSessionDraft,
           uploadLimitsOf(config),
         );
+        // What the operator staged in the new session's model pill (round uata, UAT item
+        // 10), when they staged anything: checked by the conversation, never trusted here.
+        const openOn =
+          draft.instanceId === undefined &&
+          draft.model === undefined &&
+          draft.modelOptions === undefined
+            ? undefined
+            : {
+                ...(draft.instanceId === undefined
+                  ? {}
+                  : { instanceId: draft.instanceId }),
+                ...(draft.model === undefined ? {} : { model: draft.model }),
+                ...(draft.modelOptions === undefined
+                  ? {}
+                  : { modelOptions: draft.modelOptions }),
+              };
         return yield* conversations.send({
           targetId: row.targetId,
           goalId: params.goalId,
           newSession: true,
           text: draft.text,
           ...(uploads.length === 0 ? {} : { uploads }),
+          ...(openOn === undefined ? {} : { openOn }),
         });
       }),
 
@@ -6103,6 +6121,47 @@ const fleetHandlers = HttpApiBuilder.group(
           }
           return yield* Effect.die(failure);
         }
+        return yield* titledChannels(row.targetId, params.goalId);
+      }),
+
+      /**
+       * Dismiss on an open planner question (round uata, UAT item 4): it is withdrawn. The
+       * goal's status is not asked: an ended goal's leftover question can be put away too.
+       */
+      dismissPlannerQuestion: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        yield* ownedGoal(stores, row.targetId, params.goalId);
+        const dismissed = yield* withTargetStore(
+          stores,
+          row.targetId,
+          (store) =>
+            Effect.result(
+              store.dismissQuestion({
+                targetId: row.targetId,
+                goalId: params.goalId,
+                questionId: params.questionId,
+                callerScope: operatorScope(row.targetId),
+              }),
+            ),
+        ).pipe(Effect.orDie);
+        if (dismissed._tag === "Failure") {
+          const failure = dismissed.failure;
+          if (failure._tag === "ChannelWriteRefused") {
+            return yield* new PlannerQuestionRefused({
+              questionId: params.questionId,
+              reason:
+                failure.reason === "unknown_question"
+                  ? "unknown_question"
+                  : "not_open",
+              detail: failure.detail,
+            });
+          }
+          return yield* Effect.die(failure);
+        }
+        // An Answer brief sent for it is no longer a reason to refuse a later Answer.
+        answerBriefs.delete(
+          `${row.targetId}/${params.goalId}/${params.questionId}`,
+        );
         return yield* titledChannels(row.targetId, params.goalId);
       }),
 

@@ -61,6 +61,7 @@ import type { GoalConversationView } from "@bit/contracts";
 import { SESSION_NOT_FOUND_TAG } from "../harness/agentHarness";
 import {
   answerBriefLine,
+  openPlannerQuestionsLine,
   bitMessagePieces,
   isBitOnlyKind,
   isFirstFactsTelling,
@@ -517,7 +518,9 @@ const bitAndOperatorEntries = (
                 : FACTS_CHANGED_LINE
               : piece.messageKind === "after-compaction"
                 ? FACTS_AFTER_COMPACTION_LINE
-                : `bit sent the goal agent a message of its own (${piece.messageKind}).`,
+                : piece.messageKind === "planner-questions"
+                  ? openPlannerQuestionsLine(piece.framing)
+                  : `bit sent the goal agent a message of its own (${piece.messageKind}).`,
     );
   }
   flush();
