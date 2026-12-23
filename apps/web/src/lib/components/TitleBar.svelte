@@ -514,7 +514,7 @@
 
       <!--
       The section crumb, which is how A6 draws the way back from the Auto-load page
-      (`acme_corp › Assets › Auto-load`). It shows with the rail hidden, as it always has,
+      (`acme_corp › Scope › Auto-load`). It shows with the rail hidden, as it always has,
       and on this page whatever the rail is doing: the page has no header of its own to
       carry a "back" button, so its way out is where the design puts it.
     -->
@@ -722,7 +722,7 @@
         {/if}
       {/if}
 
-      <!-- The Auto-load page is a sub-page of Assets, the way an open goal is of Goals, so
+      <!-- The Auto-load page is a sub-page of Scope, the way an open goal is of Goals, so
          it is one more crumb: where you are, with the target still the first. -->
       {#if importerShown}
         <IconAngleRight class="sep" width="12" height="12" />

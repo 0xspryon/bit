@@ -1,12 +1,12 @@
 /**
- * The importer's entry point on the Assets page, and the page it opens, driven the way a
+ * The importer's entry point on the Scope page, and the page it opens, driven the way a
  * person drives them: click the button, type a link, press Start.
  *
  * `scopeImport.test.ts` covers the state machine and what the page says; neither can see
  * that a button is *there*, that pressing it goes anywhere, or where focus is left. The
  * importer used to start from the create-target page, and that was the only place; with
  * the links gone from it, a button that does not open the page is a shipped feature with no
- * way in. So the whole route is walked through `Target`, the screen that swaps Assets for
+ * way in. So the whole route is walked through `Target`, the screen that swaps Scope for
  * the page, and not through either half alone.
  */
 import { afterEach, describe, expect, test } from "bun:test";
@@ -120,7 +120,7 @@ describe("an empty Scope tab", () => {
     await settle();
 
     expect(app.importerOpen).toBe(true);
-    // The page, in place of Assets: its composer is on screen and the empty state is not.
+    // The page, in place of Scope: its composer is on screen and the empty state is not.
     expect(document.querySelector("#importer-message")).not.toBeNull();
     expect(hasButton("Auto-load scope…")).toBe(false);
     // The target was not asked for again.
@@ -234,7 +234,7 @@ describe("an empty Scope tab", () => {
 
 describe("the Add bar on an empty scope, across targets", () => {
   test("opening it on one target does not open it on another, and it is still open on the first", async () => {
-    // Assets is held mounted across the target change, so the state that opened the bar
+    // Scope is held mounted across the target change, so the state that opened the bar
     // survives it: what keeps the second target's empty state free of the bar is that the
     // bar was asked for on the first one, not that the screen happened to be remounted.
     const fake = new FakeServer();
@@ -262,7 +262,7 @@ describe("the Add bar on an empty scope, across targets", () => {
     expect(document.querySelector("form.add")).toBeNull();
 
     await toScopeOf("acme-corp");
-    // Only this harness keeps Assets mounted across the switch: the real `Target` screen
+    // Only this harness keeps Scope mounted across the switch: the real `Target` screen
     // remounts it (`openTarget` moves to Goals first), so "still open on return" rests on
     // the per-target `handEntryFor` check, not on how the app navigates.
     expect(document.querySelector(field)).not.toBeNull();
@@ -313,12 +313,12 @@ describe("a Scope tab with entries", () => {
 });
 
 describe("the Auto-load page", () => {
-  test("the page has no header of its own: A6 puts the way back in the crumb bar, as 'Assets'", async () => {
+  test("the page has no header of its own: A6 puts the way back in the crumb bar, as 'Scope'", async () => {
     const { app } = await openScope();
     click(button("Auto-load scope…"));
     await settle();
 
-    expect(hasButton("Back to Assets")).toBe(false);
+    expect(hasButton("Back to Scope")).toBe(false);
     expect(document.querySelector("h1")).toBeNull();
     // The bar is mounted beside the page; the rail is up, and the crumb is there anyway.
     const bar = mountInto(TitleBar, { app });
@@ -330,21 +330,26 @@ describe("the Auto-load page", () => {
     bar.destroy();
   });
 
-  test("the Assets crumb returns to the Scope tab and starts nothing", async () => {
+  test("the Scope crumb returns to the Scope page and starts nothing", async () => {
     const { app, fake } = await openScope();
     click(button("Auto-load scope…"));
     await settle();
     const bar = mountInto(TitleBar, { app });
     await settle();
 
-    click(button("Assets"));
+    // The crumb, not the rail's item of the same name (the rail says "Scope" with no count while every asset is covered).
+    const crumb = [
+      ...document.querySelectorAll<HTMLButtonElement>(".titlebar button"),
+    ].find((each) => each.textContent?.trim() === "Scope");
+    if (crumb === undefined) throw new Error("no Scope crumb in the title bar");
+    click(crumb);
     await settle();
     const option = [
       ...document.querySelectorAll<HTMLButtonElement>(
         '[aria-label="Switch section"] button.option',
       ),
-    ].find((each) => each.textContent?.includes("Assets"));
-    if (option === undefined) throw new Error("no Assets in the section list");
+    ].find((each) => each.textContent?.includes("Scope"));
+    if (option === undefined) throw new Error("no Scope in the section list");
     click(option);
     await settle();
     bar.destroy();
