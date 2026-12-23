@@ -5,6 +5,13 @@
 > `docs/superpowers/plans/2026-11-03-a6-chat-revamp-breakdown.md`; the last commit with the
 > gate is `635c1fc`.
 
+> **2026-12-23 (round estate):** the Assets page's Estate tab is gone. What these steps do
+> on it is done on the **Surface graph**: each host's row carries its scope (in scope,
+> excluded, not covered) and its asset count, the scope filters sit beside the quick
+> filters, Exclude and Include are on the row and in the side panel, and the side panel
+> lists a node's assets with where they came from. The rail's **Scope** item holds the
+> scope rules; `/t/<target>/assets/estate` opens the graph.
+
 > **Superseded in part.** Anything to do with the scope importer — opening a conversation,
 > sending turns, narration, records, replay, resume, the Agent sessions list, or recovery after a
 > restart — is in `docs/uat-importer-conversation.md`. This document still covers the scope model
