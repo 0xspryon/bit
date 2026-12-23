@@ -101,6 +101,7 @@ import {
   buildGoalConversation,
   contextMeter,
   goalUsageScope,
+  toolNameOfResult,
   usageScope,
   withBlock,
   withoutPartials,
@@ -7996,11 +7997,12 @@ export class App {
       this.openGoalView?.windDown != null &&
       frame.kind === "plan.round.settled";
     // The goal agent saved an edit of the goal's definition (round goaldef): nothing is
-    // recorded about it, so its own tool result is what says the goal changed.
+    // recorded about it, so its own tool result is what says the goal changed. The tool is
+    // read through the result's call (fix 1): Claude Code's result names no tool.
     const edited =
       frame.kind === "tool.result" &&
-      frame.toolName === "edit_goal" &&
-      frame.goalId === this.openGoalId;
+      frame.goalId === this.openGoalId &&
+      toolNameOfResult(frame, this.liveItems) === "edit_goal";
     const moved =
       frame.kind === "goal.ended" ||
       frame.goalStatus?.goalId === this.openGoalId ||

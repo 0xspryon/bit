@@ -14,7 +14,15 @@ import TitleBar from "../../src/lib/components/TitleBar.svelte";
 import Target from "../../src/lib/screens/Target.svelte";
 import type { GoalTab } from "../../src/lib/place";
 import { FakeCountdown } from "../fakeCountdown";
-import { FakeServer, goalView, ok, planRoundView } from "../fakeServer";
+import {
+  FakeServer,
+  goalView,
+  liveActivity,
+  liveCursor,
+  liveGoalAgentCall,
+  ok,
+  planRoundView,
+} from "../fakeServer";
 import { click, mountInto, settle, type Mounted } from "./dom";
 
 let mounted: Mounted[] = [];
@@ -315,5 +323,134 @@ describe("the planner out of ideas is said on Overview (round goaldef)", () => {
       rounds: [planRoundView({ goalId: "goal_plain" })],
     });
     expect(text()).not.toContain("out of ideas");
+  });
+});
+
+describe("an edit the goal agent saved shows on the open goal without a reload (round goaldef, fix 1)", () => {
+  const EDITED = {
+    ...DEFINED,
+    title: "Find out which header the login limiter counts by.",
+    negativeCriterion: "GET /api/limits answers 404 or states no limit.",
+  };
+  const overview = (): string =>
+    [...document.querySelectorAll('dl[aria-label="How this goal ends"] div')]
+      .map((each) => text(each))
+      .join(" | ");
+  /** The goal open on Overview with the history replayed, and the list the server reads. */
+  const openDefined = async () => {
+    const goals = [DEFINED];
+    const opened = await open(goals, { goal: "goal_defined" });
+    opened.fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    return { ...opened, goals };
+  };
+  /** `edit_goal`'s confirming call, as either harness narrates it. */
+  const call = (goalId = "goal_defined") =>
+    liveGoalAgentCall("edit_goal", {
+      goalId,
+      over: {
+        id: "activity:call",
+        callId: "toolu_edit",
+        input: '{"confirm_change_id":"chg_1"}',
+      },
+    });
+  /**
+   * Its result as **Claude Code** narrates it: a `tool_result` block names the call it
+   * answers and no tool, so `tool` and `toolName` are null and `callId` is all there is.
+   */
+  const claudeCodeResult = (over: Parameters<typeof liveActivity>[0] = {}) =>
+    liveActivity({
+      id: "activity:result",
+      kind: "tool.result",
+      attemptId: null,
+      goalId: "goal_defined",
+      headline: "Tool result",
+      tool: null,
+      toolName: null,
+      input: null,
+      output: '{"saved":true}',
+      callId: "toolu_edit",
+      outcome: "ok",
+      ...over,
+    });
+
+  test("Claude Code: the result names no tool, and is paired with its edit_goal call by call id", async () => {
+    const { app, fake, goals } = await openDefined();
+    expect(overview()).toContain(
+      "End as a confident negative when Every header variant was tried and none changes the key.",
+    );
+    fake.watch.send(call());
+    await settle();
+    const before = fake.countOf("goal");
+    // The agent's save: the server now reads the edited goal.
+    goals[0] = EDITED;
+    fake.watch.send(claudeCodeResult());
+    await settle();
+    await settle();
+    expect(fake.countOf("goal")).toBe(before + 1);
+    expect(overview()).toBe(
+      "Ends on a finding No: a knowledge goal, which can be met with no finding. | End as a confident positive when The key is named and shown on two requests. | End as a confident negative when GET /api/limits answers 404 or states no limit.",
+    );
+    // The title bar and the Goals list read the same goal.
+    expect(text(document.querySelector(".titlebar") ?? document)).toContain(
+      "Find out which header the login limiter counts by.",
+    );
+    expect(app.goals.map((each) => each.title).join(" | ")).toBe(
+      "Find out which header the login limiter counts by.",
+    );
+  });
+
+  test("Pi: the result carries the tool's name itself, and needs no call to be read", async () => {
+    const { fake, goals } = await openDefined();
+    const before = fake.countOf("goal");
+    goals[0] = EDITED;
+    fake.watch.send(
+      claudeCodeResult({
+        headline: "edit_goal",
+        tool: "edit_goal",
+        toolName: "edit_goal",
+      }),
+    );
+    await settle();
+    await settle();
+    expect(fake.countOf("goal")).toBe(before + 1);
+    expect(overview()).toContain(
+      "End as a confident negative when GET /api/limits answers 404 or states no limit.",
+    );
+  });
+
+  test("a nameless result re-reads nothing when its call is another tool's, is another goal's, or is not held", async () => {
+    const { fake } = await openDefined();
+    fake.watch.send(
+      liveGoalAgentCall("steer_planner", {
+        goalId: "goal_defined",
+        over: { id: "activity:steer", callId: "toolu_steer" },
+      }),
+    );
+    fake.watch.send(
+      liveGoalAgentCall("edit_goal", {
+        goalId: "goal_other",
+        over: { id: "activity:other", callId: "toolu_other" },
+      }),
+    );
+    await settle();
+    const before = fake.countOf("goal");
+    fake.watch.send(
+      claudeCodeResult({ id: "activity:r1", callId: "toolu_steer" }),
+    );
+    fake.watch.send(
+      claudeCodeResult({
+        id: "activity:r2",
+        callId: "toolu_other",
+        goalId: "goal_other",
+      }),
+    );
+    fake.watch.send(
+      claudeCodeResult({ id: "activity:r3", callId: "toolu_unseen" }),
+    );
+    fake.watch.send(claudeCodeResult({ id: "activity:r4", callId: null }));
+    await settle();
+    await settle();
+    expect(fake.countOf("goal")).toBe(before);
   });
 });

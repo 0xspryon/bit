@@ -1509,6 +1509,30 @@ export const claimedRecords = (
 };
 
 /**
+ * The tool a `tool.result` answers, by its reduced name ({@link LiveItem.toolName}).
+ *
+ * The result's own name where the harness gave one — Pi does. Claude Code's `tool_result`
+ * block names the call it answers and never the tool, so its result arrives with a null
+ * name: there the name is the one on the `tool.call` in `items` that shares the result's
+ * {@link LiveItem.callId}, the pairing that field's doc sets. `null` when neither says —
+ * a result with no call id, or one whose call this list no longer holds.
+ *
+ * Code that reacts to "tool X answered" asks this, never the result's `toolName` alone:
+ * matching that field worked on Pi only (round goaldef, review 1 M1).
+ */
+export const toolNameOfResult = (
+  result: Pick<LiveItem, "toolName" | "callId">,
+  items: readonly LiveItem[],
+): string | null => {
+  if (result.toolName !== null) return result.toolName;
+  if (result.callId === null) return null;
+  const call = items.findLast(
+    (item) => item.kind === "tool.call" && item.callId === result.callId,
+  );
+  return call?.toolName ?? null;
+};
+
+/**
  * Whether a write's result says no record was produced: refused, or an exact replay.
  *
  * `replayed` is read from the result's own JSON, and only a literal `true` counts. A result
