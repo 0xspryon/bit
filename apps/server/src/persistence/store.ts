@@ -12818,10 +12818,12 @@ const makeStore = Effect.fnUntraced(function* () {
         });
       const findingIds = [...new Set(close.findingIds ?? [])];
       const observationIds = [...new Set(close.observationIds ?? [])];
-      // Each cited observation, as this goal holds it; null for one it does not.
+      // Each cited observation, as this goal holds it; null for one it does not. Read
+      // through the counted view, as every read of observations is: one a check dismissed
+      // is no evidence for a close.
       const cited = yield* Effect.forEach(observationIds, (observationId) =>
         sql<{ outcome: string }>`SELECT observations.outcome AS outcome
-             FROM observations
+             FROM counted_observations AS observations
              INNER JOIN intents ON intents.id = observations.intent_id
             WHERE observations.id = ${observationId}
               AND intents.goal_id = ${goalId}`.pipe(
@@ -12836,7 +12838,7 @@ const makeStore = Effect.fnUntraced(function* () {
       if (notOwn.length > 0) {
         return yield* refuse(
           "close_basis",
-          `observation_ids names ${notOwn.map((each) => each.observationId).join(", ")}, which ${notOwn.length === 1 ? "is not an observation" : "are not observations"} of this goal. Cite this goal's own observations by their ids.`,
+          `observation_ids names ${notOwn.map((each) => each.observationId).join(", ")}, which ${notOwn.length === 1 ? "is not an observation" : "are not observations"} of this goal. Cite this goal's own observations by their ids; one that was dismissed does not count.`,
         );
       }
 

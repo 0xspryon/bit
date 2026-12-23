@@ -840,19 +840,30 @@ describe("a ruled-out close ends the goal Not met", () => {
           `UPDATE observation_triage SET status = 'dismissed', cause = NULL,
              verdict_reason = 'no', decided_by = 'operator', dismissal = 1`,
         );
+        // Dismissed, it is not evidence either: a close reads the counted observations.
+        const citesDismissed = yield* refusal(
+          store.recordRoundDisposition(roundCaller(), "ruled_out", RATIONALE, {
+            observationIds: [negative, positive],
+          }),
+        );
         const closed = yield* store.recordRoundDisposition(
           roundCaller(),
           "ruled_out",
           RATIONALE,
           { observationIds: [negative] },
         );
-        return { running, pending, closed };
+        return { running, pending, citesDismissed, positive, closed };
       }),
     );
     expect(read.running.reason).toBe("unsettled_positive");
     expect(read.running.detail).toContain("its check is running");
     expect(read.pending.reason).toBe("unsettled_positive");
     expect(read.pending.detail).toContain("waits for the operator");
+    expect(read.citesDismissed.reason).toBe("close_basis");
+    expect(read.citesDismissed.detail).toContain(
+      `${read.positive}, which is not an observation of this goal`,
+    );
+    expect(read.citesDismissed.detail).toContain("dismissed does not count");
     expect(read.closed.goalEnded).toBe(true);
   });
 });
