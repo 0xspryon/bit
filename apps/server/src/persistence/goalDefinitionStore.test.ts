@@ -592,6 +592,78 @@ describe("a met close states its basis", () => {
     });
   });
 
+  test("a knowledge goal's met close naming a finding that is not its own accepted one is refused, reason or not", async () => {
+    const path = newDatabasePath();
+    const read = await onStore(path, (store) =>
+      Effect.gen(function* () {
+        yield* open(store, { endsOnFinding: false });
+        yield* open(store, {}, "other");
+        yield* observed(store, path, "p", "positive", "completed_positive");
+        yield* observed(
+          store,
+          path,
+          "q",
+          "positive",
+          "completed_positive",
+          "other",
+        );
+        // F-1 is the knowledge goal's own, and withdrawn; F-2 is accepted, on another goal.
+        yield* acceptedFinding(path, 1, "i-p");
+        yield* raw(
+          path,
+          `UPDATE findings SET withdrawn_at = 2, withdraw_reason = 'not real' WHERE id = 'F-1'`,
+        );
+        yield* acceptedFinding(path, 2, "i-q", "other");
+        yield* openRound(store);
+        const foreign = yield* refusal(
+          store.recordRoundDisposition(
+            roundCaller(),
+            "objective_met",
+            RATIONALE,
+            { findingIds: ["F-2"] },
+          ),
+        );
+        // A reason beside it does not make the finding this goal's.
+        const withReason = yield* refusal(
+          store.recordRoundDisposition(
+            roundCaller(),
+            "objective_met",
+            RATIONALE,
+            { findingIds: ["F-2"], noFindingReason: "Answered." },
+          ),
+        );
+        const withdrawn = yield* refusal(
+          store.recordRoundDisposition(
+            roundCaller(),
+            "objective_met",
+            RATIONALE,
+            { findingIds: ["F-1"] },
+          ),
+        );
+        return {
+          foreign,
+          withReason,
+          withdrawn,
+          goal: yield* store.loadGoal(GOAL),
+          round: yield* store.loadRound(ROUND),
+        };
+      }),
+    );
+    expect(read.foreign._tag).toBe("GoalCloseRefused");
+    expect(read.foreign.reason).toBe("close_basis");
+    expect(read.foreign.detail).toContain(
+      "finding_ids names F-2, which is not an accepted finding of this goal (it has none)",
+    );
+    expect(read.withReason.reason).toBe("close_basis");
+    expect(read.withReason.detail).toContain("F-2");
+    expect(read.withdrawn.reason).toBe("close_basis");
+    expect(read.withdrawn.detail).toContain("F-1");
+    // Nothing was written: the goal is open and the round may answer again.
+    expect(read.goal?.status).toBe("running");
+    expect(read.goal?.endBasis).toBeNull();
+    expect(read.round?.disposition).toBeNull();
+  });
+
   test("a positive criterion needs evidence cited, and only the goal's own observations count", async () => {
     const path = newDatabasePath();
     const read = await onStore(path, (store) =>
