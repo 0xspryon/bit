@@ -771,6 +771,102 @@ describe("starting a session", () => {
     expect((await launch("full")).matchers).toEqual([]);
   });
 
+  test("a server that connects after the hook's first read is read again: its read-only tool is allowed on the next call (round goaldef fix 1, R1-L2)", async () => {
+    const sessionId = newClaudeCodeSessionId();
+    let asked = 0;
+    const read = await withHarness(
+      {
+        stayOpen: true,
+        mcpServers: () => {
+          asked += 1;
+          return [
+            // bit's own: what a checking role calls first.
+            {
+              name: "bit-trun_1",
+              tools: [
+                { name: "submit_verdict", annotations: { readOnly: true } },
+              ],
+            },
+            // Another server of the operator's, connected from the start: the record
+            // holds a tool after the first read, so "nothing is held yet" is not why the
+            // list is read again.
+            {
+              name: "notes",
+              tools: [{ name: "list_notes", annotations: { readOnly: true } }],
+            },
+            // The proxy: still connecting at the first read, so it lists no tool yet.
+            asked === 1
+              ? { name: "caido" }
+              : {
+                  name: "caido",
+                  tools: [
+                    {
+                      name: "caido_get_request",
+                      annotations: { readOnly: true },
+                    },
+                    { name: "caido_send_request", annotations: {} },
+                  ],
+                },
+          ];
+        },
+      },
+      (harness, seen) =>
+        Effect.gen(function* () {
+          yield* harness.createSession({
+            title: "bit check: t",
+            model: "claude-haiku-5-5",
+            directory: "/tmp/ws",
+            sessionId,
+            permissions: { "claude-code": "reads", pi: "preapproved" },
+          });
+          yield* harness.registerMcpServer(sessionId, "bit-trun_1", {
+            url: "http://127.0.0.1:9/api/v1/mcp",
+            headers: { authorization: Redacted.make("Bearer x") },
+            directory: "/tmp/ws",
+          });
+          yield* harness.prompt(sessionId, "go");
+          const hook = seen[0]?.options?.hooks?.PreToolUse?.[0]?.hooks[0];
+          const decide = (tool: string) =>
+            Effect.promise(async () => {
+              if (hook === undefined) return "no hook";
+              const answer = (await hook(
+                {
+                  hook_event_name: "PreToolUse",
+                  tool_name: tool,
+                  tool_input: {},
+                  tool_use_id: "toolu_1",
+                  session_id: sessionId,
+                  transcript_path: "/tmp/t.jsonl",
+                  cwd: "/tmp/ws",
+                } as never,
+                "toolu_1",
+                { signal: new AbortController().signal },
+              )) as {
+                hookSpecificOutput?: { permissionDecision?: string };
+              };
+              return answer.hookSpecificOutput?.permissionDecision ?? "none";
+            });
+          // The session's first MCP call is bit's own tool, made before the proxy is up.
+          const own = yield* decide("mcp__bit-trun_1__submit_verdict");
+          const afterOwn = asked;
+          const proxyRead = yield* decide("mcp__caido__caido_get_request");
+          const afterProxy = asked;
+          const proxySend = yield* decide("mcp__caido__caido_send_request");
+          const known = yield* decide("mcp__notes__list_notes");
+          return { own, afterOwn, proxyRead, afterProxy, proxySend, known };
+        }),
+    );
+    // bit's own tool is never this hook's to allow; asking about it read the list once.
+    expect(read.own).toBe("none");
+    expect(read.afterOwn).toBe(1);
+    // The proxy's tool was not in that list, so the list is read again, and now holds it.
+    expect(read.afterProxy).toBe(2);
+    expect(read.proxyRead).toBe("allow");
+    // What the later list does not mark read-only stays without a decision.
+    expect(read.proxySend).toBe("none");
+    expect(read.known).toBe("allow");
+  });
+
   test("a conversation asks for partial messages, and a single-turn session does not", async () => {
     // Only a conversation — an importer's or a goal's — shows a block while it is being
     // written. Asked for per `query()`, so a worker's attempt does not pay for hundreds of
