@@ -15488,7 +15488,7 @@ const makeStore = Effect.fnUntraced(function* () {
           if (Option.isSome(clash)) {
             return yield* new MutationError({
               reason: "conflict",
-              detail: `'${normalised}' is already ${opposite === "out" ? "an out-of-scope" : "an in-scope"} ${input.kind} entry (${clash.value.id}); an entry cannot be in and out at once. Remove that one first, or label the host by hand from the Estate view to carve it out without changing the list.`,
+              detail: `'${normalised}' is already ${opposite === "out" ? "an out-of-scope" : "an in-scope"} ${input.kind} entry (${clash.value.id}); an entry cannot be in and out at once. Remove that one first, or label the host by hand on the Surface graph to carve it out without changing the list.`,
             });
           }
 
@@ -16036,7 +16036,7 @@ const makeStore = Effect.fnUntraced(function* () {
     ...constraintOperations,
     surfaceNodeOrder: surfaceOperations.surfaceNodeOrder,
     surfaceTree: surfaceOperations.surfaceTree,
-    assetMembers: surfaceOperations.assetMembers,
+    assetNodes: surfaceOperations.assetNodes,
     resolveSurfacePath: surfaceOperations.resolveSurfacePath,
     surfaceLinksForGoal: surfaceOperations.surfaceLinksForGoal,
     resolveSurfaceNodes: surfaceOperations.resolveSurfaceNodes,

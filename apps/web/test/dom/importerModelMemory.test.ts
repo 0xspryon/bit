@@ -73,7 +73,6 @@ const toScope = async (app: App, targetId: string): Promise<void> => {
   await settle();
   app.toSection("assets");
   await settle();
-  app.toAssetsTab("scope");
   await settle();
 };
 

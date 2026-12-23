@@ -36,8 +36,6 @@ import {
   MODEL_OPTION_DEFAULT_CHOICE,
   modelOptionDescriptors,
   SCOPE_IMPORT_MAX_LINKS,
-  type AssetMemberView,
-  type AssetView,
   type RunStopped,
   type AttemptNarration,
   LIVE_SILENCE_LIMIT_SECONDS,
@@ -81,7 +79,6 @@ import {
   type ScopeImportView,
   type ScopeKind,
   type ScopeLabelDraft,
-  type ScopeState,
   type ScopeView,
   type TargetView,
   type TargetCounts,
@@ -325,25 +322,11 @@ export type CreateState =
 export type GoalsState = "idle" | "loading" | "ready" | "failed";
 
 /**
- * How the estate read is going. The same four as {@link GoalsState}, for the same reason.
- *
- * "Nothing found yet" is a fact about a target, and it is a different fact from "not read
- * yet" and from "could not read". An empty-state sentence shown while the request is in
- * flight tells the operator, falsely and for a moment, that their hunt has found nothing.
+ * How a read of the target's scope (or its agent sessions) is going. The same four as
+ * {@link GoalsState}, for the same reason: "nothing yet" is a different fact from "not
+ * read yet" and from "could not read".
  */
 export type AssetsState = "idle" | "loading" | "ready" | "failed";
-
-/** Which tab of the Assets screen is showing. */
-export type AssetsTab = "estate" | "scope";
-
-/**
- * Which rows the Estate tab is showing.
- *
- * Filters by *scope state*, which is the only grouping that matches what a label reaches,
- * and never removes a row from the underlying list: "Not covered" is the one an operator
- * actually works from, and it is the whole reason the view exists.
- */
-export type EstateFilter = "all" | "in" | "out" | "uncovered";
 
 export interface Scenario {
   readonly id: string;
@@ -1080,30 +1063,13 @@ export class App {
    * write to whoever added the next fallback.
    */
 
-  /* ── The estate, and the scope that frames it ──────────────────────────────── */
+  /* ── The scope ─────────────────────────────────────────────────────────────── */
 
-  /**
-   * Every asset the open target has recorded, with the scope state of each.
-   *
-   * Server-fed and one target's at a time, like {@link goals}: {@link assetsTargetId}
-   * says whose, and nothing renders a row without agreeing with it.
-   *
-   * **Nothing is filtered out of this list.** An asset no in-scope entry covers is here
-   * like any other, because the whole point of the estate view is that a discovery is
-   * recorded, kept, displayed and labelled. {@link estateFilter} changes what is *shown*
-   * and never what was read.
+  /*
+   * The target's assets are not here (round estate): the Surface graph reads them, with
+   * each asset's scope state and provenance, and shows them on its rows
+   * (`surfaceGraph.svelte.ts`). This page keeps the rules that decide those states.
    */
-  assets = $state<AssetView[]>([]);
-  /**
-   * The open target's member nodes (fun, R1-L7), read with {@link assets} and kept with
-   * them: each lists under the host or the endpoint rows it hangs on.
-   */
-  assetMembers = $state<AssetMemberView[]>([]);
-  /** Which target {@link assets} were read for. Empty until the first answer. */
-  assetsTargetId = $state("");
-  assetsState = $state<AssetsState>("idle");
-  /** The server's own words for a failed read. */
-  assetsDetail = $state("");
 
   /**
    * The open target's authored scope, and the block an agent would be given now.
@@ -1138,12 +1104,6 @@ export class App {
       ? this.importerIndex[0]
       : undefined,
   );
-
-  /** Which tab of the Assets screen is open. Estate first: it is what the hunt produced. */
-  assetsTab = $state<AssetsTab>("estate");
-  estateFilter = $state<EstateFilter>("all");
-  /** The host-or-path filter box. Matches on either, because a row shows both. */
-  estateQuery = $state("");
 
   /* The Add an entry form, on the Scope tab */
   entryEffect = $state<"in" | "out">("in");
@@ -1790,135 +1750,16 @@ export class App {
       : undefined,
   );
 
-  /**
-   * Only the open target's asset rows, whatever else an earlier visit left behind.
-   *
-   * The same guard the Goals screen applies to {@link goals}, and for the same reason: a
-   * row from another engagement rendered under this one's name is misattribution at the
-   * UI layer.
-   */
-  estateRows = $derived(
-    this.assetsTargetId === this.viewTargetId ? this.assets : [],
-  );
-
   /** The open target's scope, or `undefined` if it belongs to a target left behind. */
   viewScope = $derived(
     this.scopeTargetId === this.viewTargetId ? this.scope : undefined,
   );
 
   /**
-   * The estate grouped by host, as A4 shows it.
-   *
-   * **Host is the grouping because it is the unit a label reaches.** A host label covers
-   * every asset on that host, present and future, so grouping by anything else would put
-   * the promote control somewhere it does not correspond to what the click does.
-   *
-   * The group's own state is the host's: taken from a row whose scope was decided at the
-   * host level or by the entries, rather than from one asset's own label — an endpoint
-   * excluded by hand inside an in-scope host must not relabel its whole group. Where no
-   * row settles it, the first row's state stands, which is the honest fallback: every row
-   * in a group shares a host, so they agree unless an asset label disagrees, and that
-   * disagreement is shown on the row that carries it.
-   */
-  estateGroups = $derived.by(() => {
-    const groups = new Map<
-      string,
-      { host: string; rows: AssetView[]; scope: ScopeState }
-    >();
-    for (const asset of this.estateRows) {
-      const existing = groups.get(asset.host);
-      if (existing === undefined) {
-        groups.set(asset.host, {
-          host: asset.host,
-          rows: [asset],
-          scope: asset.scope,
-        });
-        continue;
-      }
-      existing.rows.push(asset);
-      // Prefer a host-level verdict over an asset-level one for the header.
-      if (
-        existing.scope.by._tag === "assetLabel" &&
-        asset.scope.by._tag !== "assetLabel"
-      ) {
-        existing.scope = asset.scope;
-      }
-    }
-    return [...groups.values()];
-  });
-
-  /**
-   * The groups the Estate tab is showing, after the filter and the query.
-   *
-   * A group survives if it or any of its rows matches, and the rows shown are the
-   * matching ones — so filtering to "Not covered" on a mostly-in-scope host shows that
-   * host with the rows that need a decision, rather than hiding the host entirely.
-   *
-   * Nothing is removed from {@link assets} by any of this. The filter changes what is on
-   * screen and never what was read, which is the difference between a view and a gate.
-   */
-  shownEstateGroups = $derived.by(() => {
-    const query = this.estateQuery.trim().toLowerCase();
-    const matchesFilter = (scope: ScopeState): boolean => {
-      if (this.estateFilter === "all") return true;
-      if (this.estateFilter === "in") return scope.state === "in";
-      if (this.estateFilter === "out") {
-        // "Excluded" means somebody said so — an entry or a hand label. A subject nothing
-        // covers is `out` too, and lumping the two together is exactly the collapse the
-        // three-sentence rule forbids.
-        return scope.state === "out" && scope.by._tag !== "default";
-      }
-      return scope.by._tag === "default";
-    };
-    const matchesQuery = (asset: AssetView): boolean =>
-      query === "" ||
-      asset.host.toLowerCase().includes(query) ||
-      (asset.path ?? "").toLowerCase().includes(query) ||
-      asset.identity.toLowerCase().includes(query);
-
-    return this.estateGroups
-      .map((group) => ({
-        ...group,
-        rows: group.rows.filter(
-          (asset) => matchesFilter(asset.scope) && matchesQuery(asset),
-        ),
-      }))
-      .filter(
-        (group) =>
-          group.rows.length > 0 ||
-          (matchesFilter(group.scope) &&
-            (query === "" || group.host.toLowerCase().includes(query))),
-      );
-  });
-
-  /**
-   * How many assets fall under each of the Estate tab's four filters.
-   *
-   * Counted off the rows already on hand rather than asked of the server. The design
-   * defers per-*entry* aggregates and pagination together, and these are neither: they are
-   * four counts over one list the browser is already holding whole.
-   */
-  estateTally = $derived.by(() => {
-    let inScope = 0;
-    let excluded = 0;
-    let uncovered = 0;
-    for (const asset of this.estateRows) {
-      if (asset.scope.state === "in") inScope += 1;
-      else if (asset.scope.by._tag === "default") uncovered += 1;
-      else excluded += 1;
-    }
-    return {
-      all: this.estateRows.length,
-      in: inScope,
-      out: excluded,
-      uncovered,
-    };
-  });
-
-  /**
    * The number a rail item shows, from wherever it really comes from.
    *
-   * Goals, Observations and Assets are read from the open target. Every other item shows
+   * Goals, Observations, the Surface graph's assets and Scope's "not covered" are read from
+   * the open target. Every other item shows
    * **nothing**, because nothing has read a number for it: `undefined` hides the count,
    * and that is what a real item does until it has a figure for *this* target. The rail
    * used to show the prototype's 148 observations beside a header that had read the real
@@ -1943,7 +1784,15 @@ export class App {
       return needsYou > 0 ? needsYou : undefined;
     }
     if (id === "observations") return this.viewCounts?.observations;
-    if (id === "assets") return this.viewCounts?.assets;
+    // The assets the hunt has recorded, on the page that lists them (round estate): the
+    // figure "Assets N" showed before the Estate tab was folded into the graph.
+    if (id === "surface") return this.viewCounts?.assets;
+    if (id === "assets") {
+      // Scope's badge: the assets no entry and no label covers — the ones that wait for a
+      // decision. None waiting, no badge.
+      const uncovered = this.viewCounts?.uncoveredAssets ?? 0;
+      return uncovered > 0 ? uncovered : undefined;
+    }
     if (id === "agent-sessions") {
       // A7 E6: the number waiting on the operator; with nobody waiting, a quiet count of
       // active sessions; with nothing active, none — ended sessions are history.
@@ -1971,6 +1820,15 @@ export class App {
       counts.targetId === this.viewTargetId &&
       counts.needsYou > 0
     );
+  }
+
+  /**
+   * Whether a rail item's count is Scope's "not covered" badge (round estate): drawn
+   * dashed, as the graph draws that state, and never in a colour — out of scope is not an
+   * error.
+   */
+  navUncovered(id: string): boolean {
+    return id === "assets" && (this.viewCounts?.uncoveredAssets ?? 0) > 0;
   }
 
   /** How many findings need the operator on the open target: the list's answer once read. */
@@ -2873,7 +2731,7 @@ export class App {
    * choosing.
    *
    * Called at the head of every method that moves the app: {@link openTarget},
-   * {@link toSection}, {@link toAllTargets}, {@link openGoal}, {@link toAssetsTab},
+   * {@link toSection}, {@link toAllTargets}, {@link openGoal},
    * {@link toSettings}, {@link openImporter}, {@link previewTarget}. The sentence is about
    * where a link *sent* them, so the moment they pick a destination themselves it has
    * stopped being about anything on screen.
@@ -2990,15 +2848,13 @@ export class App {
     // transcript back on the same tick and nothing flickers.
     this.#closeTranscript();
     /*
-     * The estate is read when the operator goes to look at it.
-     *
-     * Read on every visit rather than once, because both of these move while the operator
-     * is elsewhere: a worker records assets as it works, and the scope is what the next
-     * attempt will be told. A cached list would show an operator a stale estate and let
-     * them promote a host off a row that had already changed.
+     * The scope is read when the operator goes to look at it, on every visit rather than
+     * once: it is what the next attempt will be told, and the importer or another tab may
+     * have written to it since.
      */
     if (id === "assets" && this.viewTargetId !== "") {
-      void this.loadAssets(this.viewTargetId);
+      this.scopeRefusal = "";
+      this.scopeRefusalContradiction = false;
       void this.loadScope(this.viewTargetId);
       void this.loadImporterSessions(this.viewTargetId);
     }
@@ -3013,8 +2869,11 @@ export class App {
       void this.findings.load(this.viewTargetId);
     }
     // The Surface graph (SGP): read on arrival; a visit to a tree already read re-reads its
-    // counts, as Refresh does — the page itself never updates on its own.
+    // counts, as Refresh does. Nothing on it updates on its own.
     if (id === "surface" && this.viewTargetId !== "") {
+      // A refusal belonged to the control the operator left.
+      this.scopeRefusal = "";
+      this.scopeRefusalContradiction = false;
       if (
         this.surfaceGraph.targetId === this.viewTargetId &&
         this.surfaceGraph.readState === "ready"
@@ -3050,29 +2909,19 @@ export class App {
 
   /** Puts every goal field back where a fresh target leaves it. */
   /**
-   * Forgets the open target's estate and scope.
+   * Forgets the open target's scope.
    *
    * Called when the target changes, before the new read goes out, for
    * {@link #clearGoals}'s reason: between two targets the only honest answer is "reading",
-   * and one client's estate must never be on screen under another client's name. The tab
-   * and the filters go too — an operator who left the Scope tab open on one engagement
-   * should not land on it in another.
+   * and one client's scope must never be on screen under another client's name.
    */
   #clearEstate() {
-    this.assets = [];
-    this.assetMembers = [];
-    this.assetsTargetId = "";
-    this.assetsState = "idle";
-    this.assetsDetail = "";
     this.scope = undefined;
     this.scopeTargetId = "";
     this.scopeState = "idle";
     this.scopeDetail = "";
     this.importerIndex = [];
     this.importerIndexTargetId = "";
-    this.assetsTab = "estate";
-    this.estateFilter = "all";
-    this.estateQuery = "";
     this.entryEffect = "in";
     this.entryKind = "subtree";
     this.entryValue = "";
@@ -3297,51 +3146,7 @@ export class App {
     this.goalsState = "ready";
   }
 
-  /* ── The estate and its scope ────────────────────────────────────────────────── */
-
-  /**
-   * Reads the open target's estate.
-   *
-   * The {@link loadGoals} template, and the two owner-id guards are load-bearing for the
-   * same reason: the one before spends no request on a target the operator has left, and
-   * the one after drops an answer about a target that is no longer open. Showing one
-   * client's assets under another client's name is the single thing this product may not
-   * do.
-   */
-  async loadAssets(id: string) {
-    if (this.viewTargetId !== id) return;
-    if (this.assetsTargetId !== id) {
-      this.assets = [];
-      this.assetMembers = [];
-      this.assetsTargetId = id;
-    }
-    this.assetsState = "loading";
-    this.assetsDetail = "";
-
-    const call = await this.client.assets(this.serverUrl, id);
-    if (this.viewTargetId !== id) return;
-
-    if (call._tag === "Unreachable") {
-      this.assetsState = "failed";
-      this.assetsDetail = "No server answered at this address.";
-      return;
-    }
-    if (call._tag === "Refused") {
-      if (call.error._tag === "Unauthenticated") {
-        this.signOut("expired");
-        return;
-      }
-      this.assetsState = "failed";
-      this.assetsDetail = this.#refusalText(
-        call.error,
-        "This target's assets could not be read.",
-      );
-      return;
-    }
-    this.assets = call.value.assets.map((asset) => ({ ...asset }));
-    this.assetMembers = [...call.value.members];
-    this.assetsState = "ready";
-  }
+  /* ── The scope ───────────────────────────────────────────────────────────────── */
 
   /** Reads the open target's authored scope, and the block an agent would be given. */
   async loadScope(id: string) {
@@ -3631,11 +3436,9 @@ export class App {
       // Cleared only on success, so a refused value stays in the box for the operator to
       // fix rather than having to be retyped from the error message.
       this.entryValue = "";
-      // An exclude entry is the one action whose whole purpose is to change the verdict on
-      // assets already in the estate, so the Estate tab is re-read, not left saying "in
-      // scope" about a host the server now excludes. The same rule, and the same guard,
-      // as {@link removeScopeEntry}.
-      await this.loadAssets(id);
+      // An entry moves the verdict on assets already recorded: the rail's "not covered"
+      // badge is read again. The same rule as {@link removeScopeEntry}.
+      await this.#scopeMoved(id);
     }
   }
 
@@ -3673,10 +3476,9 @@ export class App {
    * This is the `DELETE`, not the question: it does not ask. The screen reaches it only
    * through {@link confirmRemoveScopeEntry}.
    *
-   * The estate is re-read afterwards, as {@link labelScope} does, because removing an
-   * entry moves the verdict on every asset it covered and that verdict is derived by the
-   * server at read time. Patching the scope alone would leave the Estate tab saying
-   * "in scope" about a host nothing covers any more.
+   * The rail's "not covered" badge is re-read afterwards, as {@link labelScope} does,
+   * because removing an entry moves the verdict on every asset it covered and that verdict
+   * is derived by the server at read time.
    *
    * **The question is closed while the request still counts as in flight**, so the
    * dialog's working state hands straight to a closed dialog and the confirm button is
@@ -3696,7 +3498,7 @@ export class App {
     const applied = await this.#applyScopeChange(id, call);
     this.scopeEntryToRemove = "";
     this.scopeBusy = false;
-    if (applied) await this.loadAssets(id);
+    if (applied) await this.#scopeMoved(id);
   }
 
   /**
@@ -3706,28 +3508,33 @@ export class App {
    * and an undo. **It never touches the typed entries**, which is what lets the operator
    * carve one host out of their own exclusion and still see the exclusion they wrote.
    *
-   * The estate is re-read afterwards, not patched: a host label covers every asset on
-   * that host — present and future — so one click can change the state of rows the
-   * operator did not click, and guessing which from here would be a second
-   * implementation of the ladder.
+   * The Surface graph's assets are re-read afterwards, not patched: a host label covers
+   * every asset on that host — present and future — so one click can change the state of
+   * rows the operator did not click, and guessing which from here would be a second
+   * implementation of the ladder. Its Exclude and Include are this method's callers, with
+   * the Scope page's "Set by hand" list.
    */
   async labelScope(draft: ScopeLabelDraft) {
     const id = this.viewTargetId;
     if (id === "" || this.scopeBusy) return;
     this.scopeBusy = true;
-    const call = await this.client.labelScope(this.serverUrl, id, draft);
-    this.scopeBusy = false;
-    if (await this.#applyScopeChange(id, call)) {
-      await this.loadAssets(id);
-    }
-  }
-
-  /** Switches tab. Clears a refusal, which belonged to the control the operator left. */
-  toAssetsTab(tab: AssetsTab) {
-    this.#retireArrivalNote();
-    this.assetsTab = tab;
     this.scopeRefusal = "";
     this.scopeRefusalContradiction = false;
+    const call = await this.client.labelScope(this.serverUrl, id, draft);
+    this.scopeBusy = false;
+    if (await this.#applyScopeChange(id, call)) await this.#scopeMoved(id);
+  }
+
+  /**
+   * The operator changed the scope here: what is derived from it is read again — the
+   * rail's counts, and the Surface graph's assets and chips while that page is open (a
+   * graph nobody is looking at is read when it is next visited).
+   */
+  async #scopeMoved(id: string): Promise<void> {
+    if (this.viewTargetId !== id) return;
+    void this.#refreshCountsQuietly(id);
+    if (this.navItem === "surface" && this.surfaceGraph.targetId === id)
+      await this.surfaceGraph.assetsMoved();
   }
 
   /**
@@ -3846,7 +3653,7 @@ export class App {
   /**
    * Reads the open target's agent sessions.
    *
-   * `loadAssets`' discipline: another target's sessions are dropped before the read goes out
+   * `loadScope`'s discipline: another target's sessions are dropped before the read goes out
    * and a late answer for a target we have left is ignored. A failed read keeps nothing from
    * the last one, because unlike the importer's index this list *is* the answer to "what is
    * running", and a stale one would be a wrong answer rather than a stale pointer.
@@ -8636,7 +8443,6 @@ export const scenarios: Scenario[] = [
       a.reset();
       a.previewTarget("acme-corp");
       a.navItem = "assets";
-      a.assetsTab = "scope";
       // The scope is declared: with no entries the strip sits under the empty state, with
       // some it sits under the lists.
       a.scope = {

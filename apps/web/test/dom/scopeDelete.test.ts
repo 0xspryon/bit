@@ -16,7 +16,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import type { ScopeEntryView } from "@bit/contracts";
 
 import { App } from "../../src/lib/app.svelte";
-import Assets from "../../src/lib/screens/Assets.svelte";
+import Scope from "../../src/lib/screens/Scope.svelte";
 import { FakeCountdown } from "../fakeCountdown";
 import { FakeServer, emptyScope, ok } from "../fakeServer";
 import { flushSync } from "svelte";
@@ -70,9 +70,8 @@ const openScopeWith = async (
   await settle();
   app.toSection("assets");
   await settle();
-  app.toAssetsTab("scope");
   await settle();
-  mounted = mountInto(Assets, { app });
+  mounted = mountInto(Scope, { app });
   await settle();
   return { app, fake };
 };

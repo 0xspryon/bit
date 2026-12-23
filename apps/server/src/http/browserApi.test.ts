@@ -2021,6 +2021,7 @@ describe("opening a target", () => {
       unsettledAttempts: 0,
       observations: 0,
       assets: 0,
+      uncoveredAssets: 0,
       events: 0,
       waitingConstraints: 0,
       findingsNeedYou: 0,
@@ -8753,6 +8754,8 @@ describe("a target's assets", () => {
     // camelCase: this is the browser API, not an MCP tool.
     expect(assets[0]).toEqual({
       assetId: "asset_host",
+      // Seeded as bare rows, with no node placed: a recorded asset names its node (below).
+      nodeId: null,
       kind: "host",
       identity: "app.acme.test:443",
       host: "app.acme.test",
@@ -8768,8 +8771,8 @@ describe("a target's assets", () => {
       // The latest sighting, which is not the same fact as `firstSeenAt`.
       lastDiscoveredAt: 15,
       // A worker's discovery, so no import recorded it. The pair of counts is what lets
-      // the Estate screen tell an imported host from a row nothing accounts for — see
-      // `assetsComponent.test.ts`, where the sentence is asserted.
+      // the Surface graph tell an imported host from a row nothing accounts for — see
+      // `surfaceGraph.test.ts`, where the sentence is asserted.
       imports: 0,
       firstSourceUrl: null,
       observations: [],
@@ -8793,7 +8796,23 @@ describe("a target's assets", () => {
     // "Nothing found yet" is a fact, and it is a different fact from "could not read".
     // Nothing was seeded here, so a resolver handing back `acme-corp`'s entry would show
     // three rows.
-    expect(response.body).toEqual({ assets: [], members: [] });
+    expect(response.body).toEqual({ assets: [] });
+  });
+
+  test("the target's counts say how many assets nothing covers: the rail's badge (round estate)", async () => {
+    const counts = async (target: string) =>
+      (await read(await signedIn(`/targets/${target}`))).body[
+        "counts"
+      ] as Record<string, number>;
+    // No scope is authored, so all three are out by default: covered by nothing.
+    expect(await counts(withRows)).toMatchObject({
+      assets: 3,
+      uncoveredAssets: 3,
+    });
+    expect(await counts(empty)).toMatchObject({
+      assets: 0,
+      uncoveredAssets: 0,
+    });
   });
 
   test("an unknown target is refused rather than answered empty", async () => {
@@ -8988,6 +9007,27 @@ describe("a target's assets", () => {
           "acme.test",
         );
       }
+
+      // The rail's "not covered" badge (round estate) counts what nothing decided, not what
+      // is out: the two rows this label excluded are out on purpose, so they are not in it.
+      const every = (await read(await signedIn(`/targets/${withRows}/assets`)))
+        .body["assets"] as ReadonlyArray<Record<string, unknown>>;
+      const decidedBy = (asset: Record<string, unknown>) =>
+        (
+          (asset["scope"] as Record<string, unknown>)["by"] as Record<
+            string,
+            unknown
+          >
+        )["_tag"];
+      const undecided = every.filter((asset) => decidedBy(asset) === "default");
+      const out = every.filter(
+        (asset) =>
+          (asset["scope"] as Record<string, unknown>)["state"] === "out",
+      );
+      expect(out.length).toBeGreaterThan(undecided.length);
+      expect(
+        (await read(await signedIn(`/targets/${withRows}`))).body["counts"],
+      ).toMatchObject({ assets: 3, uncoveredAssets: undecided.length });
 
       // The typed entry is untouched: a label never edits the list.
       const scope = (await read(await signedIn(`/targets/${withRows}/scope`)))
@@ -11312,6 +11352,29 @@ describe("a target's surface tree (surface tree ST1)", () => {
       assetsBelow: 2,
       observationsBelow: 1,
     });
+  });
+
+  test("each asset names the node it hangs on: a template's two endpoints share one (round estate)", async () => {
+    const nodes = (await tree()).body["nodes"] as ReadonlyArray<
+      Record<string, unknown>
+    >;
+    const pathOf = new Map(
+      nodes.map((node) => [String(node["nodeId"]), String(node["path"])]),
+    );
+    const assets = (await read(await signedIn(`/targets/${target}/assets`)))
+      .body["assets"] as ReadonlyArray<Record<string, unknown>>;
+    expect(assets).toHaveLength(5);
+    expect(
+      assets
+        .map((asset) => pathOf.get(String(asset["nodeId"])) ?? "no node")
+        .sort(),
+    ).toEqual([
+      "GET shop.test:8080/orders/{id}",
+      "GET shop.test:8080/orders/{id}",
+      "GET shop.test:8080/users/alice",
+      "GET shop.test:8080/users/bob",
+      "POST shop.test:8080/graphql",
+    ]);
   });
 
   test("a target with nothing recorded answers with an empty tree, not a failure", async () => {

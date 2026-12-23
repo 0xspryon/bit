@@ -7,6 +7,9 @@
    * collapsing to icons, and while it is hidden the crumb bar grows a section crumb that
    * does this rail's job (see `TitleBar`).
    *
+   * Scope's count is a dashed badge (round estate): the assets no scope entry covers, which
+   * wait for a decision and are not an error, so it takes no colour.
+   *
    * Only Findings and Blockers may show an attention state, and only Blockers is in colour.
    * If everything can demand attention, nothing does. The one other voice is Agent sessions'
    * (A7 E6): its count is the sessions waiting on the operator, in the warning colour with a
@@ -34,14 +37,21 @@
         {@const Glyph = navGlyphs[item.icon]}
         {@const count = app.navCount(item.id)}
         {@const waiting = app.navWaiting(item.id)}
+        {@const uncovered = app.navUncovered(item.id)}
         <button
           class={["item", highlighted === item.id && "active"]}
           data-item={item.id}
           aria-current={highlighted === item.id ? "page" : undefined}
           aria-label={waiting
             ? `${item.label}, ${String(count)} waiting on you`
-            : undefined}
-          title={waiting ? `${String(count)} waiting for you` : undefined}
+            : uncovered
+              ? `${item.label}, ${String(count)} not covered`
+              : undefined}
+          title={waiting
+            ? `${String(count)} waiting for you`
+            : uncovered
+              ? `${String(count)} ${count === 1 ? "asset" : "assets"} not covered by any scope entry`
+              : undefined}
           onclick={() => app.toSection(item.id)}
         >
           <span class="glyph">
@@ -55,6 +65,7 @@
                 "count",
                 item.attention && "attention",
                 waiting && "waiting",
+                uncovered && "uncovered",
               ]}>{count}</span
             >
           {/if}
@@ -168,6 +179,16 @@
      never the only cue. The selected row keeps it. */
   .count.waiting {
     color: var(--state-fg-warning);
+  }
+  /* Scope's "not covered" (round estate): the dashed outline the Surface graph draws that
+     state with, and no colour — an asset nothing covers waits for a decision; it is not an
+     error. */
+  .count.uncovered {
+    padding: 0 5px;
+    border: 1px dashed var(--border-strong);
+    border-radius: 8px;
+    color: var(--text-base);
+    font-size: 11px;
   }
   .dot {
     flex: none;

@@ -54,7 +54,7 @@
     {#if value === ""}
       <span class="placeholder" aria-hidden="true"
         >Filter nodes — try <span class="examples"
-          >has:question kind:cookie method:POST host:api</span
+          >has:question kind:cookie method:POST scope:uncovered</span
         ></span
       >
     {/if}

@@ -296,28 +296,30 @@ describe("what is not a place", () => {
     expect(history.entries).toEqual(before);
   });
 
-  test("and the estate filter replaces, because it is a view and not a page", async () => {
-    // The one view modifier that is in the URL (decision 2) is in the query, so switching
-    // it corrects the entry rather than adding one — and Back from a filtered estate leaves
-    // the Assets page altogether rather than stepping through four filters.
+  test("and the graph's scope filter replaces, because it is a view and not a page", async () => {
+    // A view modifier that is in the URL (decision 2) is in the query, so switching it
+    // corrects the entry rather than adding one — and Back from a filtered graph leaves
+    // the graph altogether rather than stepping through three filters. The scope filter
+    // was the Estate tab's `?filter=` until round estate.
     const { app, history, act, traverse } = await signedIn();
     await act(() => {
       app.openTarget("alpha");
     });
     await act(() => {
-      app.toSection("assets");
+      app.toSection("surface");
     });
     await act(() => {
-      app.estateFilter = "uncovered";
+      app.surfaceGraph.query = "scope:uncovered";
     });
     await act(() => {
-      app.estateFilter = "in";
+      app.surfaceGraph.query = "scope:in";
     });
 
     expect(history.entries).toEqual([
       "/",
       "/t/alpha",
-      "/t/alpha/assets/estate?filter=in",
+      // The goal is the one the graph opened on by itself; it rides with the filter.
+      "/t/alpha/surface?goal=goal_1&q=scope%3Ain",
     ]);
 
     await traverse(-1);

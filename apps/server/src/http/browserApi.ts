@@ -1212,9 +1212,11 @@ const settingsRefusal = (targetId: string) =>
 const assetView = (
   asset: StoredAssetWithProvenance,
   scope: ScopeState,
-  linked?: AssetObservations,
+  linked: AssetObservations | undefined,
+  nodeId: string | undefined,
 ): AssetView => ({
   scope,
+  nodeId: nodeId ?? null,
   testedCount: linked?.tested ?? 0,
   usedCount: linked?.used ?? 0,
   observations: (linked?.refs ?? []).map((ref) => ({
@@ -2127,7 +2129,7 @@ const fleetHandlers = HttpApiBuilder.group(
         return yield* new ScopeImportNotFound({
           reason: "unknown_import",
           importId,
-          detail: `no scope import '${importId}' is in progress on target '${targetId}'. An import's progress lives in this server's memory for the life of the import, so a restart forgets it — what it wrote is on the target's Assets screen either way.`,
+          detail: `no scope import '${importId}' is in progress on target '${targetId}'. An import's progress lives in this server's memory for the life of the import, so a restart forgets it — what it wrote is on the target's Scope page and Surface graph either way.`,
         });
       }
       return view;
@@ -2267,6 +2269,17 @@ const fleetHandlers = HttpApiBuilder.group(
             unsettledAttempts: counts.unsettledAttempts,
             observations: counts.observations,
             assets: counts.assets,
+            // Off the scope ladder's one read, so the rail's badge is the graph's figure.
+            uncoveredAssets: yield* withTargetStore(stores, targetId, (store) =>
+              store.assetsWithScope(targetId),
+            ).pipe(
+              Effect.map(
+                (assets) =>
+                  assets.filter((each) => each.scope.by._tag === "default")
+                    .length,
+              ),
+              Effect.orDie,
+            ),
             events: counts.events,
             waitingConstraints: yield* withTargetStore(
               stores,
@@ -3746,7 +3759,7 @@ const fleetHandlers = HttpApiBuilder.group(
         // `assetsWithScope` is the one read that implements the D5 ladder, and it already
         // filters to this target. A handler that read the assets and the scope separately
         // and joined them here would be a second implementation of the ladder.
-        const { assets, linked, members } = yield* withTargetStore(
+        const { assets, linked, nodes } = yield* withTargetStore(
           stores,
           row.targetId,
           (store) =>
@@ -3754,15 +3767,19 @@ const fleetHandlers = HttpApiBuilder.group(
               assets: store.assetsWithScope(row.targetId),
               // Each asset's observations (goal port G1).
               linked: store.assetObservations(row.targetId),
-              // The member nodes, under their host or operation (fun, R1-L7).
-              members: store.assetMembers(row.targetId),
+              // The node each hangs on (round estate): the Surface graph's row for it.
+              nodes: store.assetNodes(row.targetId),
             }),
         ).pipe(Effect.orDie);
         return {
           assets: assets.map((entry) =>
-            assetView(entry.asset, entry.scope, linked.get(entry.asset.id)),
+            assetView(
+              entry.asset,
+              entry.scope,
+              linked.get(entry.asset.id),
+              nodes.get(entry.asset.id),
+            ),
           ),
-          members,
         };
       }),
 

@@ -154,7 +154,6 @@ const openScope = async (
   await settle();
   app.toSection("assets");
   await settle();
-  app.toAssetsTab("scope");
   await settle();
   mounted.push(mountInto(TitleBar, { app }), mountInto(Target, { app }));
   await settle();
@@ -250,7 +249,6 @@ describe("the last-session strip", () => {
     await settle();
     app.toSection("assets");
     await settle();
-    app.toAssetsTab("scope");
     await settle();
     mounted.push(mountInto(Target, { app }));
     await settle();
@@ -456,7 +454,6 @@ describe("Continue that session", () => {
     await settle();
     app.toSection("assets");
     await settle();
-    app.toAssetsTab("scope");
     await settle();
     mounted.push(mountInto(Target, { app }));
     await settle();
@@ -501,7 +498,6 @@ const continueWith = async (fake: FakeServer): Promise<App> => {
   await settle();
   app.toSection("assets");
   await settle();
-  app.toAssetsTab("scope");
   await settle();
   mounted.push(mountInto(TitleBar, { app }), mountInto(Target, { app }));
   await settle();
@@ -540,7 +536,6 @@ const continueOn = async (
   await settle();
   app.toSection("assets");
   await settle();
-  app.toAssetsTab("scope");
   await settle();
   mounted.push(mountInto(TitleBar, { app }), mountInto(Target, { app }));
   await settle();
@@ -2880,7 +2875,6 @@ describe("A6 U5: a block while it is being written", () => {
     await settle();
     app.toSection("assets");
     await settle();
-    app.toAssetsTab("scope");
     await settle();
     mounted.push(mountInto(TitleBar, { app }), mountInto(Target, { app }));
     await settle();
@@ -2944,7 +2938,6 @@ describe("A6 U5: a block while it is being written", () => {
     await settle();
     app.toSection("assets");
     await settle();
-    app.toAssetsTab("scope");
     await settle();
     mounted.push(mountInto(TitleBar, { app }), mountInto(Target, { app }));
     await settle();

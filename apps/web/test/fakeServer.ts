@@ -176,6 +176,8 @@ export const assetView = (over: Partial<AssetView> = {}): AssetView => ({
   usedCount: (over.observations ?? []).filter((ref) => ref.relation === "used")
     .length,
   assetId: "asset_1",
+  // No node unless a test places it: the Surface graph's tests name the node (round estate).
+  nodeId: null,
   kind: "host",
   identity: "app.acme.test:443",
   host: "app.acme.test",
@@ -461,6 +463,7 @@ export const targetCounts = (
   unsettledAttempts: 0,
   observations: 4,
   assets: 5,
+  uncoveredAssets: 0,
   events: 6,
   waitingConstraints: 0,
   findingsNeedYou: 0,
@@ -1478,13 +1481,13 @@ export class FakeServer implements ServerClient {
     ok({ goals: [] });
 
   /**
-   * The estate read. Empty by default, like every other list here.
+   * The assets read (the Surface graph's). Empty by default, like every other list here.
    *
    * A target with nothing found yet is the state most tests want, and "nothing recorded"
    * is a fact a screen has to render differently from "not read yet".
    */
   onAssets: (baseUrl: string, targetId: string) => Answer<"assets"> = () =>
-    ok({ assets: [], members: [] });
+    ok({ assets: [] });
 
   /**
    * The scope read. Nothing authored, so `promptBlock` is null.

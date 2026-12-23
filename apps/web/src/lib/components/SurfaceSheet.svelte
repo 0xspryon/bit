@@ -14,12 +14,25 @@
    * view shows only the row's two numbers as tiles — the node's own and the tree's
    * on-or-below total, "N in all", as the row reads them — the node's constraints (which
    * belong to the target), and a line pointing at the goal picker.
+   *
+   * **Scope and Assets, in both views (round estate).** What the Assets page's Estate tab
+   * said of an asset is here, on the node the asset hangs on: the node's scope chip with
+   * the sentence that decided it, each asset with where it came from (the attempt that
+   * found it, or the page it was imported from, its sightings, "not yet seen"), and the
+   * two controls a label has — the host's (every asset on that host, now and later) and
+   * one asset's (that one asset). These are the sheet's only actions; a refusal shows
+   * beside them. The asset list scrolls inside itself, as the observation list does.
    */
   import {
+    ASSET_LABEL_REACH,
+    HOST_LABEL_REACH,
     INCONCLUSIVE_REASON_LABELS,
     INCONCLUSIVE_REASON_MEANINGS,
     INTENT_KIND_LABELS,
+    describeScopeState,
+    type AssetView,
     type ConstraintView,
+    type ScopeLabelDraft,
     type SurfaceNodeObservation,
     type SurfaceNodeQuestion,
     type SurfaceNodeRecordsView,
@@ -29,7 +42,19 @@
   import SurfaceBadge from "./SurfaceBadge.svelte";
   import { IconClose, IconGoal } from "../icons";
   import { agoText } from "../plannerChannels";
-  import type { GraphNode } from "../surfaceGraph";
+  import {
+    SCOPE_CHIP_LABELS,
+    assetAction,
+    assetLabel,
+    chipOf,
+    foundBy,
+    hostAction,
+    notYetSeen,
+    observedText,
+    scopeReason,
+    sightingsText,
+    type GraphNode,
+  } from "../surfaceGraph";
   import type { SurfaceReadState } from "../surfaceGraph.svelte";
 
   let {
@@ -41,6 +66,10 @@
     recordsDetail,
     constraints,
     link,
+    scopeBusy,
+    scopeRefusal,
+    scopeRefusalContradiction,
+    onlabel,
     onselect,
     onclose,
     onpickgoal,
@@ -56,6 +85,14 @@
     constraints: readonly ConstraintView[];
     /** A link that opens the page on this node. */
     link: string;
+    /** A scope change is out: the controls wait. */
+    scopeBusy: boolean;
+    /** The server's refusal of the last scope change, or "". */
+    scopeRefusal: string;
+    /** Whether that refusal is the contradiction, the one danger-red case. */
+    scopeRefusalContradiction: boolean;
+    /** Sets, changes or clears one scope label. */
+    onlabel: (draft: ScopeLabelDraft) => void;
     onselect: (path: string) => void;
     onclose: () => void;
     onpickgoal: () => void;
@@ -84,6 +121,24 @@
   /** A crumb says an operation with its method, as its path does: `GET /api/orders/{id}`. */
   const crumbOf = (each: GraphNode): string =>
     each.badgeKind === "method" ? `${each.badge} ${each.name}` : each.name;
+
+  /** Why the chip says what it says, and the node that sentence is about. */
+  let reason = $derived(scopeReason(node, ancestors));
+  /** The host's own control, on a host's sheet. */
+  let hostControl = $derived(
+    node.level === "host" ? hostAction(node) : undefined,
+  );
+  /** The host label that decided, when one did: what Clear label withdraws. */
+  let hostLabelled = $derived(
+    node.level === "host" && node.hostScope?.by._tag === "hostLabel",
+  );
+
+  const clearAsset = (asset: AssetView): void => {
+    onlabel({
+      subject: { _tag: "asset", assetId: asset.assetId },
+      state: "cleared",
+    });
+  };
 </script>
 
 {#snippet sectionHead(title: string, count: number | undefined)}
@@ -140,6 +195,118 @@
       <code>{node.path}</code>
       <CopyButton text={node.path} label="Copy path" />
     </div>
+
+    <section aria-label="Scope">
+      {@render sectionHead("Scope", undefined)}
+      {#if node.scope === undefined}
+        <p class="empty">This target's scope could not be read.</p>
+      {:else}
+        <div class="scope-line">
+          <span class={["pill", "scope-chip", node.scope]}
+            >{SCOPE_CHIP_LABELS[node.scope]}</span
+          >
+          {#if reason !== undefined}
+            <span class="why"
+              >{#if reason.from.nodeId !== node.nodeId}<span class="from"
+                  >as {crumbOf(reason.from)}:</span
+                >{" "}{/if}{reason.text}</span
+            >
+          {/if}
+        </div>
+        {#if hostControl !== undefined}
+          <div class="scope-actions">
+            <button
+              type="button"
+              class="act"
+              disabled={scopeBusy}
+              onclick={() => onlabel(hostControl.draft)}
+              >{hostControl.label} host</button
+            >
+            <span class="reach">{HOST_LABEL_REACH}</span>
+            {#if hostLabelled}
+              <button
+                type="button"
+                class="act quiet"
+                disabled={scopeBusy}
+                onclick={() =>
+                  onlabel({
+                    subject: hostControl.draft.subject,
+                    state: "cleared",
+                  })}>Clear label</button
+              >
+            {/if}
+          </div>
+        {/if}
+      {/if}
+      {#if scopeRefusal !== ""}
+        <p
+          class={["refusal", scopeRefusalContradiction && "contradiction"]}
+          role="alert"
+        >
+          {scopeRefusal}
+        </p>
+      {/if}
+    </section>
+
+    <section class="assets" aria-label="Assets">
+      {@render sectionHead("Assets", node.assets.length)}
+      {#if node.assets.length === 0}
+        <p class="empty">No asset is recorded on this node itself.</p>
+      {:else}
+        <ul class="cards scroll-list asset-list">
+          {#each node.assets as asset (asset.assetId)}
+            {@const observed = observedText(asset)}
+            {@const control = assetAction(asset)}
+            <li class="card">
+              <span class="asset-name" title={asset.identity}
+                >{assetLabel(asset)}</span
+              >
+              <!-- Where it came from: the attempt that found it or the page it was read
+                   off, and how often it was seen. -->
+              <div class="meta">
+                <span>{asset.kind}</span>{" "}<span
+                  class="dot"
+                  aria-hidden="true">·</span
+                >{" "}<span class="mono">{foundBy(asset)}</span>{" "}<span
+                  class="dot"
+                  aria-hidden="true">·</span
+                >{" "}<span class={["mono", notYetSeen(asset) && "not-seen"]}
+                  >{sightingsText(asset)}</span
+                >{#if observed !== ""}{" "}<span class="dot" aria-hidden="true"
+                    >·</span
+                  >{" "}<span>{observed}</span>{/if}
+              </div>
+              <!-- An asset its own label decided says so, with what that beat; any other
+                   inherits its host, and the control here reaches this asset alone. -->
+              <div class="scope-actions">
+                {#if asset.scope.by._tag === "assetLabel"}
+                  <span class={["pill", "scope-chip", chipOf(asset.scope)]}
+                    >{SCOPE_CHIP_LABELS[chipOf(asset.scope)]}</span
+                  >
+                  <span class="why">{describeScopeState(asset.scope)}</span>
+                  <button
+                    type="button"
+                    class="act quiet"
+                    disabled={scopeBusy}
+                    onclick={() => clearAsset(asset)}>Clear label</button
+                  >
+                {:else}
+                  <span class="why">inherits host</span>
+                  <button
+                    type="button"
+                    class="act"
+                    disabled={scopeBusy}
+                    onclick={() => onlabel(control.draft)}
+                    >{control.label} this asset</button
+                  >
+                  <span class="reach">{ASSET_LABEL_REACH}</span>
+                {/if}
+              </div>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </section>
 
     {#if wholeTarget}
       <!-- The row's two figures as the tree carries them: the node's own, and the
@@ -377,6 +544,92 @@
     flex: 0 1 auto;
     min-height: 0;
   }
+  /* A template can hold dozens of assets: two cards and a half show, the rest scroll. */
+  .asset-list {
+    max-height: 236px;
+  }
+  .scope-line,
+  .scope-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+    min-width: 0;
+  }
+  .why {
+    flex: 1 1 200px;
+    min-width: 0;
+    color: var(--text-muted);
+    font: 400 12px/18px var(--font-mono);
+    overflow-wrap: anywhere;
+  }
+  .scope-actions .why {
+    flex: 0 1 auto;
+  }
+  .from {
+    color: var(--text-base);
+  }
+  .reach {
+    color: var(--text-faint);
+    font: 400 12px/16px var(--font-sans);
+  }
+  /* The three scope states as three shapes, never a colour: filled, outlined, dashed. */
+  .scope-chip.in {
+    border-color: var(--text-base);
+    background: var(--text-base);
+    color: var(--bg-base);
+  }
+  .scope-chip.out {
+    color: var(--text-base);
+  }
+  .scope-chip.uncovered,
+  .scope-chip.mixed {
+    border-style: dashed;
+  }
+  .act {
+    flex: none;
+    height: 24px;
+    padding: 0 9px;
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-base);
+    font: 500 12px/16px var(--font-sans);
+    cursor: pointer;
+  }
+  .act.quiet {
+    border-color: transparent;
+    color: var(--text-muted);
+  }
+  .act:hover:not(:disabled) {
+    background: var(--overlay-hover);
+    color: var(--text-base);
+  }
+  .act:disabled {
+    color: var(--text-faint);
+    cursor: default;
+  }
+  .asset-name {
+    color: var(--text-base);
+    font: 500 13px/18px var(--font-mono);
+    overflow-wrap: anywhere;
+  }
+  .not-seen {
+    font-style: italic;
+  }
+  .refusal {
+    margin: 0;
+    padding: 8px 10px;
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    color: var(--text-base);
+    font: 400 12px/18px var(--font-sans);
+  }
+  .refusal.contradiction {
+    border-color: var(--state-border-danger);
+    background: var(--state-bg-danger);
+    color: var(--state-fg-danger);
+  }
   .scroll-list {
     min-height: 56px;
     overflow-y: auto;
@@ -468,6 +721,7 @@
   }
   .close:focus-visible,
   .crumb:focus-visible,
+  .act:focus-visible,
   .pick:focus-visible {
     outline: 2px solid var(--border-focus);
     outline-offset: 1px;

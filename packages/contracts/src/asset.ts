@@ -762,6 +762,13 @@ export type AssetObservationView = typeof AssetObservationView.Type;
 
 export const AssetView = Schema.Struct({
   assetId: Schema.String,
+  /**
+   * The surface node it hangs on (round estate): a host asset's host node, an endpoint's
+   * operation — the `nodeId` of that node in the target's surface tree. What lets the Surface
+   * graph show an asset's scope and provenance on its node. Null only for an asset no node
+   * holds, which no write leaves behind: both writes place the asset in their transaction.
+   */
+  nodeId: Schema.NullOr(Schema.String),
   kind: AssetKind,
   /** What uniqueness is on, within one target and kind. */
   identity: Schema.String,
@@ -847,34 +854,6 @@ export const AssetView = Schema.Struct({
   usedCount: Schema.Int,
 });
 export type AssetView = typeof AssetView.Type;
-
-/**
- * One member node of a target's surface tree as the Assets screen lists it (fun, R1-L7): a
- * named thing a request carries or its response returns (`cookie: session`,
- * `query: state`, `response body: avatar`), under the host or the operation it hangs on.
- */
-export const AssetMemberView = Schema.Struct({
-  /** The node's canonical path: what a question's `about` and an intent's `nodes` name. */
-  path: Schema.String,
-  /** The member as its node names it, `<kind>: <name>`. */
-  key: Schema.String,
-  /** What it hangs on: the host (cookies and headers) or an operation. */
-  on: Schema.Literals(["host", "operation"]),
-  /** Its host node's key, `shop.test:8080` ({@link surfaceHostKeyOf}). */
-  hostKey: Schema.String,
-  /** The assets on the operation it hangs on, by id; empty for one on the host. */
-  assetIds: Schema.Array(Schema.String),
-  /** Observations recorded on it, dismissed ones left out. */
-  observations: Schema.Int,
-  /** Untested dimensions — open questions or answered — that are about it. */
-  questions: Schema.Int,
-  /**
-   * Of {@link questions}, those no later observation has answered with evidence (fun fix
-   * 1, n2): what the briefing calls a question still open.
-   */
-  openQuestions: Schema.Int,
-});
-export type AssetMemberView = typeof AssetMemberView.Type;
 
 /**
  * A node's questions as a screen or the structure says them (fun fix 1, n2): "1 open

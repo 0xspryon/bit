@@ -15,18 +15,21 @@
  * A {@link Place} is *which resource* is on screen: target, section, record id. `App` has
  * well over two hundred `$state` fields and almost none of them belong in a URL — a filter
  * box, an open picker, a scroll offset are how you have arranged your look at a thing, not
- * which thing it is. The estate's scope filter is the one deliberate exception, and it is
- * in the **query string** rather than the path for exactly that reason: "uncovered assets
- * on acme-corp" is worth coming back to, and a query parameter can be added or dropped
- * without touching the grammar the saved path is a promise about.
+ * which thing it is. A page's filter is the one deliberate exception — the Surface graph's
+ * query, the Observations page's — and it is in the **query string** rather than the path
+ * for exactly that reason: "uncovered assets on acme-corp" is worth coming back to, and a
+ * query parameter can be added or dropped without touching the grammar the saved path is a
+ * promise about.
  *
  * ## One state, one path
  *
  * {@link placeOf} is a function of the state, so every state has exactly one canonical
  * path. The grammar accepts more than it emits: `/t/acme-corp/goals` and
- * `/t/acme-corp/assets` are real links an operator might type or an older build might have
- * written, and {@link parsePath} normalises them onto the canonical place rather than
- * carrying a second spelling of it through the union. That is what makes
+ * `/t/acme-corp/assets/estate` are real links an operator might type or an older build
+ * might have written, and {@link parsePath} normalises them onto the canonical place rather
+ * than carrying a second spelling of it through the union. The second is the Estate tab,
+ * which was folded into the Surface graph (round estate): its address is the graph's now,
+ * with the scope filter it carried as the graph's `scope:` filter. That is what makes
  * `parsePath(pathOf(p))` equal `p` for every `Place` — the aliases live on the input side
  * only.
  *
@@ -56,7 +59,7 @@ import {
   type EventGroup,
 } from "@bit/contracts";
 
-import type { App, EstateFilter } from "./app.svelte";
+import type { App } from "./app.svelte";
 
 /**
  * The tabs of a goal's page (A9), each its own URL. Overview is the landing tab and has the
@@ -133,12 +136,10 @@ export type PlainSection = (typeof PLAIN_SECTIONS)[number];
 /**
  * Where the app is, as the URL is able to say it.
  *
- * One case per row of the design's addressable inventory, with "assets, one tab" and "the
- * estate, filtered" folded into {@link EstatePlace}: the tab is always known, so a place
- * that named no tab would be a state the app never actually holds.
+ * One case per row of the design's addressable inventory.
  *
- * The cases are named after the **resource**, not after the path. `estate` and `scope` live
- * under `/t/<id>/assets/...` because that is where the operator finds them, and `attempt`
+ * The cases are named after the **resource**, not after the path. `scope` lives under
+ * `/t/<id>/assets/...` because that is where older links find it, and `attempt`
  * lives under `/t/<id>/attempts/...` because the thing being linked to is the attempt — see
  * {@link ATTEMPTS} for the one place the grammar is not uniform.
  */
@@ -210,7 +211,6 @@ export type Place =
       /** On Briefs, the brief open read-only (A10 B4): `…/settings/briefs/<moment>`. */
       readonly brief?: string | undefined;
     }
-  | EstatePlace
   /**
    * The Surface graph page (SGP): `/t/<id>/surface`, with the goal it reads (a goal id, or
    * `whole` for the whole target), the filter query and the open node in the query string,
@@ -264,19 +264,6 @@ export type Place =
       readonly intentId?: string | undefined;
     };
 
-/**
- * The Estate tab, with the scope filter it is showing.
- *
- * The filter is part of the place because the operator decided it is (design decision 2),
- * and `"all"` is its absent form: {@link pathOf} writes no query for it, so the default
- * view keeps the short URL and every other value is visible in the address bar.
- */
-export interface EstatePlace {
-  readonly kind: "estate";
-  readonly targetId: string;
-  readonly filter: EstateFilter;
-}
-
 export interface ObservationsPlace {
   readonly kind: "observations";
   readonly targetId: string;
@@ -314,7 +301,7 @@ const TARGET = "t";
  */
 const ATTEMPTS = "attempts";
 
-/** The query parameter the estate's scope filter travels in. */
+/** The query parameter the Estate tab's scope filter travelled in; still read, never written. */
 const FILTER_PARAM = "filter";
 
 /** The query parameter the Intents tab's open intent travels in (slice 5b fix 1, L7). */
@@ -342,15 +329,15 @@ const SIZE_PARAM = "size";
 const OPEN_PARAM = "o";
 const KINDS_PARAM = "kinds";
 
-const ESTATE_FILTERS: readonly EstateFilter[] = [
-  "all",
-  "in",
-  "out",
-  "uncovered",
-];
-
-/** The filter a path with no usable `?filter` means: the whole estate. */
-const DEFAULT_FILTER: EstateFilter = "all";
+/**
+ * The Estate tab's `?filter=` values, as the Surface graph's query says them (round
+ * estate). `all`, a misspelling or none at all is the graph with no scope filter.
+ */
+const ESTATE_FILTER_QUERY: ReadonlyMap<string, string> = new Map([
+  ["in", "scope:in"],
+  ["out", "scope:excluded"],
+  ["uncovered", "scope:uncovered"],
+]);
 
 const TARGETS: Place = { kind: "targets" };
 
@@ -443,9 +430,7 @@ export const placeOf = (app: App): Place => {
         ? { kind: "newChat", targetId }
         : { kind: "chat", targetId, sessionId };
     }
-    return app.assetsTab === "scope"
-      ? { kind: "scope", targetId }
-      : { kind: "estate", targetId, filter: app.estateFilter };
+    return { kind: "scope", targetId };
   }
 
   // A finding's page (A14, findings loop F6a); the list is the plain section below.
@@ -519,7 +504,7 @@ export const placeOf = (app: App): Place => {
  * minted here and known to nothing else, so there is no id a link could carry and nothing
  * for one to restore; a path naming it would be a promise this app cannot keep. In that
  * state the place is {@link Place}'s `newChat` — the importer on an empty session — which
- * is where a reload or a Back honestly lands (U8: it used to be the Estate tab).
+ * is where a reload or a Back honestly lands (U8).
  */
 const chatSessionOf = (app: App): string => {
   if (!app.importerOpen) return "";
@@ -580,11 +565,6 @@ export const pathOf = (place: Place): string => {
             place.brief !== ""
           ? `${target}/${SETTINGS}/${place.page}/${segment(place.brief)}`
           : `${target}/${SETTINGS}/${place.page}`;
-    case "estate":
-      // The default view keeps the short URL: see {@link EstatePlace}.
-      return place.filter === DEFAULT_FILTER
-        ? `${target}/assets/estate`
-        : `${target}/assets/estate?${FILTER_PARAM}=${place.filter}`;
     case "surface": {
       const params = new URLSearchParams();
       if (place.goal !== undefined && place.goal !== "")
@@ -729,10 +709,17 @@ export const parsePath = (path: string): Place => {
         ? { kind: "newChat", targetId }
         : { kind: "chat", targetId, sessionId };
     }
-    // Everything else under `assets` is the page on the tab it opens on: no tab named, or a
-    // tab this app does not have. A tab is not a resource that can be missing, so there is
-    // nothing here to report as gone.
-    return { kind: "estate", targetId, filter: filterOf(query) };
+    // Everything else under `assets` was the Estate tab — `/assets`, `/assets/estate`,
+    // with or without its `?filter=` — and that tab is the Surface graph now (round
+    // estate): the old address lands there, on the scope filter it named.
+    const asked = ESTATE_FILTER_QUERY.get(
+      new URLSearchParams(query).get(FILTER_PARAM) ?? "",
+    );
+    return {
+      kind: "surface",
+      targetId,
+      ...(asked === undefined ? {} : { query: asked }),
+    };
   }
 
   if (second === SETTINGS) {
@@ -794,18 +781,6 @@ export const parsePath = (path: string): Place => {
   return section === undefined
     ? { kind: "target", targetId }
     : { kind: "section", targetId, section };
-};
-
-/**
- * The scope filter a query string asks for, or the default.
- *
- * Absent, misspelled, repeated or impossible all mean the same thing — the whole estate —
- * because a query parameter is how you were looking at a page and not which page it is. A
- * link that gets it wrong should still land.
- */
-const filterOf = (query: string): EstateFilter => {
-  const asked = new URLSearchParams(query).get(FILTER_PARAM);
-  return ESTATE_FILTERS.find((known) => known === asked) ?? DEFAULT_FILTER;
 };
 
 /** A page number from 2 the query asks for, or none: page 1 and nonsense are the first. */
@@ -1004,14 +979,6 @@ export const applyPlace = (app: App, place: Place): Promise<void> => {
        * place the operator never reached. The promise is what the route waits out.
        */
       return app.confirmOpenGoal(place.goalId);
-    case "estate":
-      app.toSection("assets");
-      app.toAssetsTab("estate");
-      // Assigned, because there is no setter and the Estate tab's own filter buttons
-      // assign it too. `openTarget` resets it; arriving from another place on the same
-      // target does not, so a place that means "the whole estate" has to say so.
-      app.estateFilter = place.filter;
-      return SETTLED;
     case "surface":
       if (app.navItem !== SURFACE) app.toSection(SURFACE);
       app.surfaceGraph.arrive(targetId, {
@@ -1042,7 +1009,6 @@ export const applyPlace = (app: App, place: Place): Promise<void> => {
       return SETTLED;
     case "scope":
       app.toSection("assets");
-      app.toAssetsTab("scope");
       return SETTLED;
     case "chat":
       /*

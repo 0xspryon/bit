@@ -15,7 +15,7 @@ import type { ScopeEntryView } from "@bit/contracts";
 
 import { App } from "../../src/lib/app.svelte";
 import TitleBar from "../../src/lib/components/TitleBar.svelte";
-import Assets from "../../src/lib/screens/Assets.svelte";
+import Scope from "../../src/lib/screens/Scope.svelte";
 import Target from "../../src/lib/screens/Target.svelte";
 import { FakeCountdown } from "../fakeCountdown";
 import { FakeServer, emptyScope, importerSessionView, ok } from "../fakeServer";
@@ -50,7 +50,6 @@ const openScope = async (
   await settle();
   app.toSection("assets");
   await settle();
-  app.toAssetsTab("scope");
   await settle();
   mounted = mountInto(Target, { app });
   await settle();
@@ -169,7 +168,6 @@ describe("an empty Scope tab", () => {
     await settle();
     app.toSection("assets");
     await settle();
-    app.toAssetsTab("scope");
     await settle();
     mounted = mountInto(Target, { app });
     await settle();
@@ -249,11 +247,10 @@ describe("the Add bar on an empty scope, across targets", () => {
       await settle();
       app.toSection("assets");
       await settle();
-      app.toAssetsTab("scope");
       await settle();
     };
     await toScopeOf("acme-corp");
-    mounted = mountInto(Assets, { app });
+    mounted = mountInto(Scope, { app });
     await settle();
 
     click(button("Add an entry by hand"));

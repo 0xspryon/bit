@@ -3,15 +3,20 @@
  * counts, as the server last said, plus where the operator is looking — the goal, the
  * query, the open node, which branches are open.
  *
- * **It never updates by itself.** Everything is read when the page is opened and when the
- * operator presses Refresh, which re-reads the tree's counts and the open node's records.
- * No live frame touches it.
+ * **Its asset figures are live; nothing else is.** Everything is read when the page is
+ * opened and when the operator presses Refresh, which re-reads the tree's counts and the
+ * open node's records. Besides that, one thing re-reads it: while the page is open, a
+ * recorded or imported asset (or a scope change) makes the app call {@link assetsMoved},
+ * which reads the tree, the assets and the scope again — so the scope filters' counts, each
+ * host's asset count and the header's follow a worker as it records (round estate, UAT
+ * item 1). One goal's numbers and the open node's records still wait for Refresh.
  *
  * The goal, the query and the open node are the page's place (`place.ts`): a link and a
  * reload restore them. Which branches are open is not — it is how the operator arranged
  * the look, and it starts as the design says (G0, G6) on every arrival.
  */
 import type {
+  AssetView,
   ConstraintsView,
   GoalSurfaceView,
   GoalView,
@@ -32,8 +37,10 @@ import {
   initialExpanded,
   matchesOf,
   rowsOf,
+  scopeTally,
   type GoalCounts,
   type Graph,
+  type ScopeTally,
 } from "./surfaceGraph";
 
 export type SurfaceReadState = "idle" | "loading" | "ready" | "failed";
@@ -76,6 +83,14 @@ export class SurfaceGraphState {
   targetId = $state("");
   tree = $state<SurfaceTreeView | undefined>(undefined);
   scope = $state<ScopeView | undefined>(undefined);
+  /**
+   * The target's assets, each naming its node and carrying its scope state and its
+   * provenance (round estate). Like the scope, they only mark rows: a failed read leaves
+   * the tree readable, without chips.
+   */
+  assets = $state<readonly AssetView[]>([]);
+  /** Bumped by each quiet re-read, so only the last one asked for lands. */
+  #movedTicket = 0;
   constraints = $state<ConstraintsView | undefined>(undefined);
   goals = $state<readonly GoalView[]>([]);
   /** The chosen goal's tree, once read. */
@@ -136,8 +151,12 @@ export class SurfaceGraphState {
       goal: this.goalCounts,
       scope: this.scope,
       constraintPaths: constrainedPaths(this.constraints),
+      assets: this.assets,
     }),
   );
+
+  /** How many assets each scope filter holds: what its chip shows. */
+  readonly tally: ScopeTally = $derived(scopeTally(this.assets));
 
   readonly wholeTarget: boolean = $derived(this.goal === WHOLE_TARGET);
 
@@ -166,6 +185,8 @@ export class SurfaceGraphState {
     this.targetId = "";
     this.tree = undefined;
     this.scope = undefined;
+    this.assets = [];
+    this.#movedTicket += 1;
     this.constraints = undefined;
     this.goals = [];
     this.goalTree = undefined;
@@ -265,11 +286,12 @@ export class SurfaceGraphState {
     this.failure = undefined;
     const client = this.#host.client;
     const url = this.#host.serverUrl;
-    const [tree, goals, scope, constraints] = await Promise.all([
+    const [tree, goals, scope, constraints, assets] = await Promise.all([
       client.surface(url, targetId),
       client.goals(url, targetId),
       client.scope(url, targetId),
       client.constraints(url, targetId),
+      client.assets(url, targetId),
     ]);
     if (this.targetId !== targetId || this.#host.viewTargetId !== targetId)
       return;
@@ -285,6 +307,7 @@ export class SurfaceGraphState {
     this.goals = goals.value.goals;
     // The scope and the constraints only mark rows: without them the tree still reads.
     this.scope = scope._tag === "Ok" ? scope.value : undefined;
+    this.assets = assets._tag === "Ok" ? assets.value.assets : [];
     this.constraints =
       constraints._tag === "Ok" ? constraints.value : undefined;
     this.goal = this.#resolveGoal(this.#askedGoal);
@@ -434,11 +457,12 @@ export class SurfaceGraphState {
     try {
       const client = this.#host.client;
       const url = this.#host.serverUrl;
-      const [tree, goals, scope, constraints] = await Promise.all([
+      const [tree, goals, scope, constraints, assets] = await Promise.all([
         client.surface(url, targetId),
         client.goals(url, targetId),
         client.scope(url, targetId),
         client.constraints(url, targetId),
+        client.assets(url, targetId),
       ]);
       if (this.targetId !== targetId) return;
       const failed = this.#failureOf(tree, `GET /targets/${targetId}/surface`);
@@ -458,6 +482,9 @@ export class SurfaceGraphState {
       this.tree = tree.value;
       if (goals._tag === "Ok") this.goals = goals.value.goals;
       if (scope._tag === "Ok") this.scope = scope.value;
+      if (assets._tag === "Ok") this.assets = assets.value.assets;
+      // A quiet re-read that started before this one must not land over it.
+      this.#movedTicket += 1;
       if (constraints._tag === "Ok") this.constraints = constraints.value;
       this.refreshFailure = undefined;
       this.switchFailure = undefined;
@@ -465,6 +492,43 @@ export class SurfaceGraphState {
     } finally {
       this.refreshing = false;
     }
+  }
+
+  /**
+   * The target's assets or its scope moved (round estate, UAT item 1): the tree, the
+   * assets and the scope are read again, quietly — no spinner, nothing on screen cleared,
+   * and a read that fails leaves what was there for the next one. The tree is taken only
+   * together with the assets, so a row never shows a count its chips disagree with.
+   *
+   * Called by the app while this page is open, behind its own debounce, and after the
+   * operator's own Exclude or Include. Never on a timer, and not while a first read or a
+   * Refresh is under way: those read the same things.
+   */
+  async assetsMoved(): Promise<void> {
+    const targetId = this.targetId;
+    if (targetId === "" || this.readState !== "ready" || this.refreshing)
+      return;
+    const ticket = (this.#movedTicket += 1);
+    const client = this.#host.client;
+    const url = this.#host.serverUrl;
+    const [tree, assets, scope] = await Promise.all([
+      client.surface(url, targetId),
+      client.assets(url, targetId),
+      client.scope(url, targetId),
+    ]);
+    if (this.targetId !== targetId || ticket !== this.#movedTicket) return;
+    if (tree._tag === "Refused" && tree.error._tag === "Unauthenticated") {
+      this.#host.signOut("expired");
+      return;
+    }
+    if (tree._tag !== "Ok" || assets._tag !== "Ok") return;
+    const wasEmpty = (this.tree?.nodes.length ?? 0) === 0;
+    this.tree = tree.value;
+    this.assets = assets.value.assets;
+    if (scope._tag === "Ok") this.scope = scope.value;
+    // The first nodes of a target that had none: arranged as an arrival would arrange
+    // them. Any other time the operator's own open and closed branches stand.
+    if (wasEmpty) this.expanded = initialExpanded(this.graph);
   }
 
   /** Opens every drawn ancestor of a node, so its row is on screen. */

@@ -384,9 +384,9 @@ describe("U4 step 0: a switch answered after the page was left", () => {
     click(inPicker("Use for this session"));
     await settle();
 
-    // Back to the estate and return to the chat while the switch is out: the page is a new
+    // Back to the scope and return to the chat while the switch is out: the page is a new
     // one, and its list was read before the server moved the record.
-    await applyPlace(app, parsePath("/t/acme-corp/assets/estate"));
+    await applyPlace(app, parsePath("/t/acme-corp/assets/scope"));
     await settle();
     await applyPlace(app, parsePath("/t/acme-corp/assets/chat/ses_old"));
     await settle();
