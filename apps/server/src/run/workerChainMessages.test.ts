@@ -377,6 +377,7 @@ describe("critical actions: a critical message waits for Approve once, a stop fo
       replay: () => unused(),
       stopTurn: () => unused(),
       switchModel: () => unused(),
+      operatorInputs: () => Effect.succeed(0),
     }),
   );
   const criticalLayer = GoalCriticalActions.layer.pipe(

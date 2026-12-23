@@ -100,6 +100,8 @@ export const ROLE_TOOLS = {
     "wake_planner",
     "send_planner_note",
     "answer_planner_question",
+    // The goal's definition (round goaldef): saved after the operator's yes.
+    "edit_goal",
     "message_worker",
     "request_worker_stop",
     "get_goal_briefing",
@@ -472,7 +474,7 @@ export const ROLES: readonly RoleSpec[] = [
     id: "goal",
     label: "Goal agent",
     writes:
-      "Steers and notes for the planner, the answers you confirm to its questions, and messages to running workers (a critical one only once you approve); it asks you to stop a worker and creates no intent",
+      "Steers and notes for the planner, the answers you confirm to its questions, edits to the goal's definition you confirm, and messages to running workers (a critical one only once you approve); it asks you to stop a worker and creates no intent",
     tools: ROLE_TOOLS.goal,
   },
   {

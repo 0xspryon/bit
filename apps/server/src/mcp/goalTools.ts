@@ -16,6 +16,7 @@
  * | `wake_planner` | yes — opens a planner round |
  * | `send_planner_note` | yes — a note for the next round's main agent to resolve (slice 4b) |
  * | `answer_planner_question` | yes — the answer the operator confirmed (slice 4b) |
+ * | `edit_goal` | yes — the goal's definition, in two calls with the operator's yes between (goaldef) |
  * | `get_goal_briefing` | no |
  * | `list_intents` | no |
  * | `list_attempts` | no |
@@ -64,6 +65,7 @@ import {
 import { ReadTask, gateHandlers, readTaskHandler } from "./taskTool";
 import {
   FollowUpStatus,
+  GOAL_CRITERION_MAX_CHARS,
   IntentStatus,
   PLANNER_NOTE_MAX_CHARS,
   PlanRefused,
@@ -113,7 +115,8 @@ import {
   TASK_BRIEFING_MAX_CHARS,
 } from "../briefing/goalBriefing";
 import { derivedMessageId } from "../harness/messageId";
-import { ObservationStore } from "../persistence/store";
+import * as identifier from "../persistence/identifier";
+import { ObservationStore, type StoredGoal } from "../persistence/store";
 import { pillText } from "../run/workerChain";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 /*
@@ -185,6 +188,13 @@ export class GoalPlanning extends Context.Service<
      * A critical action into the session's dock (slice 6a, `plan/criticalActions.ts`). Its
      * refusal is matched by tag: this file takes no value from `plan/`.
      */
+    /**
+     * How many times the operator has spoken to one goal-agent session in this process
+     * (round goaldef): a message of theirs, or an answer in the session's question dock.
+     * `edit_goal` reads it twice, so a change proposed is saved only after the operator
+     * answered — the one part of "Save this to the goal?" bit can check.
+     */
+    readonly operatorInputs: (goalSessionId: string) => Effect.Effect<number>;
     readonly requestCritical: (
       input: Parameters<GoalCriticalActions["Service"]["request"]>[0],
     ) => Effect.Effect<
@@ -238,6 +248,8 @@ export class GoalPlanning extends Context.Service<
           reason: "not_running",
           detail: `attempt ${input.attemptId} is not running here: this server has no agent harness`,
         } as const),
+      // No harness, so no goal-agent session the operator could have spoken to.
+      operatorInputs: () => Effect.succeed(0),
     }),
   );
 }
@@ -343,6 +355,10 @@ export class GoalToolRefused extends Schema.TaggedError<GoalToolRefused>()(
       "not_delivered",
       // Its session has not read its task's current revision (goal port slice F).
       "task_unread",
+      // `edit_goal` asked to save a change the operator has not answered about (goaldef).
+      "not_confirmed",
+      // `edit_goal` asked to save a change id this session has no proposal under (goaldef).
+      "unknown_change",
     ]),
     detail: Schema.String,
   },
@@ -631,6 +647,127 @@ export const AnswerPlannerQuestion = Tool.make("answer_planner_question", {
   failure: GoalToolRefused,
   failureMode: "return",
 }).addDependency(McpInvocation);
+
+/* ── edit_goal (round goaldef; UAT item 7) ───────────────────────────────────── */
+
+export const EDIT_GOAL_DESCRIPTION = [
+  "Edit this goal's definition: its title (the objective), when to end it as a",
+  "confident positive, when to end it as a confident negative, and whether it ends on a",
+  "finding. Use it when the operator wants the goal refined.",
+  "",
+  "It takes TWO calls, with the operator's yes between them:",
+  "  1. Call it with the fields to change. NOTHING IS SAVED: the result lists each",
+  "     change (from → to) and a change_id.",
+  '  2. Restate the change to the operator and ask "Save this to the goal?". Only after',
+  "     they said yes, call it again with confirm_change_id alone.",
+  "The second call is refused until the operator has answered since the first, and a",
+  "change_id saves exactly the change it was given for. Never save a change they did",
+  "not confirm.",
+  "",
+  "Leave a field out to keep it as it is. A criterion given as an empty string is",
+  "cleared. ends_on_finding false makes a knowledge goal, which the planner may close",
+  "met with no finding; true means it closes met only on an accepted finding.",
+  "",
+  "Once saved, the goal reads as edited everywhere and the planner's next round is",
+  "briefed from it. No history is kept. You cannot pause, end, reopen or delete the",
+  "goal: those are the operator's buttons on the goal's Overview.",
+].join("\n");
+
+export const EditGoalArgs = Schema.Struct({
+  title: optionalNone(Schema.String, {
+    description:
+      "The goal's new title: two or three sentences saying what to establish. Leave out to keep it.",
+  }),
+  positive_criterion: optionalNone(
+    Schema.String.check(Schema.isMaxLength(GOAL_CRITERION_MAX_CHARS)),
+    {
+      description:
+        'When this goal should be ended as a confident positive. "" clears it. Leave out to keep it.',
+    },
+  ),
+  negative_criterion: optionalNone(
+    Schema.String.check(Schema.isMaxLength(GOAL_CRITERION_MAX_CHARS)),
+    {
+      description:
+        'When this goal should be ended as a confident negative. "" clears it. Leave out to keep it.',
+    },
+  ),
+  ends_on_finding: optionalNone(Schema.Boolean, {
+    description:
+      "Whether the goal ends on a finding. false makes it a knowledge goal. Leave out to keep it.",
+  }),
+  confirm_change_id: optionalNone(Schema.String, {
+    description:
+      "The change_id of the change the operator said yes to. Send it alone, with no other field.",
+  }),
+});
+
+const GoalDefinitionWire = Schema.Struct({
+  title: Schema.String,
+  ends_on_finding: Schema.Boolean,
+  /** Null: none set. */
+  positive_criterion: Schema.NullOr(Schema.String),
+  negative_criterion: Schema.NullOr(Schema.String),
+});
+
+export const EditGoalOutcome = Schema.Struct({
+  /** False on the first call: nothing was saved, and `change_id` names the proposal. */
+  saved: Schema.Boolean,
+  change_id: Schema.NullOr(Schema.String),
+  /** Each field the change touches, as it reads now and as it would read. */
+  changes: Schema.Array(
+    Schema.Struct({
+      field: Schema.String,
+      from: Schema.String,
+      to: Schema.String,
+    }),
+  ),
+  /** The goal's definition as it is stored after this call. */
+  goal: GoalDefinitionWire,
+  /** What to do next, in bit's words. */
+  next: Schema.String,
+});
+
+export const EditGoal = Tool.make("edit_goal", {
+  description: EDIT_GOAL_DESCRIPTION,
+  parameters: EditGoalArgs,
+  success: EditGoalOutcome,
+  failure: GoalToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
+/** A proposed edit, held for one goal-agent session until the operator's yes. */
+interface PendingGoalEdit {
+  readonly changeId: string;
+  readonly edit: {
+    readonly title?: string;
+    readonly endsOnFinding?: boolean;
+    readonly positiveCriterion?: string;
+    readonly negativeCriterion?: string;
+  };
+  readonly changes: readonly {
+    readonly field: string;
+    readonly from: string;
+    readonly to: string;
+  }[];
+  /** {@link GoalPlanning.operatorInputs} when it was proposed. */
+  readonly inputsAtProposal: number;
+}
+
+const definitionWire = (goal: StoredGoal) => ({
+  title: neutraliseTag(goal.title),
+  ends_on_finding: goal.endsOnFinding,
+  positive_criterion:
+    goal.positiveCriterion === null
+      ? null
+      : neutraliseTag(goal.positiveCriterion),
+  negative_criterion:
+    goal.negativeCriterion === null
+      ? null
+      : neutraliseTag(goal.negativeCriterion),
+});
+
+const NO_CRITERION = "(none)";
 
 /* ── The reads ───────────────────────────────────────────────────────────────── */
 
@@ -1143,6 +1280,8 @@ export const GoalToolkit = roleToolkit("goal", {
   wake_planner: WakePlanner,
   send_planner_note: SendPlannerNote,
   answer_planner_question: AnswerPlannerQuestion,
+  // The goal's definition (round goaldef, UAT item 7): saved after the operator's yes.
+  edit_goal: EditGoal,
   message_worker: MessageWorker,
   request_worker_stop: RequestWorkerStop,
   get_goal_briefing: GetGoalBriefing,
@@ -1399,6 +1538,10 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
       yield* Effect.serviceOption(SessionTasks),
     );
     const read_task = yield* readTaskHandler;
+
+    // One proposed goal edit per goal-agent session (round goaldef): the newest replaces
+    // the one before, and a restart forgets them, which costs the agent one more ask.
+    const pendingEdits = new Map<string, PendingGoalEdit>();
 
     /**
      * One permit per `(caller scope, operation id)`, held for the length of one steer.
@@ -1810,6 +1953,169 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
             },
           ),
 
+          // The goal's definition (round goaldef; UAT item 7). Two calls: the first
+          // proposes and saves nothing, the second saves the proposal by its id — and only
+          // once the operator has spoken to this session since the proposal.
+          edit_goal: Effect.fn("edit_goal")(function* (input) {
+            const caller = yield* goalCaller();
+            const proposes =
+              input.title !== undefined ||
+              input.positive_criterion !== undefined ||
+              input.negative_criterion !== undefined ||
+              input.ends_on_finding !== undefined;
+            if (input.confirm_change_id !== undefined) {
+              if (proposes) {
+                return yield* refused(
+                  "invalid",
+                  "nothing was saved: send confirm_change_id alone to save the change the operator confirmed, or the fields alone to propose a new change",
+                );
+              }
+              const pending = pendingEdits.get(caller.goalSessionId);
+              if (
+                pending === undefined ||
+                pending.changeId !== input.confirm_change_id
+              ) {
+                return yield* refused(
+                  "unknown_change",
+                  `nothing was saved: this session has no proposed change '${input.confirm_change_id}'${pending === undefined ? "" : ` (its proposal is '${pending.changeId}')`}. Call edit_goal with the fields to change first, then ask the operator.`,
+                );
+              }
+              const inputs = yield* planning.operatorInputs(
+                caller.goalSessionId,
+              );
+              if (inputs <= pending.inputsAtProposal) {
+                return yield* refused(
+                  "not_confirmed",
+                  'nothing was saved: the operator has not answered since you proposed this change. Restate it to them, ask "Save this to the goal?", and call edit_goal with this confirm_change_id only after they said yes.',
+                );
+              }
+              const saved = yield* onCallersStore(
+                stores,
+                caller.targetId,
+                (store) => store.editGoal(caller, pending.edit),
+              );
+              pendingEdits.delete(caller.goalSessionId);
+              return {
+                saved: true,
+                change_id: pending.changeId,
+                changes: pending.changes,
+                goal: definitionWire(saved),
+                next: "Saved. The goal reads as edited everywhere, and the planner's next round is briefed from it. Tell the operator what the goal says now.",
+              };
+            }
+            if (!proposes) {
+              return yield* refused(
+                "invalid",
+                "nothing to change: name at least one of title, positive_criterion, negative_criterion and ends_on_finding",
+              );
+            }
+            const goal = yield* onCallersStore(
+              stores,
+              caller.targetId,
+              (store) => store.loadGoal(caller.goalId),
+            );
+            if (goal === undefined || goal.targetId !== caller.targetId) {
+              return yield* refused(
+                "unavailable",
+                "this goal is not recorded in its target, so nothing could be edited",
+              );
+            }
+            if (goal.status !== "running" && goal.status !== "paused") {
+              return yield* refused(
+                "goal_ended",
+                `this goal is ${goal.status}: its definition is part of the record of how it ended and is not edited. Nothing was saved`,
+              );
+            }
+            const title = input.title?.trim();
+            if (title === "") {
+              return yield* refused(
+                "invalid",
+                "a goal needs its title: nothing was proposed. Leave title out to keep it as it is",
+              );
+            }
+            const positive = input.positive_criterion?.trim();
+            const negative = input.negative_criterion?.trim();
+            const edit = {
+              ...(title === undefined || title === goal.title ? {} : { title }),
+              ...(input.ends_on_finding === undefined ||
+              input.ends_on_finding === goal.endsOnFinding
+                ? {}
+                : { endsOnFinding: input.ends_on_finding }),
+              ...(positive === undefined ||
+              positive === (goal.positiveCriterion ?? "")
+                ? {}
+                : { positiveCriterion: positive }),
+              ...(negative === undefined ||
+              negative === (goal.negativeCriterion ?? "")
+                ? {}
+                : { negativeCriterion: negative }),
+            };
+            const changes = [
+              ...(edit.title === undefined
+                ? []
+                : [{ field: "title", from: goal.title, to: edit.title }]),
+              ...(edit.endsOnFinding === undefined
+                ? []
+                : [
+                    {
+                      field: "ends_on_finding",
+                      from: String(goal.endsOnFinding),
+                      to: String(edit.endsOnFinding),
+                    },
+                  ]),
+              ...(edit.positiveCriterion === undefined
+                ? []
+                : [
+                    {
+                      field: "positive_criterion",
+                      from: goal.positiveCriterion ?? NO_CRITERION,
+                      to:
+                        edit.positiveCriterion === ""
+                          ? NO_CRITERION
+                          : edit.positiveCriterion,
+                    },
+                  ]),
+              ...(edit.negativeCriterion === undefined
+                ? []
+                : [
+                    {
+                      field: "negative_criterion",
+                      from: goal.negativeCriterion ?? NO_CRITERION,
+                      to:
+                        edit.negativeCriterion === ""
+                          ? NO_CRITERION
+                          : edit.negativeCriterion,
+                    },
+                  ]),
+            ].map((change) => ({
+              field: change.field,
+              from: neutraliseTag(change.from),
+              to: neutraliseTag(change.to),
+            }));
+            if (changes.length === 0) {
+              return yield* refused(
+                "invalid",
+                "nothing would change: the goal already reads that way. Nothing was proposed",
+              );
+            }
+            const changeId = identifier.prefixed("chg");
+            pendingEdits.set(caller.goalSessionId, {
+              changeId,
+              edit,
+              changes,
+              inputsAtProposal: yield* planning.operatorInputs(
+                caller.goalSessionId,
+              ),
+            });
+            return {
+              saved: false,
+              change_id: changeId,
+              changes,
+              goal: definitionWire(goal),
+              next: `NOTHING IS SAVED YET. Restate this change to the operator and ask "Save this to the goal?". Only after they said yes, call edit_goal with confirm_change_id "${changeId}" and no other field.`,
+            };
+          }),
+
           get_goal_briefing: Effect.fn("get_goal_briefing")(function* () {
             const caller = yield* goalCaller();
             const prepared = yield* onCallersStore(
@@ -2152,6 +2458,7 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
           "wake_planner",
           "send_planner_note",
           "answer_planner_question",
+          "edit_goal",
           "message_worker",
           "request_worker_stop",
         ],

@@ -190,7 +190,11 @@ import {
 import { RunNarrations } from "../run/narration";
 import { narrateCoalesced } from "../run/streamingCoalescer";
 import { WorkerEndpoints } from "../run/supervisor";
-import { GOAL_AGENT_DEFINITION_ID, defaultPillInstance } from "@bit/contracts";
+import {
+  GOAL_AGENT_DEFINITION_ID,
+  defaultPillInstance,
+  goalObjectiveText,
+} from "@bit/contracts";
 import {
   afterCompactionMessage,
   factsBlock,
@@ -441,6 +445,13 @@ export class GoalConversations extends Context.Service<
     /** Whether a held session's turn is running, from the registry. */
     readonly status: (goalSessionId: string) => Effect.Effect<LiveStatus>;
     /**
+     * How many times the operator has spoken to one goal-agent session in this process
+     * (round goaldef): each message of theirs it took, and each answer in its question
+     * dock. Never bit's own messages. `edit_goal` saves a proposed change only once this
+     * has moved since the proposal.
+     */
+    readonly operatorInputs: (goalSessionId: string) => Effect.Effect<number>;
+    /**
      * A goal's goal-agent sessions for the picker (slice 6a, A9 H2b), most recently active
      * first, each with its state. Never fails: a store that cannot be read lists none.
      */
@@ -589,6 +600,7 @@ export class GoalConversations extends Context.Service<
           ),
         closeGoal: () => Effect.void,
         close: () => Effect.void,
+        operatorInputs: () => Effect.succeed(0),
         answerQuestion: (input) => Effect.fail(notWaiting(input.questionId)),
         dismissQuestion: (input) => Effect.fail(notWaiting(input.questionId)),
         // No harness, so no session this server could hold.
@@ -1611,10 +1623,29 @@ const make = Effect.fnUntraced(function* () {
     return made;
   };
 
+  // The operator's inputs per goal-agent session (round goaldef): what `edit_goal`'s
+  // confirmation is checked against. In memory: a restart forgets the proposals too.
+  const operatorInputCounts = new Map<string, number>();
+  const operatorSpoke = (goalSessionId: string) =>
+    Effect.sync(() => {
+      operatorInputCounts.set(
+        goalSessionId,
+        (operatorInputCounts.get(goalSessionId) ?? 0) + 1,
+      );
+    });
+
   const send: GoalConversations["Service"]["send"] = (input) =>
-    input.goalSessionId !== undefined || input.newSession === true
+    (input.goalSessionId !== undefined || input.newSession === true
       ? sendResolved(input)
-      : defaultPermit(input.goalId).withPermit(sendResolved(input));
+      : defaultPermit(input.goalId).withPermit(sendResolved(input))
+    ).pipe(
+      // Counted once the session has the message, and only for the operator's own words.
+      Effect.tap((accepted) =>
+        input.fromBit === true || input.bitMessage === true
+          ? Effect.void
+          : operatorSpoke(accepted.goalSessionId),
+      ),
+    );
 
   const sendResolved: GoalConversations["Service"]["send"] = Effect.fn(
     "GoalConversations.send",
@@ -2034,7 +2065,8 @@ const make = Effect.fnUntraced(function* () {
               goal: {
                 goalId: input.goalId,
                 targetName,
-                objective: goal.title,
+                // With how it ends (round goaldef): the agent can edit all of it.
+                objective: goalObjectiveText(goal),
                 factsBlock: facts === undefined ? "" : factsBlock(facts.facts),
               },
             });
@@ -2470,6 +2502,9 @@ const make = Effect.fnUntraced(function* () {
           detail: problem,
         });
       }
+      // Counted before the harness hands the answer to the agent (round goaldef): the
+      // agent's next call may be the `edit_goal` this answer confirms.
+      yield* operatorSpoke(held.id);
       yield* held.harness
         .answerQuestion(held.sessionId, input.questionId, input.answers)
         .pipe(Effect.mapError(questionRefusal(input.questionId, "answer")));
@@ -2747,6 +2782,8 @@ const make = Effect.fnUntraced(function* () {
     sessions: sessionsOf,
     endSession,
     status: (goalSessionId) => sessions.status(goalSessionId),
+    operatorInputs: (goalSessionId) =>
+      Effect.sync(() => operatorInputCounts.get(goalSessionId) ?? 0),
     // The surface's intentional close. The goal surface records no ending of its own (the
     // goal's status is its authority), so the reason reaches nothing yet.
     close: (goalSessionId) => sessions.close(goalSessionId, "operator"),

@@ -176,6 +176,13 @@ const workerCalls: {
   }[];
 } = { messages: [], critical: [] };
 
+/**
+ * How many times the operator has spoken to the goal session (round goaldef): what
+ * `edit_goal` reads to tell a confirmed save from an unconfirmed one. A test raises it to
+ * stand for the operator's "yes".
+ */
+const operatorInputs = { count: 0 };
+
 /** Operation ids already used, as the real stores keep their receipts (C2 review 3 L1). */
 const usedOperations = new Set<string>();
 /** Operation ids whose critical request the operator has answered. */
@@ -246,6 +253,7 @@ const GOAL_WORKERS = {
 const planning = Layer.succeed(
   GoalPlanning,
   GoalPlanning.of({
+    operatorInputs: () => Effect.sync(() => operatorInputs.count),
     messageWorker: (input) => GOAL_WORKERS.message(input),
     requestCritical: (input) => GOAL_WORKERS.critical(input),
     steer: (input) =>
@@ -616,10 +624,12 @@ const readStore = <A>(
 /* ── The toolkit this role is actually given ─────────────────────────────────── */
 
 describe("the goal agent's tool surface", () => {
-  test("it is offered exactly its twenty-three tools (read_task since goal port slice F, read_observation since G2, read_intent since F5, the three surface reads since ST2, read_constraints since ST3b-2, read_facts since ST4, list_findings and read_finding since F6a; register_fact went with ST3b-2) and neither write the other roles have", async () => {
+  test("it is offered exactly its twenty-four tools (edit_goal since round goaldef, read_task since goal port slice F, read_observation since G2, read_intent since F5, the three surface reads since ST2, read_constraints since ST3b-2, read_facts since ST4, list_findings and read_finding since F6a; register_fact went with ST3b-2) and neither write the other roles have", async () => {
     const names = await toolNames(goalUrl, goalToken);
     expect(names).toEqual([
       "answer_planner_question",
+      // The goal's definition, saved only on the operator's yes (round goaldef).
+      "edit_goal",
       "get_goal_briefing",
       "list_attempts",
       // The target's findings (findings loop F6a): read only.
@@ -2147,5 +2157,141 @@ describe("the goal agent's read_facts reads the set it is sent (surface tree ST4
     } finally {
       await readStore((store) => store.retireFact(TARGET, written.below));
     }
+  });
+});
+
+/* ── edit_goal (round goaldef; UAT item 7) ───────────────────────────────────── */
+
+describe("the goal agent edits the goal's definition only on the operator's yes (round goaldef)", () => {
+  const stored = () => readStore((store) => store.loadGoal(GOAL_TO_END));
+  const edit = (args: Record<string, unknown>) =>
+    callGoal("edit_goal", args, endableGoalToken);
+
+  test("the first call proposes and saves nothing; the save is refused until the operator has answered; then it saves exactly that change", async () => {
+    const before = await stored();
+    const proposed = await edit({
+      title: "Can one coupon be redeemed twice on one order?",
+      positive_criterion: "A second redemption of one code succeeds.",
+      ends_on_finding: false,
+    });
+    expect(proposed.isError).toBe(false);
+    expect(proposed.data["saved"]).toBe(false);
+    const changeId = String(proposed.data["change_id"]);
+    expect(changeId.startsWith("chg")).toBe(true);
+    expect(proposed.data["changes"]).toEqual([
+      {
+        field: "title",
+        from: before?.title,
+        to: "Can one coupon be redeemed twice on one order?",
+      },
+      { field: "ends_on_finding", from: "true", to: "false" },
+      {
+        field: "positive_criterion",
+        from: "(none)",
+        to: "A second redemption of one code succeeds.",
+      },
+    ]);
+    expect(String(proposed.data["next"])).toContain("Save this to the goal?");
+    // Nothing is saved by a proposal.
+    expect((await stored())?.title).toBe(before?.title);
+    expect((await stored())?.endsOnFinding).toBe(true);
+
+    // The agent saves without asking: refused, and still nothing saved.
+    const unasked = await edit({ confirm_change_id: changeId });
+    expect(unasked.isError).toBe(true);
+    expect(unasked.data["reason"]).toBe("not_confirmed");
+    expect(String(unasked.data["detail"])).toContain("nothing was saved");
+    expect((await stored())?.title).toBe(before?.title);
+    expect((await stored())?.positiveCriterion).toBeNull();
+
+    // A change id it was never given saves nothing either, even after an answer.
+    operatorInputs.count += 1;
+    const unknown = await edit({ confirm_change_id: "chg_not_this_one" });
+    expect(unknown.isError).toBe(true);
+    expect(unknown.data["reason"]).toBe("unknown_change");
+    expect((await stored())?.title).toBe(before?.title);
+
+    // The operator answered since the proposal: the confirmed change is saved.
+    const saved = await edit({ confirm_change_id: changeId });
+    expect(saved.isError).toBe(false);
+    expect(saved.data["saved"]).toBe(true);
+    expect(saved.data["goal"]).toEqual({
+      title: "Can one coupon be redeemed twice on one order?",
+      ends_on_finding: false,
+      positive_criterion: "A second redemption of one code succeeds.",
+      negative_criterion: null,
+    });
+    const after = await stored();
+    expect(after?.title).toBe("Can one coupon be redeemed twice on one order?");
+    expect(after?.endsOnFinding).toBe(false);
+    expect(after?.positiveCriterion).toBe(
+      "A second redemption of one code succeeds.",
+    );
+    expect(after?.negativeCriterion).toBeNull();
+    // The lifecycle is not the agent's: the goal is as open as it was.
+    expect(after?.status).toBe("running");
+
+    // A change id saves once.
+    const again = await edit({ confirm_change_id: changeId });
+    expect(again.isError).toBe(true);
+    expect(again.data["reason"]).toBe("unknown_change");
+  });
+
+  test("a new proposal replaces the one before it, and an answer given before it does not confirm it", async () => {
+    const first = await edit({ negative_criterion: "Every path refuses it." });
+    operatorInputs.count += 1;
+    const second = await edit({
+      negative_criterion: "Every redemption path refuses the second use.",
+    });
+    const firstId = String(first.data["change_id"]);
+    const secondId = String(second.data["change_id"]);
+    expect(secondId).not.toBe(firstId);
+    const stale = await edit({ confirm_change_id: firstId });
+    expect(stale.data["reason"]).toBe("unknown_change");
+    const early = await edit({ confirm_change_id: secondId });
+    expect(early.data["reason"]).toBe("not_confirmed");
+    expect((await stored())?.negativeCriterion).toBeNull();
+    operatorInputs.count += 1;
+    const saved = await edit({ confirm_change_id: secondId });
+    expect(saved.data["saved"]).toBe(true);
+    expect((await stored())?.negativeCriterion).toBe(
+      "Every redemption path refuses the second use.",
+    );
+  });
+
+  test("refused: fields with a confirmation, nothing to change, an empty title", async () => {
+    const both = await edit({ title: "Another", confirm_change_id: "chg_x" });
+    expect(both.isError).toBe(true);
+    expect(both.data["reason"]).toBe("invalid");
+    const nothing = await edit({});
+    expect(nothing.data["reason"]).toBe("invalid");
+    const same = await edit({ ends_on_finding: false });
+    expect(same.data["reason"]).toBe("invalid");
+    expect(String(same.data["detail"])).toContain("already reads that way");
+    const empty = await edit({ title: "   " });
+    expect(empty.data["reason"]).toBe("invalid");
+    // An empty criterion clears it: that is a change, proposed like any other.
+    const clear = await edit({ positive_criterion: "" });
+    expect(clear.isError).toBe(false);
+    expect(clear.data["changes"]).toEqual([
+      {
+        field: "positive_criterion",
+        from: "A second redemption of one code succeeds.",
+        to: "(none)",
+      },
+    ]);
+  });
+
+  test("the tool's text says the two calls and the question to ask", async () => {
+    const response = await rpc(goalUrl, "tools/list", {}, goalToken);
+    const tools = (
+      response.body?.["result"] as
+        { tools?: Array<{ name: string; description?: string }> } | undefined
+    )?.tools;
+    const described =
+      tools?.find((tool) => tool.name === "edit_goal")?.description ?? "";
+    expect(described).toContain("Save this to the goal?");
+    expect(described).toContain("NOTHING IS SAVED");
+    expect(described).toContain("confirm_change_id");
   });
 });
