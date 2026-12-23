@@ -227,6 +227,15 @@ export const GOALS_REFRESH_MS = 500;
  */
 export const OBSERVATIONS_REFRESH_MS = 400;
 
+/**
+ * How long the asset reads wait behind an `asset.recorded`, an `asset.imported` or a scope
+ * record (round estate, UAT item 1): the rail's counts, and the open Surface graph's tree
+ * and assets. A worker mapping a host records a burst of assets; the burst is one read. Its
+ * own delay, for {@link OBSERVATIONS_REFRESH_MS}'s reason: the lists' tests tell their reads
+ * apart by it.
+ */
+export const ASSETS_REFRESH_MS = 600;
+
 /** How long a failed planner-channels read waits before it is tried again (slice 4b L3). */
 export const PLANNER_CHANNELS_RETRY_MS = 5_000;
 
@@ -245,6 +254,18 @@ const sessionFrame = (frame: LiveItem): boolean =>
   frame.goalId !== null ||
   frame.attemptId !== null ||
   frame.roundId !== null;
+
+/**
+ * Whether a record moves what the target's assets count as (round estate): an asset was
+ * recorded or imported, or the scope that labels them changed. A scope record other than
+ * an added entry has no item kind of its own: the server sends it as `record.other`, with
+ * the event's kind as its headline.
+ */
+const assetFrame = (frame: LiveItem): boolean =>
+  frame.kind === "asset.recorded" ||
+  frame.kind === "asset.imported" ||
+  frame.kind === "scope.entry.added" ||
+  (frame.kind === "record.other" && frame.headline.startsWith("scope."));
 
 /** `setTimeout`, as a {@link Countdown}. What the app runs with. */
 export const realCountdown: Countdown = {
@@ -1027,6 +1048,8 @@ export class App {
   );
   /** The pending re-read of the Observations page and the rail's count, or none. */
   #observationsRefresh: (() => void) | undefined;
+  /** The pending re-read of the asset counts (the rail's, the open graph's), or none. */
+  #assetsRefresh: (() => void) | undefined;
   /** The pending read of new events behind the Event log, or none. */
   #eventLogRefresh: (() => void) | undefined;
   /** Titles already read, by row key, which a refresh that asks for none keeps. */
@@ -2869,7 +2892,8 @@ export class App {
       void this.findings.load(this.viewTargetId);
     }
     // The Surface graph (SGP): read on arrival; a visit to a tree already read re-reads its
-    // counts, as Refresh does. Nothing on it updates on its own.
+    // counts, as Refresh does. While it is open its asset figures follow the record
+    // ({@link #refreshAssetsFor}); nothing else on it updates on its own.
     if (id === "surface" && this.viewTargetId !== "") {
       // A refusal belonged to the control the operator left.
       this.scopeRefusal = "";
@@ -7553,6 +7577,7 @@ export class App {
     this.#refreshConstraintsFor(targetId, frame);
     this.#refreshFindingsFor(targetId, frame);
     this.#refreshObservationsFor(targetId, frame);
+    this.#refreshAssetsFor(targetId, frame);
     this.#refreshEventLogFor(targetId, frame);
     if (sessionFrame(frame)) this.#agentSessionsStale(targetId);
   }
@@ -7715,6 +7740,34 @@ export class App {
         if (this.navItem === "observations") void this.observations.refresh();
       },
     );
+  }
+
+  /**
+   * Re-reads what counts the target's assets when the record says one was recorded or
+   * imported, or the scope moved (round estate, UAT item 1): the rail's counts on any
+   * screen — the Surface graph's assets, Scope's "not covered" — and, while the Surface
+   * graph is the open page, its tree and assets: the scope filters' counts, each host's
+   * asset count, the header's.
+   *
+   * The same live path as {@link #refreshObservationsFor}: the record frame, debounced by
+   * {@link ASSETS_REFRESH_MS}, once the history has arrived. One read per burst, none on a
+   * timer, and the graph's only while it is on screen — a graph left behind is read again
+   * when it is next visited ({@link toSection}).
+   */
+  #refreshAssetsFor(targetId: string, frame: LiveItem) {
+    if (!this.liveCaughtUp || this.viewTargetId !== targetId) return;
+    if (frame.origin !== "record" || !assetFrame(frame)) return;
+    if (this.#assetsRefresh !== undefined) return;
+    this.#assetsRefresh = this.countdown.after(ASSETS_REFRESH_MS, () => {
+      this.#assetsRefresh = undefined;
+      // The target open now, not the one the frame was for: a frame for a target opened
+      // inside this delay found the slot taken, and this one read is its answer too.
+      const open = this.viewTargetId;
+      if (open === "") return;
+      void this.#refreshCountsQuietly(open);
+      if (this.navItem === "surface" && this.surfaceGraph.targetId === open)
+        void this.surfaceGraph.assetsMoved();
+    });
   }
 
   /**

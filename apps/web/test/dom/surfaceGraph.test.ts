@@ -23,7 +23,8 @@ import {
   type TargetCounts,
 } from "@bit/contracts";
 
-import { App } from "../../src/lib/app.svelte";
+import { App, ASSETS_REFRESH_MS } from "../../src/lib/app.svelte";
+import Sidebar from "../../src/lib/components/Sidebar.svelte";
 import { navItems } from "../../src/lib/mock";
 import { applyPlace, parsePath, pathOf, placeOf } from "../../src/lib/place";
 import SurfaceGraph from "../../src/lib/screens/SurfaceGraph.svelte";
@@ -33,6 +34,8 @@ import {
   assetView,
   emptyScope,
   goalView,
+  liveCursor,
+  liveItem,
   ok,
   refused,
   targetSummary,
@@ -1997,5 +2000,256 @@ describe("the sheet's Scope and Assets (round estate)", () => {
     ).toBeNull();
     await openSheet("n_host");
     expect(sheet("Scope")).toBe("Scope This target's scope could not be read.");
+  });
+});
+
+describe("the asset counts are live (round estate, UAT item 1)", () => {
+  /** A worker records one more endpoint under the order: the tree, the list, the count. */
+  const oneMore = (estate: Estate): void => {
+    estate.tree = estate.tree.map((each) =>
+      each.nodeId === "n_host"
+        ? { ...each, assetsBelow: each.assetsBelow + 1 }
+        : each.nodeId === "n_order" || each.nodeId === "n_api"
+          ? {
+              ...each,
+              assets: each.nodeId === "n_order" ? each.assets + 1 : each.assets,
+              assetsBelow: each.assetsBelow + 1,
+            }
+          : each,
+    );
+    estate.assets = [
+      ...estate.assets,
+      endpoint("a_order_9", "n_order", "GET", "/api/orders/9"),
+    ];
+    estate.counts = { assets: 8, uncoveredAssets: 1 };
+  };
+  const armed = (clock: FakeCountdown) =>
+    clock.live.filter((each) => each.ms === ASSETS_REFRESH_MS);
+
+  test("a recorded asset moves the filter counts, the host's count, the header and the rail", async () => {
+    const { app, fake, clock, estate } = await showEstate();
+    const rail = mountInto(Sidebar, { app });
+    await settle();
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    expect(app.navCount("surface")).toBe(7);
+    // The operator opened the order, over its cookie.
+    await openRow("n_order");
+    expect(rowNames()).toContain("session");
+    const before = reads(fake);
+
+    oneMore(estate);
+    fake.watch.send(
+      liveItem({ id: "record:a1", sequence: 1, kind: "asset.recorded" }),
+    );
+    await settle();
+    // Nothing is read on the frame itself: one timer is armed.
+    expect(reads(fake)).toEqual(before);
+    expect(armed(clock)).toHaveLength(1);
+    armed(clock)[0]?.fire();
+    await settle();
+    await settle();
+
+    expect(tallies()).toEqual(["In scope 5", "Excluded 2", "Not covered 1"]);
+    expect(text(`.row[data-node="n_host"] .host-assets`)).toBe("7 assets");
+    expect(text(".size")).toBe("3 hosts · 8 nodes · 9 assets");
+    expect(app.navCount("surface")).toBe(8);
+    expect(
+      clean(rail.target.querySelector('[data-item="surface"]')?.textContent),
+    ).toContain("8");
+    const after = reads(fake);
+    expect(after.surface - before.surface).toBe(1);
+    expect(after.assets - before.assets).toBe(1);
+    expect(after.target - before.target).toBe(1);
+    // Behind the rows: what the operator had open stays open.
+    expect(document.querySelector(".loading")).toBeNull();
+    expect(rowNames()).toContain("session");
+    rail.destroy();
+  });
+
+  test("a target with nothing on it gets its first rows without a reload, hosts open", async () => {
+    const { fake, clock, estate } = await showEstate((_fake, each) => {
+      each.tree = [];
+      each.assets = [];
+      each.counts = { assets: 0, uncoveredAssets: 0 };
+    });
+    expect(text(".empty h2")).toBe("Nothing on acme-corp yet");
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    const full = new Estate();
+    estate.tree = full.tree;
+    estate.assets = full.assets;
+    estate.counts = full.counts;
+    fake.watch.send(
+      liveItem({ id: "record:a1", sequence: 1, kind: "asset.recorded" }),
+    );
+    await settle();
+    armed(clock)[0]?.fire();
+    await settle();
+    await settle();
+    expect(document.querySelector(".empty")).toBeNull();
+    // As an arrival would arrange them: three hosts, so each starts open.
+    expect(rowNames()).toEqual([
+      HOST,
+      "/api/orders/{id}",
+      "/graphql",
+      ADMIN,
+      STRAY,
+    ]);
+    expect(tallies()).toEqual(["In scope 4", "Excluded 2", "Not covered 1"]);
+  });
+
+  test("a burst of frames is one read, and a quiet page reads nothing again", async () => {
+    const { fake, clock, estate } = await showEstate();
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    const before = reads(fake);
+    oneMore(estate);
+    for (let index = 1; index <= 5; index += 1)
+      fake.watch.send(
+        liveItem({
+          id: `record:a${String(index)}`,
+          sequence: index,
+          kind: index % 2 === 0 ? "asset.imported" : "asset.recorded",
+        }),
+      );
+    await settle();
+    expect(armed(clock)).toHaveLength(1);
+    armed(clock)[0]?.fire();
+    await settle();
+    await settle();
+    const after = reads(fake);
+    expect(after.assets - before.assets).toBe(1);
+    expect(after.surface - before.surface).toBe(1);
+    expect(after.target - before.target).toBe(1);
+    // No loop: nothing is armed once the read is done, and nothing reads by itself.
+    expect(armed(clock)).toHaveLength(0);
+    await settle();
+    expect(reads(fake)).toEqual(after);
+  });
+
+  test("the scope changing elsewhere counts too; a record that touches no asset does not", async () => {
+    const { fake, clock } = await showEstate();
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    fake.watch.send(
+      liveItem({ id: "record:o1", sequence: 1, kind: "observation.recorded" }),
+    );
+    fake.watch.send(
+      liveItem({ id: "record:i1", sequence: 2, kind: "intent.added" }),
+    );
+    await settle();
+    expect(armed(clock)).toHaveLength(0);
+    // A host label has no item kind of its own: the server sends the event's kind as the
+    // headline of a `record.other`.
+    fake.watch.send(
+      liveItem({
+        id: "record:s1",
+        sequence: 3,
+        kind: "record.other",
+        headline: "scope.host.labelled",
+      }),
+    );
+    await settle();
+    expect(armed(clock)).toHaveLength(1);
+    armed(clock)[0]?.fire();
+    await settle();
+    fake.watch.send(
+      liveItem({ id: "record:s2", sequence: 4, kind: "scope.entry.added" }),
+    );
+    await settle();
+    expect(armed(clock)).toHaveLength(1);
+    fake.watch.send(
+      liveItem({
+        id: "record:x1",
+        sequence: 5,
+        kind: "record.other",
+        headline: "constraint.approved",
+      }),
+    );
+    await settle();
+    expect(armed(clock)).toHaveLength(1);
+  });
+
+  test("the history replayed on arrival re-reads nothing", async () => {
+    const { fake, clock } = await showEstate();
+    const before = reads(fake);
+    // Before the cursor says the past has all arrived, every frame is the past.
+    fake.watch.send(
+      liveItem({ id: "record:a1", sequence: 1, kind: "asset.recorded" }),
+    );
+    fake.watch.send(
+      liveItem({ id: "record:a2", sequence: 2, kind: "asset.imported" }),
+    );
+    await settle();
+    expect(armed(clock)).toHaveLength(0);
+    expect(reads(fake)).toEqual(before);
+  });
+
+  test("with the graph closed only the rail's counts are read; the graph reads when next opened", async () => {
+    const { app, fake, clock, estate } = await showEstate();
+    mounted?.destroy();
+    mounted = undefined;
+    app.toSection("goals");
+    await settle();
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    const before = reads(fake);
+
+    oneMore(estate);
+    estate.counts = { assets: 8, uncoveredAssets: 2 };
+    fake.watch.send(
+      liveItem({ id: "record:a1", sequence: 1, kind: "asset.recorded" }),
+    );
+    await settle();
+    armed(clock)[0]?.fire();
+    await settle();
+    await settle();
+
+    const after = reads(fake);
+    expect(after.target - before.target).toBe(1);
+    expect(after.assets).toBe(before.assets);
+    expect(after.surface).toBe(before.surface);
+    expect(after.scope).toBe(before.scope);
+    // The rail is right on every page: the graph's assets, and Scope's "not covered".
+    expect(app.navCount("surface")).toBe(8);
+    expect(app.navCount("assets")).toBe(2);
+    expect(app.navUncovered("assets")).toBe(true);
+
+    app.toSection("surface");
+    await settle();
+    mounted = mountInto(SurfaceGraph, { app });
+    await settle();
+    await settle();
+    expect(reads(fake).assets - after.assets).toBe(1);
+    expect(tallies()).toEqual(["In scope 5", "Excluded 2", "Not covered 1"]);
+  });
+
+  test("a read that fails keeps the numbers on screen", async () => {
+    const { fake, clock, estate } = await showEstate();
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    oneMore(estate);
+    fake.onAssets = () =>
+      refused(
+        new TargetUnavailable({
+          reason: "schema_unavailable",
+          targetId: "acme-corp",
+          detail: "Busy.",
+        }),
+      );
+    fake.watch.send(
+      liveItem({ id: "record:a1", sequence: 1, kind: "asset.recorded" }),
+    );
+    await settle();
+    armed(clock)[0]?.fire();
+    await settle();
+    await settle();
+    // The tree and the assets move together or not at all: a tree one asset ahead of the
+    // list under it would show a count the cards do not add up to.
+    expect(tallies()).toEqual(["In scope 4", "Excluded 2", "Not covered 1"]);
+    expect(text(`.row[data-node="n_host"] .host-assets`)).toBe("6 assets");
+    expect(document.querySelector(".failed")).toBeNull();
+    expect(document.querySelector(".refresh-bar")).toBeNull();
   });
 });
