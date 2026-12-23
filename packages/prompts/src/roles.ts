@@ -17,7 +17,8 @@
  * - `goal` — the goal chat's agent: steers the planner, sends it notes, records the answers
  *   the operator confirms to the planner's questions (slice 4b) and reads the record — its
  *   goal's attempts (`list_attempts`, `read_attempt`) and graph (`read_graph`) too (slice
- *   6a). It may message a running worker of its goal (`message_worker`: a critical message
+ *   6a), and the target's scope entries (`read_scope`, round uata: the importer's read, on
+ *   the goal's own endpoint; it writes no entry). It may message a running worker of its goal (`message_worker`: a critical message
  *   waits for the operator's Approve once, enforced by bit) and ask the operator to stop one
  *   (`request_worker_stop`: only the operator's yes stops it). It cannot create an intent,
  *   stop a worker itself or end the goal. Endpoint `goal/mcp`, credential `goal`, one per
@@ -119,6 +120,8 @@ export const ROLE_TOOLS = {
     // The target's findings (findings loop F6a): read only.
     "list_findings",
     "read_finding",
+    // The target's scope entries (round uata, UAT item 2): read only, the importer's answer.
+    "read_scope",
   ],
   main: [
     "read_task",

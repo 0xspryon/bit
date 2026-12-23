@@ -226,7 +226,8 @@ export interface ControlPlaneHandle {
    *
    * A fourth URL, for {@link plannerMcpUrl}'s reason. `add_scope_entry`,
    * `record_imported_asset` and `read_scope` are here, and on no path any other
-   * credential is accepted at (D13).
+   * credential is accepted at (D13). The goal path serves a `read_scope` of its own (round
+   * uata): a read with the same answer, and neither write.
    */
   readonly importerMcpUrl: string;
   /** Liveness, on the same origin as the other two. */

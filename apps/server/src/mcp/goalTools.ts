@@ -22,6 +22,7 @@
  * | `list_observations` | no |
  * | `read_observation` | no — one observation of the goal in full (goal port G2) |
  * | `list_open_questions` | no |
+ * | `read_scope` | no — the target's scope entries, the importer's own answer (round uata) |
  *
  * **There is no `create_exploration_intent` here and there is no `record_observation`.** That is this
  * slice's first ruling and it is a containment property rather than a preference. Every
@@ -61,6 +62,7 @@ import {
   listFindingsHandler,
   readFindingHandler,
 } from "./findingTools";
+import { ReadScopeOutcome, scopeEntriesRead } from "./importerTools";
 import { ReadTask, gateHandlers, readTaskHandler } from "./taskTool";
 import {
   FollowUpStatus,
@@ -938,6 +940,42 @@ export const ListOpenQuestions = Tool.make("list_open_questions", {
   failureMode: "return",
 }).addDependency(McpInvocation);
 
+/* ── The scope (round uata, UAT item 2) ──────────────────────────────────────── */
+
+export const GOAL_READ_SCOPE_DESCRIPTION = [
+  "The scope entries of this goal's target, as they stand now: every host, subtree and",
+  "address block the operator (or the scope importer) put in scope or excluded, each with",
+  "what it covers. This is what the workers are held to.",
+  "",
+  "Read it:",
+  "- when the operator says a host moved, was replaced or was added — the new one is",
+  "  here once they have added it;",
+  "- when a URL or a host comes up that the record does not know (read_surface lists",
+  "  only what has been recorded);",
+  "- BEFORE you ask the operator for a URL or a host. Ask only if it is not here.",
+  "",
+  "It is a read: you cannot add, change or remove an entry. The operator edits the scope",
+  "on the target's Assets page. If the host the work needs is not in scope, say so and",
+  "tell them where that is; do not steer the planner at a host this list does not cover.",
+  "",
+  "Entries only. A single host or asset the operator excluded by hand on the Assets",
+  "page is not listed here.",
+].join("\n");
+
+/**
+ * The goal agent's scope read: the importer's `read_scope` answer ({@link ReadScopeOutcome},
+ * `scopeEntriesRead`) for the goal's own target, under this role's description and refusal.
+ * A tool of its own, not the importer's definition: that one's words are about reading pages
+ * and writing entries, and its refusal is the importer's.
+ */
+export const GoalReadScope = Tool.make("read_scope", {
+  description: GOAL_READ_SCOPE_DESCRIPTION,
+  parameters: Tool.EmptyParams,
+  success: ReadScopeOutcome,
+  failure: GoalToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
 /* ── Workers (goal-loop slice 6a) ────────────────────────────────────────────── */
 
 /** The most a message to a worker may hold. */
@@ -1163,6 +1201,8 @@ export const GoalToolkit = roleToolkit("goal", {
   // The target's findings (findings loop F6a): read only.
   list_findings: ListFindings,
   read_finding: ReadFinding,
+  // The target's scope entries (round uata, UAT item 2): the importer's read, read only.
+  read_scope: GoalReadScope,
   read_node_observations: ReadNodeObservations,
   read_ancestor_observations: ReadAncestorObservations,
   list_open_questions: ListOpenQuestions,
@@ -1873,6 +1913,21 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
           read_facts: readFactsHandler(stores),
           list_findings: listFindingsHandler(stores),
           read_finding: readFindingHandler(stores),
+          /**
+           * The target's scope entries (round uata, UAT item 2). The target is the
+           * credential's, as everywhere here; the answer is the importer's
+           * (`scopeEntriesRead`), so the goal agent reads what the importer wrote and the
+           * operator typed in the same words.
+           */
+          read_scope: Effect.fn("read_scope")(function* () {
+            const caller = yield* goalCaller();
+            const scope = yield* onCallersStore(
+              stores,
+              caller.targetId,
+              (store) => store.targetScope(caller.targetId),
+            );
+            return scopeEntriesRead(scope);
+          }),
           read_node_observations: surface.read_node_observations,
           read_ancestor_observations: surface.read_ancestor_observations,
 

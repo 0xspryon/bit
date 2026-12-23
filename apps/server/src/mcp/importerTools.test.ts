@@ -48,6 +48,7 @@ import {
 } from "../persistence/store";
 import { TargetStores } from "../persistence/targetStores";
 import { McpCredentials } from "./credentials";
+import { scopeEntriesRead } from "./importerTools";
 import { McpCallCounter } from "./server";
 import { ControlPlaneEndpoint } from "../http/controlPlane";
 import bitTools from "../harness/piBitTools.extension";
@@ -475,9 +476,44 @@ describe("the importer's three tools exist here and nowhere else", () => {
     for (const tool of IMPORTER_TOOLS) expect(offered).not.toContain(tool);
   });
 
-  test("a goal session is offered none of them", async () => {
+  test("a goal session is offered neither write, and a scope read of its own (round uata)", async () => {
     const offered = await toolNames(goalUrl, goalToken);
-    for (const tool of IMPORTER_TOOLS) expect(offered).not.toContain(tool);
+    expect(offered).not.toContain("add_scope_entry");
+    expect(offered).not.toContain("record_imported_asset");
+    // The read is the goal agent's own tool on its own path (UAT item 2): same name, same
+    // answer, and nothing of the importer's authority.
+    expect(offered).toContain("read_scope");
+  });
+
+  test("a goal credential calling either write on its own endpoint reaches no such tool", async () => {
+    for (const tool of ["add_scope_entry", "record_imported_asset"]) {
+      const called = await rpc(
+        goalUrl,
+        "tools/call",
+        {
+          name: tool,
+          arguments: {
+            effect: "in",
+            kind: "host",
+            value: "goal-agent-wrote-this.example",
+            url: "https://goal-agent-wrote-this.example",
+            source_url: PAGE_A,
+            note: "the goal agent",
+            operation_id: "op-goal-scope-write",
+          },
+        },
+        goalToken,
+      );
+      const result = called.body?.["result"] as
+        { readonly isError?: boolean } | undefined;
+      expect(result === undefined || result.isError === true).toBe(true);
+    }
+    const stored = await runtime.runPromise(
+      Effect.flatMap(ObservationStore, (store) => store.targetScope(TARGET)),
+    );
+    expect(
+      stored.entries.some((row) => row.value.includes("goal-agent-wrote-this")),
+    ).toBe(false);
   });
 
   test("a worker, a planner and a goal credential are all refused at the importer's door", async () => {
@@ -795,6 +831,60 @@ describe("read_scope", () => {
     const acme = result.entries.find((entry) => entry.value === "acme.com");
     expect(acme?.source).toBe("imported");
     expect(acme?.covers).toContain("every subdomain");
+  });
+
+  test("the goal agent's read_scope gives the same answer for the same target (round uata, UAT item 2)", async () => {
+    const goals = await callTool(goalUrl, goalToken, "read_scope", {});
+    expect(goals.isError).toBe(false);
+    const read = goals.structured as {
+      readonly total: number;
+      readonly entries: readonly { readonly value: string }[];
+    };
+    // Something to compare: an empty list equal to an empty list would prove nothing.
+    expect(read.total).toBeGreaterThan(0);
+    expect(read.entries.map((entry) => entry.value)).toContain("acme.com");
+    // The importer's answer for this target, built by the importer's own function from the
+    // same store read. (Not a second importer call: each one is a line on the panel's
+    // receipt, which a later test counts.)
+    const importers = await runtime.runPromise(
+      Effect.map(
+        Effect.flatMap(ObservationStore, (store) => store.targetScope(TARGET)),
+        scopeEntriesRead,
+      ),
+    );
+    expect(JSON.stringify(goals.structured)).toBe(JSON.stringify(importers));
+    expect(Object.keys(read.entries[0] ?? {}).sort()).toEqual([
+      "covers",
+      "effect",
+      "entry_id",
+      "kind",
+      "note",
+      "source",
+      "value",
+    ]);
+  });
+
+  test("the goal agent's read_scope description says when to read it, and that it writes nothing", async () => {
+    const listed = await rpc(goalUrl, "tools/list", {}, goalToken);
+    const tools = (
+      listed.body?.["result"] as
+        | {
+            readonly tools?: readonly {
+              readonly name: string;
+              readonly description?: string;
+            }[];
+          }
+        | undefined
+    )?.tools;
+    const description =
+      tools?.find((tool) => tool.name === "read_scope")?.description ?? "";
+    expect(description).toContain("a host moved");
+    expect(description).toContain(
+      "BEFORE you ask the operator for a URL or a host",
+    );
+    expect(description).toContain("you cannot add, change or remove an entry");
+    // Not the importer's words: those are about reading pages and writing entries.
+    expect(description).not.toContain("Read it between pages");
   });
 });
 

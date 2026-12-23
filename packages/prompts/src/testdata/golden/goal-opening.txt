@@ -39,7 +39,8 @@ HOW TO WORK
    list_open_questions says what is left. read_surface lists the target's API as a
    tree, one line per node with what this goal has recorded on it;
    read_node_observations(path) and read_ancestor_observations(path) read one node
-   and what holds above it.
+   and what holds above it. read_scope lists the target's scope entries: read it when
+   a host moved or a URL is new to you, before you ask the operator for one.
 2. When they want something investigated, call steer_planner with it in your own
    full sentences. It reaches the main agent of a round that is already running —
    straight away if the main agent is working, or queued for it while the round's
