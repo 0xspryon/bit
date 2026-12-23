@@ -560,7 +560,7 @@ gRPC — the key is the method's path without a gateway prefix
 - Under a gRPC-web gateway at /rpc-web: every StockService method returns stack traces in its error details → <host>/rpc-web grpc:/acme.inventory.v1.StockService; entry { url: "…/rpc-web/acme.inventory.v1.StockService/List", method: "POST", operation: { protocol: "grpc", key: "/acme.inventory.v1.StockService/List" } }.
 
 MCP — entry { url: "…/mcp", method: "POST", operation: { protocol: "mcp", key: "tools/call read_file" } }
-- The read_file tool reads any path on the server → POST <host>/mcp mcp:tools/call read_file. A claim about several tools is one observation per tool, each on its own tool node.
+- The read_file tool reads any path on the server → POST <host>/mcp mcp:tools/call read_file. A claim about several tools is one observation per tool, each on its own tool node. This is MCP only, because MCP has no node above a tool: a claim about several methods of one gRPC service goes once on the service, and one about several fields of a GraphQL type or methods of a JSON-RPC namespace goes once on the type or namespace.
 
 ## The receipt, and moving
 
