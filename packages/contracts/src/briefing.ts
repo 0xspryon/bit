@@ -507,7 +507,8 @@ export const GoalBriefing = Schema.Struct({
   /**
    * The planner questions the goal's rounds asked the operator (goal-loop slice 4b, H5's
    * "Questions to the operator"), oldest first: answered ones with the answer the operator
-   * confirmed — settled — and open ones, marked so later rounds do not ask them again.
+   * confirmed — settled — open ones, and ones the operator dismissed as moot (round uata fix),
+   * the last two marked so later rounds do not ask them again.
    * Absent on a briefing built before the channels existed.
    */
   operatorQuestions: Schema.optionalKey(
@@ -516,7 +517,7 @@ export const GoalBriefing = Schema.Struct({
         questionId: Schema.String,
         number: Schema.Int,
         question: Schema.String,
-        state: Schema.Literals(["open", "answered"]),
+        state: Schema.Literals(["open", "answered", "dismissed"]),
         answer: Schema.NullOr(Schema.String),
         answeredAt: Schema.NullOr(Schema.Finite),
       }),
