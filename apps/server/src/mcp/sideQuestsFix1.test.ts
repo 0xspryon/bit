@@ -616,6 +616,8 @@ describe("a waiting side-quest raises Needs your attention (RV-M2), one goal per
           operationId: `op-open-${goalId}`,
           goalId,
           title: "A goal with one side-quest beside its own work.",
+          // A knowledge goal (round goaldef): its planner may close it met with no finding.
+          endsOnFinding: false,
         });
         yield* store.openRound(HOST, {
           goalId,
@@ -707,6 +709,8 @@ describe("a waiting side-quest raises Needs your attention (RV-M2), one goal per
         disposition: "objective_met",
         rationale:
           "The recorded observations establish the objective; nothing further is needed.",
+        no_finding_reason:
+          "The question is answered; there is nothing to report.",
       },
       "goal-att-met",
     );

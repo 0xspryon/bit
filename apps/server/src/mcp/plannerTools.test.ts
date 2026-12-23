@@ -276,6 +276,8 @@ class Seeded extends Context.Service<
         operationId: "op-open-goal-met",
         goalId: GOAL_MET,
         title: "A goal a planner will declare met.",
+        // A knowledge goal (round goaldef): it can close met with no finding and the reason.
+        endsOnFinding: false,
       });
 
       const planned = yield* store.openRound(HOST, {
@@ -1603,6 +1605,61 @@ describe("create_exploration_intent", () => {
   });
 });
 
+/* ── A close states its basis (round goaldef) ────────────────────────────────── */
+
+/*
+ * Before the suite's own `record_round_disposition` tests on purpose: a refused close
+ * records nothing, so this round is still free to conclude below — which is itself the
+ * thing a refusal promises.
+ */
+describe("a refused close leaves the round free to answer again (round goaldef)", () => {
+  test("a met close on a goal that ends on a finding is refused with no accepted finding, and nothing is recorded (round goaldef)", async () => {
+    const outcome = await callPlanner("record_round_disposition", {
+      disposition: "objective_met",
+      rationale: "The positive observation establishes the objective.",
+      finding_ids: [],
+      observation_ids: [observationId],
+      no_finding_reason: null,
+    });
+    expect(outcome.isError).toBe(true);
+    expect(outcome.data["reason"]).toBe("no_accepted_finding");
+    const detail = String(outcome.data["detail"]);
+    expect(detail).toContain("NOT recorded");
+    expect(detail).toContain("create_finding_intent");
+    const read = await runtime.runPromise(
+      Effect.flatMap(ObservationStore, (store) =>
+        Effect.all({
+          goal: store.loadGoal(GOAL),
+          round: store.loadRound(ROUND),
+        }),
+      ),
+    );
+    expect(read.goal?.status).toBe("running");
+    expect(read.round?.disposition).toBeNull();
+  });
+
+  test("a ruled-out close is refused with no negative observation cited, and with a positive cited (round goaldef)", async () => {
+    const bare = await callPlanner("record_round_disposition", {
+      disposition: "ruled_out",
+      rationale: "Every path refused the second use.",
+    });
+    expect(bare.isError).toBe(true);
+    expect(bare.data["reason"]).toBe("close_basis");
+    const positive = await callPlanner("record_round_disposition", {
+      disposition: "ruled_out",
+      rationale: "Every path refused the second use.",
+      observation_ids: [observationId],
+    });
+    expect(positive.isError).toBe(true);
+    expect(positive.data["reason"]).toBe("close_basis");
+    expect(String(positive.data["detail"])).toContain("is positive");
+    const goal = await runtime.runPromise(
+      Effect.flatMap(ObservationStore, (store) => store.loadGoal(GOAL)),
+    );
+    expect(goal?.status).toBe("running");
+  });
+});
+
 /* ── record_round_disposition ────────────────────────────────────────────────── */
 
 describe("record_round_disposition", () => {
@@ -1653,6 +1710,20 @@ describe("record_round_disposition", () => {
 /* ── The ended-goal gap, and objective_met ───────────────────────────────────── */
 
 describe("objective_met ends the goal, and an ended goal takes no more intents", () => {
+  test("a met close on a knowledge goal states its basis: refused bare, taken with no_finding_reason (round goaldef)", async () => {
+    const bare = await callPlanner(
+      "record_round_disposition",
+      {
+        disposition: "objective_met",
+        rationale: "The recorded observations establish the objective.",
+      },
+      metRoundToken,
+    );
+    expect(bare.isError).toBe(true);
+    expect(bare.data["reason"]).toBe("close_basis");
+    expect(String(bare.data["detail"])).toContain("no_finding_reason");
+  });
+
   test("objective_met ends the goal with endedBy 'planner' and the rationale as its reason", async () => {
     const outcome = outcomeOf(
       (
@@ -1665,6 +1736,8 @@ describe("objective_met ends the goal, and an ended goal takes no more intents",
               disposition: "objective_met",
               rationale:
                 "The recorded observations establish the objective; nothing further is needed.",
+              no_finding_reason:
+                "The question is answered by what was read; there is no vulnerability to report.",
             },
           },
           metRoundToken,
@@ -1687,6 +1760,14 @@ describe("objective_met ends the goal, and an ended goal takes no more intents",
     // The one disposition with a consequence beyond the round, and the record says who.
     expect(goal?.endedBy).toBe("planner");
     expect(goal?.endReason).toContain("establish the objective");
+    // What the close rested on is kept with the goal (round goaldef).
+    expect(goal?.endBasis).toEqual({
+      kind: "no_finding",
+      findingIds: [],
+      observationIds: [],
+      noFindingReason:
+        "The question is answered by what was read; there is no vulnerability to report.",
+    });
   });
 
   test("create_exploration_intent under the ended goal is refused, naming the status", async () => {

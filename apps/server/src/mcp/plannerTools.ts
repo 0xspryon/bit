@@ -237,6 +237,14 @@ export class PlannerToolRefused extends Schema.TaggedError<PlannerToolRefused>()
       "withdrawn",
       /** `update_finding` named an observation or request this target does not hold (F6a). */
       "unknown_ids",
+      /** A met close on a goal that ends on a finding and has no accepted one (goaldef). */
+      "no_accepted_finding",
+      /** A close that does not state its basis, or names what it may not (goaldef). */
+      "close_basis",
+      /** A ruled-out close while an intent of the goal is open or claimed (goaldef). */
+      "open_work",
+      /** A ruled-out close while a positive of the goal is not settled (goaldef). */
+      "unsettled_positive",
     ]),
     detail: Schema.String,
     /**
@@ -1001,16 +1009,43 @@ export const RECORD_DISPOSITION_DESCRIPTION = [
   "  no_useful_next_action — a considered judgement that there is nothing worth",
   "                          doing here. This is not the same as recording nothing:",
   "                          it is an answer, and the rationale is what makes it one.",
+  "                          It never ends the goal: it tells the operator you are",
+  "                          out of ideas.",
   "  objective_met         — the goal's objective is established by the evidence",
-  "                          already recorded. THIS ENDS THE GOAL. No further work",
-  "                          is dispatched under it and no later round is opened on",
-  "                          it. Use it only when the recorded observations support",
-  "                          the objective, not when you have run out of ideas —",
-  "                          that is no_useful_next_action.",
+  "                          already recorded. THIS ENDS THE GOAL as met. No further",
+  "                          work is dispatched under it and no later round is",
+  "                          opened on it. Use it only when the recorded",
+  "                          observations support the objective, not when you have",
+  "                          run out of ideas — that is no_useful_next_action.",
+  "  ruled_out             — the objective's answer is a confident NO: every path",
+  "                          worth trying was tried and none worked. THIS ENDS THE",
+  "                          GOAL as not met.",
+  "",
+  "A close states its basis, and it is checked before anything is recorded. The",
+  "briefing's head says whether the goal ends on a finding and gives its ending",
+  "criteria, when the operator set any.",
+  "",
+  "  objective_met on a goal that ENDS ON A FINDING: name the accepted finding(s) it",
+  "    rests on in finding_ids. A positive observation is not a finding. With no",
+  "    accepted finding the close is refused: open a finding intent on the positive",
+  "    (create_finding_intent), record 'waiting', and close the goal once its",
+  "    finding is accepted.",
+  "  objective_met on a KNOWLEDGE goal (it does not end on a finding): name the",
+  "    findings in finding_ids, or say in no_finding_reason why it is met with no",
+  "    finding. When the goal has a criterion for a confident positive, cite the",
+  "    observations that satisfy it in observation_ids.",
+  "  ruled_out: cite the goal's own NEGATIVE observations in observation_ids. It is",
+  "    refused while an intent of the goal is open or claimed, or a positive of the",
+  "    goal is not settled. In the rationale, list the paths covered and anything",
+  "    left untested, with why.",
+  "",
+  "When the goal has a criterion for the close you record, the rationale says how the",
+  "cited evidence satisfies it. A refused close records nothing: read the refusal and",
+  "record another disposition.",
   "",
   "The rationale is stored with the disposition and is read by an operator rather",
-  "than by a machine. Say what you concluded and from what; for objective_met it",
-  "becomes the goal's own end reason.",
+  "than by a machine. Say what you concluded and from what; for objective_met and",
+  "ruled_out it becomes the goal's own end reason.",
   "",
   "A round concludes once. A second call is refused as a conflict naming what was",
   "already recorded. This tool still works when your intent budget is spent — that",
@@ -1023,7 +1058,19 @@ export const RecordDispositionArgs = Schema.Struct({
   }),
   rationale: Schema.NonEmptyString.annotate({
     description:
-      "Why, in your own words. For objective_met this becomes the goal's end reason.",
+      "Why, in your own words. For objective_met and ruled_out this becomes the goal's end reason.",
+  }),
+  finding_ids: optionalNone(Schema.Array(Schema.NonEmptyString), {
+    description:
+      'objective_met only: the accepted findings of this goal the close rests on, e.g. ["F-3"]. Required on a goal that ends on a finding.',
+  }),
+  observation_ids: optionalNone(Schema.Array(Schema.NonEmptyString), {
+    description:
+      "The goal's own observations the close cites. ruled_out: the negative observations that rule the objective out (required). objective_met: the evidence for the goal's positive criterion.",
+  }),
+  no_finding_reason: optionalNone(Schema.String, {
+    description:
+      "objective_met on a knowledge goal with no finding: why it is met with no finding.",
   }),
 });
 
@@ -1034,8 +1081,8 @@ export const RecordDispositionOutcome = Schema.Struct({
   /**
    * Whether this call ended the goal.
    *
-   * True only for `objective_met` that found the goal still active. False for the other
-   * three, and false for an `objective_met` on a goal an operator had already ended —
+   * True only for `objective_met` or `ruled_out` that found the goal still active. False for
+   * the other three, and false for a close on a goal an operator had already ended —
    * which is not an error: the round's conclusion is true either way, and the disposition
    * is recorded.
    */
@@ -2167,6 +2214,15 @@ const asRefusal = (error: {
       return refused(
         FINDING_REASONS.find((reason) => reason === error.reason) ?? "invalid",
         error.detail ?? error.message ?? "that update was refused",
+      );
+    case "GoalCloseRefused":
+      return refused(
+        error.reason === "no_accepted_finding" ||
+          error.reason === "open_work" ||
+          error.reason === "unsettled_positive"
+          ? error.reason
+          : "close_basis",
+        error.detail ?? error.message ?? "that close was refused",
       );
     case "IntentKindRefused":
       return refused(
@@ -3301,6 +3357,11 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
                     caller,
                     input.disposition,
                     input.rationale,
+                    {
+                      findingIds: input.finding_ids ?? [],
+                      observationIds: input.observation_ids ?? [],
+                      noFindingReason: input.no_finding_reason ?? undefined,
+                    },
                   ),
               );
               // Met ended the goal (slice 6d): its wind-down asks every other agent of it
