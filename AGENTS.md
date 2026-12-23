@@ -85,9 +85,15 @@
   repository statement and every migration path has to be executed against a real
   file. Run build, lint, and format checks before handing off changes.
   `sprint-roadmap.html` fails `format:check` already; leave it alone.
-- Run every test command under a 1 GB memory limit, as
-  `systemd-run --user --scope -q -p MemoryMax=1G -p MemorySwapMax=0 timeout 900 <command>`
-  (e.g. `… bun run test`). The operator's machine has little memory to spare, and a test
+- Run the full `bun run test` under a 1.5 GB memory limit
+  (`-p MemoryMax=1536M`), and every other test command under 1 GB, as
+  `systemd-run --user --scope -q -p MemoryMax=1G -p MemorySwapMax=0 timeout 900 <command>`.
+  The full suite has the larger limit because the server's `test` script runs its files on
+  three workers (`bun test --parallel=3`; operator, 2026-12-23). Measured once each on the
+  server package at f3ff0316: one process 890 s, `memory.peak` 993 MB; two workers 491 s,
+  893 MB; three workers 342 s, 1116 MB; the same single known failure (the ext4 uploads
+  test) each time. The whole `bun run test` then took 344 s under the 1.5 GB limit,
+  `memory.peak` 1364 MB. The figures below are from before that, with one process. The operator's machine has little memory to spare, and a test
   that runs away takes the machine and every agent on it down; under the limit only that
   test process dies. `bun run test` runs one package at a time (`--concurrency=1` in the
   root script), and the whole of it fits: under one 1 GB scope, with `TMPDIR` off `/tmp`
@@ -103,8 +109,8 @@
   `memory.stat`, not only `memory.peak`, when you report a suite's memory. Running
   one package at a time also ended the two failures that came only from load (an ST3c
   briefing test past its 5 s timeout, the Pi SIGKILL containment test). A run killed at
-  1 GB is a bug to investigate, not a reason to raise the limit. Give it
-  `timeout 2400`, not 900: the server suite alone takes about 15 minutes. Typecheck, build and install are not tests and do not fit in 1 GB
+  its limit is a bug to investigate, not a reason to raise the limit. Give the full suite
+  `timeout 2400`, not 900: on a loaded machine it can still pass 15 minutes. Typecheck, build and install are not tests and do not fit in 1 GB
   (measured: the server's `tsc` alone peaks at 1.12 GB, `vite build` at 1.1 GB), so run
   them one package at a time under a 2 GB limit instead:
   `systemd-run --user --scope -q -p MemoryMax=2G -p MemorySwapMax=0 timeout 900 bun run typecheck --concurrency=1`,

@@ -1856,8 +1856,9 @@ const renderUntestedEndpoints = (briefing: GoalBriefing): readonly string[] => {
 
 /**
  * The questions the goal's rounds asked the operator (goal-loop slice 4b, H5): answered ones
- * with the answer the operator confirmed, settled; open ones marked so later rounds do not
- * ask them again. Absent when no question was ever asked.
+ * with the answer the operator confirmed, settled; open ones and the ones the operator
+ * dismissed (round uata fix) marked so later rounds do not ask them again. Absent when no
+ * question was ever asked.
  */
 const renderOperatorQuestions = (briefing: GoalBriefing): readonly string[] => {
   const questions = briefing.operatorQuestions ?? [];
@@ -1866,14 +1867,16 @@ const renderOperatorQuestions = (briefing: GoalBriefing): readonly string[] => {
     ``,
     `## Questions to the operator (${String(questions.length)})`,
     ``,
-    `An answered one is SETTLED: take its answer as given. An open one is waiting: do not ask it again.`,
+    `An answered one is SETTLED: take its answer as given. An open one is waiting: do not ask it again. A dismissed one the operator found moot: do not ask it again, in any wording.`,
   ];
   questions.forEach((question, index) => {
     lines.push(
       ``,
       question.state === "answered"
         ? `${String(index + 1)}. Answered — ${question.question} → ${question.answer ?? ""} (confirmed by the operator${question.answeredAt === null ? "" : `, ${briefingTime(question.answeredAt)}`})`
-        : `${String(index + 1)}. Open, do not ask again — ${question.question}`,
+        : question.state === "dismissed"
+          ? `${String(index + 1)}. Dismissed by the operator, do not ask again — ${question.question}`
+          : `${String(index + 1)}. Open, do not ask again — ${question.question}`,
     );
   });
   return lines;

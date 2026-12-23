@@ -14,7 +14,7 @@
     "build": "bun build src/main.ts src/harness/claudeHistoryWorker.ts src/harness/piBitTools.extension.ts --target=bun --packages=external --outdir=dist --entry-naming=[name].[ext]",
     "start": "bun dist/main.js",
     "typecheck": "NODE_OPTIONS=--max-old-space-size=1536 tsc -p tsconfig.json",
-    "test": "bun test",
+    "test": "bun test --parallel=3",
     "test:persistence": "bun test src/persistence src/plan src/briefing src/recovery src/run src/harness/claudeCodeClient.test.ts src/mcp/dispatch.test.ts src/mcp/plannerTools.test.ts src/mcp/intentKinds.test.ts src/mcp/recordAsset.test.ts src/mcp/importerTools.test.ts src/import src/conversation src/harness/roleDirectory.test.ts"
   },
   "dependencies": {
