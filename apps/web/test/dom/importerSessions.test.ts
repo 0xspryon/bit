@@ -1,5 +1,5 @@
 /**
- * The importer's session index on the screens that read it: the Assets screen's "last
+ * The importer's session index on the screens that read it: the Scope page's "last
  * session" strip (A6 D1) and the crumb bar's session list (A6 D5).
  *
  * `importerChat.test.ts` owns the sentences against plain data. What it cannot see is that

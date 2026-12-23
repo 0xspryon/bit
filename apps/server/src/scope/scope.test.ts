@@ -674,7 +674,7 @@ describe("the precedence ladder", () => {
 
   test("a label over a subject no entry covers overrode nothing", () => {
     /*
-     * The promotion in A4's Estate view: `api.acme-cdn.test` is covered by nothing, and
+     * The Surface graph's Include: `api.acme-cdn.test` is covered by nothing, and
      * promoting it overrides no exclusion. "Never covered, then promoted" and "promoted
      * out from under an exclusion you typed" are different facts, and `overrode` is how
      * the view tells them apart.

@@ -160,7 +160,7 @@ describe("the addressable inventory", () => {
     /*
      * The rail is the list of sections an operator can reach by clicking, so a section
      * missing from the grammar is a page with no link to it. `goals` and `assets` are
-     * covered by their own cases — a target's landing page and the Assets tabs — which is
+     * covered by their own cases — a target's landing page and the Scope page's addresses — which is
      * why they are not in `PLAIN_SECTIONS`.
      */
     for (const item of navItems) {

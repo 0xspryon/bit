@@ -739,9 +739,9 @@ export const ImportAssetResultWire = ImportAssetResult.pipe(
  * `identity`. Grouping by host is the only grouping that matches what a label reaches.
  */
 /**
- * One observation linked to an asset, as the Assets screen lists it (goal port G1): how it
- * relates, how it came out, its claim, and where it lives — its intent under its goal, which
- * is what the screen links to.
+ * One observation linked to an asset, as the asset's card on the Surface graph lists it (goal
+ * port G1): how it relates, how it came out, its claim, and where it lives — its intent under
+ * its goal. The card links to the observation itself.
  */
 export const AssetObservationView = Schema.Struct({
   observationId: Schema.String,

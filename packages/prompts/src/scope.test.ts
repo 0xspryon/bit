@@ -323,7 +323,7 @@ describe("the two lists", () => {
   test("a host both typed and promoted is listed once", () => {
     /*
      * An operator can type `in`/`host`/`app.acme.test` and also promote that host from
-     * the Estate view. Both are true, both reach exactly that host, and the agent is told
+     * the Surface graph. Both are true, both reach exactly that host, and the agent is told
      * once.
      *
      * This used to assert `new Set(mentions).size === mentions.length`, which is

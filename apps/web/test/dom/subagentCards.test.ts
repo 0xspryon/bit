@@ -167,7 +167,7 @@ const STOPPED = view({
   stop: "none",
 });
 
-/** The newest session continued on the Assets page, its replay holding `subagents`. */
+/** The newest session continued on the Scope page, its replay holding `subagents`. */
 const continueWith = async (
   fake: FakeServer,
   subagents: readonly SubagentView[],

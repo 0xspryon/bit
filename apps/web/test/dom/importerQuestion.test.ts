@@ -106,7 +106,7 @@ const radios = () => [
   ),
 ];
 
-/** The newest session continued on the Assets page, its replay answered by `question`. */
+/** The newest session continued on the Scope page, its replay answered by `question`. */
 const continueWith = async (
   fake: FakeServer,
   question: PendingQuestion | null = null,
