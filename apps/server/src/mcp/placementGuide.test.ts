@@ -65,7 +65,7 @@ const binding = (n: number) =>
     workerId: `worker-${String(n)}`,
   }) as const;
 
-const SESSIONS = [1, 2, 3, 4, 5, 6].map(binding);
+const SESSIONS = [1, 2, 3, 4, 5, 6, 7].map(binding);
 
 const credentialFor = (n: number) => {
   class Issued extends Context.Service<Issued, IssuedCredential>()(
@@ -82,7 +82,7 @@ const credentialFor = (n: number) => {
   };
 };
 
-const CREDENTIALS = [1, 2, 3, 4, 5, 6].map(credentialFor);
+const CREDENTIALS = [1, 2, 3, 4, 5, 6, 7].map(credentialFor);
 
 /** What the error reporter was handed, and every log line with its level. */
 const reported: ReportedLog[] = [];
@@ -398,6 +398,20 @@ describe("the first record_observation of a worker session (placement guide roun
         .filter((line) => line.message.includes("placement guide"))
         .map((line) => line.level),
     ).toEqual(["Info"]);
+  });
+
+  test("only record_observation is gated: a session's first call of another tool goes through, and its first record still gets the guide", async () => {
+    const bearer = bearers[6] ?? "";
+    const assets = await call("list_assets", {}, bearer);
+    expect(assets.text).not.toBe(PLACEMENT_GUIDE_ANSWER);
+    expect(assets.isError).toBe(false);
+    const first = await call(
+      "record_observation",
+      observation("op-1", `${HOST}/api/admin`),
+      bearer,
+    );
+    expect(kind(first)).toBe("guide");
+    expect(await recordedBy("attempt-7")).toBe(0);
   });
 });
 

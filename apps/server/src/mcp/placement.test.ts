@@ -522,6 +522,14 @@ describe("every read by node reads the placement (round ptree)", () => {
     );
   });
 
+  test("the goal's structure (read_surface, the briefing, a node read's below) counts it on /api/admin", async () => {
+    const structure = await withStore((store) =>
+      store.surfaceStructure("goal-1"),
+    );
+    const admin = structure.find((node) => node.path === `${HOST}/api/admin`);
+    expect(admin?.observations).toBe(1);
+  });
+
   test("the Surface graph's sheet and tree, and the Observations panel, read it too", async () => {
     const sheet = await withStore((store) =>
       surfaceNodeRecords(store, "goal-1", `${HOST}/api/admin`),
