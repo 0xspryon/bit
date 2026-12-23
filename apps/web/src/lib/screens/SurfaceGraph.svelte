@@ -1287,7 +1287,10 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* A host's name gives way last: its count and its "not yet seen" shrink away first on
+     a narrow column, and the name keeps room for a few characters before its ellipsis. */
   .host-name {
+    min-width: 9ch;
     font-weight: 500;
   }
   .row.out .name {
@@ -1331,21 +1334,29 @@
     border-style: dashed;
   }
   .not-seen {
-    flex: none;
+    flex: 0 1000 auto;
+    min-width: 0;
+    overflow: hidden;
     color: var(--text-muted);
     font: italic 400 11px/16px var(--font-sans);
+    text-overflow: ellipsis;
     white-space: nowrap;
   }
   .host-assets {
-    flex: none;
+    flex: 0 1000 auto;
+    min-width: 0;
+    overflow: hidden;
     color: var(--text-muted);
     font: 400 11px/16px var(--font-mono);
+    text-overflow: ellipsis;
     white-space: nowrap;
   }
   /* Exclude or Include: on the row under the pointer, the focused row and the open row.
-     It keeps its place in the layout while hidden, so a row does not shift as the pointer
-     crosses it. On a touch screen a tap opens the row, and the button with it. */
+     Hidden, it takes no room, so a narrow column keeps its names; shown, it sits at the
+     right end of the node column and a name that filled the column gives way to it. On a
+     touch screen a tap opens the row, and the button with it. */
   .row-act {
+    display: none;
     flex: none;
     height: 20px;
     margin-left: auto;
@@ -1356,13 +1367,12 @@
     color: var(--text-base);
     font: 500 11px/16px var(--font-sans);
     cursor: pointer;
-    visibility: hidden;
   }
   .row:hover .row-act,
   .row:focus .row-act,
   .row.selected .row-act,
   .row-act:focus {
-    visibility: visible;
+    display: inline-block;
   }
   .row-act:hover:not(:disabled) {
     background: var(--overlay-hover);

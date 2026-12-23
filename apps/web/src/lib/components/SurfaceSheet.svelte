@@ -263,18 +263,24 @@
               >
               <!-- Where it came from: the attempt that found it or the page it was read
                    off, and how often it was seen. -->
-              <div class="meta">
-                <span>{asset.kind}</span>{" "}<span
-                  class="dot"
-                  aria-hidden="true">·</span
-                >{" "}<span class="mono">{foundBy(asset)}</span>{" "}<span
-                  class="dot"
-                  aria-hidden="true">·</span
-                >{" "}<span class={["mono", notYetSeen(asset) && "not-seen"]}
-                  >{sightingsText(asset)}</span
-                >{#if observed !== ""}{" "}<span class="dot" aria-hidden="true"
-                    >·</span
-                  >{" "}<span>{observed}</span>{/if}
+              <!-- Each part carries its own separator, so a line that wraps (a long
+                   source page) never ends on a dot; one that starts a line is clipped. -->
+              <div class="meta parts">
+                <span class="part"><span>{asset.kind}</span></span>{" "}<span
+                  class="part"
+                  ><span class="dot" aria-hidden="true">·</span>{" "}<span
+                    class="mono">{foundBy(asset)}</span
+                  ></span
+                >{" "}<span class="part"
+                  ><span class="dot" aria-hidden="true">·</span>{" "}<span
+                    class={["mono", notYetSeen(asset) && "not-seen"]}
+                    >{sightingsText(asset)}</span
+                  ></span
+                >{#if observed !== ""}{" "}<span class="part"
+                    ><span class="dot" aria-hidden="true">·</span>{" "}<span
+                      >{observed}</span
+                    ></span
+                  >{/if}
               </div>
               <!-- An asset its own label decided says so, with what that beat; any other
                    inherits its host, and the control here reaches this asset alone. -->
@@ -850,6 +856,27 @@
   }
   .dot {
     color: var(--text-faint);
+  }
+  /* An asset's provenance: the separator travels with the part after it. The row is
+     pulled left by one separator's width and clipped there, which hides the separator of
+     a part that starts a line. */
+  .meta.parts {
+    gap: 2px 0;
+    margin-left: -14px;
+    clip-path: inset(0 0 0 14px);
+  }
+  .part {
+    display: inline-flex;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .part:first-child {
+    padding-left: 14px;
+  }
+  .part .dot {
+    flex: none;
+    width: 14px;
+    text-align: center;
   }
   .constraints li {
     display: flex;
