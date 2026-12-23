@@ -9,7 +9,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 
 import type { GoalView, PlanRoundView } from "@bit/contracts";
 
-import { App } from "../../src/lib/app.svelte";
+import { App, GOALS_REFRESH_MS } from "../../src/lib/app.svelte";
 import TitleBar from "../../src/lib/components/TitleBar.svelte";
 import Target from "../../src/lib/screens/Target.svelte";
 import type { GoalTab } from "../../src/lib/place";
@@ -43,7 +43,7 @@ const open = async (
     readonly tab?: GoalTab;
     readonly rounds?: readonly PlanRoundView[];
   } = {},
-): Promise<{ app: App; fake: FakeServer }> => {
+): Promise<{ app: App; fake: FakeServer; clock: FakeCountdown }> => {
   const fake = new FakeServer();
   fake.onGoals = () => ok({ goals });
   fake.onGoal = (_b, _t, goalId) =>
@@ -52,7 +52,8 @@ const open = async (
     const rounds = options.rounds;
     fake.onGoalRounds = () => ok({ rounds: [...rounds] });
   }
-  const app = new App(fake, new FakeCountdown());
+  const clock = new FakeCountdown();
+  const app = new App(fake, clock);
   app.password = "correct-horse";
   await app.connect();
   app.openTarget("acme-corp");
@@ -62,7 +63,7 @@ const open = async (
   mounted.push(mountInto(TitleBar, { app }));
   mounted.push(mountInto(Target, { app }));
   await settle();
-  return { app, fake };
+  return { app, fake, clock };
 };
 
 const PLAIN = goalView({
@@ -382,12 +383,15 @@ describe("an edit the goal agent saved shows on the open goal without a reload (
     fake.watch.send(call());
     await settle();
     const before = fake.countOf("goal");
+    const briefings = fake.countOf("goalBriefing");
     // The agent's save: the server now reads the edited goal.
     goals[0] = EDITED;
     fake.watch.send(claudeCodeResult());
     await settle();
     await settle();
     expect(fake.countOf("goal")).toBe(before + 1);
+    // The Briefing tab carries the title and how the goal ends (review 2, L1).
+    expect(fake.countOf("goalBriefing")).toBe(briefings + 1);
     expect(overview()).toBe(
       "Ends on a finding No: a knowledge goal, which can be met with no finding. | End as a confident positive when The key is named and shown on two requests. | End as a confident negative when GET /api/limits answers 404 or states no limit.",
     );
@@ -452,5 +456,39 @@ describe("an edit the goal agent saved shows on the open goal without a reload (
     await settle();
     await settle();
     expect(fake.countOf("goal")).toBe(before);
+  });
+
+  /** The Goals list's rows as text. */
+  const rows = (): string =>
+    [...document.querySelectorAll("tr.row")].map((each) => text(each)).join();
+
+  test("leaving for the Goals list reads it, so a save that landed on the way shows (review 2, L2)", async () => {
+    const { app, fake, goals } = await openDefined();
+    const before = fake.countOf("goals");
+    goals[0] = EDITED;
+    app.toSection("goals");
+    await settle();
+    expect(fake.countOf("goals")).toBe(before + 1);
+    expect(rows()).toContain(
+      "Find out which header the login limiter counts by.",
+    );
+  });
+
+  test("a save that lands while the Goals list is on screen re-reads the list (review 2, L2)", async () => {
+    const { app, fake, goals, clock } = await openDefined();
+    fake.watch.send(call());
+    app.toSection("goals");
+    await settle();
+    expect(rows()).toContain("Find out which key the login limiter counts by.");
+    const before = fake.countOf("goals");
+    goals[0] = EDITED;
+    fake.watch.send(claudeCodeResult());
+    await settle();
+    clock.live.find((armed) => armed.ms === GOALS_REFRESH_MS)?.fire();
+    await settle();
+    expect(fake.countOf("goals")).toBe(before + 1);
+    expect(rows()).toContain(
+      "Find out which header the login limiter counts by.",
+    );
   });
 });
