@@ -244,12 +244,12 @@ export interface WaitingNote {
   readonly sentAt: number;
 }
 
-/** A question as a briefing lists it: settled with its answer, or open. */
+/** A question as a briefing lists it: settled with its answer, open, or dismissed by the operator (round uata fix). */
 export interface BriefingQuestion {
   readonly questionId: string;
   readonly number: number;
   readonly question: string;
-  readonly state: "open" | "answered";
+  readonly state: "open" | "answered" | "dismissed";
   readonly answer: string | null;
   readonly answeredAt: number | null;
 }
@@ -564,19 +564,27 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
         .sort((a, b) => b.number - a.number);
     });
 
-  /** The goal's questions as a briefing lists them, oldest first: answered and open. */
+  /**
+   * The goal's questions as a briefing lists them, oldest first: answered, open, and the ones
+   * the operator dismissed (withdrawn). A dismissed one stays listed so a later round can see
+   * it was found moot and not ask it again (round uata review 1, R1-L1).
+   */
   const briefingQuestions = (
     goalId: string,
   ): Effect.Effect<readonly BriefingQuestion[], DatabaseError> =>
     Effect.map(plannerQuestions(goalId), (views) =>
-      views
-        .filter((view) => view.state !== "withdrawn")
+      [...views]
         .sort((a, b) => a.number - b.number)
         .map((view) => ({
           questionId: view.questionId,
           number: view.number,
           question: view.question,
-          state: view.state === "answered" ? "answered" : "open",
+          state:
+            view.state === "answered"
+              ? "answered"
+              : view.state === "withdrawn"
+                ? "dismissed"
+                : "open",
           answer: view.answer?.answer ?? null,
           answeredAt: view.answer?.answeredAt ?? null,
         })),

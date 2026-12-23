@@ -739,7 +739,7 @@ describe("Dismiss on a planner question (round uata, UAT item 4)", () => {
     expect(goal?.attention.reasons).toContain("planner_questions");
   });
 
-  test("an open one is withdrawn with no answer recorded: the goal no longer needs attention for it, and the briefing stops listing it", async () => {
+  test("an open one is withdrawn with no answer recorded: the goal no longer needs attention for it, and the briefing lists it as dismissed, not to be asked again", async () => {
     const open = await second();
     const done = await dismiss(GOAL, open?.questionId ?? "");
     expect(done._tag).toBe("Success");
@@ -754,8 +754,13 @@ describe("Dismiss on a planner question (round uata, UAT item 4)", () => {
         Effect.provideService(ObservationStore, store),
       ),
     );
-    expect(briefing.rendered).toContain("## Questions to the operator (1)");
-    expect(briefing.rendered).not.toContain("Are the v1 routes in scope?");
+    expect(briefing.rendered).toContain("## Questions to the operator (2)");
+    expect(briefing.rendered).toContain(
+      "2. Dismissed by the operator, do not ask again — Are the v1 routes in scope?",
+    );
+    expect(briefing.rendered).not.toContain(
+      "Open, do not ask again — Are the v1 routes in scope?",
+    );
   });
 
   test("a dismissed question takes no answer and no second dismissal, and each refusal says it was dismissed", async () => {
