@@ -283,6 +283,7 @@ export const outcomeTint = (
     case "running":
       return "running";
     case "Completed · Not met":
+    case "Not met · ruled out":
     case "Ended by operator":
       return "plain";
     case "negative":
@@ -509,12 +510,13 @@ const WRITE_SUMMARY_FIELDS: Record<string, string | undefined> = {
   record_imported_asset: "url",
 };
 
-/** The four the planner may record, for turning a disposition into the panel's words. */
+/** The five the planner may record, for turning a disposition into the panel's words. */
 const DISPOSITIONS: ReadonlySet<string> = new Set([
   "actionable",
   "waiting",
   "no_useful_next_action",
   "objective_met",
+  "ruled_out",
 ]);
 
 /**
@@ -1504,6 +1506,30 @@ export const claimedRecords = (
     }
   }
   return pairWrites(items, results, orderFrom);
+};
+
+/**
+ * The tool a `tool.result` answers, by its reduced name ({@link LiveItem.toolName}).
+ *
+ * The result's own name where the harness gave one — Pi does. Claude Code's `tool_result`
+ * block names the call it answers and never the tool, so its result arrives with a null
+ * name: there the name is the one on the `tool.call` in `items` that shares the result's
+ * {@link LiveItem.callId}, the pairing that field's doc sets. `null` when neither says —
+ * a result with no call id, or one whose call this list no longer holds.
+ *
+ * Code that reacts to "tool X answered" asks this, never the result's `toolName` alone:
+ * matching that field worked on Pi only (round goaldef, review 1 M1).
+ */
+export const toolNameOfResult = (
+  result: Pick<LiveItem, "toolName" | "callId">,
+  items: readonly LiveItem[],
+): string | null => {
+  if (result.toolName !== null) return result.toolName;
+  if (result.callId === null) return null;
+  const call = items.findLast(
+    (item) => item.kind === "tool.call" && item.callId === result.callId,
+  );
+  return call?.toolName ?? null;
 };
 
 /**

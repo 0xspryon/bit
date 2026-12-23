@@ -3,6 +3,8 @@
    * A goal's Overview tab (A9 H1, H1b): the goal's full title with Copy, then **Goal
    * actions** — Pause or Resume, Mark as complete, End goal…, and Archive and Delete drawn
    * disabled — or, once the goal is over, the record of how it finished; then the planner's
+   * (round goaldef: under the title, how the goal ends — "Ends on a finding" and each ending
+   * criterion that is set; and on a planner's close, what it rests on)
    * questions and the notes sent to it (slice 4b); then At a glance and Recent intent
    * changes (slice 5b, `GoalGlance`).
    *
@@ -18,6 +20,7 @@
    */
   import When from "./When.svelte";
   import {
+    GOAL_RULED_OUT_WORDS,
     goalIsOpen,
     goalNeverStarted,
     type GoalOperatorEndStatus,
@@ -36,7 +39,13 @@
     IconPlay,
     IconTrash,
   } from "../icons";
-  import { goalTitle, statusLabel, windDownLine } from "../goalFormat";
+  import {
+    endBasisLines,
+    goalDefinitionRows,
+    goalTitle,
+    statusLabel,
+    windDownLine,
+  } from "../goalFormat";
   import type { App } from "../app.svelte";
 
   let { app }: { app: App } = $props();
@@ -66,6 +75,22 @@
         : "you",
   );
 
+  /**
+   * The planner out of ideas on a running goal (round goaldef): its newest round settled
+   * `no_useful_next_action`, which ends nothing by itself.
+   */
+  let stalled = $derived.by(() => {
+    const round = app.latestPlanRound;
+    if (goal?.status !== "running" || round === undefined) return undefined;
+    if (round.status !== "settled") return undefined;
+    if (round.disposition !== "no_useful_next_action") return undefined;
+    const toward =
+      round.nothingNew === true && round.notMetAfter !== null
+        ? ` (${String(round.nothingNewStreak)} of ${String(round.notMetAfter)} rounds toward Not met)`
+        : "";
+    return `The planner is out of ideas: round ${String(round.number)} found nothing worth doing${toward}. Steer it from the chat, send it a note, or end the goal.`;
+  });
+
   function openEnd(status: GoalOperatorEndStatus): void {
     app.openGoalEnd();
     app.goalEndStatus = status;
@@ -85,6 +110,16 @@
       <h1 class="title">{title}</h1>
       <CopyButton text={title} label="Copy the goal's title" words="Copy" />
     </div>
+
+    <!-- How the goal ends (round goaldef; UAT items 5 and 7): an empty criterion is left out. -->
+    <dl class="definition" aria-label="How this goal ends">
+      {#each goalDefinitionRows(goal) as row (row.label)}
+        <div>
+          <dt>{row.label}</dt>
+          <dd>{row.text}</dd>
+        </div>
+      {/each}
+    </dl>
 
     <section aria-labelledby="goal-actions">
       <h2 id="goal-actions">Goal actions</h2>
@@ -176,6 +211,11 @@
         {#if app.goalPauseDetail !== ""}
           <p class="hint" role="status">{app.goalPauseDetail}</p>
         {/if}
+        {#if stalled !== undefined}
+          <!-- The planner is out of ideas (round goaldef): said here, since that never
+               ends the goal by itself until the rounds in a row run out. -->
+          <p class="wind-down" role="status">{stalled}</p>
+        {/if}
       {:else}
         <div class="record">
           {#if goal.status === "completed_met"}
@@ -185,7 +225,11 @@
           {/if}
           <div class="record-text">
             <p class="record-head">
-              {#if goal.endedBy === "planner" && goal.endedInRound !== null && goal.status === "completed_not_met"}
+              {#if goal.endBasis?.kind === "ruled_out" && goal.endedInRound !== null}
+                <!-- The planner's confident no (round goaldef). -->
+                {GOAL_RULED_OUT_WORDS} · recorded by the planner · round {goal
+                  .endedInRound.number}
+              {:else if goal.endedBy === "planner" && goal.endedInRound !== null && goal.status === "completed_not_met"}
                 Not met · by the planner after {goal.endedInRound
                   .nothingNewRounds ?? 0}
                 {goal.endedInRound.nothingNewRounds === 1
@@ -212,6 +256,10 @@
                 ? "No reason was given."
                 : `“${goal.endReason ?? ""}”`}
             </p>
+            <!-- What the planner's close rests on (round goaldef). -->
+            {#each endBasisLines(goal) as line (line)}
+              <p class="basis">{line}</p>
+            {/each}
             {#if goal.endedBy === "planner" && goal.endedInRound !== null}
               <p class="hint">
                 — Main agent, round {goal.endedInRound.number}. Its rounds are
@@ -436,6 +484,37 @@
   }
   .reason.none {
     color: var(--text-faint);
+  }
+  .basis {
+    margin: 0;
+    color: var(--text-muted);
+    font: 400 12px/17px var(--font-sans);
+    overflow-wrap: anywhere;
+  }
+  /* How the goal ends, under its title: label over text, one entry per row. */
+  .definition {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin: -8px 0 0;
+  }
+  .definition div {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .definition dt {
+    color: var(--text-faint);
+    font: 600 11px/16px var(--font-sans);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .definition dd {
+    margin: 0;
+    color: var(--text-base);
+    font: 400 13px/20px var(--font-sans);
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
   }
   .hint {
     margin: 0;

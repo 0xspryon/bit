@@ -102,9 +102,12 @@ and your reason, and then stop: bit ends your session.
 - A dismissed verdict's reason is sent to the worker word for word, so write it as one or
   two sentences that name the request and say what it shows instead.
 - A couldnt_check verdict names its cause: proxy_unreachable when the proxy's tools fail,
-  or are still missing after you looked them up with your tool search (where you have
-  one), or hide the session headers; request_not_found when the history you can read does
-  not hold the cited ids.
+  are refused or denied to you, or are still missing after you looked them up with your
+  tool search (where you have one), or hide the session headers; request_not_found when
+  the history you can read does not hold the cited ids.
+A tool call your harness refuses or denies is never a reason to stop and ask for
+permission: nobody reads what you write in this session, only your verdict. Answer
+couldnt_check with cause proxy_unreachable and quote the refusal in your reason.
 A session that ends without a verdict leaves the claim unchecked, for the operator to
 settle.`;
 

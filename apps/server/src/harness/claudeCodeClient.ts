@@ -818,6 +818,22 @@ export interface HarnessQuery extends AsyncIterable<SDKMessage> {
     readonly detail?: "summary" | "full";
   }): Promise<ClaudeContextUsage>;
   /**
+   * The session's MCP servers and their tools, as the CLI holds them now (round goaldef):
+   * what {@link readOnlyMcpHook} reads a tool's read-only annotation from. Narrowed to the
+   * fields read. Optional, since a stand-in query in a test need not have it.
+   */
+  mcpServerStatus?(): Promise<
+    readonly {
+      readonly name: string;
+      readonly tools?:
+        | readonly {
+            readonly name: string;
+            readonly annotations?: { readonly readOnly?: boolean | undefined };
+          }[]
+        | undefined;
+    }[]
+  >;
+  /**
    * Moves the live session onto another model, from its next response.
    *
    * The SDK's own doc: "Change the model used for subsequent responses. Only available in
@@ -1212,6 +1228,11 @@ interface SessionRecord {
    * files bit put in its folder (the report reviewer; Follow-ups L).
    */
   readonly readsOwnFolder: boolean;
+  /**
+   * The read-only tools of the operator's MCP servers, as the CLI last listed them
+   * ({@link readOnlyMcpHook}; round goaldef). Empty until a `reads` session calls one.
+   */
+  readOnlyMcpTools: ReadonlySet<string>;
   /** From `createSession`'s `permissions` (its role's entry); absent there is `preapproved`. */
   readonly permissions: RolePermissions;
   /** From `createSession`'s `systemPrompt`: appended to Claude Code's own (slice F). */
@@ -5474,11 +5495,16 @@ export const claudeCodeHarness = (
                    * questions count in Needs you already (the narration bus's `waiting`).
                    */
                   ...(asksOperator(record)
-                    ? {
-                        canUseTool: refuseEveryPrompt,
-                        hooks: { PreToolUse: [answerHook(record)] },
-                      }
+                    ? { canUseTool: refuseEveryPrompt }
                     : {}),
+                  /*
+                   * A checking role reads the operator's proxy (round goaldef, part D): a
+                   * `reads` session's read-only tools of the operator's MCP servers are
+                   * allowed by `readOnlyMcpHook`, which the session's permission mode
+                   * would otherwise refuse unless the operator had written an allow rule
+                   * for each into the instance's settings.
+                   */
+                  ...sessionHooks(record),
                   /*
                    * bit's skills for the role (thin briefing D6): one local plugin each, on
                    * a resume too, since the CLI does not keep them in the transcript. Beside
@@ -5631,6 +5657,7 @@ export const claudeCodeHarness = (
           operatorQuestions: input.operatorQuestions === true,
           fetchesPages: input.fetchesPages === true,
           readsOwnFolder: input.readsOwnFolder === true,
+          readOnlyMcpTools: new Set<string>(),
           permissions: input.permissions?.["claude-code"] ?? "preapproved",
           systemPrompt: input.systemPrompt,
           skills: input.skills ?? [],
@@ -7410,14 +7437,130 @@ export const permissionOptions = (record: {
  * tool search, through which a triager finds the proxy's tools (Claude Code defers MCP
  * tools behind it), and `Read` for a session that reads the files bit put in its folder.
  * No shell, no file edits or writes, no sub-agents, no `Skill` (no bit skill is for these
- * roles). MCP tools are not built-in and are not affected: bit's own and the proxy's stay
- * as the operator's settings and {@link preapprovedTools} allow them. Measured (SDK
- * 0.3.310): `tools: ["ToolSearch"]` offers `ToolSearch` and the MCP tools, nothing else.
+ * roles). MCP tools are not built-in and are not affected: bit's own are allowed by
+ * {@link preapprovedTools}, and of the operator's servers the read-only tools by
+ * {@link readOnlyMcpHook} (round goaldef) and anything else by the operator's settings.
+ * Measured (SDK 0.3.310): `tools: ["ToolSearch"]` offers `ToolSearch` and the MCP tools,
+ * nothing else.
  */
 export const readsTools = (readsOwnFolder: boolean): string[] => [
   ...(readsOwnFolder ? ["Read"] : []),
   "ToolSearch",
 ];
+
+/**
+ * An MCP tool's name as Claude Code spells it to the model and to a hook:
+ * `mcp__<server>__<tool>`, each part with every character outside `[a-zA-Z0-9_-]` replaced
+ * by `_`.
+ */
+const claudeCodeMcpToolName = (server: string, tool: string): string =>
+  `mcp__${server.replace(/[^a-zA-Z0-9_-]/g, "_")}__${tool.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+
+/**
+ * The read-only tools of the MCP servers bit did not register, by the name a call carries:
+ * every tool whose server marks it `readOnlyHint` (the SDK's `annotations.readOnly`). A
+ * server that is not connected lists none; a tool with no hint is not read-only.
+ */
+export const readOnlyMcpToolNames = (
+  servers: readonly {
+    readonly name: string;
+    readonly tools?:
+      | readonly {
+          readonly name: string;
+          readonly annotations?: { readonly readOnly?: boolean | undefined };
+        }[]
+      | undefined;
+  }[],
+  own: ReadonlySet<string>,
+): ReadonlySet<string> =>
+  new Set(
+    servers
+      .filter((server) => !own.has(server.name))
+      .flatMap((server) =>
+        (server.tools ?? [])
+          .filter((tool) => tool.annotations?.readOnly === true)
+          .map((tool) => claudeCodeMcpToolName(server.name, tool.name)),
+      ),
+  );
+
+/** How long {@link readOnlyMcpHook} waits for the CLI's list of MCP servers. */
+const MCP_STATUS_TIMEOUT_MS = 5_000;
+
+/**
+ * Lets a `reads` session call the read-only tools of the operator's MCP servers (round
+ * goaldef, part D; UAT item 5c).
+ *
+ * **What it fixes.** A triager, a report reviewer, a butler and a challenger run under
+ * `dontAsk`, where a call needs an allow rule. bit pre-approves its own servers
+ * ({@link preapprovedTools}) and names no proxy tool, so the proxy's tools ran only if the
+ * operator had written allow rules for them into the instance's `settings.json` — which
+ * nothing asked for. Seen in the operator's own run (2026-12-21, Haiku 4.5, three triage
+ * runs): the triager found `mcp__caido__caido_get_request` through the tool search, the
+ * call was denied "because Claude Code is running in don't ask mode", the denial told the
+ * model to stop and explain to the user, and its session ended without a verdict. A worker
+ * runs `full`, so the same proxy worked for it.
+ *
+ * **What it allows.** A `PreToolUse` hook on `mcp__.*` that answers `allow` for a tool the
+ * CLI lists as read-only on a server bit did not register, and gives no decision for
+ * anything else — so a tool that sends, replays or edits stays refused as before, the
+ * operator's deny rules still win (a hook's `allow` does not override one), and an allow
+ * rule of the operator's keeps working. It is Pi's rule for the same roles, where bit's
+ * gate lets through "MCP tools whose server says `readOnlyHint: true`" (Follow-ups H). bit
+ * still names no proxy and no tool: the server's own annotation decides.
+ *
+ * The list is asked of the CLI (`mcpServerStatus()`) when a tool it does not yet know is
+ * called, since a server may connect after the session starts, and kept on the record. A
+ * list that cannot be read in {@link MCP_STATUS_TIMEOUT_MS} gives no decision: the call is
+ * then judged as it was before this hook existed.
+ */
+const readOnlyMcpHook = (record: SessionRecord): HookCallbackMatcher => ({
+  matcher: "mcp__.*",
+  hooks: [
+    async (hookInput) => {
+      if (hookInput.hook_event_name !== "PreToolUse") return {};
+      const tool = hookInput.tool_name;
+      if (!tool.startsWith("mcp__")) return {};
+      if (!record.readOnlyMcpTools.has(tool)) {
+        const read = record.query?.mcpServerStatus?.();
+        if (read === undefined) return {};
+        const servers = await Promise.race([
+          read.catch(() => undefined),
+          new Promise<undefined>((resolve) =>
+            setTimeout(() => resolve(undefined), MCP_STATUS_TIMEOUT_MS),
+          ),
+        ]);
+        if (servers === undefined) return {};
+        record.readOnlyMcpTools = readOnlyMcpToolNames(
+          servers,
+          new Set(Object.keys(record.mcpServers)),
+        );
+      }
+      return record.readOnlyMcpTools.has(tool)
+        ? {
+            hookSpecificOutput: {
+              hookEventName: "PreToolUse",
+              permissionDecision: "allow",
+              permissionDecisionReason:
+                "a read-only tool of the operator's MCP server, allowed for a checking role",
+            },
+          }
+        : {};
+    },
+  ],
+});
+
+/**
+ * The `PreToolUse` hooks of a session's `query()`: the operator's answers for a question
+ * session ({@link answerHook}) and the read-only MCP tools of a `reads` one
+ * ({@link readOnlyMcpHook}). Absent, not empty, when the session has neither.
+ */
+const sessionHooks = (record: SessionRecord): Pick<Options, "hooks"> => {
+  const matchers = [
+    ...(asksOperator(record) ? [answerHook(record)] : []),
+    ...(record.permissions === "reads" ? [readOnlyMcpHook(record)] : []),
+  ];
+  return matchers.length === 0 ? {} : { hooks: { PreToolUse: matchers } };
+};
 
 /**
  * The tools a question session is not offered, though registering {@link refuseEveryPrompt}

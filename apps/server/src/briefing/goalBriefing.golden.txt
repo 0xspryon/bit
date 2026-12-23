@@ -8,6 +8,8 @@ Target: target-1
 Goal: goal-1
 Objective (the broad aim, NOT settled by any single observation below):
   Find where the shop's checkout trusts the client.
+How this goal ends:
+  Ends on a finding: yes. It closes met only on an accepted finding.
 
 ## Why this round started and what changed
 

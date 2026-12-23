@@ -997,6 +997,15 @@ export const goalViewOf = (
   goalId: goal.goalId,
   targetId: goal.targetId,
   title: goal.title,
+  // The definition (round goaldef): an unset criterion is left out, everywhere.
+  endsOnFinding: goal.endsOnFinding,
+  ...(goal.positiveCriterion === null
+    ? {}
+    : { positiveCriterion: goal.positiveCriterion }),
+  ...(goal.negativeCriterion === null
+    ? {}
+    : { negativeCriterion: goal.negativeCriterion }),
+  ...(goal.endBasis === null ? {} : { endBasis: goal.endBasis }),
   status: goal.status,
   createdAt: goal.createdAt,
   startedAt: goal.startedAt,
@@ -4036,6 +4045,14 @@ const fleetHandlers = HttpApiBuilder.group(
                 goalId,
                 title: payload.title,
                 settingsFrom: payload.settingsFrom ?? "defaults",
+                // The definition (round goaldef): ticked unless the form unticked it.
+                endsOnFinding: payload.endsOnFinding ?? true,
+                ...(payload.positiveCriterion === undefined
+                  ? {}
+                  : { positiveCriterion: payload.positiveCriterion }),
+                ...(payload.negativeCriterion === undefined
+                  ? {}
+                  : { negativeCriterion: payload.negativeCriterion }),
               },
             );
             return yield* store.loadGoal(goalId);

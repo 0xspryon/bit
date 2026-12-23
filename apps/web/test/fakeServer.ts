@@ -494,6 +494,7 @@ export const goalView = (over: Partial<GoalView> = {}): GoalView => ({
     rejected: 0,
   },
   endedInRound: null,
+  endsOnFinding: true,
   pinned: false,
   attention: { needed: false, reasons: [] },
   openPlannerQuestions: 0,

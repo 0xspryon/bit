@@ -195,6 +195,45 @@ const answeredCalls = (
   });
 };
 
+/** How much of a refusal's own text {@link refusedLastCall} quotes. */
+const REFUSAL_QUOTE_CHARS = 200;
+
+/**
+ * Why a check's session ended with no verdict, when its messages say (round goaldef, part
+ * D): its last tool call came back refused, denied or failed, and it called nothing after.
+ * Read live in the operator's run of 2026-12-21: two Haiku triagers were denied their proxy
+ * read by Claude Code ("Permission to use mcp__caido__caido_get_request has been denied
+ * because Claude Code is running in don't ask mode"), stopped to ask for the permission,
+ * and the claim read only "ended without a verdict". The words are appended to that
+ * reason, so the operator sees what to fix; empty when the last call succeeded or the
+ * session made none.
+ */
+export const refusedLastCall = (messages: readonly MessageEntry[]): string => {
+  const last = answeredCalls(messages).at(-1);
+  if (last === undefined || !last.failed) return "";
+  const said = last.output.replace(/\s+/g, " ").trim();
+  return `; its last tool call${last.tool === undefined ? "" : ` (${last.tool})`} was refused or failed${
+    said === ""
+      ? ""
+      : `: "${said.length > REFUSAL_QUOTE_CHARS ? `${said.slice(0, REFUSAL_QUOTE_CHARS)}…` : said}"`
+  }`;
+};
+
+/**
+ * {@link refusedLastCall} for a session whose messages are still to be read: empty when
+ * the read fails or takes longer than a verdict call's own read may.
+ */
+export const whyNoVerdict = (
+  read: Effect.Effect<readonly MessageEntry[], HarnessFailure>,
+): Effect.Effect<string> =>
+  read.pipe(
+    Effect.timeoutOption(MESSAGES_READ_TIMEOUT),
+    Effect.map((messages) =>
+      Option.isSome(messages) ? refusedLastCall(messages.value) : "",
+    ),
+    Effect.catch(() => Effect.succeed("")),
+  );
+
 /** The session's calls that succeeded ({@link answeredCalls} not marked failed). */
 const succeededCalls = (
   messages: readonly MessageEntry[],

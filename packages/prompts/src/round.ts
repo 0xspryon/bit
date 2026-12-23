@@ -421,7 +421,26 @@ export const ROUND_OUTPUT_FORMAT = `5. Resolve every note the briefing lists (no
    'no_useful_next_action' are the answers for that, and they are answers. When no
    stage drafted anything new and nothing is worth running, say so with
    no_useful_next_action and give your reason in one paragraph: rounds in a row that
-   find nothing new finish the goal as not met.`;
+   find nothing new finish the goal as not met.
+
+   ENDING THE GOAL. The briefing's head says how this goal ends: whether it ends on a
+   finding, and the operator's criteria for a confident positive and a confident
+   negative, when they set any. Two dispositions end it. Each states its basis, and
+   that basis is checked before anything is recorded:
+   - objective_met: the objective is established. On a goal that ENDS ON A FINDING,
+     only an accepted finding closes it, and a positive observation is not one. When
+     a positive establishes the objective, open a finding intent on it
+     (create_finding_intent) and record 'waiting'; once its finding is accepted,
+     record objective_met naming it in finding_ids. On a KNOWLEDGE goal (it does not
+     end on a finding), name the findings, or say in no_finding_reason why it is met
+     with none, and cite the observations that establish it in observation_ids.
+   - ruled_out: the objective's answer is a confident no. Cite the goal's own negative
+     observations in observation_ids. It is refused while an intent of the goal is
+     open or claimed, or a positive of the goal is not settled. In the rationale, list
+     the paths covered and anything left untested, with why.
+   When the goal gives a criterion for the close you record, say in the rationale how
+   the cited evidence satisfies it. Where it gives none, the judgement is yours.
+   no_useful_next_action is not an ending: it says you are out of ideas.`;
 
 /** The directive section, when a round was opened to carry out the goal agent's instruction. */
 export const directiveBlock = (directive: string): string =>

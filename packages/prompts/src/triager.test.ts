@@ -202,7 +202,12 @@ describe("the proxy's tools are looked up before they are called gone (Follow-up
 
   test("proxy_unreachable means the tools fail or are still missing after the lookup, in the protocol, the tool and the default persona", () => {
     expect(TRIAGER_PROTOCOL).toContain(
-      "proxy_unreachable when the proxy's tools fail,\n  or are still missing after you looked them up with your tool search (where you have\n  one)",
+      "proxy_unreachable when the proxy's tools fail,\n  are refused or denied to you, or are still missing after you looked them up with your\n  tool search (where you have one)",
+    );
+    // A refused call ends in a verdict, never in a request for permission (round goaldef,
+    // part D): two Haiku triagers stopped to ask after Claude Code denied their proxy read.
+    expect(TRIAGER_PROTOCOL).toContain(
+      "A tool call your harness refuses or denies is never a reason to stop and ask for\npermission: nobody reads what you write in this session, only your verdict. Answer\ncouldnt_check with cause proxy_unreachable and quote the refusal in your reason.",
     );
     expect(SUBMIT_VERDICT_DESCRIPTION).toContain(
       "'proxy_unreachable' when the\nproxy's tools fail, are still missing after you looked them up with your tool search\n(where you have one)",

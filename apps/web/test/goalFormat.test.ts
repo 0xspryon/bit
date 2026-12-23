@@ -12,6 +12,11 @@ import {
   attemptCompactionLine,
   attemptStateLabel,
   clockLeft,
+  dispositionLabel,
+  endBasisLines,
+  goalDefinitionLine,
+  goalDefinitionRows,
+  goalStatusLabel,
   hasUnknownOutcome,
   notRunnableBecause,
   outcomeSentence,
@@ -570,6 +575,77 @@ describe("a parked worker whose run did not end by itself (Follow-ups F, R2-n1)"
     );
     expect(parkedTurnWords("failed")).toBe(
       "This turn failed while its report was checked, and bit parked the attempt.",
+    );
+  });
+});
+
+describe("a goal's definition and how a planner's close reads (round goaldef)", () => {
+  test("the definition's rows and its one line leave an empty criterion out", () => {
+    const plain = { endsOnFinding: true } as const;
+    expect(goalDefinitionRows(plain).map((row) => row.label)).toEqual([
+      "Ends on a finding",
+    ]);
+    expect(goalDefinitionLine(plain)).toBe("Ends on a finding");
+    const knowledge = {
+      endsOnFinding: false,
+      positiveCriterion: "",
+      negativeCriterion: "Every variant was tried.",
+    } as const;
+    expect(goalDefinitionRows(knowledge).map((row) => row.label)).toEqual([
+      "Ends on a finding",
+      "End as a confident negative when",
+    ]);
+    expect(goalDefinitionLine(knowledge)).toBe(
+      "Knowledge goal · Negative when: Every variant was tried.",
+    );
+  });
+
+  test("Not met reads ruled out only when the planner's basis says so", () => {
+    expect(goalStatusLabel({ status: "completed_not_met" })).toBe(
+      "Completed · Not met",
+    );
+    expect(
+      goalStatusLabel({
+        status: "completed_not_met",
+        endBasis: { kind: "ruled_out", findingIds: [], observationIds: ["o"] },
+      }),
+    ).toBe("Not met · ruled out");
+    expect(goalStatusLabel({ status: "running" })).toBe("Running");
+  });
+
+  test("a close's basis: the findings, no finding with why, or the negatives; then the criterion", () => {
+    expect(endBasisLines({})).toEqual([]);
+    expect(
+      endBasisLines({
+        endBasis: {
+          kind: "no_finding",
+          findingIds: [],
+          observationIds: [],
+          noFindingReason: "The key is the account id.",
+          criterion: "The key is named.",
+        },
+      }),
+    ).toEqual([
+      "Basis: no finding. The key is the account id.",
+      "Criterion satisfied: The key is named.",
+    ]);
+    expect(
+      endBasisLines({
+        endBasis: {
+          kind: "finding",
+          findingIds: ["F-1", "F-2"],
+          observationIds: [],
+        },
+      }),
+    ).toEqual(["Basis: 2 findings (F-1, F-2)"]);
+  });
+
+  test("out of ideas is said as that, and ruled out says it ended the goal", () => {
+    expect(dispositionLabel("no_useful_next_action")).toBe(
+      "Out of ideas: nothing worth doing here",
+    );
+    expect(dispositionLabel("ruled_out")).toBe(
+      "Ruled out — this ended the goal as not met",
     );
   });
 });

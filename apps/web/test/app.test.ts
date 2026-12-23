@@ -1495,6 +1495,8 @@ describe("goals", () => {
     expect(sent?.args[2]).toEqual({
       title: "Can the limiter be bypassed?",
       settingsFrom: "defaults",
+      // Ticked unless the operator unticks it; no criterion is sent when none was typed.
+      endsOnFinding: true,
     });
     expect(app.goalDialogOpen).toBe(false);
     expect(app.goals.map((goal) => goal.goalId)).toEqual([

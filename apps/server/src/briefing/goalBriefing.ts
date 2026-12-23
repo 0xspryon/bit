@@ -66,6 +66,7 @@ import {
   type OpenQuestion,
   type RunningAttemptBrief,
   type SurfaceStructureNode,
+  goalDefinitionLines,
   questionsSummary,
 } from "@bit/contracts";
 import { literalDefault } from "@bit/env";
@@ -621,6 +622,15 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
     targetId: goal.targetId,
     goalId: goal.goalId,
     title: goal.title,
+    // How it ends (round goaldef): read from the goal as it stands now, so an edit reaches
+    // the next round.
+    endsOnFinding: goal.endsOnFinding,
+    ...(goal.positiveCriterion === null
+      ? {}
+      : { positiveCriterion: goal.positiveCriterion }),
+    ...(goal.negativeCriterion === null
+      ? {}
+      : { negativeCriterion: goal.negativeCriterion }),
     preparedAtSequence: sequence,
     intents: briefedIntents,
     index,
@@ -686,6 +696,26 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
 });
 
 /**
+ * How the goal ends, under its objective (round goaldef; UAT items 5 and 7): whether it
+ * ends on a finding, and each ending criterion the operator set — an empty one is left
+ * out. What `record_round_disposition` checks a close against is the first line; the
+ * criteria are the operator's words for the planner to judge by.
+ */
+const renderGoalEnding = (
+  briefing: Pick<
+    GoalBriefing,
+    "endsOnFinding" | "positiveCriterion" | "negativeCriterion"
+  >,
+): readonly string[] => [
+  `How this goal ends:`,
+  ...goalDefinitionLines({
+    endsOnFinding: briefing.endsOnFinding ?? true,
+    positiveCriterion: briefing.positiveCriterion ?? null,
+    negativeCriterion: briefing.negativeCriterion ?? null,
+  }).map((line) => `  ${line.replaceAll("\n", "\n    ")}`),
+];
+
+/**
  * Renders a goal briefing as the text a planner round receives, in the operator's order
  * (goal port G2, thin briefing 2): the goal, why and what changed; the work; the
  * observations, one line each; the API structure; then the preparation status.
@@ -712,6 +742,7 @@ export const renderGoalBriefing = (
     `Goal: ${briefing.goalId}`,
     `Objective (the broad aim, NOT settled by any single observation below):`,
     `  ${briefing.title}`,
+    ...renderGoalEnding(briefing),
   ];
 
   // 1. Why this round started and what changed, when the caller has it.

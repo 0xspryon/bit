@@ -1301,6 +1301,10 @@ const endpoint = Layer.unwrap(
             // share one.
             messageWorker: Context.get(shared, GoalCriticalActions).messageNow,
             requestCritical: Context.get(shared, GoalCriticalActions).request,
+            // `edit_goal`'s confirmation (round goaldef): whether the operator has spoken
+            // to the session since a change was proposed, from this graph's conversations.
+            operatorInputs: Context.get(shared, GoalConversations)
+              .operatorInputs,
           }),
         ),
         /**

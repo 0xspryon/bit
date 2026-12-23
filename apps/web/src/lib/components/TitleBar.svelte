@@ -38,7 +38,7 @@
     IconTheme,
     IconWarning,
   } from "../icons";
-  import { attentionLine, goalTitle, statusLabel } from "../goalFormat";
+  import { attentionLine, goalStatusLabel, goalTitle } from "../goalFormat";
   import { navGlyphs } from "../navGlyphs";
   import { crumbMeter } from "../crumbMeter";
   import { modelNameIn, modelWithOptions } from "../modelNames";
@@ -638,7 +638,7 @@
                     {:else if row.status === "completed_met"}
                       <IconCheck width="10" height="10" />
                     {/if}
-                    {statusLabel(row.status)}
+                    {goalStatusLabel(row)}
                   </span>
                 {/if}
               </button>
@@ -759,6 +759,7 @@
       -->
       <GoalStatusChip
         status={goal.status}
+        label={goalStatusLabel(goal)}
         windingDown={goal.windDown != null}
       />
     {/if}
