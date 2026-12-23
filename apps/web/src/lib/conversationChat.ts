@@ -308,7 +308,7 @@ export const historyOf = (
  *
  * `tally` is the server's count of what the session wrote, kept apart from `items` on
  * purpose: a reloaded tab holds records but not the calls that made them, so a figure
- * derived from what is on screen would disagree with the Assets page.
+ * derived from what is on screen would disagree with the Scope page.
  */
 export interface ConversationSession<
   Tally extends ConversationTally = ConversationTally,

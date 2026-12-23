@@ -284,14 +284,14 @@ export const realCountdown: Countdown = {
  * `new-target` is new, and it is a screen rather than a flag because A3 turns the New
  * target **dialog** into a **page**: the folder browser becomes the only remaining modal.
  * (It also carried the program links and the "Loading the scope" panel until A6 moved the
- * importer to the Assets page; that is {@link ImporterPhase}'s page, inside a target.)
+ * importer to the Scope page; that is {@link ImporterPhase}'s page, inside a target.)
  */
 export type Screen = "connect" | "welcome" | "target" | "new-target";
 /**
  * What the Auto-load page is doing.
  *
  * `form` and `importing` are two views of one page, which was A3's C1 and C2 on the
- * create-target page and is now the Assets page's Auto-load sub-page. They are a state on
+ * create-target page and is now the Scope page's Auto-load sub-page. They are a state on
  * the page rather than two pages because the crumbs, the rail and the page frame do not
  * change between them — only the body does.
  */
@@ -1109,7 +1109,7 @@ export class App {
   /**
    * The open target's importer sessions as the server indexes them, newest first.
    *
-   * What the Auto-load page's session list and the Scope tab's "last session" strip both
+   * What the Auto-load page's session list and the Scope page's "last session" strip both
    * read. **Kept on a failed read** rather than cleared: the strip and the list are
    * conveniences for finding a session again, a stale pointer is still a pointer to the
    * same target, and a transient failure that blanked them would make an operator think the
@@ -1129,7 +1129,7 @@ export class App {
       : undefined,
   );
 
-  /* The Add an entry form, on the Scope tab */
+  /* The Add an entry form, on the Scope page */
   entryEffect = $state<"in" | "out">("in");
   entryKind = $state<ScopeKind>("subtree");
   entryValue = $state("");
@@ -1154,7 +1154,7 @@ export class App {
    */
   scopeEntryToRemove = $state("");
   /**
-   * Whether the panel holding the block the agent is given is open on the Scope tab.
+   * Whether the panel holding the block the agent is given is open on the Scope page.
    *
    * Held here with the tab it belongs to rather than in the screen, so that a test can
    * open it: the markup tests render on the server, where no click can.
@@ -2166,7 +2166,7 @@ export class App {
   /* ── The Auto-load page (A6 D1, D13) ──────────────────────────────────────── */
 
   /**
-   * Whether the open target's Auto-load page is showing, in place of its Assets page.
+   * Whether the open target's Auto-load page is showing, in place of its Scope page.
    *
    * **A page, not a dialog**, and not a screen either: it is a sub-page of the Assets
    * section, the way an open goal is of Goals, so the rail, the crumbs and the live dock
@@ -2360,7 +2360,7 @@ export class App {
    * The error toast for an import that produced nothing, or could not start.
    *
    * Per D15 this is **not** an error state: the operator is moved on to the target's
-   * Assets screen and told in a toast, because the target was created and is entirely
+   * Scope page and told in a toast, because the target was created and is entirely
    * usable with no scope — the same state as a target created with no links at all.
    * Keeping someone on a dead progress panel to contemplate a failure they cannot fix from
    * there would be worse.
@@ -2592,7 +2592,7 @@ export class App {
     // Cleared before the read, like the counts: between two targets the only honest
     // answer is "reading", and the previous target's objectives must not be on screen.
     this.#clearGoals();
-    // Cleared for the same reason the goals are, and *not* read here: the Assets screen is
+    // Cleared for the same reason the goals are, and *not* read here: the Scope page is
     // one section of several and the operator lands on Goals. Reading the estate of every
     // target they open would spend a request per open on a screen they may never go to.
     // `toSection` asks for it when they do.
@@ -3227,7 +3227,7 @@ export class App {
    *
    * A failed read is silent and keeps what the page already holds (see
    * {@link importerIndex}): the index is how an operator finds a session again, and nothing
-   * about the Assets screen is wrong because it could not be listed.
+   * about the Scope page is wrong because it could not be listed.
    */
   async loadImporterSessions(id: string) {
     if (this.viewTargetId !== id) return;
@@ -3899,7 +3899,7 @@ export class App {
        *
        * **The fallback is the Agent sessions list, which is not the nearest page in the
        * path.** `/t/<id>/assets` is; `parsePath` sends a chat path with no session there,
-       * and the Assets page is what the Auto-load page sits on. But it has nothing to say
+       * and the Scope page is what the Auto-load page sits on. But it has nothing to say
        * about conversations, and the question this link asked was which conversations this
        * target has. The Agent sessions list is the page that answers it, so that is the
        * nearest place that exists *in the sense D5 means* — somewhere the operator can
@@ -6162,7 +6162,7 @@ export class App {
    * binding for a word, and the comment that says what they are costs nothing.
    *
    * **It starts no import and asks nothing about one.** A target is made from a folder, a
-   * name and a note; the importer is the Assets page's ({@link openImporter}).
+   * name and a note; the importer is the Scope page's ({@link openImporter}).
    */
   openNewTarget() {
     // Coming here from inside a target can mean coming from its Auto-load page, whose panel
@@ -6710,7 +6710,7 @@ export class App {
     this.createState = "creating";
     this.createDetail = "";
     // A folder, a name and a note — and no program links. The importer is started from the
-    // Assets page, against the target this call is about to register (A6 D1).
+    // Scope page, against the target this call is about to register (A6 D1).
     const call = await this.client.createTarget(this.serverUrl, {
       workspacePath: this.dialogChosen,
       name: this.dialogName,
@@ -6792,7 +6792,7 @@ export class App {
     this.createState = "idle";
     this.select(created.id);
 
-    // Straight to the target. It has no scope, and the Assets page is where it says so and
+    // Straight to the target. It has no scope, and the Scope page is where it says so and
     // offers to load one (A6 D1) — creating a target no longer starts an import, so there
     // is no panel to hand the page to.
     this.screen = "target";
@@ -6891,7 +6891,7 @@ export class App {
    *
    * **A toast and a move to Assets, when it wrote nothing** (D15). Every link failing is
    * not an error state: the target is untouched and usable, with whatever scope it had,
-   * and the Assets screen already says what that means ("No scope authored for this
+   * and the Scope page already says what that means ("No scope authored for this
    * target", when it has none). Keeping someone on a dead progress panel to contemplate a
    * failure they cannot fix from there would be worse.
    *
@@ -6916,7 +6916,7 @@ export class App {
     this.openAssetsFor(view.targetId);
   }
 
-  /** Opens a target on its Assets screen. Where all three of the panel's exits lead. */
+  /** Opens a target on its Scope page. Where all three of the panel's exits lead. */
   openAssetsFor(targetId: string) {
     this.stopWatchingImport();
     this.folderPickerOpen = false;
@@ -8514,15 +8514,15 @@ export const scenarios: Scenario[] = [
     },
   })),
   // Its own group: the A6 Auto-load nine are the importer page's states, and each of those
-  // mounts the chat. These two are the Assets screen that leads to it, with and without
+  // mounts the chat. These two are the Scope page that leads to it, with and without
   // entries: D1 draws the strip on both, and moves the primary button into the header once
   // there are entries.
   ...(
     [
-      ["importer-strip", "D1 · Assets, an earlier session to continue", []],
+      ["importer-strip", "D1 · Scope, an earlier session to continue", []],
       [
         "importer-strip-entries",
-        "D1 · Assets with entries, the same strip",
+        "D1 · Scope with entries, the same strip",
         [
           ["in", "subtree", "acme.com", "imported"],
           ["in", "host", "api.acme.com", "imported"],
@@ -8532,7 +8532,7 @@ export const scenarios: Scenario[] = [
     ] as const
   ).map(([id, label, entries]): Scenario => ({
     id,
-    group: "A6 Assets",
+    group: "A6 Scope",
     label,
     apply: (a) => {
       a.reset();

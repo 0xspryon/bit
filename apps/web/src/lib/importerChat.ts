@@ -1,6 +1,6 @@
 /**
  * The importer's own parts of its chat: what only an import has (the entries and assets a
- * session wrote, the pages a message made citable, the Scope tab and the Estate), its words
+ * session wrote, the pages a message made citable, the Scope page and the Surface graph), its words
  * for the generic turn notes, and its binding of the generic turn builder.
  *
  * Everything else a chat does — the turns, the replay/live merge, the queued, taken and
@@ -236,7 +236,7 @@ export const indexedSession = (
 });
 
 /**
- * The Assets screen's strip about the target's last importer session (A6 D1).
+ * The Scope page's strip about the target's last importer session (A6 D1).
  *
  * Three sentences, all about what the session did and none about what it said: still
  * running, wrote nothing, or wrote this much. "Ended" is only said of a session this server

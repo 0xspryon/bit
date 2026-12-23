@@ -1211,7 +1211,7 @@ const settingsRefusal = (targetId: string) =>
   });
 
 /**
- * One stored asset as the Assets screen reads it.
+ * One stored asset as the Surface graph reads it.
  *
  * Field by field rather than by spreading the row, for `goalView`'s reason: the store
  * describes a table and the contract describes a screen, and this is where a divergence
@@ -2792,7 +2792,7 @@ const fleetHandlers = HttpApiBuilder.group(
        * The Auto-load page's write, and `createTarget`'s import step lifted out of it: the
        * same `importer.start`, on the same inputs, so an import started here is
        * indistinguishable from one started at creation. What changed is only who asks and
-       * when — the operator, from the Assets page, with the target open.
+       * when — the operator, from the Scope page, with the target open.
        *
        * The target is checked with {@link openableTarget}, the check every other write to a
        * target's database goes through, so this refuses for the reasons reading the target
@@ -3760,7 +3760,7 @@ const fleetHandlers = HttpApiBuilder.group(
        * **No scope filtering, and that is the behaviour rather than an omission.** An
        * asset no in-scope entry covers is returned like any other. Hiding it is what the
        * design's goals rule out — a discovery is recorded, kept, displayed and labelled —
-       * and a route that dropped rows would make the Assets screen quietly disagree with
+       * and a route that dropped rows would make the Surface graph quietly disagree with
        * `counts.assets`.
        */
       assets: Effect.fn(function* ({ params }) {

@@ -394,7 +394,7 @@
     The import's error toast (D15).
 
     Every link failing is not an error state *for the target*: the operator has already been
-    moved on to its Assets screen by the time this shows, and this says why. It is the one
+    moved on to its Scope page by the time this shows, and this says why. It is the one
     toast in the application, and it is here rather than in a screen because the screen it
     belongs to is not the screen that raised it.
 

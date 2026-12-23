@@ -66,9 +66,9 @@
  *
  * **Every link failing is not an error state either.** The import settles `finished` with
  * nothing written, the browser shows an error toast, and the operator lands on the
- * target's Assets screen. The target was created and is entirely usable; it simply has no
+ * target's Scope page. The target was created and is entirely usable; it simply has no
  * scope yet, which is the same state as a target created with no links at all — and the
- * Assets screen already says what that means. Keeping someone on a dead progress panel to
+ * Scope page already says what that means. Keeping someone on a dead progress panel to
  * contemplate a failure they cannot fix from there would be worse.
  *
  * So {@link ScopeImporter.start} has `never` on its error channel. Every way an import can

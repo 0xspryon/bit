@@ -15496,8 +15496,8 @@ const makeStore = Effect.fnUntraced(function* () {
     /**
      * How many separate import operations have recorded this asset (D14).
      *
-     * **The other half of "how did this come to be known", and without it the Estate
-     * screen reads an imported asset as an absence.** `discoveries: 0` with a null first
+     * **The other half of "how did this come to be known", and without it the
+     * Surface graph reads an imported asset as an absence.** `discoveries: 0` with a null first
      * attempt is exactly right for a host the importer read off a program page — there was
      * no attempt, because the importer runs before any exist — but a screen that has only
      * those two fields can say nothing better than "no recorded discovery", which is a
@@ -15579,7 +15579,7 @@ const makeStore = Effect.fnUntraced(function* () {
    * {@link ASSET_OBSERVATIONS_BOUND}, newest first, each row carrying how many that asset
    * and relation hold in all. Bounded here (goal port G2, G1 review L5): a login endpoint
    * every observation `used` would otherwise ship every link on each `list_assets` call and
-   * each Assets view load. One statement over the edge table's asset index.
+   * each read of the Surface graph's assets. One statement over the edge table's asset index.
    */
   const selectAssetObservations = SqlSchema.findAll({
     Request: Schema.Struct({ targetId: Schema.String, bound: Schema.Finite }),

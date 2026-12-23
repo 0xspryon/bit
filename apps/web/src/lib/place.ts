@@ -245,7 +245,7 @@ export type Place =
     }
   /**
    * The Auto-load page on its empty session, before a first message gives it an id (U8):
-   * `/t/<id>/assets/chat`. A place of its own rather than the Assets page it sits on, so
+   * `/t/<id>/assets/chat`. A place of its own rather than the Scope page it sits on, so
    * opening the importer, "Start a new session", a reload and Back all keep the operator on
    * the importer. It names no session — there is none yet — so a reload opens an empty one.
    */
@@ -1044,7 +1044,7 @@ export const applyPlace = (app: App, place: Place): Promise<void> => {
        * The importer on an empty session (U8). Already on the importer with an empty session
        * on screen — a Back from the session a first message opened — is that session kept,
        * draft and all, rather than a second blank one; anywhere else opens the page fresh,
-       * as the Scope tab's "Auto-load…" does.
+       * as the Scope page's "Auto-load…" does.
        */
       if (app.importerOpen && app.viewTargetId === place.targetId) {
         app.importer.start();

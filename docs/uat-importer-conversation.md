@@ -47,7 +47,7 @@ look like a broken importer.
 
 ## 1 · Scope by hand, as the baseline
 
-1. Open a target → **Assets** → **Scope**.
+1. Open a target → **Scope** in the rail.
 2. On an empty target you should see **"No scope authored for this target"**, with
    _Auto-load scope…_ and _Add an entry by hand_.
 3. Press _Add an entry by hand_. ✅ The **Add an entry** bar opens under the empty state
@@ -56,10 +56,9 @@ look like a broken importer.
    - ✅ A row appears under **IN SCOPE** reading `atlassian.com` · `and every subdomain`.
    - ✅ **OUT OF SCOPE** reads `0 entries` and `None.`
 4. Add `id.atlassian.com` the same way. ✅ `IN SCOPE 2 entries`.
-5. **Alignment check.** The page title, its subtitle, the `Estate | Scope` toggle, both section
-   labels, `None.`, and the entry values should all sit on **one left edge**. The entry rows'
-   hover highlight extends further left than their text on purpose — the _text_ is what must
-   line up. Check at a tablet width and a wide window, with the side panel shown and hidden.
+5. **Alignment check.** The page title, its subtitle, both section labels, `None.`, and the
+   entry values should all sit on **one left edge**. The entry rows' hover highlight extends
+   further left than their text on purpose — the _text_ is what must line up. Check at a tablet width and a wide window, with the side panel shown and hidden.
 6. Delete one entry. ✅ A confirm dialog names the entry and says what removing it means.
    ✅ Focus stays on the list rather than jumping to the page body.
 
@@ -70,7 +69,7 @@ look like a broken importer.
 
 ## 2 · Opening a conversation
 
-1. **Assets → Scope → Auto-load scope…**
+1. **Scope → Auto-load scope…** (**Auto-load…** once there are entries)
 2. ✅ The page reads _"Load the scope for &lt;target&gt;"_ and offers to read a program page or
    take a pasted statement of work.
 3. ✅ A model chip shows the resolved model, e.g. `openai/gpt-5.6-luna` on a Pi instance.
@@ -110,7 +109,7 @@ look like a broken importer.
    - ✅ Asking it to add the same entry twice gives a second row reading **"already in scope …
      nothing changed"** — and the rows after it still show their own receipts rather than
      shifting by one.
-6. Open **Assets → Scope**. ✅ The entries the agent wrote are there, marked as imported.
+6. Open **Scope**. ✅ The entries the agent wrote are there, marked as imported.
 7. ✅ An entry **you** typed in part 1 does **not** appear in the importer's chat. Records are
    filed by import, and a hand-authored entry belongs to none.
 
@@ -123,8 +122,8 @@ look like a broken importer.
    opener's framing is trimmed off.
 3. ✅ No message appears twice across the replay/live boundary.
 4. ✅ A note says the prose comes from the harness and may be deleted by it, and that what the
-   importer _wrote_ is durable and on the Scope tab.
-5. Go back to **Assets → Scope**. ✅ A strip names the last importer session, when it was, and
+   importer _wrote_ is durable and on the Scope page.
+5. Go back to **Scope**. ✅ A strip names the last importer session, when it was, and
    what it did, with **Continue that session**.
 6. Click it. ✅ You land in that conversation.
 

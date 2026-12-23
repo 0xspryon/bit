@@ -1,6 +1,6 @@
 /**
- * Seeds one target with a discovered estate and an authored scope, so the Assets screen
- * has something to show.
+ * Seeds one target with discovered assets and an authored scope, so the Surface graph and
+ * the Scope page have something to show.
  *
  * ```sh
  * cd apps/server
@@ -9,14 +9,15 @@
  * bun run dev
  * ```
  *
- * Open the target it names, then **Assets** in the rail. The Estate tab shows the three
- * scope states — in scope, excluded on purpose, covered by nothing — and the Scope tab
- * shows the two authored lists beside the block an agent would actually be given.
+ * Open the target it names, then **Surface graph** in the rail: its rows show the three
+ * scope states — in scope, excluded on purpose, covered by nothing. **Scope** in the rail
+ * shows the two authored lists, and the block an agent would actually be given.
  *
  * ## Why a fixture and not a test
  *
  * Every property this seeds is already asserted somewhere — `scopeStore.test.ts` for the
- * ladder, `browserApi.test.ts` for the routes, `assets.test.ts` for the screen's state.
+ * ladder, `browserApi.test.ts` for the routes, the web's `surfaceGraph.test.ts` and
+ * `scope.test.ts` for the pages' state.
  * What none of those can give is a **screen a person can look at**: a reviewer needs to
  * see that the three chips read differently, that the sentence under each one says who
  * decided it, and that the preview panel's text is the text the agent gets. So this writes
@@ -284,7 +285,7 @@ const seed = Effect.gen(function* () {
       }
 
       /*
-       * Two hand labels, which are what the Estate tab's controls write.
+       * Two hand labels, which are what the Surface graph's Exclude and Include write.
        *
        * The first is D8's promotion out from under the operator's own exclusion: it puts
        * `x.labs.acme.test` in scope while `out`/`subtree`/`labs.acme.test` stays in the
@@ -327,7 +328,7 @@ const seed = Effect.gen(function* () {
   );
 
   yield* Effect.logInfo(
-    `done. Start the app with \`bun run dev\` from the repository root, open "${TARGET_ID}", then Assets.`,
+    `done. Start the app with \`bun run dev\` from the repository root, open "${TARGET_ID}", then Surface graph (the assets) or Scope (the rules).`,
   );
 }).pipe(
   // `TargetStores` resolves a store per target id and needs the registry to do it, so the

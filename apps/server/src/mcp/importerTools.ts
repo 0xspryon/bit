@@ -725,7 +725,7 @@ export const ImporterToolkitLayer = ImporterToolkit.toLayer(
          * What this target's scope holds, so a second page is read against the first.
          *
          * Entries only — not the labels `targetScope` also returns. A label is an operator
-         * decision made from the Estate view about one host, and at import time there are
+         * decision made on the Surface graph about one host, and at import time there are
          * none; a tool that returned an empty list of them would be advertising a concept
          * the importer has no use for and cannot write.
          */
