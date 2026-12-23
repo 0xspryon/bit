@@ -30,6 +30,7 @@ import {
 } from "@bit/contracts";
 import type { AttemptResult, IntentKind } from "@bit/contracts";
 import type { InconclusiveReason } from "@bit/contracts";
+import { GOAL_RULED_OUT_WORDS } from "@bit/contracts";
 import { pillText, resolvePill } from "./modelPill";
 
 /**
@@ -111,6 +112,102 @@ export const statusLabel = (status: GoalStatus): string => {
     case "ended":
       return "Ended by operator";
   }
+};
+
+/**
+ * A goal's status as its row and chip say it (round goaldef): a goal its planner ruled out
+ * reads "Not met · ruled out", which is a different ending from the rounds that found
+ * nothing new. Every other goal reads {@link statusLabel}.
+ */
+export const goalStatusLabel = (
+  goal: Pick<GoalView, "status" | "endBasis">,
+): string =>
+  goal.status === "completed_not_met" && goal.endBasis?.kind === "ruled_out"
+    ? GOAL_RULED_OUT_WORDS
+    : statusLabel(goal.status);
+
+/**
+ * A goal's definition beside its title (round goaldef; UAT items 5 and 7), one entry per
+ * line: whether it ends on a finding, then each ending criterion that is set. An empty
+ * criterion is left out, everywhere the goal is shown.
+ */
+export const goalDefinitionRows = (
+  goal: Pick<
+    GoalView,
+    "endsOnFinding" | "positiveCriterion" | "negativeCriterion"
+  >,
+): readonly { readonly label: string; readonly text: string }[] => [
+  {
+    label: "Ends on a finding",
+    text: goal.endsOnFinding
+      ? "Yes: its planner closes it met only on an accepted finding."
+      : "No: a knowledge goal, which can be met with no finding.",
+  },
+  ...((goal.positiveCriterion ?? "") === ""
+    ? []
+    : [
+        {
+          label: "End as a confident positive when",
+          text: goal.positiveCriterion ?? "",
+        },
+      ]),
+  ...((goal.negativeCriterion ?? "") === ""
+    ? []
+    : [
+        {
+          label: "End as a confident negative when",
+          text: goal.negativeCriterion ?? "",
+        },
+      ]),
+];
+
+/** The same definition on one line, for a list row under the goal's title. */
+export const goalDefinitionLine = (
+  goal: Pick<
+    GoalView,
+    "endsOnFinding" | "positiveCriterion" | "negativeCriterion"
+  >,
+): string =>
+  [
+    goal.endsOnFinding ? "Ends on a finding" : "Knowledge goal",
+    ...((goal.positiveCriterion ?? "") === ""
+      ? []
+      : [`Positive when: ${goal.positiveCriterion ?? ""}`]),
+    ...((goal.negativeCriterion ?? "") === ""
+      ? []
+      : [`Negative when: ${goal.negativeCriterion ?? ""}`]),
+  ].join(" · ");
+
+/**
+ * What a planner's close rests on, as the Overview's record says it under the reason
+ * (round goaldef): the findings a Met names, "no finding" with why, or the negative
+ * observations a ruled-out close cites; then the criterion it satisfied, when the goal had
+ * one. Empty for a goal that has none recorded.
+ */
+export const endBasisLines = (
+  goal: Pick<GoalView, "endBasis">,
+): readonly string[] => {
+  const basis = goal.endBasis;
+  if (basis === undefined) return [];
+  const observations =
+    basis.observationIds.length === 0
+      ? []
+      : [`Observations cited: ${basis.observationIds.join(", ")}`];
+  return [
+    ...(basis.kind === "finding"
+      ? [
+          `Basis: ${plural(basis.findingIds.length, "finding", "findings")} (${basis.findingIds.join(", ")})`,
+        ]
+      : basis.kind === "no_finding"
+        ? [
+            `Basis: no finding${(basis.noFindingReason ?? "") === "" ? "" : `. ${basis.noFindingReason ?? ""}`}`,
+          ]
+        : ["Basis: the negative observations it cites"]),
+    ...observations,
+    ...(basis.criterion === undefined
+      ? []
+      : [`Criterion satisfied: ${basis.criterion}`]),
+  ];
 };
 
 const plural = (count: number, one: string, many: string) =>
@@ -1085,9 +1182,11 @@ export const dispositionLabel = (disposition: RoundDisposition): string => {
     case "waiting":
       return "Waiting on work already out";
     case "no_useful_next_action":
-      return "Nothing worth doing here";
+      return "Out of ideas: nothing worth doing here";
     case "objective_met":
       return "Objective met — this ended the goal";
+    case "ruled_out":
+      return "Ruled out — this ended the goal as not met";
   }
 };
 

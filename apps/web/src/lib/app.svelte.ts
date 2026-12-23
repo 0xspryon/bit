@@ -1181,6 +1181,11 @@ export class App {
   goalDialogOpen = $state(false);
   /** The new goal's title: two or three sentences, which is the goal. */
   goalTitle = $state("");
+  /** "Ends on a finding" (round goaldef): ticked by default; unticked is a knowledge goal. */
+  goalEndsOnFinding = $state(true);
+  /** When to end the new goal as a confident positive, and as a confident negative. */
+  goalPositiveCriterion = $state("");
+  goalNegativeCriterion = $state("");
   goalCreating = $state(false);
   /** A refusal of the create, in the server's words. Shown inside the dialog. */
   goalCreateDetail = $state("");
@@ -4077,6 +4082,10 @@ export class App {
     }
     this.goalDialogOpen = true;
     this.goalTitle = "";
+    // How it ends (round goaldef): ticked by default, no criteria.
+    this.goalEndsOnFinding = true;
+    this.goalPositiveCriterion = "";
+    this.goalNegativeCriterion = "";
     this.goalCreateDetail = "";
   }
 
@@ -4104,9 +4113,15 @@ export class App {
     this.goalCreating = true;
     this.goalCreateDetail = "";
     try {
+      const positiveCriterion = this.goalPositiveCriterion.trim();
+      const negativeCriterion = this.goalNegativeCriterion.trim();
       const call = await this.client.createGoal(this.serverUrl, targetId, {
         title,
         settingsFrom: this.goalSettingsFrom,
+        endsOnFinding: this.goalEndsOnFinding,
+        // A blank criterion is none: it is not sent.
+        ...(positiveCriterion === "" ? {} : { positiveCriterion }),
+        ...(negativeCriterion === "" ? {} : { negativeCriterion }),
       });
       if (this.viewTargetId !== targetId) return;
       if (call._tag === "Unreachable") {
@@ -7857,10 +7872,17 @@ export class App {
     const windingDown =
       this.openGoalView?.windDown != null &&
       frame.kind === "plan.round.settled";
+    // The goal agent saved an edit of the goal's definition (round goaldef): nothing is
+    // recorded about it, so its own tool result is what says the goal changed.
+    const edited =
+      frame.kind === "tool.result" &&
+      frame.toolName === "edit_goal" &&
+      frame.goalId === this.openGoalId;
     const moved =
       frame.kind === "goal.ended" ||
       frame.goalStatus?.goalId === this.openGoalId ||
-      windingDown;
+      windingDown ||
+      edited;
     if (!moved) return;
     void this.refreshGoal(this.openGoalId);
     void this.loadPlannerChannels(this.openGoalId);

@@ -57,6 +57,7 @@ export const previewGoals = (targetId: string): GoalView[] => [
     endedBy: null,
     endReason: null,
     endedInRound: null,
+    endsOnFinding: true,
     counts: { intents: 4, attempts: 5, observations: 90 },
     intentStatus: {
       proposed: 0,
@@ -87,6 +88,7 @@ export const previewGoals = (targetId: string): GoalView[] => [
     endedBy: "operator",
     endReason: "Every route is listed.",
     endedInRound: null,
+    endsOnFinding: true,
     counts: { intents: 2, attempts: 3, observations: 58 },
     intentStatus: {
       proposed: 0,

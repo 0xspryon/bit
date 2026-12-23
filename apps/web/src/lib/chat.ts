@@ -282,6 +282,7 @@ export const outcomeTint = (
     case "running":
       return "running";
     case "Completed · Not met":
+    case "Not met · ruled out":
     case "Ended by operator":
       return "plain";
     case "negative":
@@ -508,12 +509,13 @@ const WRITE_SUMMARY_FIELDS: Record<string, string | undefined> = {
   record_imported_asset: "url",
 };
 
-/** The four the planner may record, for turning a disposition into the panel's words. */
+/** The five the planner may record, for turning a disposition into the panel's words. */
 const DISPOSITIONS: ReadonlySet<string> = new Set([
   "actionable",
   "waiting",
   "no_useful_next_action",
   "objective_met",
+  "ruled_out",
 ]);
 
 /**
