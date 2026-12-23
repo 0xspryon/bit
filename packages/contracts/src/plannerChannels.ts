@@ -14,7 +14,8 @@
  * **Answer**, puts "Needs your attention" on the goal (`goalAttention()` on the server), and
  * is listed in the next round's briefing marked "do not ask again". Answered, it is listed
  * there as settled. The operator can **Reopen** an answered question; the earlier answer is
- * kept in {@link PlannerQuestionView.earlierAnswers}.
+ * kept in {@link PlannerQuestionView.earlierAnswers}. The operator can also **Dismiss** an
+ * open question that became moot (round uata): it is `withdrawn`, and no longer asked.
  *
  * ## Notes are resolved by the main agent, and only by it
  *
@@ -45,8 +46,9 @@ export const PLANNER_NOTE_MAX_CHARS = 4_000;
 /**
  * - `open` — asked, not answered; never holds anything back.
  * - `answered` — the goal agent recorded the answer the operator confirmed.
- * - `withdrawn` — no longer asked. Nothing in this build withdraws one yet; the state is in
- *   the store's vocabulary so a later slice's "withdraw" needs no migration.
+ * - `withdrawn` — no longer asked: the operator dismissed it on Overview because it became
+ *   moot (round uata, UAT item 4). It leaves the open count and Needs your attention, the
+ *   next briefing does not list it, and the planner may ask it again.
  */
 export const PlannerQuestionState = Schema.Literals([
   "open",

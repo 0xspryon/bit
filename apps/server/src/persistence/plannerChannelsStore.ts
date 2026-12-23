@@ -58,7 +58,7 @@ import { DatabaseError, asDatabaseError } from "./sql";
  * - `question_limit` — this round has asked {@link PLANNER_QUESTIONS_PER_ROUND} questions;
  * - `duplicate_question` — the same question is already open, or already answered;
  * - `unknown_question` / `unknown_note` — no such question or note under this goal;
- * - `question_not_open` — the question is answered or withdrawn;
+ * - `question_not_open` — the question is answered or withdrawn (dismissed by the operator);
  * - `note_not_in_round` — the note was not waiting when this round started;
  * - `note_resolved` — the note is already adopted or declined;
  * - `notes_unresolved` — a disposition while notes the round took are still waiting;
@@ -764,7 +764,10 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
         if (question.state !== "open") {
           return yield* new ChannelWriteRefused({
             reason: "question_not_open",
-            detail: `planner question #${String(question.number)} is ${question.state}, so no answer was recorded. The operator can Reopen it on Overview if the answer has changed.`,
+            detail:
+              question.state === "withdrawn"
+                ? `the operator dismissed planner question #${String(question.number)}, so it is no longer asked and no answer was recorded. Tell them; there is nothing to record.`
+                : `planner question #${String(question.number)} is ${question.state}, so no answer was recorded. The operator can Reopen it on Overview if the answer has changed.`,
           });
         }
         const now = yield* Clock.currentTimeMillis;
@@ -850,6 +853,64 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
           intentId: null,
           attemptId: null,
           operation: "reopen_planner_question",
+          operationId: null,
+          subjectId: question.id,
+          payload: {
+            questionId: question.id,
+            goalId: input.goalId,
+            number: question.number,
+            question: question.question,
+          },
+          recordedAt: now,
+        });
+        return question.number;
+      }),
+    );
+
+  /**
+   * Dismiss on Overview (round uata, UAT item 4): an open question that became moot is
+   * `withdrawn` — the state 0009 kept for this. It leaves the open count and Needs your
+   * attention, a later briefing no longer lists it, and the planner may ask it again
+   * (`askOperator`'s duplicate check passes a withdrawn one). The operator's act, so a host
+   * write with the operator's scope. Allowed on an ended goal too: nothing is answered
+   * under one, and putting its leftover question away is the only thing left to do with it.
+   *
+   * Only an open question: an answered one is reopened first, which is the operator saying
+   * the answer no longer holds.
+   */
+  const dismissQuestion = (input: {
+    readonly targetId: string;
+    readonly goalId: string;
+    readonly questionId: string;
+    readonly callerScope: string;
+  }) =>
+    transaction(
+      Effect.gen(function* () {
+        const found = yield* inTx(QuestionById(input.questionId));
+        if (Option.isNone(found) || found.value.goal_id !== input.goalId) {
+          return yield* new ChannelWriteRefused({
+            reason: "unknown_question",
+            detail: `goal ${input.goalId} has no planner question ${input.questionId}`,
+          });
+        }
+        const question = found.value;
+        if (question.state !== "open") {
+          return yield* new ChannelWriteRefused({
+            reason: "question_not_open",
+            detail: `planner question #${String(question.number)} is ${question.state === "withdrawn" ? "already dismissed" : question.state}; only an open question can be dismissed`,
+          });
+        }
+        const now = yield* Clock.currentTimeMillis;
+        yield* inTx(
+          sql`UPDATE planner_questions SET state = 'withdrawn' WHERE id = ${question.id}`,
+        );
+        yield* event({
+          kind: "plan.question.dismissed",
+          targetId: input.targetId,
+          callerScope: input.callerScope,
+          intentId: null,
+          attemptId: null,
+          operation: "dismiss_planner_question",
           operationId: null,
           subjectId: question.id,
           payload: {
@@ -1343,6 +1404,7 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
     askOperator,
     answerQuestion,
     reopenQuestion,
+    dismissQuestion,
     plannerNotes,
     waitingNotes,
     sendNote,

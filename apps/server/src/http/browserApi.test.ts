@@ -7044,6 +7044,92 @@ describe("a goal's planner questions and notes (goal-loop slice 4b)", () => {
     });
   });
 
+  test("Dismiss withdraws an open question with no answer: the goal stops counting it and needs no attention for it; a second Dismiss, an Answer and a Reopen are each refused (round uata, UAT item 4)", async () => {
+    const { goalId, questionId } = await seeded();
+    const path = `/targets/${targetId}/goals/${goalId}/planner-questions/${questionId}`;
+    const unknown = await read(
+      await signedIn(
+        `/targets/${targetId}/goals/${goalId}/planner-questions/pq_nope/dismiss`,
+        { method: "POST" },
+      ),
+    );
+    expect(unknown.status).toBe(409);
+    expect(unknown.body).toMatchObject({
+      _tag: "PlannerQuestionRefused",
+      reason: "unknown_question",
+    });
+    const before = bitMessagesSent.length;
+    const dismissed = await read(
+      await signedIn(`${path}/dismiss`, { method: "POST" }),
+    );
+    expect(dismissed.status).toBe(200);
+    expect(dismissed.body).toMatchObject({
+      goalId,
+      questions: [{ questionId, state: "withdrawn", answer: null }],
+    });
+    // Nothing was sent to the goal agent: a dismissal is the operator's alone.
+    expect(bitMessagesSent.slice(before)).toHaveLength(0);
+    const goal = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}`),
+    );
+    expect(goal.body).toMatchObject({ openPlannerQuestions: 0 });
+    expect(
+      (goal.body["attention"] as { reasons: string[] }).reasons,
+    ).not.toContain("planner_questions");
+
+    const again = await read(
+      await signedIn(`${path}/dismiss`, { method: "POST" }),
+    );
+    expect(again.status).toBe(409);
+    expect(again.body).toMatchObject({
+      _tag: "PlannerQuestionRefused",
+      reason: "not_open",
+    });
+    const answer = await read(
+      await signedIn(`${path}/answer`, { method: "POST" }),
+    );
+    expect(answer.body).toMatchObject({ reason: "not_open" });
+    const reopen = await read(
+      await signedIn(`${path}/reopen`, { method: "POST" }),
+    );
+    expect(reopen.body).toMatchObject({ reason: "not_answered" });
+    expect(bitMessagesSent.slice(before)).toHaveLength(0);
+  });
+
+  test("Dismiss after an Answer click lets the question be asked about again later: the click's hold on it goes with the dismissal", async () => {
+    const { goalId, questionId } = await seeded();
+    const path = `/targets/${targetId}/goals/${goalId}/planner-questions/${questionId}`;
+    const clicked = await read(
+      await signedIn(`${path}/answer`, { method: "POST" }),
+    );
+    expect(clicked.status).toBe(202);
+    const dismissed = await read(
+      await signedIn(`${path}/dismiss`, { method: "POST" }),
+    );
+    expect(dismissed.status).toBe(200);
+    // A dismissed question is not open: the refusal is that, never "already sent".
+    const answer = await read(
+      await signedIn(`${path}/answer`, { method: "POST" }),
+    );
+    expect(answer.body).toMatchObject({ reason: "not_open" });
+  });
+
+  test("Dismiss on a goal of another target, and on a goal that does not exist, is a 404 and withdraws nothing", async () => {
+    const { goalId, questionId } = await seeded();
+    const missing = await read(
+      await signedIn(
+        `/targets/${targetId}/goals/goal_nowhere/planner-questions/${questionId}/dismiss`,
+        { method: "POST" },
+      ),
+    );
+    expect(missing.status).toBe(404);
+    const channels = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}/planner-channels`),
+    );
+    expect((channels.body["questions"] as { state: string }[])[0]?.state).toBe(
+      "open",
+    );
+  });
   test("the goal chat's question routes answer 409 settled when no question waits", async () => {
     const { goalId } = await seeded();
     for (const path of ["answer", "dismiss"]) {

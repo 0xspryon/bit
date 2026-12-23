@@ -44,16 +44,36 @@ export const noteToEdit = (
   return undefined;
 };
 
-/** The open questions, newest first, and the answered ones. */
+/**
+ * The open questions, newest first, the answered ones, and the ones the operator dismissed
+ * (`withdrawn`, round uata): no longer asked, kept in the fold so a dismissal can be read.
+ */
 export const questionGroups = (
   questions: readonly PlannerQuestionView[],
 ): {
   readonly open: readonly PlannerQuestionView[];
   readonly answered: readonly PlannerQuestionView[];
+  readonly dismissed: readonly PlannerQuestionView[];
 } => ({
   open: questions.filter((question) => question.state === "open"),
   answered: questions.filter((question) => question.state === "answered"),
+  dismissed: questions.filter((question) => question.state === "withdrawn"),
 });
+
+/**
+ * The fold's count in words: "2 answered", "1 dismissed", "2 answered · 1 dismissed". Empty
+ * when the fold holds nothing.
+ */
+export const settledQuestionsText = (
+  answered: number,
+  dismissed: number,
+): string =>
+  [
+    answered > 0 ? `${String(answered)} answered` : "",
+    dismissed > 0 ? `${String(dismissed)} dismissed` : "",
+  ]
+    .filter((part) => part !== "")
+    .join(" · ");
 
 /**
  * Waiting notes, then resolved ones, each newest first. A note the goal's end closed

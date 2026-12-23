@@ -107,6 +107,7 @@ import {
   splitBitMessage,
   bitMessagePieces,
   taskRevisionMessage,
+  openPlannerQuestionsMessage,
   TASK_POINTER,
   FACTS_HEADING,
   NO_FACTS_SENTENCE,
@@ -5159,4 +5160,173 @@ describe("a goal conversation the harness refuses is reported (er fix 1, M3)", (
       }
     });
   }
+});
+
+/* ── The planner's open questions, with each operator message (round uata) ──── */
+
+describe("the planner's open questions travel with each operator message (round uata, UAT item 4)", () => {
+  const store = <A, E>(
+    runtime: ChatRuntime,
+    use: (
+      store: Parameters<Parameters<typeof withTargetStore>[2]>[0],
+    ) => Effect.Effect<A, E>,
+  ) =>
+    runtime.runPromise(
+      Effect.flatMap(TargetStores, (stores) =>
+        withTargetStore(stores, TARGET, use),
+      ).pipe(Effect.orDie),
+    );
+  /** The block bit builds for the one question {@link askQuestion} asks. */
+  const blockFor = (questionId: string) =>
+    openPlannerQuestionsMessage([
+      {
+        questionId,
+        number: 1,
+        roundNumber: 1,
+        question: "Is acct_7731 a test account?",
+        suggestedAnswers: ["Yes", "No"],
+        why: "It decides the drafts.",
+      },
+    ]);
+  const TAG = 'kind="planner-questions"';
+
+  test("into a live session: the open question, with its id, goes ahead of the operator's words with every message; none once it is answered", async () => {
+    const { first, ready } = world();
+    await ready;
+    await sending(first.runtime, "hello");
+    // Nothing is open yet: the opening message carried no list.
+    expect(first.recorder.prompts[0]?.text).not.toContain(TAG);
+
+    const asked = await askQuestion(first.runtime, "rnd_u1");
+    await sending(first.runtime, "Yes, 7731 is one of ours for testing.");
+    expect(first.recorder.prompts.at(-1)?.text).toBe(
+      `${blockFor(asked.questionId)}\n\nYes, 7731 is one of ours for testing.`,
+    );
+    // The id the agent needs for answer_planner_question is in what it was sent.
+    expect(first.recorder.prompts.at(-1)?.text).toContain(
+      `question_id: ${asked.questionId}`,
+    );
+    // Not once: the list is read again for the next message while the question is open.
+    await sending(first.runtime, "and carry on");
+    expect(first.recorder.prompts.at(-1)?.text).toBe(
+      `${blockFor(asked.questionId)}\n\nand carry on`,
+    );
+
+    await store(first.runtime, (opened) =>
+      opened.answerQuestion(
+        {
+          callerScope: `${TARGET}/goal/${GOAL}`,
+          targetId: TARGET,
+          goalId: GOAL,
+        },
+        {
+          operationId: "op-answer-u1",
+          questionId: asked.questionId,
+          answer: "A test account.",
+        },
+      ),
+    );
+    await sending(first.runtime, "thanks");
+    expect(first.recorder.prompts.at(-1)?.text).toBe("thanks");
+    await first.runtime.dispose();
+  });
+
+  test("the message that opens a session carries it too: in its own tag ahead of bit's opening, the operator's words still last and untouched", async () => {
+    const { first, make, ready } = world();
+    await ready;
+    const asked = await askQuestion(first.runtime, "rnd_u2");
+    await sending(first.runtime, "It is a test account, go ahead.");
+    const prompt = first.recorder.prompts[0]?.text ?? "";
+    expect(prompt.startsWith(`${blockFor(asked.questionId)}\n\n`)).toBe(true);
+    expect(prompt.indexOf(TAG)).toBeLessThan(prompt.indexOf("bit_read_task"));
+    expect(prompt.endsWith("It is a test account, go ahead.")).toBe(true);
+    // Once: the opening does not repeat the list.
+    expect(prompt.split(TAG)).toHaveLength(2);
+
+    // A reload draws it as bit's one line, then the operator's words: never the opening.
+    await first.runtime.dispose();
+    const reloaded = make({ messages: [{ type: "user", text: prompt }] });
+    const view = await replaying(reloaded.runtime);
+    expect(
+      view.items.map((item) => `${item.kind}|${item.headline}|${item.body}`),
+    ).toEqual([
+      "turn.other|bit|bit listed the planner's open question for the goal agent with this message.",
+      "turn.operator|You|It is a test account, go ahead.",
+    ]);
+    await reloaded.runtime.dispose();
+  });
+
+  test("a dismissed question is no longer listed", async () => {
+    const { first, ready } = world();
+    await ready;
+    await sending(first.runtime, "hello");
+    const asked = await askQuestion(first.runtime, "rnd_u3");
+    await store(first.runtime, (opened) =>
+      opened.dismissQuestion({
+        targetId: TARGET,
+        goalId: GOAL,
+        questionId: asked.questionId,
+        callerScope: operatorScope(TARGET),
+      }),
+    );
+    await sending(first.runtime, "anything new?");
+    expect(first.recorder.prompts.at(-1)?.text).toBe("anything new?");
+    await first.runtime.dispose();
+  });
+
+  test("bit's own message carries none: Answer's brief goes as it was built", async () => {
+    const { first, ready } = world();
+    await ready;
+    await sending(first.runtime, "hello");
+    const asked = await askQuestion(first.runtime, "rnd_u4");
+    const brief = briefFor(asked.questionId);
+    await answering(first.runtime, brief);
+    expect(first.recorder.prompts.at(-1)?.text).toBe(brief);
+    expect(first.recorder.prompts.at(-1)?.text).not.toContain(TAG);
+    await first.runtime.dispose();
+  });
+
+  test("an ended goal's chat carries none: its agent could record no answer", async () => {
+    const { first, ready } = world();
+    await ready;
+    await sending(first.runtime, "hello");
+    await askQuestion(first.runtime, "rnd_u5");
+    await store(first.runtime, (opened) =>
+      opened.endGoal(
+        { callerScope: operatorScope(TARGET), targetId: TARGET },
+        {
+          operationId: "op_end_u5",
+          goalId: GOAL,
+          status: "ended",
+          endedBy: "operator",
+          reason: "Out of scope.",
+        },
+      ),
+    );
+    await sending(first.runtime, "what did we learn?");
+    expect(first.recorder.prompts.at(-1)?.text).toBe("what did we learn?");
+    await first.runtime.dispose();
+  });
+
+  test("a reload draws the list as one line of bit's and the operator's words as theirs, never the questions", async () => {
+    const { first, make, ready } = world();
+    await ready;
+    await sending(first.runtime, "hello");
+    const asked = await askQuestion(first.runtime, "rnd_u6");
+    await sending(first.runtime, "Yes, a test account.");
+    const carried = first.recorder.prompts.at(-1)?.text ?? "";
+    expect(carried).toContain(asked.questionId);
+    await first.runtime.dispose();
+
+    const reloaded = make({ messages: [{ type: "user", text: carried }] });
+    const view = await replaying(reloaded.runtime);
+    expect(
+      view.items.map((item) => `${item.kind}|${item.headline}|${item.body}`),
+    ).toEqual([
+      "turn.other|bit|bit listed the planner's open question for the goal agent with this message.",
+      "turn.operator|You|Yes, a test account.",
+    ]);
+    expect(JSON.stringify(view.items)).not.toContain("acct_7731");
+    await reloaded.runtime.dispose();
+  });
 });

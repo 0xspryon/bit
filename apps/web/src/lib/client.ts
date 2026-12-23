@@ -2124,6 +2124,21 @@ export const server = {
       ),
     ),
 
+  /** Dismiss on an open planner question (round uata): withdrawn, no answer recorded. */
+  dismissPlannerQuestion: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    questionId: string,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.dismissPlannerQuestion({
+          params: { targetId, goalId, questionId },
+        }),
+      ),
+    ),
+
   /** Answers the goal agent's question in the goal chat's dock (slice 4b). */
   answerGoalQuestion: (
     baseUrl: string,

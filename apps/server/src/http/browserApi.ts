@@ -6090,6 +6090,47 @@ const fleetHandlers = HttpApiBuilder.group(
       }),
 
       /**
+       * Dismiss on an open planner question (round uata, UAT item 4): it is withdrawn. The
+       * goal's status is not asked: an ended goal's leftover question can be put away too.
+       */
+      dismissPlannerQuestion: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        yield* ownedGoal(stores, row.targetId, params.goalId);
+        const dismissed = yield* withTargetStore(
+          stores,
+          row.targetId,
+          (store) =>
+            Effect.result(
+              store.dismissQuestion({
+                targetId: row.targetId,
+                goalId: params.goalId,
+                questionId: params.questionId,
+                callerScope: operatorScope(row.targetId),
+              }),
+            ),
+        ).pipe(Effect.orDie);
+        if (dismissed._tag === "Failure") {
+          const failure = dismissed.failure;
+          if (failure._tag === "ChannelWriteRefused") {
+            return yield* new PlannerQuestionRefused({
+              questionId: params.questionId,
+              reason:
+                failure.reason === "unknown_question"
+                  ? "unknown_question"
+                  : "not_open",
+              detail: failure.detail,
+            });
+          }
+          return yield* Effect.die(failure);
+        }
+        // An Answer brief sent for it is no longer a reason to refuse a later Answer.
+        answerBriefs.delete(
+          `${row.targetId}/${params.goalId}/${params.questionId}`,
+        );
+        return yield* titledChannels(row.targetId, params.goalId);
+      }),
+
+      /**
        * Moves one goal's conversation onto another model of its harness (A6 F4).
        *
        * A goal this target does not hold is a `404` before anything is read; the rest —

@@ -198,13 +198,15 @@ export const EventKind = Schema.Literals([
    * `plan.question.asked` is a main agent's `ask_operator` (round caller scope, subject the
    * question); `answered` is the goal agent's `answer_planner_question` (goal caller scope,
    * so it reaches the goal chat); `reopened` is the operator's Reopen on Overview (operator
-   * scope). `plan.note.sent` is the goal agent's `send_planner_note` (goal caller scope,
+   * scope), and `dismissed` their Dismiss there (round uata: an open question that became
+   * moot is withdrawn). `plan.note.sent` is the goal agent's `send_planner_note` (goal caller scope,
    * subject the note), and `plan.note.resolved` a main agent's `resolve_planner_note`.
    * Every one carries the goal id in its payload.
    */
   "plan.question.asked",
   "plan.question.answered",
   "plan.question.reopened",
+  "plan.question.dismissed",
   "plan.note.sent",
   "plan.note.resolved",
   /*

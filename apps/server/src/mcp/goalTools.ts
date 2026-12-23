@@ -15,7 +15,7 @@
  * | `steer_planner` | yes — delivers a directive into a live round, or opens one carrying it |
  * | `wake_planner` | yes — opens a planner round |
  * | `send_planner_note` | yes — a note for the next round's main agent to resolve (slice 4b) |
- * | `answer_planner_question` | yes — the answer the operator confirmed (slice 4b) |
+ * | `answer_planner_question` | yes — the answer the operator gave in a plain message (round uata) or confirmed in the dock (slice 4b) |
  * | `get_goal_briefing` | no |
  * | `list_intents` | no |
  * | `list_attempts` | no |
@@ -595,15 +595,25 @@ export const SendPlannerNote = Tool.make("send_planner_note", {
 /* ── answer_planner_question (goal-loop slice 4b) ────────────────────────────── */
 
 export const ANSWER_PLANNER_QUESTION_DESCRIPTION = [
-  "Record the operator's answer to a question the planner asked them. Call it ONLY",
-  "after they confirmed the answer in their question dock: restate it in one or two",
-  'sentences and ask "Record this answer for the planner?" first. Never record an',
-  "answer they did not confirm.",
+  "Record the operator's answer to a question the planner asked them. An answer reaches",
+  "you one of two ways:",
   "",
-  "question_id is the id in the message you were sent when they clicked Answer. Once",
-  "recorded, later rounds read it as settled in their briefing, and Overview shows it",
-  "with this chat; the operator can Reopen it there. A question already answered is",
-  "refused with 'question_not_open'. operation_id is yours: reuse it to retry safely.",
+  "1. In a plain message. While the goal has planner questions open, bit lists them",
+  "   (with each question_id) ahead of every message the operator sends you. When their",
+  "   message plainly answers one, record it straight away, in one or two sentences in",
+  "   your own words: no question in their dock first. Say in your reply which question",
+  "   you recorded and restate the answer, so they can correct you.",
+  "2. They clicked Answer on a question: you are sent it. Work the answer out with",
+  '   them, restate it, ask "Record this answer for the planner?" in their question',
+  "   dock, and record it only once they confirm.",
+  "",
+  "Never record an answer the operator did not give, and never answer for them. When",
+  "you cannot tell whether a message answers a question, record nothing.",
+  "",
+  "question_id is the id bit gave you with the question. Once recorded, later rounds",
+  "read the answer as settled in their briefing, and Overview shows it with this chat;",
+  "the operator can Reopen it there. A question already answered or dismissed is refused",
+  "with 'question_not_open'. operation_id is yours: reuse it to retry safely.",
 ].join("\n");
 
 export const AnswerPlannerQuestionArgs = Schema.Struct({
@@ -615,7 +625,8 @@ export const AnswerPlannerQuestionArgs = Schema.Struct({
     description: "The planner question's id.",
   }),
   answer: Schema.NonEmptyString.annotate({
-    description: "The answer, as the operator confirmed it.",
+    description:
+      "The answer: what the operator said in their message, or what they confirmed in the dock.",
   }),
 });
 

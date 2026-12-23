@@ -5212,6 +5212,53 @@ export class App {
   }
 
   /**
+   * Dismiss on an open planner question (round uata, UAT item 4): one that became moot is
+   * withdrawn. Nothing is recorded as its answer; it leaves the open count and Needs your
+   * attention.
+   */
+  async dismissPlannerQuestion(questionId: string) {
+    const targetId = this.viewTargetId;
+    const goalId = this.openGoalId;
+    if (targetId === "" || goalId === "") return;
+    if (this.plannerQuestionBusy.includes(questionId)) return;
+    this.plannerQuestionBusy = [...this.plannerQuestionBusy, questionId];
+    this.#plannerQuestionSays(questionId, "");
+    const call = await this.client.dismissPlannerQuestion(
+      this.serverUrl,
+      targetId,
+      goalId,
+      questionId,
+    );
+    this.plannerQuestionBusy = this.plannerQuestionBusy.filter(
+      (each) => each !== questionId,
+    );
+    if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
+    if (call._tag === "Unreachable") {
+      this.#plannerQuestionSays(
+        questionId,
+        "No server answered at this address, so the question was not dismissed.",
+      );
+      return;
+    }
+    if (call._tag === "Refused") {
+      if (call.error._tag === "Unauthenticated") {
+        this.signOut("expired");
+        return;
+      }
+      this.#plannerQuestionSays(
+        questionId,
+        this.#refusalText(call.error, "The question was not dismissed."),
+      );
+      // Answered or dismissed elsewhere meanwhile: show the channels as they stand.
+      void this.loadPlannerChannels(goalId);
+      return;
+    }
+    this.plannerChannels = call.value;
+    void this.refreshGoal(goalId);
+    void this.loadGoalBriefing(goalId);
+  }
+
+  /**
    * Sends the operator's answers to the goal agent's question (slice 4b's dock). **Edit
    * first** on "Send this note to the planner?" also puts the quoted note in the composer,
    * so the operator can reword it (A9 H2e).
@@ -7924,6 +7971,7 @@ export class App {
       frame.kind === "plan.question.asked" ||
       frame.kind === "plan.question.answered" ||
       frame.kind === "plan.question.reopened" ||
+      frame.kind === "plan.question.dismissed" ||
       frame.kind === "plan.note.sent" ||
       frame.kind === "plan.note.resolved";
     // A round takes its notes when it starts, and leaves the unresolved ones when it ends.
