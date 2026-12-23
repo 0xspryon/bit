@@ -76,6 +76,10 @@ CREATE INDEX observation_dimensions_by_node ON observation_dimensions (node_id) 
 CREATE INDEX observation_nodes_by_asset ON observation_nodes (asset_id)
 ## index observation_nodes_by_node (on observation_nodes)
 CREATE INDEX observation_nodes_by_node ON observation_nodes (node_id)
+## index observation_placements_by_asset (on observation_placements)
+CREATE INDEX observation_placements_by_asset ON observation_placements (asset_id)
+## index observation_placements_by_node (on observation_placements)
+CREATE INDEX observation_placements_by_node ON observation_placements (node_id)
 ## index observation_triage_by_attempt (on observation_triage)
 CREATE INDEX observation_triage_by_attempt ON observation_triage (attempt_id, created_at)
 ## index observation_triage_by_intent (on observation_triage)
@@ -222,6 +226,8 @@ CREATE TABLE observation_dimension_links ( observation_id TEXT NOT NULL REFERENC
 CREATE TABLE observation_dimensions ( id TEXT PRIMARY KEY, observation_id TEXT NOT NULL REFERENCES observations(id), position INTEGER NOT NULL, text TEXT NOT NULL, created_at INTEGER NOT NULL, node_id TEXT REFERENCES surface_nodes(id), UNIQUE (observation_id, position), CHECK (position >= 0) )
 ## table observation_nodes (on observation_nodes)
 CREATE TABLE observation_nodes ( observation_id TEXT NOT NULL REFERENCES observations(id), node_id TEXT NOT NULL REFERENCES surface_nodes(id), relation TEXT NOT NULL CHECK (relation IN ('tested', 'used')), position INTEGER NOT NULL, asset_id TEXT NOT NULL REFERENCES assets(id), PRIMARY KEY (observation_id, node_id, asset_id, relation) )
+## table observation_placements (on observation_placements)
+CREATE TABLE observation_placements ( observation_id TEXT PRIMARY KEY REFERENCES observations(id), node_id TEXT NOT NULL REFERENCES surface_nodes(id), asset_id TEXT NOT NULL REFERENCES assets(id), placed_at INTEGER NOT NULL )
 ## table observation_requests (on observation_requests)
 CREATE TABLE observation_requests ( observation_id TEXT NOT NULL REFERENCES observations(id), position INTEGER NOT NULL, caido_id TEXT NOT NULL CHECK (length(caido_id) > 0), kind TEXT NOT NULL CHECK (kind IN ('sent', 'referenced')), why_not_replayed TEXT, identifies TEXT CHECK (identifies IS NULL OR length(identifies) > 0), PRIMARY KEY (observation_id, position) )
 ## table observation_triage (on observation_triage)
@@ -762,6 +768,11 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   observation_id TEXT notnull=1 default=- pk=1
   position INTEGER notnull=1 default=- pk=0
   relation TEXT notnull=1 default=- pk=4
+## columns observation_placements
+  asset_id TEXT notnull=1 default=- pk=0
+  node_id TEXT notnull=1 default=- pk=0
+  observation_id TEXT notnull=0 default=- pk=1
+  placed_at INTEGER notnull=1 default=- pk=0
 ## columns observation_requests
   caido_id TEXT notnull=1 default=- pk=0
   identifies TEXT notnull=0 default=- pk=0
@@ -1314,6 +1325,13 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   index observation_nodes_by_asset unique=0 origin=c partial=0 cols=asset_id/asc/BINARY/key|rowid/asc/BINARY/incl
   index observation_nodes_by_node unique=0 origin=c partial=0 cols=node_id/asc/BINARY/key|rowid/asc/BINARY/incl
   index sqlite_autoindex_observation_nodes_1 unique=1 origin=pk partial=0 cols=observation_id/asc/BINARY/key|node_id/asc/BINARY/key|asset_id/asc/BINARY/key|relation/asc/BINARY/key|rowid/asc/BINARY/incl
+  fk asset_id -> assets.id update=NO ACTION delete=NO ACTION match=NONE
+  fk observation_id -> observations.id update=NO ACTION delete=NO ACTION match=NONE
+  fk node_id -> surface_nodes.id update=NO ACTION delete=NO ACTION match=NONE
+## structure observation_placements
+  index observation_placements_by_asset unique=0 origin=c partial=0 cols=asset_id/asc/BINARY/key|rowid/asc/BINARY/incl
+  index observation_placements_by_node unique=0 origin=c partial=0 cols=node_id/asc/BINARY/key|rowid/asc/BINARY/incl
+  index sqlite_autoindex_observation_placements_1 unique=1 origin=pk partial=0 cols=observation_id/asc/BINARY/key|rowid/asc/BINARY/incl
   fk asset_id -> assets.id update=NO ACTION delete=NO ACTION match=NONE
   fk observation_id -> observations.id update=NO ACTION delete=NO ACTION match=NONE
   fk node_id -> surface_nodes.id update=NO ACTION delete=NO ACTION match=NONE

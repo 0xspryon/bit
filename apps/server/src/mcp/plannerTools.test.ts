@@ -778,6 +778,8 @@ describe("the tool surface matches the authority", () => {
       "end_attempt",
       "list_assets",
       "list_attempts",
+      // Its own observation to another node of the surface tree (round ptree).
+      "move_observation",
       "propose_constraint",
       // What is recorded on a node of the surface tree, above it, and one observation in
       // full (surface tree ST2): a worker told to pull reads them itself.

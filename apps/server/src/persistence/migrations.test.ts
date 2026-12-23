@@ -382,6 +382,7 @@ describe("a fresh database", () => {
       "observation_dimension_links",
       "observation_dimensions",
       "observation_nodes",
+      "observation_placements",
       "observation_requests",
       "observation_triage",
       "observations",
@@ -1533,6 +1534,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [58, "session_permissions"],
       [59, "identity_requests"],
       [60, "dimension_nodes"],
+      [61, "observation_placements"],
     ]);
     expect(read.goals).toEqual([
       {

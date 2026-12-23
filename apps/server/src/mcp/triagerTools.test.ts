@@ -372,6 +372,25 @@ describe("record_observation: a positive cites what it rests on", () => {
     expect(triages).toHaveLength(0);
   });
 
+  test("a positive whose node is off its url paths is refused before any triager runs, and nothing is written (ptree)", async () => {
+    const before = checks;
+    const { observations: was } = await stored();
+    const refused = await record(
+      positive("op-misplaced", "SAVE10 redeems twice on one order.", {
+        node: "127.0.0.1:9/checkout",
+      }),
+    );
+    expect(refused.isError).toBe(true);
+    expect(refused.data["reason"]).toBe("invalid");
+    expect(refused.text).toContain(
+      "node '127.0.0.1:9/checkout' is not on the path of a url this observation lists",
+    );
+    expect(refused.text).toContain("- POST 127.0.0.1:9/login");
+    expect(checks).toBe(before);
+    const { observations: now } = await stored();
+    expect(now.length).toBe(was.length);
+  });
+
   test("a negative or inconclusive outcome needs no citation, is not triaged, and may cite", async () => {
     const before = checks;
     const negative = await record(
@@ -630,6 +649,10 @@ describe("record_observation: what the triage came to is the call's answer", () 
       detail: TRIAGE_VALID_DETAIL,
     });
     expect(checks).toBe(before + 1);
+    // The triaged positive is placed on its node too, and the receipt says so (ptree).
+    expect(String(recorded.data["placed"])).toStartWith(
+      "placed on POST 127.0.0.1:9/login: covers 1 endpoint, you tested 1.",
+    );
     const again = await record(args);
     expect(again.isError).toBe(false);
     expect(again.data["replayed"]).toBe(true);

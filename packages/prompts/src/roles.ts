@@ -152,6 +152,8 @@ export const ROLE_TOOLS = {
   worker: [
     "read_task",
     "record_observation",
+    // Its own observation to another node of the surface tree (round ptree).
+    "move_observation",
     "record_asset",
     "propose_constraint",
     "list_assets",

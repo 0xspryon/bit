@@ -152,6 +152,12 @@ export const EventKind = Schema.Literals([
   "asset.imported",
   "intent.added",
   "observation.recorded",
+  /*
+   * A worker moved its observation to another node of the surface tree (round ptree):
+   * `observationId`, `from` (the node it was on, or null) and `to`, by path. Under the
+   * worker's caller scope; nothing about the observation but its placement changed.
+   */
+  "observation.moved",
   "attempt.started",
   "attempt.settled",
   "goal.added",

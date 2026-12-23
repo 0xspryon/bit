@@ -110,6 +110,7 @@ export const EVENT_KIND_LABELS: Readonly<Record<string, string>> = {
   "attempt.settled": "Attempt settled",
   // Observations
   "observation.recorded": "Observation recorded",
+  "observation.moved": "Observation moved",
   // Triage
   "observation.triage.started": "Triage started",
   "observation.triage.valid": "Triage valid",

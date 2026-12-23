@@ -84,6 +84,7 @@ import {
   type MissingAddress,
 } from "./listening";
 import { logServerFaults } from "./serverFaults";
+import type { GuidedSessions } from "../mcp/placementGuide";
 
 /** The one path the health route answers on, under the shared API prefix. */
 export const HEALTH_PATH = apiPath("health");
@@ -325,6 +326,13 @@ export class ControlPlaneEndpoint extends Context.Service<
      */
     readonly tasks?: Layer.Layer<SessionTasks> | undefined;
     /**
+     * The placement guide's guided set (`mcp/placementGuide.ts`), as the one value the run
+     * supervisor re-arms on a compaction. Given (`main.ts`), a worker session's first
+     * `record_observation` is answered with the guide and records nothing; absent, no
+     * guide, so a test that records first thing records.
+     */
+    readonly placementGuide?: GuidedSessions | undefined;
+    /**
      * Seconds a connection may be idle, overriding {@link CONTROL_PLANE_IDLE_TIMEOUT}.
      *
      * For tests, and only for tests: the claim worth checking is that a heartbeat keeps a
@@ -411,6 +419,7 @@ export class ControlPlaneEndpoint extends Context.Service<
                 ? {}
                 : { workers: options.workers }),
               ...(options.tasks === undefined ? {} : { tasks: options.tasks }),
+              placementGuide: options.placementGuide,
             }),
             listeningRoute,
             options.extraRoutes ?? Layer.empty,

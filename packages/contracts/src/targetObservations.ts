@@ -120,6 +120,11 @@ export const TargetObservationDetail = Schema.Struct({
   /** Its untested dimensions, each with the node it is about when it names one. */
   dimensions: Schema.Array(ObservationDimensionView),
   assets: Schema.Array(ObservationAssetView),
+  /**
+   * The node its worker placed it on (round ptree), by path: what the panel's Placed on
+   * links to in the Surface graph. Null for one recorded before placements, or with none.
+   */
+  placedOn: Schema.NullOr(Schema.String),
   /** The positive's triage claim in full, for the triage card; absent when untriaged. */
   triage: Schema.optionalKey(TriageView),
   intent: Schema.Struct({ intentId: Schema.String, question: Schema.String }),

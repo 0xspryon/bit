@@ -102,6 +102,7 @@ import {
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import { McpCredentials, callerOf } from "./credentials";
+import { placementGuideAnswer, type GuidedSessions } from "./placementGuide";
 import {
   GoalBriefingCeiling,
   GoalPlanning,
@@ -463,11 +464,17 @@ const ROLE_NAMES: Readonly<Record<CallerContext["_tag"], string>> = {
  * It is *not* a substitute for the store's authority paths, which still refuse a caller of
  * the wrong kind for the write attempted. Those cover the writes; this covers the door.
  */
-const authMiddlewareFor = (serves: CallerContext["_tag"]) =>
+const authMiddlewareFor = (
+  serves: CallerContext["_tag"],
+  options?: { readonly placementGuide?: GuidedSessions | undefined },
+) =>
   HttpRouter.middleware<{ provides: McpInvocation }>()(
     Effect.gen(function* () {
       const credentials = yield* McpCredentials;
       const counter = yield* McpCallCounter;
+      // The worker sessions answered with the placement guide (`mcp/placementGuide.ts`): the
+      // process's one set, handed in, which the run supervisor re-arms on a compaction.
+      const guided = serves === "attempt" ? options?.placementGuide : undefined;
       return Effect.fnUntraced(function* (
         httpEffect: Effect.Effect<
           HttpServerResponse.HttpServerResponse,
@@ -533,6 +540,21 @@ const authMiddlewareFor = (serves: CallerContext["_tag"]) =>
               },
             );
             return HttpServerResponse.jsonUnsafe(misnamed.response);
+          }
+          // A worker session's first record_observation, whatever its arguments, is
+          // answered with the placement guide and records nothing (`mcp/placementGuide.ts`).
+          const guide =
+            guided !== undefined &&
+            caller._tag === "attempt" &&
+            Option.isSome(body)
+              ? placementGuideAnswer(guided, caller, body.value)
+              : undefined;
+          if (guide !== undefined) {
+            yield* Effect.logInfo(
+              "answered a worker session's first record_observation with the placement guide; nothing was recorded",
+              { serves, callerScope: caller.callerScope },
+            );
+            return HttpServerResponse.jsonUnsafe(guide);
           }
         }
         return yield* Effect.provideService(httpEffect, McpInvocation, caller);
@@ -712,6 +734,7 @@ const roleEndpoint = <RIn>(options: {
   readonly path: HttpRouter.PathInput;
   readonly serves: CallerContext["_tag"];
   readonly registration: Layer.Layer<never, never, RIn>;
+  readonly placementGuide?: GuidedSessions | undefined;
 }) =>
   options.registration
     .pipe(
@@ -721,7 +744,13 @@ const roleEndpoint = <RIn>(options: {
           version: SERVER_VERSION,
           path: options.path,
           protocols: [McpProtocol.v2026_07_28],
-        }).pipe(Layer.provide(authMiddlewareFor(options.serves))),
+        }).pipe(
+          Layer.provide(
+            authMiddlewareFor(options.serves, {
+              placementGuide: options.placementGuide,
+            }),
+          ),
+        ),
       ),
     )
     .pipe(Layer.fresh);
@@ -798,11 +827,20 @@ export const mcpApplicationLayer = (options?: {
    * be open and every task unreadable. Absent: {@link SessionTasks.none}.
    */
   readonly tasks?: Layer.Layer<SessionTasks> | undefined;
+  /**
+   * The placement guide's guided set (`mcp/placementGuide.ts`), as the built value the run
+   * supervisor re-arms, for `tasks`' reason: a set built inside the router's memo map would
+   * be one no compaction clears. Given, a worker session's first `record_observation` is
+   * answered with the guide and records nothing; absent, no guide, so a test that records
+   * first thing records.
+   */
+  readonly placementGuide?: GuidedSessions | undefined;
 }) =>
   Layer.mergeAll(
     roleEndpoint({
       path: MCP_PATH,
       serves: "attempt",
+      placementGuide: options?.placementGuide,
       registration: workerRegistered.pipe(
         Layer.provide(WorkerToolkitLayer),
         Layer.provide(options?.workers ?? Layer.empty),

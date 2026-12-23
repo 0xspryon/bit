@@ -208,6 +208,7 @@ const detailOf = (
       nodePath: "GET 127.0.0.1:4990/api/orders/{id}",
     },
   ],
+  placedOn: "127.0.0.1:4990/api/orders",
   intent: {
     intentId: "int_1",
     question: "Can customer B read customer A's order?",
@@ -398,6 +399,32 @@ describe("the panel", () => {
     expect(text(".panel .node-link")).toBe(
       "GET 127.0.0.1:4990/api/orders/{id}",
     );
+    // Where the claim sits: one link to that node on the graph.
+    expect(text("[data-placed-on]")).toBe("127.0.0.1:4990/api/orders");
+    const placed = document.querySelector("[data-placed-on] a");
+    expect(placed?.getAttribute("href")).toBe(
+      pathOf({
+        kind: "surface",
+        targetId: "acme-corp",
+        ...(ROWS[0]!.goalId === null ? {} : { goal: ROWS[0]!.goalId }),
+        node: "127.0.0.1:4990/api/orders",
+      }),
+    );
+    expect(placed?.getAttribute("href")).toContain("surface");
+  });
+
+  test("an observation recorded without a node shows no Placed on", async () => {
+    await show((fake) => {
+      const of = ROWS[0]!;
+      fake.observationDetails.set(
+        of.observationId,
+        detailOf(of, { placedOn: null }),
+      );
+    });
+    click(document.querySelector('[data-observation="obs_148"]') as Element);
+    await settle();
+    expect(text(".panel h2")).toBe("Claim 148.");
+    expect(document.querySelector("[data-placed-on]")).toBeNull();
   });
 
   test("a pending positive gets the triage card; Mark valid sends the existing call", async () => {

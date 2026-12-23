@@ -3,12 +3,14 @@
    * One observation in full (A17 O3/O4/O7/O8, round obev): the Surface graph's sheet over
    * the list, 480 px, no scrim, holding everything the record holds, in this order — claim
    * and result, interpretation, limitations, untested dimensions, the test (case-based or
-   * summary), cited requests, the triage (positives only), assets, links.
+   * summary), cited requests, the triage (positives only), where its worker placed it on the
+   * surface tree (round ptree), assets, links.
    *
    * The triage box is bit's own: a pending or being-checked positive gets the intent page's
    * triage card with Re-triage, Mark valid and Dismiss…; any other state says where it stands
    * and who decided, in the intent page's words. There is no single "Node" link (review 2):
-   * the assets and the untested dimensions that name a node link to it in the Surface graph.
+   * the placement, the assets and the untested dimensions that name a node link to it in the
+   * Surface graph.
    */
   import {
     INCONCLUSIVE_REASON_LABELS,
@@ -414,6 +416,21 @@
               {contestedLine(state.contested)}
             </p>
           {/if}
+        </section>
+      {/if}
+
+      {#if record.placedOn !== null}
+        <section>
+          <h3>Placed on</h3>
+          <p data-placed-on>
+            <a
+              class="mono"
+              href={pathOf(surfacePlace(record.placedOn))}
+              onclick={(event) =>
+                follow(surfacePlace(record.placedOn ?? ""), event)}
+              >{record.placedOn}</a
+            >
+          </p>
         </section>
       {/if}
 

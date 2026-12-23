@@ -77,6 +77,9 @@ import {
   RecordAssetResultWire,
   RecordObservationInputWire,
   RecordObservationResultWire,
+  MoveObservationInputWire,
+  MoveObservationResultWire,
+  missingNodeRefusal,
   MEMBER_KIND_PATTERN,
   dimensionAbout,
   isMemberRefusal,
@@ -206,6 +209,10 @@ export const RECORD_OBSERVATION_DESCRIPTION = [
   "(a cookie the response set is cookie: \u2026).",
   "Each becomes a node of the target's surface tree (a cookie or header under the",
   "host, the rest under the request's operation) that every sighting is linked to.",
+  "",
+  "Name in node where your claim sits on that tree; its description gives the rule.",
+  "The result's placed line says where it went and what that covers. If that is not",
+  "the level your claim holds for, move_observation moves it.",
   "",
   "List in requests the stored proxy requests this observation rests on, by the id the",
   "proxy's MCP tools returned: { caido_id, kind: 'sent' } for a request you sent in this",
@@ -414,6 +421,40 @@ export const knownQuestionsDetail = (
       : []),
     "For each dimension of yours that asks what one of these already asks, leave it out of untested_dimensions: one question is enough, and your observation still records what you saw on the member through its assets entry. Keep every dimension that asks something new. Then send the observation again under the same operation_id: this list is shown once per call, and that call is recorded as you send it.",
   ].join("\n");
+
+/** `move_observation` refused (round ptree): `detail` says why and what it takes. */
+export class MoveObservationRefused extends Schema.TaggedError<MoveObservationRefused>()(
+  "MoveObservationRefused",
+  {
+    reason: Schema.Literals([
+      "unauthorized",
+      "invalid",
+      "stale",
+      "stored",
+      "unavailable",
+      "task_unread",
+    ]),
+    detail: Schema.String,
+  },
+) {}
+
+export const MOVE_OBSERVATION_DESCRIPTION = [
+  "Move one of your observations to another node of the surface tree: the node its claim",
+  "is about, the lowest one that still covers everything it says, as record_observation's",
+  "node describes.",
+  "Only the node changes: the claim, the outcome, the evidence and the triage stay as",
+  "recorded. Only a node on the path of a url the observation lists is accepted, and",
+  "only you, in the session that recorded it, may move it while your attempt runs.",
+  "The result is the same placed line record_observation's result carries.",
+].join("\n");
+
+export const MoveObservation = Tool.make("move_observation", {
+  description: MOVE_OBSERVATION_DESCRIPTION,
+  parameters: MoveObservationInputWire,
+  success: MoveObservationResultWire,
+  failure: MoveObservationRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
 
 export const RecordObservation = Tool.make("record_observation", {
   description: RECORD_OBSERVATION_DESCRIPTION,
@@ -782,6 +823,7 @@ export const EndAttempt = Tool.make("end_attempt", {
 export const WorkerToolkit = roleToolkit("worker", {
   read_task: ReadTask,
   record_observation: RecordObservation,
+  move_observation: MoveObservation,
   record_asset: RecordAsset,
   // A rule about how the target may be tested, proposed for its goal's butler (surface
   // tree ST3b-2), and the approved ones by node.
@@ -1371,59 +1413,79 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
                       detail: NO_ASSET_LINK_REFUSAL,
                     }),
                   )
-                : // A positive rests on stored requests (findings loop F4): one that cites
-                  // none is refused here, before a triager is spent on it.
-                  input.outcome === "positive" &&
-                    (input.requests ?? []).length === 0
-                  ? Effect.fail(
-                      new RecordObservationRefused({
-                        reason: "invalid",
-                        detail: NO_CITED_REQUEST_REFUSAL,
-                      }),
+                : // Where its claim sits (round ptree): named by the worker, never filled
+                  // in from the intent, so a call that lists assets without it is refused
+                  // with the nodes it takes.
+                  input.node === undefined
+                  ? withTargetStore(stores, caller.targetId, (store) =>
+                      store.observationNodeCandidates(
+                        caller.targetId,
+                        input.assets ?? [],
+                      ),
+                    ).pipe(
+                      Effect.orElseSucceed(() => [] as readonly string[]),
+                      Effect.flatMap((accepted) =>
+                        Effect.fail(
+                          new RecordObservationRefused({
+                            reason: "invalid",
+                            detail: missingNodeRefusal(accepted),
+                          }),
+                        ),
+                      ),
                     )
-                  : // A session is tied by an identity request (Follow-ups M): a positive
-                    // names one for each authenticated actor of its cases, refused here
-                    // before a triager is spent on it.
-                    identityProblem(input) !== undefined
+                  : // A positive rests on stored requests (findings loop F4): one that cites
+                    // none is refused here, before a triager is spent on it.
+                    input.outcome === "positive" &&
+                      (input.requests ?? []).length === 0
                     ? Effect.fail(
                         new RecordObservationRefused({
                           reason: "invalid",
-                          detail: identityProblem(input) ?? "",
+                          detail: NO_CITED_REQUEST_REFUSAL,
                         }),
                       )
-                    : // Questions already open on what its dimensions are about (encv),
-                      // shown once per call before a triager is spent on it.
-                      knownQuestions(caller, input).pipe(
-                        Effect.flatMap((shown) =>
-                          shown !== undefined
-                            ? Effect.fail(
-                                new RecordObservationRefused({
-                                  reason: "known_questions",
-                                  detail: shown,
-                                }),
-                              )
-                            : input.outcome === "positive" &&
-                                Option.isSome(triage)
-                              ? triaged(triage.value, caller, input)
-                              : onWorkersStore(
-                                  stores,
-                                  {
-                                    targetId: caller.targetId,
-                                    tool: "record_observation",
-                                    consequence:
-                                      "this observation was NOT recorded",
-                                    refuse: (refusal) =>
-                                      new RecordObservationRefused(refusal),
-                                  },
-                                  (store) =>
-                                    store.recordObservation(caller, input),
-                                ).pipe(
-                                  Effect.flatMap((written) =>
-                                    told(caller.targetId, written),
+                    : // A session is tied by an identity request (Follow-ups M): a positive
+                      // names one for each authenticated actor of its cases, refused here
+                      // before a triager is spent on it.
+                      identityProblem(input) !== undefined
+                      ? Effect.fail(
+                          new RecordObservationRefused({
+                            reason: "invalid",
+                            detail: identityProblem(input) ?? "",
+                          }),
+                        )
+                      : // Questions already open on what its dimensions are about (encv),
+                        // shown once per call before a triager is spent on it.
+                        knownQuestions(caller, input).pipe(
+                          Effect.flatMap((shown) =>
+                            shown !== undefined
+                              ? Effect.fail(
+                                  new RecordObservationRefused({
+                                    reason: "known_questions",
+                                    detail: shown,
+                                  }),
+                                )
+                              : input.outcome === "positive" &&
+                                  Option.isSome(triage)
+                                ? triaged(triage.value, caller, input)
+                                : onWorkersStore(
+                                    stores,
+                                    {
+                                      targetId: caller.targetId,
+                                      tool: "record_observation",
+                                      consequence:
+                                        "this observation was NOT recorded",
+                                      refuse: (refusal) =>
+                                        new RecordObservationRefused(refusal),
+                                    },
+                                    (store) =>
+                                      store.recordObservation(caller, input),
+                                  ).pipe(
+                                    Effect.flatMap((written) =>
+                                      told(caller.targetId, written),
+                                    ),
                                   ),
-                                ),
+                          ),
                         ),
-                      ),
               (detail) =>
                 new RecordObservationRefused({ reason: "task_unread", detail }),
             ),
@@ -1433,6 +1495,35 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
                 detail,
               }),
             "Then send this observation again under the same operation_id.",
+          );
+        }),
+        // Its own observation to another node (round ptree): a write, behind the task gate.
+        move_observation: Effect.fn("move_observation")(function* (input) {
+          const caller = yield* McpInvocation;
+          return yield* gated(
+            onWorkersStore(
+              stores,
+              {
+                targetId: caller.targetId,
+                tool: "move_observation",
+                consequence: "the observation was NOT moved",
+                refuse: (refusal) =>
+                  new MoveObservationRefused({
+                    reason:
+                      refusal.reason === "conflict"
+                        ? "invalid"
+                        : refusal.reason,
+                    detail: refusal.detail,
+                  }),
+              },
+              (store) =>
+                store.moveObservation(caller, {
+                  observationId: input.observation_id,
+                  node: input.node,
+                }),
+            ),
+            (detail) =>
+              new MoveObservationRefused({ reason: "task_unread", detail }),
           );
         }),
         record_asset: Effect.fn("record_asset")(function* (input) {

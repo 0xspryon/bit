@@ -804,6 +804,7 @@ describe("the operation an asset carries, on the wire", () => {
               operation_id: operationId,
               outcome: "negative",
               assets,
+              node: "ops.acme.test:443",
             }),
           })
         ).body,
@@ -1123,6 +1124,7 @@ describe("list_assets", () => {
           operation_id: `op-linked-${String(n)}`,
           outcome: n === 6 ? "negative" : "positive",
           assets,
+          node: "coverage.acme.test:443",
         }),
       });
     const coverage = "https://coverage.acme.test/api/items";

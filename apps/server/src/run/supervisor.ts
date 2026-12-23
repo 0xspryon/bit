@@ -154,6 +154,7 @@ import {
 } from "../harness/resolver";
 import { ControlPlaneEndpoint } from "../http/controlPlane";
 import { McpCredentials } from "../mcp/credentials";
+import { PlacementGuide } from "../mcp/placementGuide";
 import * as identifier from "../persistence/identifier";
 import {
   definitionOfWorker,
@@ -1549,6 +1550,8 @@ const make = Effect.fnUntraced(function* (options?: {
   // Where a wind-down says a triage must be cut short (findings loop F4), when this
   // process runs triage.
   const triageCuts = yield* Effect.serviceOption(TriageCuts);
+  // The placement guide's guided set (placement guide round), re-armed on a compaction.
+  const placementGuide = yield* Effect.serviceOption(PlacementGuide);
   const endpoints = yield* WorkerEndpoints;
   const narrations = yield* RunNarrations;
   // The process's shared registry when one is provided (the round briefing reads it), else
@@ -2851,6 +2854,10 @@ const make = Effect.fnUntraced(function* (options?: {
         ),
       ).pipe(
         Effect.flatMap((recorded) => {
+          // A new compaction may have summarised the placement guide away: the session's
+          // next record_observation is answered with it again (placement guide round).
+          if (recorded.isNew && Option.isSome(placementGuide))
+            placementGuide.value.rearm(attemptId);
           const held = supervised.get(attemptId);
           if (!recorded.isNew || held === undefined) return Effect.void;
           // Read here, in the narration's own order: a request taken after this compaction

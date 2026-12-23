@@ -696,7 +696,9 @@ describe("advertised schema parity", () => {
         (key) =>
           key !== "assets" &&
           key !== "inconclusive_reason" &&
-          key !== "requests",
+          key !== "requests" &&
+          // Required with assets (round ptree): the tool's own refusal, with the nodes.
+          key !== "node",
       ),
     );
   });
@@ -1052,6 +1054,7 @@ describe("record_observation over MCP", () => {
           args({
             operation_id: "op-host-only",
             assets: [{ url: "http://127.0.0.1:9/", relation: "tested" }],
+            node: "127.0.0.1:9",
           }),
         )
       ).body,

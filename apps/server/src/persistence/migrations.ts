@@ -3954,6 +3954,28 @@ const dimensionNodes = statements(
 );
 
 /**
+ * Where an observation's claim sits on the surface tree (round ptree): one row per
+ * observation, the node the worker named in `record_observation`'s `node` — the highest
+ * node the claim holds for, which may be a namespace no asset hangs on — or moved it to
+ * with `move_observation`. Its own table, not a row of `observation_nodes`: those are the
+ * links, one per asset the observation called, and stay what was actually called; this is
+ * the worker's statement of where the claim belongs, and a move replaces it without
+ * touching a link. `asset_id` is a link of the observation whose path the node is on, which
+ * is what lets a split take the placement with the asset it moves. An observation recorded
+ * before this migration, or written without assets, has no row: nothing is inferred for it.
+ */
+const observationPlacements = statements(
+  `CREATE TABLE observation_placements (
+     observation_id TEXT PRIMARY KEY REFERENCES observations(id),
+     node_id TEXT NOT NULL REFERENCES surface_nodes(id),
+     asset_id TEXT NOT NULL REFERENCES assets(id),
+     placed_at INTEGER NOT NULL
+   )`,
+  `CREATE INDEX observation_placements_by_node ON observation_placements (node_id)`,
+  `CREATE INDEX observation_placements_by_asset ON observation_placements (asset_id)`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -4032,6 +4054,7 @@ export const MIGRATIONS: Record<
   "0058_session_permissions": sessionPermissions,
   "0059_identity_requests": identityRequests,
   "0060_dimension_nodes": dimensionNodes,
+  "0061_observation_placements": observationPlacements,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */
