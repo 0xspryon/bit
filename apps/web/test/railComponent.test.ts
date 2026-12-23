@@ -72,6 +72,13 @@ describe("the rail of a target with nothing in it", () => {
     // estate), and the Scope row counts only what waits for the operator: nothing here.
     expect(badge(html, "surface")).toBe("0");
     expect(badge(html, "assets")).toBeUndefined();
+    // And with nothing waiting the row claims nothing: no "not covered" in its name or title.
+    const scope = /<button[^>]*data-item="assets"[\s\S]*?<\/button>/.exec(
+      html,
+    )?.[0];
+    expect(scope).toContain("Scope");
+    expect(scope).not.toContain("not covered");
+    expect(scope).not.toContain("uncovered");
 
     // Nothing has counted these. The prototype's figures used to be shown here.
     expect(badge(html, "findings")).toBeUndefined();
