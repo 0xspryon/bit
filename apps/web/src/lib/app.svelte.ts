@@ -7220,7 +7220,17 @@ export class App {
           this.#reconnectFailures = 0;
           this.liveReconnecting = false;
           this.liveDetail = "";
-          if (wasCatchingUp) void this.refreshTarget(targetId);
+          if (wasCatchingUp) {
+            void this.refreshTarget(targetId);
+            // The open Surface graph with it (round estate fix 1, M1): an asset recorded
+            // while the feed was down, or while this page first read, arrived as history,
+            // which refreshes nothing — and the rail beside the graph would say otherwise.
+            if (
+              this.navItem === "surface" &&
+              this.surfaceGraph.targetId === targetId
+            )
+              void this.surfaceGraph.assetsMoved();
+          }
           /*
            * Back after a gap (bug-forge C1 fix 1, M1): what changed meanwhile arrived as
            * history, which refreshes nothing, and a server restart's recovery is exactly

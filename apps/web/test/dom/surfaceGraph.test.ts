@@ -2433,6 +2433,103 @@ describe("the asset counts are live (round estate, UAT item 1)", () => {
     expect(armed(clock)).toHaveLength(1);
   });
 
+  test("assets recorded while the feed was down are on the graph once it is back (fix 1, M1)", async () => {
+    const { app, fake, clock, estate } = await showEstate();
+    fake.watch.send(liveCursor({ sequence: 1, caughtUp: true }));
+    await settle();
+    await settle();
+    const before = reads(fake);
+
+    fake.watch.close({ _tag: "ended" });
+    await settle();
+    oneMore(estate);
+    clock.latest.fire();
+    await settle();
+    // What was missed arrives as history, which reads nothing by itself.
+    fake.watch.send(
+      liveItem({ id: "record:a2", sequence: 2, kind: "asset.recorded" }),
+    );
+    await settle();
+    expect(armed(clock)).toHaveLength(0);
+    expect(reads(fake)).toEqual(before);
+    fake.watch.send(liveCursor({ sequence: 2, caughtUp: true }));
+    await settle();
+    await settle();
+
+    expect(app.navCount("surface")).toBe(8);
+    expect(tallies()).toEqual(["In scope 5", "Excluded 2", "Not covered 1"]);
+    expect(text(`.row[data-node="n_host"] .host-assets`)).toBe("7 assets");
+    const after = reads(fake);
+    expect(after.surface - before.surface).toBe(1);
+    expect(after.assets - before.assets).toBe(1);
+    // Behind the rows, and only while the graph is the open page.
+    expect(document.querySelector(".loading")).toBeNull();
+    app.toSection("goals");
+    await settle();
+    fake.watch.close({ _tag: "ended" });
+    clock.latest.fire();
+    await settle();
+    fake.watch.send(liveCursor({ sequence: 2, caughtUp: true }));
+    await settle();
+    expect(reads(fake).surface).toBe(after.surface);
+  });
+
+  test("an asset recorded while the graph's first read is out is drawn by one more read (fix 1, M1)", async () => {
+    // The tree and the assets have answered; the read waits on the constraints.
+    let release = (): void => {};
+    const { fake, clock, estate } = await showEstate((each) => {
+      release = each.holdOne("constraints");
+    });
+    expect(text(".loading")).toContain("Loading hosts");
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    const before = reads(fake);
+    oneMore(estate);
+    fake.watch.send(
+      liveItem({ id: "record:a1", sequence: 1, kind: "asset.recorded" }),
+    );
+    await settle();
+    armed(clock)[0]?.fire();
+    await settle();
+    // It waits for the read on its way rather than race it.
+    expect(reads(fake).surface).toBe(before.surface);
+    release();
+    await settle();
+    await settle();
+    expect(tallies()).toEqual(["In scope 5", "Excluded 2", "Not covered 1"]);
+    expect(reads(fake).surface - before.surface).toBe(1);
+    expect(reads(fake).assets - before.assets).toBe(1);
+  });
+
+  test("the same during a Refresh, and a Refresh nothing moved under is one read", async () => {
+    const { fake, clock, estate } = await showEstate();
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    await settle();
+    const before = reads(fake);
+    const release = fake.holdOne("constraints");
+    click(document.querySelector(".refresh")!);
+    await settle();
+    oneMore(estate);
+    fake.watch.send(
+      liveItem({ id: "record:a1", sequence: 1, kind: "asset.recorded" }),
+    );
+    await settle();
+    armed(clock)[0]?.fire();
+    await settle();
+    expect(reads(fake).surface - before.surface).toBe(1);
+    release();
+    await settle();
+    await settle();
+    expect(reads(fake).surface - before.surface).toBe(2);
+    expect(tallies()).toEqual(["In scope 5", "Excluded 2", "Not covered 1"]);
+
+    click(document.querySelector(".refresh")!);
+    await settle();
+    await settle();
+    expect(reads(fake).surface - before.surface).toBe(3);
+  });
+
   test("the history replayed on arrival re-reads nothing", async () => {
     const { fake, clock } = await showEstate();
     const before = reads(fake);

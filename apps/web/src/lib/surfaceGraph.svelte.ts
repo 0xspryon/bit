@@ -91,6 +91,11 @@ export class SurfaceGraphState {
   assets = $state<readonly AssetView[]>([]);
   /** Bumped by each quiet re-read, so only the last one asked for lands. */
   #movedTicket = 0;
+  /**
+   * The assets moved while a first read or a Refresh was out: that read may have been
+   * answered before the change, so one quiet re-read follows it ({@link #readMoved}).
+   */
+  #movedMeanwhile = false;
   constraints = $state<ConstraintsView | undefined>(undefined);
   goals = $state<readonly GoalView[]>([]);
   /** The chosen goal's tree, once read. */
@@ -187,6 +192,7 @@ export class SurfaceGraphState {
     this.scope = undefined;
     this.assets = [];
     this.#movedTicket += 1;
+    this.#movedMeanwhile = false;
     this.constraints = undefined;
     this.goals = [];
     this.goalTree = undefined;
@@ -283,6 +289,7 @@ export class SurfaceGraphState {
     const targetId = this.targetId;
     if (targetId === "" || this.#host.viewTargetId !== targetId) return;
     this.readState = "loading";
+    this.#movedMeanwhile = false;
     this.failure = undefined;
     const client = this.#host.client;
     const url = this.#host.serverUrl;
@@ -323,6 +330,7 @@ export class SurfaceGraphState {
     this.#settledGoal = this.goal;
     this.expanded = initialExpanded(this.graph);
     this.readState = "ready";
+    this.#readMoved();
     if (this.selected !== "") {
       this.#openTo(this.selected);
       void this.loadRecords();
@@ -491,7 +499,15 @@ export class SurfaceGraphState {
       if (this.selected !== "") await this.loadRecords();
     } finally {
       this.refreshing = false;
+      this.#readMoved();
     }
+  }
+
+  /** The one read after a first read or a Refresh, when the assets moved during it. */
+  #readMoved(): void {
+    if (!this.#movedMeanwhile) return;
+    this.#movedMeanwhile = false;
+    void this.assetsMoved();
   }
 
   /**
@@ -500,14 +516,18 @@ export class SurfaceGraphState {
    * and a read that fails leaves what was there for the next one. The tree is taken only
    * together with the assets, so a row never shows a count its chips disagree with.
    *
-   * Called by the app while this page is open, behind its own debounce, and after the
-   * operator's own Exclude or Include. Never on a timer, and not while a first read or a
-   * Refresh is under way: those read the same things.
+   * Called by the app while this page is open: behind its own debounce, when the live feed
+   * has caught up, and after the operator's own Exclude or Include. Never on a timer. While
+   * a first read or a Refresh is under way it waits for that read and follows it, once: the
+   * read on its way may have been answered before the change.
    */
   async assetsMoved(): Promise<void> {
     const targetId = this.targetId;
-    if (targetId === "" || this.readState !== "ready" || this.refreshing)
+    if (this.readState === "loading" || this.refreshing) {
+      this.#movedMeanwhile = true;
       return;
+    }
+    if (targetId === "" || this.readState !== "ready") return;
     const ticket = (this.#movedTicket += 1);
     const client = this.#host.client;
     const url = this.#host.serverUrl;
