@@ -34,7 +34,13 @@ import type { ScopeEntryView } from "@bit/contracts";
 import Scope from "../src/lib/screens/Scope.svelte";
 import { App } from "../src/lib/app.svelte";
 import { FakeCountdown } from "./fakeCountdown";
-import { FakeServer, emptyScope, ok } from "./fakeServer";
+import {
+  FakeServer,
+  emptyScope,
+  ok,
+  targetSummary,
+  targetView,
+} from "./fakeServer";
 
 const settle = (): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, 0));
@@ -69,6 +75,41 @@ describe("the Scope page", () => {
     expect(html).not.toContain('role="tablist"');
     expect(html).not.toContain("Estate");
     expect(fake.countOf("assets")).toBe(0);
+  });
+});
+
+describe("the assets no rule covers (estate fix 1, L5)", () => {
+  const withUncovered = async (uncoveredAssets: number): Promise<string> => {
+    const fake = new FakeServer();
+    fake.onTarget = (_baseUrl, targetId) =>
+      ok(
+        targetView(targetSummary({ id: targetId, name: targetId }), {
+          uncoveredAssets,
+        }),
+      );
+    const app = new App(fake, new FakeCountdown());
+    app.password = "correct-horse";
+    await app.connect();
+    app.openTarget(TARGET);
+    await settle();
+    app.toSection("assets");
+    await settle();
+    return render(Scope, { props: { app } }).body.replace(/\s+/gu, " ");
+  };
+
+  test("the badge's number in words, with a link to the graph filtered to them", async () => {
+    const html = await withUncovered(19);
+    expect(html).toContain("19 assets are not covered by any rule.");
+    expect(html).toMatch(
+      /<a href="\/t\/acme-corp\/surface\?q=scope(:|%3A)uncovered"[^>]*>Show them on the Surface graph<\/a>/u,
+    );
+    expect(await withUncovered(1)).toContain(
+      "1 asset is not covered by any rule.",
+    );
+  });
+
+  test("with every asset covered it says nothing", async () => {
+    expect(await withUncovered(0)).not.toContain("covered by any rule");
   });
 });
 

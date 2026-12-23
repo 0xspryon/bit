@@ -7,7 +7,8 @@
    *
    * Scope is a label, not a gate. An entry here hides nothing: an asset no entry covers is
    * kept and shown on the graph as "not covered", and the rail's badge on this page counts
-   * those — the ones that wait for a decision.
+   * those — the ones that wait for a decision. The page says the same number in words, with
+   * a link to the graph filtered to them (round estate fix 1, L5).
    *
    * **Colour stays out of it: out of scope is not an error.** The one place danger red
    * appears is the contradiction refusal, which is the one refusal in the flow.
@@ -39,6 +40,9 @@
   import PageFrame from "../components/PageFrame.svelte";
   import { sessionWhen } from "../conversationChat";
   import { lastSessionSentence } from "../importerChat";
+  import { applyPlace, pathOf, type Place } from "../place";
+  import { routedInApp } from "../placeLink";
+  import { assetsText } from "../surfaceGraph";
   import {
     IconClose,
     IconCube,
@@ -63,6 +67,19 @@
   let entryField = $state<HTMLInputElement | undefined>(undefined);
 
   let scope = $derived(app.viewScope);
+
+  /** The rail badge's own figure: the assets no entry and no label covers. */
+  let uncovered = $derived(app.navCount("assets") ?? 0);
+  let uncoveredPlace = $derived<Place>({
+    kind: "surface",
+    targetId: app.viewTargetId,
+    query: "scope:uncovered",
+  });
+  const followUncovered = (event: MouseEvent): void => {
+    if (!routedInApp(event)) return;
+    event.preventDefault();
+    void applyPlace(app, uncoveredPlace);
+  };
 
   /**
    * The target the operator asked to type an entry on, from the empty state, or `""`.
@@ -194,6 +211,15 @@
       <p class="quiet" role="status">Reading this target's scope…</p>
     {:else}
       <div class="scope">
+        {#if uncovered > 0}
+          <p class="uncovered">
+            {assetsText(uncovered)}
+            {uncovered === 1 ? "is" : "are"} not covered by any rule.
+            <a href={pathOf(uncoveredPlace)} onclick={followUncovered}
+              >{uncovered === 1 ? "Show it" : "Show them"} on the Surface graph</a
+            >
+          </p>
+        {/if}
         <div class="lists">
           <!-- The two authored lists. Every row spells out what it covers, in the same
                words the agent's prompt uses, from the same renderer. -->
@@ -620,6 +646,25 @@
     gap: 22px;
     height: 100%;
     min-height: 0;
+  }
+  .uncovered {
+    flex: none;
+    margin: 0;
+    color: var(--text-muted);
+    font: 400 13px/20px var(--font-sans);
+  }
+  .uncovered a {
+    color: var(--text-base);
+    text-decoration-color: var(--border-strong);
+    text-underline-offset: 3px;
+  }
+  .uncovered a:hover {
+    text-decoration-color: currentColor;
+  }
+  .uncovered a:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 2px;
+    border-radius: 2px;
   }
   /* The lists share whatever height is left, each scrolling on its own. */
   .lists {
