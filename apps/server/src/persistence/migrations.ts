@@ -3976,6 +3976,28 @@ const observationPlacements = statements(
 );
 
 /**
+ * `0062`: **a goal's definition, and what its planner close rests on** (round goaldef; UAT
+ * items 5 and 7).
+ *
+ * - `goals.ends_on_finding` — the creation form's "Ends on a finding". Defaults to `1`, so
+ *   every goal created before reads as ticked; `0` is a knowledge goal.
+ * - `goals.positive_criterion`, `goals.negative_criterion` — when to end the goal as a
+ *   confident positive and as a confident negative, in the operator's words. Null: none.
+ * - `goals.end_basis` — JSON `GoalEndBasis`: the findings a planner's Met names, "no
+ *   finding" with its reason, or the negative observations a ruled-out close cites. Null
+ *   for an open goal, an operator's ending and every ending recorded before.
+ *
+ * `planner_rounds.disposition` has no CHECK list, so the new `ruled_out` needs no change.
+ */
+const goalDefinition = statements(
+  `ALTER TABLE goals ADD COLUMN ends_on_finding INTEGER NOT NULL DEFAULT 1
+     CHECK (ends_on_finding IN (0, 1))`,
+  `ALTER TABLE goals ADD COLUMN positive_criterion TEXT`,
+  `ALTER TABLE goals ADD COLUMN negative_criterion TEXT`,
+  `ALTER TABLE goals ADD COLUMN end_basis TEXT`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -4055,6 +4077,7 @@ export const MIGRATIONS: Record<
   "0059_identity_requests": identityRequests,
   "0060_dimension_nodes": dimensionNodes,
   "0061_observation_placements": observationPlacements,
+  "0062_goal_definition": goalDefinition,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

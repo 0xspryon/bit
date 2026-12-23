@@ -451,6 +451,14 @@ export const GoalBriefing = Schema.Struct({
   goalId: Schema.String,
   /** The goal, in the operator's words. Not settled by any observation below. */
   title: Schema.String,
+  /**
+   * How the goal ends (round goaldef): whether it ends on a finding, and the operator's
+   * criteria for a confident positive and a confident negative, each absent when not set.
+   * `endsOnFinding` absent reads as true, which is what every goal was before the field.
+   */
+  endsOnFinding: Schema.optionalKey(Schema.Boolean),
+  positiveCriterion: Schema.optionalKey(Schema.String),
+  negativeCriterion: Schema.optionalKey(Schema.String),
   /** The graph sequence this briefing was prepared at. Provenance, not a snapshot. */
   preparedAtSequence: Schema.Number,
   /** Every intent under the goal, oldest first, including completed and rejected ones. */

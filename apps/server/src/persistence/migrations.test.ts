@@ -1535,6 +1535,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [59, "identity_requests"],
       [60, "dimension_nodes"],
       [61, "observation_placements"],
+      [62, "goal_definition"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -6473,6 +6474,72 @@ describe("0058: what a check or a planner stage ran with (Follow-ups L, fuh R1-L
       expect(column).toMatchObject({ type: "TEXT", notnull: 0 });
     expect(after.bad).toBe("Failure");
     expect(after.stages).toEqual([{ permissions: "reads" }]);
+    expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
+    expect(after.keys).toEqual([]);
+  });
+});
+
+describe("0062: a goal's definition (round goaldef)", () => {
+  test("upgrading a 0061 database: every goal already there ends on a finding and has no criteria and no basis; the checkbox holds 0 or 1 only", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 62,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-run', 't', 'Running', 1)`;
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at, status,
+            ended_at, ended_by, end_reason)
+          VALUES ('g-met', 't', 'Met', 1, 'completed_met', 2, 'planner', 'done')`;
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const bad = yield* Effect.result(
+          sql`UPDATE goals SET ends_on_finding = 2 WHERE id = 'g-run'`,
+        );
+        return {
+          bad: bad._tag,
+          goals: yield* sql<{
+            id: string;
+            ends_on_finding: number;
+            positive_criterion: string | null;
+            negative_criterion: string | null;
+            end_basis: string | null;
+          }>`SELECT id, ends_on_finding, positive_criterion, negative_criterion,
+                    end_basis
+               FROM goals ORDER BY id`,
+          integrity: yield* sql<{
+            integrity_check: string;
+          }>`PRAGMA integrity_check`,
+          keys: yield* sql.unsafe("PRAGMA foreign_key_check"),
+        };
+      }),
+    );
+    expect(after.bad).toBe("Failure");
+    expect(after.goals).toEqual([
+      {
+        id: "g-met",
+        ends_on_finding: 1,
+        positive_criterion: null,
+        negative_criterion: null,
+        end_basis: null,
+      },
+      {
+        id: "g-run",
+        ends_on_finding: 1,
+        positive_criterion: null,
+        negative_criterion: null,
+        end_basis: null,
+      },
+    ]);
     expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
     expect(after.keys).toEqual([]);
   });

@@ -1267,6 +1267,22 @@ describe("projecting the record", () => {
     expect(notMet.body).toBe(
       "The goal was recorded as Completed · Not met, by the planner.",
     );
+    // A planner's ruled-out close says so (round goaldef): Not met with a stated basis.
+    const ruledOut = projectEvent(
+      event({
+        kind: "goal.ended",
+        payload: {
+          status: "completed_not_met",
+          endedBy: "planner",
+          reason: "Every path refused the second use.",
+          basis: { kind: "ruled_out", findingIds: [], observationIds: ["o-1"] },
+        },
+      }),
+    );
+    expect(ruledOut.outcome).toBe("Not met · ruled out");
+    expect(ruledOut.body).toBe(
+      "The goal was recorded as Not met · ruled out, by the planner. Every path refused the second use.",
+    );
     // An event written before 0004 still reads in today's words.
     const legacy = projectEvent(
       event({
