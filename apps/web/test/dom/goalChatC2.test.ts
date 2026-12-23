@@ -862,6 +862,29 @@ describe("the goal chat's model pill", () => {
     );
   });
 
+  test("a pick a session already opened on is never staged again, so no later message can open another session on it", async () => {
+    const { app, fake } = await openChat({ harnesses: true, pi: true });
+    app.startNewGoalSession();
+    await settle();
+    // As it stands once a first message was accepted, in a chat that is fresh again.
+    app.goalSessionPick = {
+      goalId: "goal_1",
+      instanceId: "pi",
+      model: "gpt-5.6-luna",
+      modelOptions: [],
+      openedSession: "gas_earlier",
+    };
+    await settle();
+    expect(app.goalChatFresh).toBe(true);
+    expect(app.goalSessionPickStaged).toBeUndefined();
+    expect(text(pill())).toContain("Claude Code");
+    app.goalMessage = "hello";
+    await app.sendGoalMessage();
+    await settle();
+    expect(newSessionCalls(fake)).toHaveLength(1);
+    expect(newSessionCalls(fake)[0]?.args[5]).toBeUndefined();
+  });
+
   test("a first message the server refuses keeps the pick staged, to send again or change", async () => {
     const { app, fake } = await openChat({ harnesses: true, pi: true });
     app.startNewGoalSession();
