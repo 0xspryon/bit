@@ -59,21 +59,26 @@ export const RoundStatus = Schema.Literals([
 export type RoundStatus = typeof RoundStatus.Type;
 
 /**
- * What a round concluded, in the planner's own four answers.
+ * What a round concluded, in the planner's own five answers.
  *
  * - `actionable` — it added intents worth running.
  * - `waiting` — nothing to add until work already out comes back.
  * - `no_useful_next_action` — a considered "there is nothing worth doing here". A
  *   judgement, and deliberately not the same fact as having recorded nothing at all,
  *   which is `disposition: null`.
- * - `objective_met` — the goal's objective is established. The one disposition that also
- *   **ends the goal**, with `endedBy: "planner"`.
+ * - `objective_met` — the goal's objective is established. It **ends the goal** Met, with
+ *   `endedBy: "planner"`, and states its basis (round goaldef): the accepted findings it
+ *   rests on, or "no finding" with the reason on a knowledge goal.
+ * - `ruled_out` — the objective's answer is a confident no (round goaldef). It **ends the
+ *   goal** `completed_not_met`, shown "Not met · ruled out", on the goal's own negative
+ *   observations it cites.
  */
 export const RoundDisposition = Schema.Literals([
   "actionable",
   "waiting",
   "no_useful_next_action",
   "objective_met",
+  "ruled_out",
 ]);
 export type RoundDisposition = typeof RoundDisposition.Type;
 

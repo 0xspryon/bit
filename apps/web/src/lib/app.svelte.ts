@@ -98,6 +98,7 @@ import {
   buildGoalConversation,
   contextMeter,
   goalUsageScope,
+  toolNameOfResult,
   usageScope,
   withBlock,
   withoutPartials,
@@ -1164,6 +1165,11 @@ export class App {
   goalDialogOpen = $state(false);
   /** The new goal's title: two or three sentences, which is the goal. */
   goalTitle = $state("");
+  /** "Ends on a finding" (round goaldef): ticked by default; unticked is a knowledge goal. */
+  goalEndsOnFinding = $state(true);
+  /** When to end the new goal as a confident positive, and as a confident negative. */
+  goalPositiveCriterion = $state("");
+  goalNegativeCriterion = $state("");
   goalCreating = $state(false);
   /** A refusal of the create, in the server's words. Shown inside the dialog. */
   goalCreateDetail = $state("");
@@ -2881,6 +2887,15 @@ export class App {
       void this.loadScope(this.viewTargetId);
       void this.loadImporterSessions(this.viewTargetId);
     }
+    // Read on every visit: a goal agent edits its goal while the operator is elsewhere
+    // (round goaldef, review 2 L2). Not while the read `openTarget` began is still out.
+    if (
+      id === "goals" &&
+      this.viewTargetId !== "" &&
+      this.goalsState !== "loading"
+    ) {
+      void this.loadGoals(this.viewTargetId);
+    }
     // Read on every visit: agents save facts while the operator is elsewhere.
     if (id === "facts" && this.viewTargetId !== "") {
       void this.facts.load(this.viewTargetId);
@@ -3964,6 +3979,10 @@ export class App {
     }
     this.goalDialogOpen = true;
     this.goalTitle = "";
+    // How it ends (round goaldef): ticked by default, no criteria.
+    this.goalEndsOnFinding = true;
+    this.goalPositiveCriterion = "";
+    this.goalNegativeCriterion = "";
     this.goalCreateDetail = "";
   }
 
@@ -3991,9 +4010,15 @@ export class App {
     this.goalCreating = true;
     this.goalCreateDetail = "";
     try {
+      const positiveCriterion = this.goalPositiveCriterion.trim();
+      const negativeCriterion = this.goalNegativeCriterion.trim();
       const call = await this.client.createGoal(this.serverUrl, targetId, {
         title,
         settingsFrom: this.goalSettingsFrom,
+        endsOnFinding: this.goalEndsOnFinding,
+        // A blank criterion is none: it is not sent.
+        ...(positiveCriterion === "" ? {} : { positiveCriterion }),
+        ...(negativeCriterion === "" ? {} : { negativeCriterion }),
       });
       if (this.viewTargetId !== targetId) return;
       if (call._tag === "Unreachable") {
@@ -7632,22 +7657,22 @@ export class App {
    * (bug-forge C1 fix 2, L1): an attempt started or settled, or an intent changed, anywhere —
    * through the API, the goal loop or another tab. The row's "Outcome unknown on N intents"
    * and its counts come from that read, and the Overview already follows the same records
-   * through {@link #refreshIntentsFor}.
+   * through {@link #refreshIntentsFor}. Also when a goal agent saved an edit of a goal, which
+   * leaves no record: its tool result says so, as in {@link #refreshGoalStatusFor}.
    *
    * Only the list on screen: a goal's own page re-reads its goal there, and a list nobody is
-   * looking at is read on entry. Debounced by {@link GOALS_REFRESH_MS}, and only once the
+   * looking at is read on entry ({@link toSection}). Debounced by {@link GOALS_REFRESH_MS}, and only once the
    * history has arrived, for {@link #refreshIntentsFor}'s reason.
    */
   #refreshGoalsListFor(targetId: string, frame: LiveItem) {
     if (!this.liveCaughtUp || this.viewTargetId !== targetId) return;
-    if (frame.origin !== "record") return;
-    if (
-      frame.kind !== "run.started" &&
-      frame.kind !== "run.settled" &&
-      !frame.kind.startsWith("intent.")
-    )
-      return;
     if (!this.#goalsListShown(targetId)) return;
+    const recorded =
+      frame.origin === "record" &&
+      (frame.kind === "run.started" ||
+        frame.kind === "run.settled" ||
+        frame.kind.startsWith("intent."));
+    if (!recorded && !this.#savedGoalEdit(frame)) return;
     if (this.#goalsRefresh !== undefined) return;
     this.#goalsRefresh = this.countdown.after(GOALS_REFRESH_MS, () => {
       this.#goalsRefresh = undefined;
@@ -7812,6 +7837,18 @@ export class App {
     if (this.viewTargetId !== "") void this.findings.load(this.viewTargetId);
   }
 
+  /**
+   * Whether `frame` is a goal agent's `edit_goal` answering (round goaldef). Nothing is
+   * recorded about an edit, so its own tool result is what says the goal changed. The tool is
+   * read through the result's call (fix 1): Claude Code's result names no tool.
+   */
+  #savedGoalEdit(frame: LiveItem): boolean {
+    return (
+      frame.kind === "tool.result" &&
+      toolNameOfResult(frame, this.liveItems) === "edit_goal"
+    );
+  }
+
   /** Whether the open screen is `targetId`'s Goals list. */
   #goalsListShown(targetId: string): boolean {
     return (
@@ -7840,13 +7877,18 @@ export class App {
     const windingDown =
       this.openGoalView?.windDown != null &&
       frame.kind === "plan.round.settled";
+    const edited =
+      frame.goalId === this.openGoalId && this.#savedGoalEdit(frame);
     const moved =
       frame.kind === "goal.ended" ||
       frame.goalStatus?.goalId === this.openGoalId ||
-      windingDown;
+      windingDown ||
+      edited;
     if (!moved) return;
     void this.refreshGoal(this.openGoalId);
     void this.loadPlannerChannels(this.openGoalId);
+    // The briefing carries the title and how the goal ends (review 2, L1).
+    if (edited) void this.loadGoalBriefing(this.openGoalId);
   }
 
   /**

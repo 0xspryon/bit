@@ -158,6 +158,55 @@ describe("buildGoalBriefing", () => {
     expect(prepared.rendered).toContain("- none recorded");
   });
 
+  test("how the goal ends is in the briefing: the checkbox and each criterion set, an empty one left out, and an edit reaches the next briefing (round goaldef)", async () => {
+    const read = await withGoal((store) =>
+      Effect.gen(function* () {
+        const plain = yield* buildGoalBriefing(GOAL);
+        const agent = {
+          _tag: "goal" as const,
+          callerScope: `${TARGET}/goal/${GOAL}/gs-1`,
+          targetId: TARGET,
+          goalId: GOAL,
+          goalSessionId: "gs-1",
+        };
+        yield* store.editGoal(agent, {
+          positiveCriterion:
+            "Request 11 under a rotated header is answered 401, not 429.",
+        });
+        const positive = yield* buildGoalBriefing(GOAL);
+        yield* store.editGoal(agent, {
+          endsOnFinding: false,
+          positiveCriterion: "",
+          negativeCriterion: "Every header variant is counted against one key.",
+        });
+        const knowledge = yield* buildGoalBriefing(GOAL);
+        return { plain, positive, knowledge };
+      }),
+    );
+    // A goal with no definition given: it ends on a finding, and no criterion line.
+    expect(read.plain.rendered).toContain(
+      `  ${OBJECTIVE}\nHow this goal ends:\n  Ends on a finding: yes. It closes met only on an accepted finding.\n`,
+    );
+    expect(read.plain.rendered).not.toContain("End it as a confident");
+    expect(read.plain.briefing.endsOnFinding).toBe(true);
+    // The next briefing after an edit carries it.
+    expect(read.positive.rendered).toContain(
+      "  End it as a confident positive when: Request 11 under a rotated header is answered 401, not 429.",
+    );
+    expect(read.positive.rendered).not.toContain("confident negative");
+    expect(read.positive.briefing.positiveCriterion).toBe(
+      "Request 11 under a rotated header is answered 401, not 429.",
+    );
+    expect(read.knowledge.rendered).toContain(
+      "  Ends on a finding: no. This is a knowledge goal: it can close met with no finding.",
+    );
+    expect(read.knowledge.rendered).toContain(
+      "  End it as a confident negative when: Every header variant is counted against one key.",
+    );
+    expect(read.knowledge.rendered).not.toContain("confident positive");
+    expect(read.knowledge.briefing.endsOnFinding).toBe(false);
+  });
+
   test("a goal whose intents have recorded nothing lists them and says there is no evidence", async () => {
     const prepared = await withGoal((store) =>
       Effect.gen(function* () {

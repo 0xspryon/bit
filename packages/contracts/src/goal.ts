@@ -42,8 +42,8 @@ const EpochMillis = Schema.Finite.annotate({
  * - `completed_met` — the objective was established, by the planner (`objective_met`) or by
  *   the operator's Mark as complete. Terminal.
  * - `completed_not_met` — the planner found nothing new for the configured number of rounds
- *   in a row (`endAsNotMetAfter`). Terminal. Nothing records it yet: the planner chain
- *   that counts those rounds is a later slice.
+ *   in a row (`endAsNotMetAfter`), or it ruled the objective out on the goal's negative
+ *   observations (`ruled_out`, round goaldef: "Not met · ruled out"). Terminal.
  * - `ended` — the operator ended the goal ("Ended by operator"). Terminal.
  *
  * There is no way back from a terminal status. A goal that turns out to need more work is a
@@ -69,6 +69,43 @@ export type GoalEndStatus = typeof GoalEndStatus.Type;
 /** Whether a goal is still open: running or paused. A terminal goal refuses every change. */
 export const goalIsOpen = (status: GoalStatus): boolean =>
   status === "running" || status === "paused";
+
+/**
+ * The most characters one ending criterion holds (round goaldef). Both are read whole by
+ * every planner round, so they are bounded like a planner note is.
+ */
+export const GOAL_CRITERION_MAX_CHARS = 2000;
+
+/** An ending criterion as stored: trimmed, and at most {@link GOAL_CRITERION_MAX_CHARS}. */
+const GoalCriterion = Schema.Trim.check(
+  Schema.isMaxLength(GOAL_CRITERION_MAX_CHARS),
+);
+
+/**
+ * What a goal's planner close rests on (round goaldef; UAT items 5 and 7): every planner
+ * ending states its basis, and it is kept beside the ending.
+ *
+ * - `finding` — Met on accepted findings of the goal, named in `findingIds`. The only way a
+ *   goal that ends on a finding closes Met by its planner.
+ * - `no_finding` — Met with no finding, on a knowledge goal: `noFindingReason` says why none.
+ * - `ruled_out` — Not met, ruled out: `observationIds` are the goal's own negative
+ *   observations the close cites.
+ *
+ * `criterion` is the goal's criterion the close satisfies, as it stood when the goal
+ * closed — the positive one for a Met close, the negative one for ruled out — and absent
+ * when the goal had none: the planner's own judgement then, as before.
+ */
+export const GoalEndBasis = Schema.Struct({
+  kind: Schema.Literals(["finding", "no_finding", "ruled_out"]),
+  findingIds: Schema.Array(Schema.String),
+  observationIds: Schema.Array(Schema.String),
+  noFindingReason: Schema.optionalKey(Schema.String),
+  criterion: Schema.optionalKey(Schema.String),
+});
+export type GoalEndBasis = typeof GoalEndBasis.Type;
+
+/** How a goal its planner ruled out reads, everywhere its status is shown (round goaldef). */
+export const GOAL_RULED_OUT_WORDS = "Not met · ruled out";
 
 /**
  * Who ended a goal.
@@ -109,6 +146,15 @@ export const OpenGoalInput = Schema.Struct({
    * before it or wholly after.
    */
   settingsFrom: Schema.optional(GoalSettingsSource),
+  /**
+   * Whether the goal ends on a finding (round goaldef). Absent means it does, which is also
+   * what every goal created before this field reads as. False makes a knowledge goal.
+   */
+  endsOnFinding: Schema.optional(Schema.Boolean),
+  /** When the goal should be ended as a confident positive. Absent or empty: none. */
+  positiveCriterion: Schema.optional(Schema.String),
+  /** When the goal should be ended as a confident negative. Absent or empty: none. */
+  negativeCriterion: Schema.optional(Schema.String),
 });
 export type OpenGoalInput = typeof OpenGoalInput.Type;
 
@@ -132,6 +178,8 @@ export const EndGoalInput = Schema.Struct({
   reason: Schema.String,
   /** The planner round that finished it, when the planner did (goal-loop slice 4a). */
   roundId: Schema.optional(Schema.String),
+  /** What a planner's close rests on (round goaldef). Absent for every other ending. */
+  basis: Schema.optional(GoalEndBasis),
 });
 export type EndGoalInput = typeof EndGoalInput.Type;
 
@@ -242,6 +290,16 @@ export const GoalView = Schema.Struct({
   targetId: Schema.String,
   /** The goal itself: two or three sentences saying what to establish. */
   title: Schema.String,
+  /**
+   * Whether the goal ends on a finding (round goaldef). True for every goal created before
+   * the field existed. False is a knowledge goal: its planner may close it Met with no
+   * finding.
+   */
+  endsOnFinding: Schema.Boolean,
+  /** When to end it as a confident positive, in the operator's words. Absent: none set. */
+  positiveCriterion: Schema.optionalKey(Schema.String),
+  /** When to end it as a confident negative, in the operator's words. Absent: none set. */
+  negativeCriterion: Schema.optionalKey(Schema.String),
   status: GoalStatus,
   createdAt: EpochMillis,
   /**
@@ -270,6 +328,12 @@ export const GoalView = Schema.Struct({
       nothingNewRounds: Schema.NullOr(Schema.Int),
     }),
   ),
+  /**
+   * What the planner's close rests on (round goaldef): the findings a Met names, "no
+   * finding" with its reason, or the negative observations a ruled-out close cites. Absent
+   * for an open goal, an operator's ending, and a planner ending from before the field.
+   */
+  endBasis: Schema.optionalKey(GoalEndBasis),
   counts: GoalCounts,
   intentStatus: IntentStatusCounts,
   /** Pinned goals sit in their own band at the top of the list. Per goal, persisted. */
@@ -352,8 +416,57 @@ export const GoalDraft = Schema.Struct({
    * defaults").
    */
   settingsFrom: Schema.optional(GoalSettingsSource),
+  /** "Ends on a finding" (round goaldef): ticked when absent. Unticked is a knowledge goal. */
+  endsOnFinding: Schema.optional(Schema.Boolean),
+  /** "When should this goal be ended as a confident positive". Optional; blank is none. */
+  positiveCriterion: Schema.optional(GoalCriterion),
+  /** "When should this goal be ended as a confident negative". Optional; blank is none. */
+  negativeCriterion: Schema.optional(GoalCriterion),
 });
 export type GoalDraft = typeof GoalDraft.Type;
+
+/**
+ * An edit of a goal's definition (round goaldef, UAT item 7): what the goal agent's
+ * `edit_goal` saves once the operator confirmed it. Every field is optional and an absent
+ * one is left as it is; a criterion given as blank is cleared. There is no versioning and
+ * no record of who edited (the operator's decision): the goal simply reads as edited, and
+ * the next planner round is briefed from it.
+ */
+export const GoalEdit = Schema.Struct({
+  title: Schema.optional(Schema.Trim.check(Schema.isNonEmpty())),
+  endsOnFinding: Schema.optional(Schema.Boolean),
+  positiveCriterion: Schema.optional(GoalCriterion),
+  negativeCriterion: Schema.optional(GoalCriterion),
+});
+export type GoalEdit = typeof GoalEdit.Type;
+
+/** A goal's definition: what the creation form sets and `edit_goal` changes. */
+export interface GoalDefinition {
+  readonly title: string;
+  readonly endsOnFinding: boolean;
+  /** Null: none set. */
+  readonly positiveCriterion: string | null;
+  readonly negativeCriterion: string | null;
+}
+
+/**
+ * A goal's ending rules as lines of text, for every agent that is told the goal (round
+ * goaldef): whether it ends on a finding, then each criterion that is set. An empty
+ * criterion is left out, which is the operator's rule for every place the goal is shown.
+ */
+export const goalDefinitionLines = (
+  goal: Omit<GoalDefinition, "title">,
+): readonly string[] => [
+  goal.endsOnFinding
+    ? "Ends on a finding: yes. It closes met only on an accepted finding."
+    : "Ends on a finding: no. This is a knowledge goal: it can close met with no finding.",
+  ...(goal.positiveCriterion === null || goal.positiveCriterion === ""
+    ? []
+    : [`End it as a confident positive when: ${goal.positiveCriterion}`]),
+  ...(goal.negativeCriterion === null || goal.negativeCriterion === ""
+    ? []
+    : [`End it as a confident negative when: ${goal.negativeCriterion}`]),
+];
 
 /** The two endings an operator records from the goal page: Mark as complete, End goal. */
 export const GoalOperatorEndStatus = Schema.Literals([
@@ -392,3 +505,12 @@ export const goalResumeWord = (goal: {
   readonly status: GoalStatus;
   readonly startedAt: number | null;
 }): "Start" | "Resume" => (goalNeverStarted(goal) ? "Start" : "Resume");
+
+/**
+ * A goal's objective with how it ends, as one text (round goaldef): what a goal agent's
+ * opening holds where it held the title alone.
+ */
+export const goalObjectiveText = (goal: GoalDefinition): string =>
+  [goal.title, "", "How this goal ends:", ...goalDefinitionLines(goal)].join(
+    "\n",
+  );

@@ -20,7 +20,12 @@
    * in it. And a filtered list that matches nothing says so with what it filtered by, so a
    * short list never reads as an empty target.
    */
-  import { goalIsOpen, goalResumeWord, type GoalView } from "@bit/contracts";
+  import {
+    GOAL_CRITERION_MAX_CHARS,
+    goalIsOpen,
+    goalResumeWord,
+    type GoalView,
+  } from "@bit/contracts";
   import { tick, untrack } from "svelte";
 
   import Banner from "../components/Banner.svelte";
@@ -50,8 +55,9 @@
   import {
     ageText,
     attentionLine,
+    goalDefinitionLine,
     goalListOrder,
-    statusLabel,
+    goalStatusLabel,
     unknownOutcomeLine,
   } from "../goalFormat";
   import { pathOf } from "../place";
@@ -292,6 +298,10 @@
         {title}
         onclick={(event) => open(goal, event)}>{title}</a
       >
+      <!-- The goal's definition under its title (round goaldef): how it ends. -->
+      <span class="definition" title={goalDefinitionLine(goal)}
+        >{goalDefinitionLine(goal)}</span
+      >
     </td>
     <td class="intents">{intentsLine(goal)}</td>
     <td class="status">
@@ -305,7 +315,7 @@
         {:else}
           <IconFlag width="11" height="11" />
         {/if}
-        {statusLabel(goal.status)}
+        {goalStatusLabel(goal)}
       </span>
       {#if goal.attention.needed}
         <span class="attention">
@@ -787,6 +797,48 @@
             </p>
           {/if}
         </div>
+        <!-- How the goal ends (round goaldef; UAT items 5 and 7). -->
+        <label class="tick" for="goal-ends-on-finding">
+          <input
+            id="goal-ends-on-finding"
+            type="checkbox"
+            bind:checked={app.goalEndsOnFinding}
+            disabled={app.goalCreating}
+            aria-describedby="goal-ends-on-finding-hint"
+          />
+          <span>Ends on a finding</span>
+        </label>
+        <p class="tick-hint" id="goal-ends-on-finding-hint">
+          {#if app.goalEndsOnFinding}
+            The planner closes it met only on an accepted finding.
+          {:else}
+            A knowledge goal: the planner can close it met with no finding.
+          {/if}
+        </p>
+        <div class="area">
+          <label for="goal-positive-criterion">
+            When should this goal be ended as a confident positive
+            <span class="optional">Optional</span>
+          </label>
+          <textarea
+            id="goal-positive-criterion"
+            rows="2"
+            maxlength={GOAL_CRITERION_MAX_CHARS}
+            bind:value={app.goalPositiveCriterion}
+            disabled={app.goalCreating}></textarea>
+        </div>
+        <div class="area">
+          <label for="goal-negative-criterion">
+            When should this goal be ended as a confident negative
+            <span class="optional">Optional</span>
+          </label>
+          <textarea
+            id="goal-negative-criterion"
+            rows="2"
+            maxlength={GOAL_CRITERION_MAX_CHARS}
+            bind:value={app.goalNegativeCriterion}
+            disabled={app.goalCreating}></textarea>
+        </div>
         <p class="source">
           {#if app.goalSettingsFrom === "built_in"}
             Starts from the built-in defaults: the main agent alone, on the
@@ -1110,6 +1162,16 @@
     color: var(--text-muted);
     font-weight: 500;
   }
+  /* How the goal ends, on one line under its title (round goaldef). */
+  .definition {
+    display: block;
+    overflow: hidden;
+    margin-top: 2px;
+    color: var(--text-faint);
+    font: 400 12px/17px var(--font-sans);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
   .intents {
     color: var(--text-muted);
     font: 400 12px/18px var(--font-mono);
@@ -1300,6 +1362,36 @@
   }
   textarea::placeholder {
     color: var(--text-faint);
+  }
+  /* The two ending criteria (round goaldef): optional, so shorter than the goal's own box. */
+  #goal-positive-criterion,
+  #goal-negative-criterion {
+    min-height: 60px;
+    font: 400 14px/21px var(--font-sans);
+  }
+  .tick {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text-base);
+    font: 530 13px/var(--lh-compact) var(--font-sans);
+  }
+  .tick input {
+    width: 15px;
+    height: 15px;
+    margin: 0;
+    accent-color: var(--text-base);
+  }
+  /* Its own class: `.source` is the settings line below, and stays the dialog's only one. */
+  .tick-hint {
+    margin: -10px 0 0;
+    color: var(--text-muted);
+    font: 400 12px/17px var(--font-sans);
+  }
+  .optional {
+    margin-left: 6px;
+    color: var(--text-faint);
+    font-weight: 400;
   }
   textarea[aria-invalid="true"] {
     border-color: var(--state-border-danger);

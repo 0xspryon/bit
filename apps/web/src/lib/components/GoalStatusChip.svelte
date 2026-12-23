@@ -17,7 +17,13 @@
   let {
     status,
     windingDown = false,
-  }: { status: GoalStatus; windingDown?: boolean } = $props();
+    label = undefined,
+  }: {
+    status: GoalStatus;
+    windingDown?: boolean;
+    /** The status in other words: "Not met · ruled out" (round goaldef). */
+    label?: string | undefined;
+  } = $props();
 </script>
 
 <span class={["chip", status]}>
@@ -30,7 +36,7 @@
   {:else}
     <IconFlag width="11" height="11" />
   {/if}
-  {statusLabel(status)}{windingDown ? " · winding down" : ""}
+  {label ?? statusLabel(status)}{windingDown ? " · winding down" : ""}
 </span>
 
 <style>

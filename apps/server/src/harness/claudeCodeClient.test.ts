@@ -165,6 +165,10 @@ interface Script {
    * does between turns: a stream that ends closes the session, which hides a turn left open.
    */
   readonly stayOpen?: boolean;
+  /** What `mcpServerStatus` answers (round goaldef): the session's MCP servers and tools. */
+  readonly mcpServers?: () => Awaited<
+    ReturnType<NonNullable<HarnessQuery["mcpServerStatus"]>>
+  >;
 }
 
 const result = (
@@ -254,6 +258,7 @@ const scriptedSdk = (script: Script = {}) => {
           return undefined;
         },
         stopTask: async () => undefined,
+        mcpServerStatus: async () => script.mcpServers?.() ?? [],
         // The window this account gets for this model, which is the only place a Claude
         // Code limit can come from: it is session-time, not catalogue-time. See
         // `HarnessQuery.getContextUsage`.
@@ -649,6 +654,217 @@ describe("starting a session", () => {
       allowed: ["mcp__bit-trun_1"],
       tools: undefined,
     });
+  });
+
+  test("a reads session may call a read-only tool of the operator's MCP server, and nothing else of it: the hook allows by the server's own annotation (round goaldef, part D)", async () => {
+    const launch = (permissions: "reads" | "preapproved" | "full") => {
+      const sessionId = newClaudeCodeSessionId();
+      let asked = 0;
+      return withHarness(
+        {
+          stayOpen: true,
+          mcpServers: () => {
+            asked += 1;
+            return [
+              {
+                name: "caido",
+                tools: [
+                  {
+                    name: "caido_get_request",
+                    annotations: { readOnly: true },
+                  },
+                  { name: "caido_send_request", annotations: {} },
+                  { name: "caido_edit_request" },
+                ],
+              },
+              // A server whose name Claude Code rewrites in a tool's name.
+              {
+                name: "my proxy",
+                tools: [{ name: "read.one", annotations: { readOnly: true } }],
+              },
+              // bit's own: allowed already, and never by this hook.
+              {
+                name: "bit-trun_1",
+                tools: [
+                  { name: "submit_verdict", annotations: { readOnly: true } },
+                ],
+              },
+              { name: "down" },
+            ];
+          },
+        },
+        (harness, seen) =>
+          Effect.gen(function* () {
+            yield* harness.createSession({
+              title: "bit check: t",
+              model: "claude-haiku-5-5",
+              directory: "/tmp/ws",
+              sessionId,
+              permissions: { "claude-code": permissions, pi: "preapproved" },
+            });
+            yield* harness.registerMcpServer(sessionId, "bit-trun_1", {
+              url: "http://127.0.0.1:9/api/v1/mcp",
+              headers: { authorization: Redacted.make("Bearer x") },
+              directory: "/tmp/ws",
+            });
+            yield* harness.prompt(sessionId, "go");
+            const matchers = seen[0]?.options?.hooks?.PreToolUse ?? [];
+            const hook = matchers[0]?.hooks[0];
+            const decide = async (tool: string) => {
+              if (hook === undefined) return "no hook";
+              const answer = (await hook(
+                {
+                  hook_event_name: "PreToolUse",
+                  tool_name: tool,
+                  tool_input: {},
+                  tool_use_id: "toolu_1",
+                  session_id: sessionId,
+                  transcript_path: "/tmp/t.jsonl",
+                  cwd: "/tmp/ws",
+                } as never,
+                "toolu_1",
+                { signal: new AbortController().signal },
+              )) as {
+                hookSpecificOutput?: { permissionDecision?: string };
+              };
+              return answer.hookSpecificOutput?.permissionDecision ?? "none";
+            };
+            const decided: Record<string, string> = {};
+            for (const tool of [
+              "mcp__caido__caido_get_request",
+              "mcp__caido__caido_send_request",
+              "mcp__caido__caido_edit_request",
+              "mcp__my_proxy__read_one",
+              "mcp__bit-trun_1__submit_verdict",
+              "mcp__down__anything",
+              "Bash",
+            ])
+              decided[tool] = yield* Effect.promise(() => decide(tool));
+            const askedOnce = asked;
+            // A tool the list already holds is answered from the record: no second read.
+            yield* Effect.promise(() =>
+              decide("mcp__caido__caido_get_request"),
+            );
+            return {
+              matchers: matchers.map((matcher) => matcher.matcher),
+              decided,
+              rereadForKnown: asked - askedOnce,
+            };
+          }),
+      );
+    };
+    const reads = await launch("reads");
+    expect(reads.matchers).toEqual(["mcp__.*"]);
+    expect(reads.decided).toEqual({
+      mcp__caido__caido_get_request: "allow",
+      // No hint, or none that says read-only: no decision, so `dontAsk` refuses it as before.
+      mcp__caido__caido_send_request: "none",
+      mcp__caido__caido_edit_request: "none",
+      mcp__my_proxy__read_one: "allow",
+      "mcp__bit-trun_1__submit_verdict": "none",
+      mcp__down__anything: "none",
+      Bash: "none",
+    });
+    expect(reads.rereadForKnown).toBe(0);
+    // Only a reads session has it: the others are left as they were.
+    expect((await launch("preapproved")).matchers).toEqual([]);
+    expect((await launch("full")).matchers).toEqual([]);
+  });
+
+  test("a server that connects after the hook's first read is read again: its read-only tool is allowed on the next call (round goaldef fix 1, R1-L2)", async () => {
+    const sessionId = newClaudeCodeSessionId();
+    let asked = 0;
+    const read = await withHarness(
+      {
+        stayOpen: true,
+        mcpServers: () => {
+          asked += 1;
+          return [
+            // bit's own: what a checking role calls first.
+            {
+              name: "bit-trun_1",
+              tools: [
+                { name: "submit_verdict", annotations: { readOnly: true } },
+              ],
+            },
+            // Another server of the operator's, connected from the start: the record
+            // holds a tool after the first read, so "nothing is held yet" is not why the
+            // list is read again.
+            {
+              name: "notes",
+              tools: [{ name: "list_notes", annotations: { readOnly: true } }],
+            },
+            // The proxy: still connecting at the first read, so it lists no tool yet.
+            asked === 1
+              ? { name: "caido" }
+              : {
+                  name: "caido",
+                  tools: [
+                    {
+                      name: "caido_get_request",
+                      annotations: { readOnly: true },
+                    },
+                    { name: "caido_send_request", annotations: {} },
+                  ],
+                },
+          ];
+        },
+      },
+      (harness, seen) =>
+        Effect.gen(function* () {
+          yield* harness.createSession({
+            title: "bit check: t",
+            model: "claude-haiku-5-5",
+            directory: "/tmp/ws",
+            sessionId,
+            permissions: { "claude-code": "reads", pi: "preapproved" },
+          });
+          yield* harness.registerMcpServer(sessionId, "bit-trun_1", {
+            url: "http://127.0.0.1:9/api/v1/mcp",
+            headers: { authorization: Redacted.make("Bearer x") },
+            directory: "/tmp/ws",
+          });
+          yield* harness.prompt(sessionId, "go");
+          const hook = seen[0]?.options?.hooks?.PreToolUse?.[0]?.hooks[0];
+          const decide = (tool: string) =>
+            Effect.promise(async () => {
+              if (hook === undefined) return "no hook";
+              const answer = (await hook(
+                {
+                  hook_event_name: "PreToolUse",
+                  tool_name: tool,
+                  tool_input: {},
+                  tool_use_id: "toolu_1",
+                  session_id: sessionId,
+                  transcript_path: "/tmp/t.jsonl",
+                  cwd: "/tmp/ws",
+                } as never,
+                "toolu_1",
+                { signal: new AbortController().signal },
+              )) as {
+                hookSpecificOutput?: { permissionDecision?: string };
+              };
+              return answer.hookSpecificOutput?.permissionDecision ?? "none";
+            });
+          // The session's first MCP call is bit's own tool, made before the proxy is up.
+          const own = yield* decide("mcp__bit-trun_1__submit_verdict");
+          const afterOwn = asked;
+          const proxyRead = yield* decide("mcp__caido__caido_get_request");
+          const afterProxy = asked;
+          const proxySend = yield* decide("mcp__caido__caido_send_request");
+          const known = yield* decide("mcp__notes__list_notes");
+          return { own, afterOwn, proxyRead, afterProxy, proxySend, known };
+        }),
+    );
+    // bit's own tool is never this hook's to allow; asking about it read the list once.
+    expect(read.own).toBe("none");
+    expect(read.afterOwn).toBe(1);
+    // The proxy's tool was not in that list, so the list is read again, and now holds it.
+    expect(read.afterProxy).toBe(2);
+    expect(read.proxyRead).toBe("allow");
+    // What the later list does not mark read-only stays without a decision.
+    expect(read.proxySend).toBe("none");
+    expect(read.known).toBe("allow");
   });
 
   test("a conversation asks for partial messages, and a single-turn session does not", async () => {

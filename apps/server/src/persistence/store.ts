@@ -90,9 +90,11 @@ import {
   IntentRejection,
   AddIntentResult,
   EndGoalResult,
+  GoalEndBasis,
   GoalEndedBy,
   GoalStatus,
   goalIsOpen,
+  type GoalEdit,
   WORKER_DEFINITION_ID,
   type GoalAttention,
   type IntentStatusCounts,
@@ -266,6 +268,53 @@ export type { OperatorPick } from "./goalLoopStore";
  * - `invalid` — the submission does not resolve against stored state, e.g. a follow-up
  *   address naming an observation that does not exist or belongs to another intent.
  */
+/**
+ * A planner close this store will not record (round goaldef; UAT item 5): the mechanical
+ * checks on `objective_met` and `ruled_out`. bit cannot judge a goal's free-text criteria,
+ * so these are the facts it can check, and each detail says what to do instead.
+ *
+ * - `no_accepted_finding` — Met on a goal that ends on a finding and has no accepted one.
+ * - `close_basis` — the close does not state its basis, or names a finding or an
+ *   observation that is not what the close needs.
+ * - `open_work` — ruled out while an intent of the goal is open or claimed.
+ * - `unsettled_positive` — ruled out while a positive of the goal is not settled.
+ *
+ * Nothing is written with any of them: the disposition is not recorded and the goal stays
+ * open, so the round can record another answer.
+ */
+export class GoalCloseRefused extends Schema.TaggedError<GoalCloseRefused>()(
+  "GoalCloseRefused",
+  {
+    reason: Schema.Literals([
+      "no_accepted_finding",
+      "close_basis",
+      "open_work",
+      "unsettled_positive",
+    ]),
+    detail: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `${this.reason}: ${this.detail}`;
+  }
+}
+
+/** What a closing disposition names as its basis (`record_round_disposition`'s fields). */
+export interface RoundCloseInput {
+  readonly findingIds?: readonly string[] | undefined;
+  readonly observationIds?: readonly string[] | undefined;
+  readonly noFindingReason?: string | undefined;
+}
+
+/** An ending criterion as stored: trimmed, and null when blank (round goaldef). */
+const criterionOrNull = (value: string | null | undefined): string | null => {
+  const trimmed = (value ?? "").trim();
+  return trimmed === "" ? null : trimmed;
+};
+
+const CLOSE_NOT_RECORDED =
+  "The disposition was NOT recorded and the goal is still open";
+
 export class MutationError extends Schema.TaggedError<MutationError>()(
   "MutationError",
   {
@@ -1207,6 +1256,14 @@ export interface StoredGoal {
   readonly targetId: string;
   /** The goal itself: two or three sentences. */
   readonly title: string;
+  /** "Ends on a finding" (round goaldef, migration 0062): false is a knowledge goal. */
+  readonly endsOnFinding: boolean;
+  /** When to end it as a confident positive; null when none is set. */
+  readonly positiveCriterion: string | null;
+  /** When to end it as a confident negative; null when none is set. */
+  readonly negativeCriterion: string | null;
+  /** What its planner's close rests on (round goaldef); null for every other ending. */
+  readonly endBasis: GoalEndBasis | null;
   readonly status: GoalStatus;
   readonly createdAt: number;
   /** When the operator first started it; null for a goal that has never run (bug-forge 5). */
@@ -2244,6 +2301,10 @@ const GoalRow = Schema.Struct({
   id: Schema.String,
   target_id: Schema.String,
   title: Schema.String,
+  ends_on_finding: Schema.Int,
+  positive_criterion: Schema.NullOr(Schema.String),
+  negative_criterion: Schema.NullOr(Schema.String),
+  end_basis: Schema.NullOr(Schema.String),
   status: GoalStatus,
   created_at: Schema.Finite,
   started_at: Schema.NullOr(Schema.Finite),
@@ -2293,6 +2354,10 @@ const GoalRow = Schema.Struct({
  */
 const goalSelect = `SELECT goals.id AS id, goals.target_id AS target_id,
     goals.title AS title, goals.status AS status,
+    goals.ends_on_finding AS ends_on_finding,
+    goals.positive_criterion AS positive_criterion,
+    goals.negative_criterion AS negative_criterion,
+    goals.end_basis AS end_basis,
     goals.created_at AS created_at, goals.started_at AS started_at,
     goals.ended_at AS ended_at,
     goals.ended_by AS ended_by, goals.end_reason AS end_reason,
@@ -2371,10 +2436,22 @@ const goalSelect = `SELECT goals.id AS id, goals.target_id AS target_id,
     ) AS updated_at
   FROM goals`;
 
+const decodeEndBasis = Schema.decodeUnknownOption(
+  Schema.fromJsonString(GoalEndBasis),
+);
+
 const toStoredGoal = (row: typeof GoalRow.Type): StoredGoal => ({
   goalId: row.id,
   targetId: row.target_id,
   title: row.title,
+  endsOnFinding: row.ends_on_finding === 1,
+  positiveCriterion: row.positive_criterion,
+  negativeCriterion: row.negative_criterion,
+  // A basis this build cannot read is shown as none, not as a refused goal.
+  endBasis:
+    row.end_basis === null
+      ? null
+      : Option.getOrNull(decodeEndBasis(row.end_basis)),
   status: row.status,
   createdAt: row.created_at,
   startedAt: row.started_at,
@@ -2828,6 +2905,7 @@ const RoundRow = Schema.Struct({
       "waiting",
       "no_useful_next_action",
       "objective_met",
+      "ruled_out",
     ] as const satisfies readonly RoundDisposition[]),
   ),
   disposition_rationale: Schema.NullOr(Schema.String),
@@ -9222,13 +9300,20 @@ const makeStore = Effect.fnUntraced(function* () {
 
           // Paused, never started (bug-forge 5): no planner round and no attempt until the
           // operator starts it, whose first Resume reads Start (`started_at` is null).
+          // The definition (round goaldef): ends on a finding unless said otherwise, and a
+          // blank criterion is none.
+          const endsOnFinding = input.endsOnFinding ?? true;
+          const positiveCriterion = criterionOrNull(input.positiveCriterion);
+          const negativeCriterion = criterionOrNull(input.negativeCriterion);
           yield* sql`INSERT INTO goals (
               id, target_id, title, status, created_at,
-              settings, settings_origin, settings_baseline, settings_version
+              settings, settings_origin, settings_baseline, settings_version,
+              ends_on_finding, positive_criterion, negative_criterion
             ) VALUES (
               ${input.goalId}, ${host.targetId}, ${input.title},
               'paused', ${createdAt},
-              ${copied.settings}, ${copied.origin}, ${copied.settings}, 1
+              ${copied.settings}, ${copied.origin}, ${copied.settings}, 1,
+              ${endsOnFinding ? 1 : 0}, ${positiveCriterion}, ${negativeCriterion}
             )`.pipe(Effect.mapError(asDatabaseError("transaction")));
 
           const result: OpenGoalResult = {
@@ -9259,6 +9344,9 @@ const makeStore = Effect.fnUntraced(function* () {
               goalId: input.goalId,
               title: input.title,
               settingsFrom: input.settingsFrom ?? "defaults",
+              endsOnFinding,
+              positiveCriterion,
+              negativeCriterion,
             },
             recordedAt: createdAt,
           });
@@ -9405,7 +9493,8 @@ const makeStore = Effect.fnUntraced(function* () {
       const updated = yield* sql<{ id: string }>`UPDATE goals
             SET status = ${input.status}, ended_at = ${endedAt},
                 ended_by = ${input.endedBy}, end_reason = ${input.reason},
-                ended_round_id = ${input.roundId ?? null}
+                ended_round_id = ${input.roundId ?? null},
+                end_basis = ${input.basis === undefined ? null : JSON.stringify(input.basis)}
             WHERE id = ${input.goalId} AND status IN ('running', 'paused')
             RETURNING id`.pipe(Effect.mapError(asDatabaseError("transaction")));
       if (updated.length === 0) {
@@ -9465,6 +9554,7 @@ const makeStore = Effect.fnUntraced(function* () {
           endedBy: input.endedBy,
           reason: input.reason,
           roundId: input.roundId ?? null,
+          ...(input.basis === undefined ? {} : { basis: input.basis }),
           notesClosed: closedNotes.map((row) => row.id),
           proposalsToOperator: handedOn.map((row) => row.id),
         },
@@ -9483,6 +9573,70 @@ const makeStore = Effect.fnUntraced(function* () {
     const endedAt = yield* Clock.currentTimeMillis;
     return yield* sql
       .withTransaction(endGoalWithin(host, input, endedAt))
+      .pipe(
+        Effect.mapError((error) =>
+          error._tag === "SqlError"
+            ? asDatabaseError("transaction")(error)
+            : error,
+        ),
+      );
+  });
+
+  /**
+   * Saves an edit of a goal's definition, by its goal agent (round goaldef; UAT item 7):
+   * the title, both ending criteria and "Ends on a finding". A field the edit leaves out is
+   * left as it is; a criterion given blank is cleared.
+   *
+   * **No event, no receipt and no version**, by the operator's decision: there is no record
+   * of who edited or of what it said before, and the planner is told nothing — its next
+   * round is simply briefed from the goal as it now reads. An ended goal is refused
+   * (`stale`), like every other write of its agent: its definition is part of the record of
+   * what was concluded.
+   */
+  const editGoal = Effect.fn("ObservationStore.editGoal")(function* (
+    caller: CallerContext,
+    edit: GoalEdit,
+  ) {
+    const agent = yield* goalCallerOrFail(caller, "edit the goal");
+    return yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          yield* checkGoalAuthority(agent);
+          const title = edit.title?.trim();
+          if (title === "") {
+            return yield* new MutationError({
+              reason: "invalid",
+              detail:
+                "a goal needs its title: nothing was saved. Leave title out to keep it as it is",
+            });
+          }
+          const positive = edit.positiveCriterion;
+          const negative = edit.negativeCriterion;
+          const updated = yield* sql<{ id: string }>`UPDATE goals SET
+                title = CASE WHEN ${title === undefined ? 0 : 1} = 1
+                  THEN ${title ?? ""} ELSE title END,
+                ends_on_finding = CASE WHEN ${edit.endsOnFinding === undefined ? 0 : 1} = 1
+                  THEN ${edit.endsOnFinding === false ? 0 : 1} ELSE ends_on_finding END,
+                positive_criterion = CASE WHEN ${positive === undefined ? 0 : 1} = 1
+                  THEN ${criterionOrNull(positive)} ELSE positive_criterion END,
+                negative_criterion = CASE WHEN ${negative === undefined ? 0 : 1} = 1
+                  THEN ${criterionOrNull(negative)} ELSE negative_criterion END
+              WHERE id = ${agent.goalId} AND status IN ('running', 'paused')
+              RETURNING id`.pipe(
+            Effect.mapError(asDatabaseError("transaction")),
+          );
+          const saved = yield* selectGoalById(agent.goalId).pipe(
+            Effect.mapError(lift("goals", agent.goalId)),
+          );
+          if (updated.length === 0 || Option.isNone(saved)) {
+            return yield* new MutationError({
+              reason: "stale",
+              detail: `goal ${agent.goalId} ended while it was being edited; nothing was saved`,
+            });
+          }
+          return toStoredGoal(saved.value);
+        }),
+      )
       .pipe(
         Effect.mapError((error) =>
           error._tag === "SqlError"
@@ -12624,6 +12778,189 @@ const makeStore = Effect.fnUntraced(function* () {
   );
 
   /**
+   * The basis of a planner's close, checked (round goaldef; UAT item 5), inside the caller's
+   * transaction. `undefined` for a goal that is already over: the round's conclusion is
+   * recorded as before and ends nothing, so there is nothing to check it against.
+   *
+   * **Met** (`objective_met`). Every finding named must be an accepted (not withdrawn)
+   * finding of this goal, and every observation cited must be the goal's own.
+   * - A goal that ends on a finding closes only on an accepted finding, named.
+   * - A knowledge goal names its findings, or says "no finding" with the reason.
+   * - With a positive criterion set, the close cites evidence for it: findings or
+   *   observations.
+   *
+   * **Ruled out.** The observations cited are the goal's own and negative; no intent of the
+   * goal is open or claimed; no positive of the goal is unsettled (its triage running, or
+   * pending on the operator).
+   *
+   * bit does not judge the criteria's text: the criterion is stamped on the basis as it
+   * stood, and whether the evidence satisfies it is the planner's rationale.
+   */
+  const closeBasisOrRefuse = (
+    goalId: string,
+    disposition: "objective_met" | "ruled_out",
+    close: RoundCloseInput,
+  ) =>
+    Effect.gen(function* () {
+      const inTx = Effect.mapError(asDatabaseError("transaction"));
+      const goal = (yield* sql<{
+        status: GoalStatus;
+        ends_on_finding: number;
+        positive_criterion: string | null;
+        negative_criterion: string | null;
+      }>`SELECT status, ends_on_finding, positive_criterion, negative_criterion
+           FROM goals WHERE id = ${goalId}`.pipe(inTx))[0];
+      if (goal === undefined || !goalIsOpen(goal.status)) return undefined;
+      const refuse = (reason: GoalCloseRefused["reason"], detail: string) =>
+        new GoalCloseRefused({
+          reason,
+          detail: `${CLOSE_NOT_RECORDED}: ${detail}`,
+        });
+      const findingIds = [...new Set(close.findingIds ?? [])];
+      const observationIds = [...new Set(close.observationIds ?? [])];
+      // Each cited observation, as this goal holds it; null for one it does not. Read
+      // through the counted view, as every read of observations is: one a check dismissed
+      // is no evidence for a close.
+      const cited = yield* Effect.forEach(observationIds, (observationId) =>
+        sql<{ outcome: string }>`SELECT observations.outcome AS outcome
+             FROM counted_observations AS observations
+             INNER JOIN intents ON intents.id = observations.intent_id
+            WHERE observations.id = ${observationId}
+              AND intents.goal_id = ${goalId}`.pipe(
+          inTx,
+          Effect.map((rows) => ({
+            observationId,
+            outcome: rows[0]?.outcome ?? null,
+          })),
+        ),
+      );
+      const notOwn = cited.filter((each) => each.outcome === null);
+      if (notOwn.length > 0) {
+        return yield* refuse(
+          "close_basis",
+          `observation_ids names ${notOwn.map((each) => each.observationId).join(", ")}, which ${notOwn.length === 1 ? "is not an observation" : "are not observations"} of this goal. Cite this goal's own observations by their ids; one that was dismissed does not count.`,
+        );
+      }
+
+      if (disposition === "ruled_out") {
+        if (observationIds.length === 0) {
+          return yield* refuse(
+            "close_basis",
+            "a ruled-out close rests on the negative observations it cites, and observation_ids is empty. Name the goal's negative observations that rule the objective out.",
+          );
+        }
+        const notNegative = cited.filter((each) => each.outcome !== "negative");
+        if (notNegative.length > 0) {
+          return yield* refuse(
+            "close_basis",
+            `a ruled-out close cites negative observations only, and ${notNegative.map((each) => `${each.observationId} is ${each.outcome ?? "unknown"}`).join(", ")}. Cite the negative ones; a positive of this goal is a reason not to rule it out.`,
+          );
+        }
+        const open = yield* sql<{
+          id: string;
+          status: string;
+        }>`SELECT id, status
+             FROM intents
+            WHERE goal_id = ${goalId} AND status IN ('open', 'claimed')
+            ORDER BY created_at, id`.pipe(inTx);
+        if (open.length > 0) {
+          return yield* refuse(
+            "open_work",
+            `${String(open.length)} intent${open.length === 1 ? "" : "s"} of this goal ${open.length === 1 ? "is" : "are"} still open or claimed (${open
+              .slice(0, 5)
+              .map((each) => `${each.id} ${each.status}`)
+              .join(
+                ", ",
+              )}${open.length > 5 ? ", …" : ""}). A goal is ruled out only once its work has come back: record 'waiting' and say what you wait for.`,
+          );
+        }
+        const unsettled = yield* sql<{
+          observation_id: string | null;
+          status: string;
+        }>`SELECT observation_triage.observation_id AS observation_id,
+                  observation_triage.status AS status
+             FROM observation_triage
+             INNER JOIN intents ON intents.id = observation_triage.intent_id
+            WHERE intents.goal_id = ${goalId}
+              AND observation_triage.status IN ('running', 'pending')
+            ORDER BY observation_triage.created_at`.pipe(inTx);
+        if (unsettled.length > 0) {
+          return yield* refuse(
+            "unsettled_positive",
+            `${String(unsettled.length)} positive${unsettled.length === 1 ? "" : "s"} of this goal ${unsettled.length === 1 ? "is" : "are"} not settled (${unsettled
+              .slice(0, 5)
+              .map((each) =>
+                each.status === "pending"
+                  ? `${each.observation_id ?? "a positive"}: its check waits for the operator`
+                  : `${each.observation_id ?? "a positive"}: its check is running`,
+              )
+              .join(
+                "; ",
+              )}). A goal with an unsettled positive is not ruled out: record 'waiting'.`,
+          );
+        }
+        return {
+          kind: "ruled_out",
+          findingIds: [],
+          observationIds,
+          ...(goal.negative_criterion === null
+            ? {}
+            : { criterion: goal.negative_criterion }),
+        } satisfies GoalEndBasis;
+      }
+
+      const accepted = (yield* sql<{ id: string }>`SELECT id FROM findings
+            WHERE source_goal_id = ${goalId} AND withdrawn_at IS NULL
+            ORDER BY number`.pipe(inTx)).map((row) => row.id);
+      const notAccepted = findingIds.filter((id) => !accepted.includes(id));
+      if (notAccepted.length > 0) {
+        return yield* refuse(
+          "close_basis",
+          `finding_ids names ${notAccepted.join(", ")}, which ${notAccepted.length === 1 ? "is not an accepted finding" : "are not accepted findings"} of this goal (${accepted.length === 0 ? "it has none" : `its accepted findings: ${accepted.join(", ")}`}).`,
+        );
+      }
+      const endsOnFinding = goal.ends_on_finding === 1;
+      if (endsOnFinding && accepted.length === 0) {
+        return yield* refuse(
+          "no_accepted_finding",
+          "this goal ends on a finding, and it has no accepted finding. A positive observation is not a finding. Open a finding intent on the positive with create_finding_intent and record 'waiting'; close the goal met once its finding is accepted (list_findings shows it). If the objective's answer is a confident no, record 'ruled_out' instead.",
+        );
+      }
+      if (endsOnFinding && findingIds.length === 0) {
+        return yield* refuse(
+          "close_basis",
+          `a met close on this goal names the accepted finding it rests on, and finding_ids is empty. Its accepted findings: ${accepted.join(", ")}.`,
+        );
+      }
+      const noFindingReason = (close.noFindingReason ?? "").trim();
+      if (!endsOnFinding && findingIds.length === 0 && noFindingReason === "") {
+        return yield* refuse(
+          "close_basis",
+          "every met close states its basis. This is a knowledge goal: name the findings it rests on in finding_ids, or say in no_finding_reason why it is met with no finding.",
+        );
+      }
+      if (
+        goal.positive_criterion !== null &&
+        findingIds.length === 0 &&
+        observationIds.length === 0
+      ) {
+        return yield* refuse(
+          "close_basis",
+          `this goal says when to end it as a confident positive ("${goal.positive_criterion}"), and the close cites no evidence for it. Name the observations that satisfy it in observation_ids.`,
+        );
+      }
+      return {
+        kind: findingIds.length > 0 ? "finding" : "no_finding",
+        findingIds,
+        observationIds,
+        ...(findingIds.length === 0 ? { noFindingReason } : {}),
+        ...(goal.positive_criterion === null
+          ? {}
+          : { criterion: goal.positive_criterion }),
+      } satisfies GoalEndBasis;
+    });
+
+  /**
    * Records what one planner round concluded, under the round's own authority.
    *
    * The store half of `record_round_disposition`. A round credential can write this, and
@@ -12677,6 +13014,7 @@ const makeStore = Effect.fnUntraced(function* () {
     caller: CallerContext,
     disposition: RoundDisposition,
     rationale: string,
+    close: RoundCloseInput = {},
   ) {
     const planner = yield* roundCallerOrFail(
       caller,
@@ -12712,6 +13050,12 @@ const makeStore = Effect.fnUntraced(function* () {
               detail: `the disposition was NOT recorded: this round took ${String(unresolved.length)} note(s) from the operator that you have not resolved — ${unresolved.map((note) => `note #${String(note.number)} (note_id ${note.noteId}): "${note.text}"`).join("; ")}. Resolve each with resolve_planner_note — adopted, naming the intents it became, or declined, saying why — then record the disposition again. A note is the operator's idea; declining one with a real reason is a legitimate answer.`,
             });
           }
+          // A close states its basis, and bit checks what it can (round goaldef): before
+          // anything is written, so a refused close leaves the round free to answer again.
+          const basis =
+            disposition === "objective_met" || disposition === "ruled_out"
+              ? yield* closeBasisOrRefuse(planner.goalId, disposition, close)
+              : undefined;
           yield* sql`UPDATE planner_rounds
               SET disposition = ${disposition},
                   disposition_rationale = ${rationale}
@@ -12719,7 +13063,7 @@ const makeStore = Effect.fnUntraced(function* () {
             Effect.mapError(asDatabaseError("transaction")),
           );
           let goalEnded = false;
-          if (disposition === "objective_met") {
+          if (disposition === "objective_met" || disposition === "ruled_out") {
             const ended = yield* Effect.result(
               endGoalWithin(
                 {
@@ -12727,12 +13071,16 @@ const makeStore = Effect.fnUntraced(function* () {
                   targetId: planner.targetId,
                 },
                 {
-                  operationId: `round:${planner.roundId}:objective_met`,
+                  operationId: `round:${planner.roundId}:${disposition}`,
                   goalId: planner.goalId,
-                  status: "completed_met",
+                  status:
+                    disposition === "objective_met"
+                      ? "completed_met"
+                      : "completed_not_met",
                   endedBy: "planner",
                   reason: rationale,
                   roundId: planner.roundId,
+                  ...(basis === undefined ? {} : { basis }),
                 },
                 recordedAt,
               ),
@@ -12746,7 +13094,7 @@ const makeStore = Effect.fnUntraced(function* () {
               // Already ended, by an operator or by an earlier call. The round's
               // conclusion stands; see this function's header.
               yield* Effect.logInfo(
-                "a planner round concluded objective_met on a goal that was already ended",
+                "a planner round concluded a close on a goal that was already ended",
                 {
                   roundId: planner.roundId,
                   goalId: planner.goalId,
@@ -16110,6 +16458,7 @@ const makeStore = Effect.fnUntraced(function* () {
     proposeRoundIntent,
     openGoal,
     endGoal,
+    editGoal,
     setGoalPaused,
     goals,
     loadGoal,
@@ -16526,6 +16875,17 @@ export class ObservationStore extends Context.Service<
         input: EndGoalInput,
       ) => Effect.Effect<
         EndGoalResult,
+        MutationError | DatabaseError | StoredRowError
+      >;
+      /**
+       * Saves a goal agent's edit of its goal's definition (round goaldef): title, ending
+       * criteria, "Ends on a finding". No event and no version. An ended goal is refused.
+       */
+      readonly editGoal: (
+        caller: CallerContext,
+        edit: GoalEdit,
+      ) => Effect.Effect<
+        StoredGoal,
         MutationError | DatabaseError | StoredRowError
       >;
       /**
@@ -17071,15 +17431,19 @@ export class ObservationStore extends Context.Service<
        * Records what a round concluded, under the round's own authority. Refuses a caller
        * of any other kind, and a round that already concluded.
        *
-       * `objective_met` also ends the goal `met`, `endedBy: "planner"`, in the same
-       * transaction. `goalEnded` says whether this call was the one that did it — false when
-       * the goal had already been ended, which is not an error. See the implementation.
+       * `objective_met` also ends the goal `met`, and `ruled_out` ends it
+       * `completed_not_met` (round goaldef), `endedBy: "planner"`, in the same transaction
+       * and only after the close's basis passed its checks ({@link GoalCloseRefused}).
+       * `goalEnded` says whether this call was the one that did it — false when the goal
+       * had already been ended, which is not an error. See the implementation.
        */
       readonly recordRoundDisposition: (
         caller: CallerContext,
         disposition: RoundDisposition,
         /** Why, in the planner's own words. Stored as given; empty is accepted. */
         rationale: string,
+        /** What a closing disposition rests on. Ignored by the three that end nothing. */
+        close?: RoundCloseInput,
       ) => Effect.Effect<
         {
           readonly roundId: string;
@@ -17089,7 +17453,11 @@ export class ObservationStore extends Context.Service<
           readonly budget: number;
           readonly intentsAdded: number;
         },
-        MutationError | ChannelWriteRefused | DatabaseError | StoredRowError
+        | MutationError
+        | ChannelWriteRefused
+        | GoalCloseRefused
+        | DatabaseError
+        | StoredRowError
       >;
       /**
        * Records that the goal agent steered one of its goal's rounds, carrying no directive.

@@ -657,6 +657,59 @@ describe("a positive's triage, in its call", () => {
     await each.runtime.dispose();
   });
 
+  test("a session that ends without a verdict after a refused tool call: the reason names the call and quotes the refusal (round goaldef, part D)", async () => {
+    const denied =
+      "Permission to use mcp__caido__caido_get_request has been denied because Claude Code is running in don't ask mode.";
+    const each = world({
+      script: [{ _tag: "silent" }],
+      messages: [
+        {
+          type: "assistant",
+          text: "",
+          error: undefined,
+          model: undefined,
+          at: undefined,
+          parts: [
+            {
+              _tag: "toolCall",
+              callId: "c1",
+              tool: "mcp__caido__caido_get_request",
+              input: '{"ids":["12"]}',
+            },
+          ],
+        },
+        {
+          type: "user",
+          text: "",
+          error: undefined,
+          model: undefined,
+          at: undefined,
+          parts: [
+            {
+              _tag: "toolResult",
+              callId: "c1",
+              tool: undefined,
+              output: denied,
+              failed: true,
+            },
+          ],
+        },
+      ],
+    });
+    await each.ready;
+    const triageId = await each.begin("op-1");
+    const settled = await each.check(triageId);
+    if (settled._tag !== "Success" || settled.success._tag !== "recorded")
+      throw new Error("not recorded");
+    const row = await each.inStore((store) => store.triage(triageId));
+    expect(row?.runs[0]?.cause).toBe("triager_failed");
+    expect(row?.runs[0]?.reason).toContain("ended without a verdict");
+    expect(row?.runs[0]?.reason).toContain(
+      `its last tool call (mcp__caido__caido_get_request) was refused or failed: "${denied}"`,
+    );
+    await each.runtime.dispose();
+  });
+
   test("the budget: a triager that gives no verdict in time is interrupted and the positive is recorded pending, timed out", async () => {
     const each = world({ script: [{ _tag: "hang" }], budgetMs: 150 });
     await each.ready;

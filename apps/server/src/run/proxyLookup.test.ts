@@ -18,8 +18,10 @@ import {
   looked,
   makeProxyLookups,
   readsEvery,
+  refusedLastCall,
   searchCounts,
   type VerdictAsked,
+  whyNoVerdict,
 } from "./proxyLookup";
 
 let calls = 0;
@@ -647,5 +649,68 @@ describe("the guard of one service", () => {
         }),
       ),
     ).toEqual([false, false]);
+  });
+});
+
+describe("why a check's session ended with no verdict (round goaldef, part D)", () => {
+  const DENIED =
+    "Permission to use mcp__caido__caido_get_request has been denied because Claude Code is running in don't ask mode.";
+
+  test("the last call was refused: the tool and the refusal's own words", () => {
+    const messages = [
+      ...answered("ToolSearch", '{"query":"caido"}'),
+      ...answered(GET, '{"ids":["12"]}', { output: DENIED, failed: true }),
+      entry({ _tag: "reply", text: "I need permission to read the proxy." }),
+    ];
+    expect(refusedLastCall(messages)).toBe(
+      `; its last tool call (${GET}) was refused or failed: "${DENIED}"`,
+    );
+  });
+
+  test("nothing to say when the last call succeeded, or the session called nothing", () => {
+    expect(refusedLastCall([])).toBe("");
+    expect(refusedLastCall([entry(reply)])).toBe("");
+    expect(
+      refusedLastCall([
+        ...answered(GET, '{"ids":["12"]}', { output: DENIED, failed: true }),
+        ...answered(GET, '{"ids":["12"]}'),
+      ]),
+    ).toBe("");
+  });
+
+  test("a long refusal is cut at 200 characters, its line breaks folded; a call with no name is not named", () => {
+    const long = `denied\n  ${"x".repeat(400)}`;
+    const said = refusedLastCall(
+      answered(undefined, "{}", { output: long, failed: true }),
+    );
+    expect(
+      said.startsWith('; its last tool call was refused or failed: "denied x'),
+    ).toBe(true);
+    expect(said.endsWith('…"')).toBe(true);
+    expect(said.length).toBe(
+      '; its last tool call was refused or failed: "'.length +
+        200 +
+        '…"'.length,
+    );
+    expect(
+      refusedLastCall(answered(GET, "{}", { output: "  ", failed: true })),
+    ).toBe(`; its last tool call (${GET}) was refused or failed`);
+  });
+
+  test("a read that fails says nothing rather than fail the check", async () => {
+    const refused = answered(GET, "{}", { output: DENIED, failed: true });
+    expect(
+      await Effect.runPromise(whyNoVerdict(Effect.succeed(refused))),
+    ).toContain("was refused or failed");
+    const failure: HarnessFailure = new HarnessTransportError({
+      operation: "session.messages",
+      status: 500,
+      tag: undefined,
+      detail: "down",
+      cause: undefined,
+    });
+    expect(await Effect.runPromise(whyNoVerdict(Effect.fail(failure)))).toBe(
+      "",
+    );
   });
 });

@@ -70,6 +70,7 @@
  * narration item's target is not in question.
  */
 import {
+  GOAL_RULED_OUT_WORDS,
   LIVE_HEARTBEAT_SECONDS,
   MAX_TRIAGE_DISMISSALS,
   TRIAGE_CAUSE_LABELS,
@@ -549,7 +550,13 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
       // person ending a goal and the planner concluding it are different facts. The
       // reason follows when there is one, and an ending with none says nothing rather
       // than a placeholder.
-      const words = GOAL_ENDING_WORDS[status] ?? status;
+      // A planner's ruled-out close says so (round goaldef): it is Not met with a basis,
+      // not the streak of rounds that found nothing new.
+      const ruledOut =
+        text(field(event.payload, "basis"), "kind") === "ruled_out";
+      const words = ruledOut
+        ? GOAL_RULED_OUT_WORDS
+        : (GOAL_ENDING_WORDS[status] ?? status);
       const by = ENDER_WORDS[endedBy] ?? endedBy;
       // "Ended by operator" already says who; anything else names who recorded it.
       const sentence =
