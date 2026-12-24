@@ -240,6 +240,58 @@ describe("Run this intent opens a dialog (bug-forge C2)", () => {
       "Pi is configured but its binary would not start.",
     );
     expect(app.runIntentId).toBe("i-1");
+    // Beside the buttons, not in what scrolls: a long question pushed it under the fold and
+    // Run looked like it did nothing (round runlimit).
+    expect(dialog()?.querySelector('.body [role="alert"]')).toBeNull();
+    // Nothing in Target settings lifts this one.
+    expect(dialog()?.querySelector('[role="alert"] a')).toBeNull();
+  });
+
+  test("refused at the target's limit, it leads to that setting, closing the dialog; the next intent's dialog starts clean", async () => {
+    const { app, fake } = await open([
+      intentView({ intentId: "i-1", status: "open", chain: CHAIN }),
+      intentView({ intentId: "i-2", status: "open", chain: CHAIN }),
+    ]);
+    fake.onStartRun = () =>
+      refused(
+        new RunRefused({
+          reason: "target_at_capacity",
+          detail: "Nothing was started: this target runs at most 1.",
+        }),
+      );
+    const link = (): HTMLAnchorElement | null | undefined =>
+      dialog()?.querySelector<HTMLAnchorElement>('[role="alert"] a');
+    app.chooseRun("i-1");
+    await settle();
+    await submit();
+    expect(text(link())).toBe("Raise it in Target settings › Goal defaults");
+    expect(link()?.getAttribute("href")).toBe(
+      "/t/acme-corp/settings/goal-defaults",
+    );
+    // Another refusal of the same dialog takes the link away again.
+    fake.onStartRun = () =>
+      refused(
+        new RunRefused({ reason: "harness_not_ready", detail: "Pi is down." }),
+      );
+    await submit();
+    expect(text(dialog()?.querySelector('[role="alert"]'))).toBe("Pi is down.");
+    app.clearRunChoice();
+    app.chooseRun("i-2");
+    await settle();
+    expect(dialog()?.querySelector('[role="alert"]')).toBeNull();
+    fake.onStartRun = () =>
+      refused(
+        new RunRefused({ reason: "target_at_capacity", detail: "Full." }),
+      );
+    await submit();
+    const follow = link();
+    if (follow === null || follow === undefined) throw new Error("no link");
+    click(follow);
+    await settle();
+    expect(dialog()).toBeNull();
+    expect(app.runIntentId).toBe("");
+    expect(app.navItem).toBe("settings");
+    expect(document.getElementById("target-max-concurrent")).not.toBeNull();
   });
 
   test("its picker says the pick is the run's, not saved with any settings (fix 1, N1)", async () => {

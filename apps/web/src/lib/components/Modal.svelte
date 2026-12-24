@@ -22,6 +22,8 @@
     onclose,
     body,
     footer,
+    refusal = "",
+    refusalMore,
     role = "dialog",
     describedby,
     scrimCloses = false,
@@ -44,6 +46,14 @@
     onclose: () => void;
     body: Snippet;
     footer: Snippet;
+    /**
+     * Why what the dialog asked for was refused; empty while nothing was. Drawn between the
+     * body and the buttons, outside what scrolls (round runlimit): at the end of the body it
+     * sat under the fold of a long one, and pressing the button looked like nothing.
+     */
+    refusal?: string;
+    /** What follows the refusal: where what refused it is changed. */
+    refusalMore?: Snippet | undefined;
     /**
      * `alertdialog` for a dialog that interrupts to say something went wrong, so a screen
      * reader announces it as urgent; `dialog` for everything that asks or collects.
@@ -164,6 +174,12 @@
             {/if}
           </header>
           <div class="body">{@render body()}</div>
+          {#if refusal !== ""}
+            <div class="refusal" role="alert">
+              <p>{refusal}</p>
+              {@render refusalMore?.()}
+            </div>
+          {/if}
           <footer>{@render footer()}</footer>
         </div>
       </div>
@@ -261,6 +277,21 @@
     display: flex;
     flex-direction: column;
     gap: 16px;
+  }
+  /* It keeps its height while the body gives; a very long one scrolls from its first line. */
+  .refusal {
+    flex: none;
+    max-height: 160px;
+    overflow: auto;
+    padding: 12px 18px;
+    border-top: 1px solid var(--state-border-danger);
+    background: var(--state-bg-danger);
+    color: var(--state-fg-danger);
+    font: 400 12px/17px var(--font-sans);
+    overflow-wrap: anywhere;
+  }
+  .refusal p {
+    margin: 0;
   }
   footer {
     display: flex;

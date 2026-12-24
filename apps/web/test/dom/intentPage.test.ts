@@ -9,10 +9,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { compile } from "svelte/compiler";
 
-import type {
-  GoalObservationView,
-  IntentAttemptView,
-  IntentView,
+import {
+  RunRefused,
+  type GoalObservationView,
+  type IntentAttemptView,
+  type IntentView,
 } from "@bit/contracts";
 
 import { App } from "../../src/lib/app.svelte";
@@ -550,6 +551,30 @@ describe("what can be done, per status", () => {
     await applyPlace(app, parsePath(`${TAB}/int_b`));
     await settle();
     expect(has(".needs .fallback")).toBe(false);
+  });
+
+  test("a Run refused at the target's limit leads from here to that setting, leaving no dialog behind (round runlimit)", async () => {
+    const { app, fake } = await show({});
+    await press(".page .actions button", "Run this intent");
+    fake.onStartRun = () =>
+      refused(
+        new RunRefused({ reason: "target_at_capacity", detail: "Full." }),
+      );
+    await app.startRun();
+    await settle();
+    // SvelteKit's router listens on <html> and follows any link not answered by then, which
+    // moves the address and leaves the app, and this dialog, where they were.
+    const answered: boolean[] = [];
+    const router = (event: Event) => answered.push(event.defaultPrevented);
+    document.documentElement.addEventListener("click", router);
+    await press("[role=dialog] [role=alert] a");
+    document.documentElement.removeEventListener("click", router);
+    expect(answered).toEqual([true]);
+    await settle();
+    expect(here(app)).toBe("/t/acme-corp/settings/goal-defaults");
+    expect(has("[role=dialog]")).toBe(false);
+    expect(has(".page h1#intent-question")).toBe(false);
+    expect(has("#target-max-concurrent")).toBe(true);
   });
 
   test("a parked worker's intent shows Run, off, with why", async () => {

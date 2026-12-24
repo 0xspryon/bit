@@ -527,6 +527,10 @@ export const ATTEMPT_FOCUS_MS = 10_000;
 /** How many planner rounds the Planner tab reads at a time (goal port G2, G1 review L4). */
 export const PLAN_ROUNDS_PAGE = 50;
 
+/** Whether a start was refused by the target's "Run at most (whole target)". */
+const isTargetLimit = (error: object): boolean =>
+  "reason" in error && error.reason === "target_at_capacity";
+
 export class App {
   /**
    * The control plane this instance talks to.
@@ -765,6 +769,11 @@ export class App {
   starting = $state(false);
   /** The server's own words for a refused start. */
   runDetail = $state("");
+  /**
+   * Whether the refusal in the Run or the Resume dialog is the target's "Run at most (whole
+   * target)": the one refusal that leads to a setting (`TargetLimitLink`).
+   */
+  atTargetLimit = $state(false);
 
   /* ── Goals ────────────────────────────────────────────────────────────────── */
   /**
@@ -6027,6 +6036,7 @@ export class App {
     this.intentDialog = dialog;
     this.intentDialogText = "";
     this.intentDialogDetail = "";
+    this.atTargetLimit = false;
     // Suggest a worker… starts from the chain's last worker, the likeliest starting point
     // for "another model"; the pill is the operator's to change.
     const last = this.intents
@@ -6113,6 +6123,7 @@ export class App {
     }
     this.intentDialogBusy = true;
     this.intentDialogDetail = "";
+    this.atTargetLimit = false;
     try {
       const call =
         dialog.kind === "reject"
@@ -6181,6 +6192,7 @@ export class App {
                 ? "That worker could not be stopped."
                 : "That intent could not be resumed.",
         );
+        this.atTargetLimit = isTargetLimit(call.error as object);
         void this.loadIntents(goalId);
         return;
       }
@@ -6287,6 +6299,7 @@ export class App {
   chooseRun(intentId: string) {
     this.runIntentId = intentId;
     this.runDetail = "";
+    this.atTargetLimit = false;
     this.runFallback = null;
   }
 
@@ -7169,6 +7182,7 @@ export class App {
     if (this.starting) return;
     this.starting = true;
     this.runDetail = "";
+    this.atTargetLimit = false;
     this.runFallback = null;
     try {
       const call = await this.client.startRun(
@@ -7192,6 +7206,7 @@ export class App {
           "detail" in error && typeof error.detail === "string"
             ? error.detail
             : "That run was refused.";
+        this.atTargetLimit = isTargetLimit(error);
         // Re-read, because the likeliest refusal is the intent having been taken or the
         // goal ended since this list was loaded, and the row should then say so instead of
         // offering the same run again.

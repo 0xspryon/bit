@@ -12,6 +12,7 @@
   import Button from "./Button.svelte";
   import Modal from "./Modal.svelte";
   import ModelPillPicker from "./ModelPillPicker.svelte";
+  import TargetLimitLink from "./TargetLimitLink.svelte";
   import WorkerDefinitionPicker from "./WorkerDefinitionPicker.svelte";
   import {
     pillWords,
@@ -141,7 +142,11 @@
 </script>
 
 {#if dialog !== null && intent !== undefined}
-  <Modal {title} onclose={() => app.closeIntentDialog()}>
+  <Modal
+    {title}
+    onclose={() => app.closeIntentDialog()}
+    refusal={app.intentDialogDetail}
+  >
     {#snippet body()}
       <form
         class="dialog"
@@ -326,11 +331,10 @@
             />
           </div>
         {/if}
-
-        {#if app.intentDialogDetail !== ""}
-          <p class="error" role="alert">{app.intentDialogDetail}</p>
-        {/if}
       </form>
+    {/snippet}
+    {#snippet refusalMore()}
+      <TargetLimitLink {app} onclose={() => app.closeIntentDialog()} />
     {/snippet}
     {#snippet footer()}
       <Button
@@ -463,10 +467,5 @@
     background: var(--bg-layer-01);
     color: var(--text-muted);
     font-size: 11px;
-  }
-  .error {
-    color: var(--state-fg-danger);
-    font-size: 12px;
-    overflow-wrap: anywhere;
   }
 </style>

@@ -768,7 +768,11 @@
 </PageFrame>
 
 {#if app.goalDialogOpen}
-  <Modal title="New goal" onclose={() => app.closeGoalDialog()}>
+  <Modal
+    title="New goal"
+    onclose={() => app.closeGoalDialog()}
+    refusal={app.goalCreateDetail}
+  >
     {#snippet body()}
       <form
         id="new-goal"
@@ -786,16 +790,7 @@
             rows="5"
             placeholder="Two or three sentences saying what to establish. Check that a single-use coupon really is single-use: two checkouts submitted at the same moment should not both receive the discount."
             bind:value={app.goalTitle}
-            disabled={app.goalCreating}
-            aria-invalid={app.goalCreateDetail !== ""}
-            aria-describedby={app.goalCreateDetail !== ""
-              ? "goal-objective-error"
-              : undefined}></textarea>
-          {#if app.goalCreateDetail !== ""}
-            <p class="error" id="goal-objective-error" role="alert">
-              {app.goalCreateDetail}
-            </p>
-          {/if}
+            disabled={app.goalCreating}></textarea>
         </div>
         <!-- How the goal ends (round goaldef; UAT items 5 and 7). -->
         <label class="tick" for="goal-ends-on-finding">
@@ -1403,15 +1398,6 @@
     margin-left: 6px;
     color: var(--text-faint);
     font-weight: 400;
-  }
-  textarea[aria-invalid="true"] {
-    border-color: var(--state-border-danger);
-  }
-  .error {
-    margin: 0;
-    color: var(--state-fg-danger);
-    font-size: 12px;
-    line-height: var(--lh-compact);
   }
   .source {
     margin: 0;
