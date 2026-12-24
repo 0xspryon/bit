@@ -7,8 +7,9 @@
    * them, or between the two when the page is narrow, before the long test.
    *
    * The whole page scrolls as one, the header too: a claim can run to four lines and is
-   * never cut. Its record is the one the panel reads, so a live record moves it the same way;
-   * nothing the operator typed or folded is lost to that.
+   * never cut. The way back to the list is the title bar's "Observations" crumb. Its record
+   * is the one the panel reads, so a live record moves it the same way; nothing the operator
+   * typed or folded is lost to that.
    */
   import {
     INCONCLUSIVE_REASON_LABELS,
@@ -24,10 +25,8 @@
   import ObservationTest from "../components/ObservationTest.svelte";
   import ObservationTriage from "../components/ObservationTriage.svelte";
   import OutcomePill from "../components/OutcomePill.svelte";
-  import PlaceLink from "../components/PlaceLink.svelte";
-  import { IconArrowLeft } from "../icons";
   import { agoText } from "../observationsText";
-  import { observationListPlace, pathOf, placeOf } from "../place";
+  import { pathOf, placeOf } from "../place";
 
   let { app }: { app: App } = $props();
 
@@ -38,6 +37,11 @@
   const observation = $derived(record?.observation);
   const row = $derived(record?.row);
   const requests = $derived(observation?.requests ?? []);
+  /** There is no record to head the page with, and none on its way. */
+  const gone = $derived(
+    observation === undefined &&
+      (page.recordState === "missing" || page.recordState === "failed"),
+  );
   /** A positive's triage; no other outcome has one. */
   const triage = $derived(row?.outcome === "positive" ? row.triage : undefined);
   /** Read once per answer, so "14m ago" does not tick under the reader. */
@@ -56,59 +60,48 @@
 
 <div class="page">
   <div class="scroll">
-    <header>
-      <div class="inner">
-        <PlaceLink
-          {app}
-          cls="back"
-          place={observationListPlace(app)}
-          onfollow={() => page.closePage()}
-          ><IconArrowLeft
-            width="13"
-            height="13"
-            aria-hidden="true"
-          />Observations</PlaceLink
-        >
-        {#if observation !== undefined && row !== undefined}
-          <div class="id-line">
-            <span class="seq">#{row.sequence}</span>
-            <OutcomePill
-              outcome={row.outcome}
-              dismissed={row.triage?.status === "dismissed"}
-            />
-            <span class="faint">{agoText(row.recordedAt, now)}</span>
-            <span class="spacer"></span>
-            <CopyButton
-              text={`${origin()}${pathOf(placeOf(app))}`}
-              label="Copy link to this observation"
-              words="Copy link"
-              glyph="link"
-            />
-          </div>
-          <h1>{observation.testedClaim}</h1>
-          <p class={["result", observation.resultLine === null && "none"]}>
-            {observation.resultLine ?? "No result line"}
-          </p>
-          {#if observation.outcome === "inconclusive" && observation.inconclusiveReason !== undefined}
-            <p class="reason">
-              <strong
-                >Inconclusive · {INCONCLUSIVE_REASON_LABELS[
-                  observation.inconclusiveReason
-                ]}</strong
-              >
-              {INCONCLUSIVE_REASON_MEANINGS[observation.inconclusiveReason]}
+    {#if !gone}<header>
+        <div class="inner">
+          {#if observation !== undefined && row !== undefined}
+            <div class="id-line">
+              <span class="seq">#{row.sequence}</span>
+              <OutcomePill
+                outcome={row.outcome}
+                dismissed={row.triage?.status === "dismissed"}
+              />
+              <span class="faint">{agoText(row.recordedAt, now)}</span>
+              <span class="spacer"></span>
+              <CopyButton
+                text={`${origin()}${pathOf(placeOf(app))}`}
+                label="Copy link to this observation"
+                words="Copy link"
+                glyph="link"
+              />
+            </div>
+            <h1>{observation.testedClaim}</h1>
+            <p class={["result", observation.resultLine === null && "none"]}>
+              {observation.resultLine ?? "No result line"}
             </p>
+            {#if observation.outcome === "inconclusive" && observation.inconclusiveReason !== undefined}
+              <p class="reason">
+                <strong
+                  >Inconclusive · {INCONCLUSIVE_REASON_LABELS[
+                    observation.inconclusiveReason
+                  ]}</strong
+                >
+                {INCONCLUSIVE_REASON_MEANINGS[observation.inconclusiveReason]}
+              </p>
+            {/if}
+          {:else}
+            <div class="bones" aria-hidden="true">
+              {@render bone("180px", 20)}
+              {@render bone("70%", 22)}
+              {@render bone("52%", 22)}
+              {@render bone("44%")}
+            </div>
           {/if}
-        {:else if page.recordState !== "missing" && page.recordState !== "failed"}
-          <div class="bones" aria-hidden="true">
-            {@render bone("180px", 20)}
-            {@render bone("70%", 22)}
-            {@render bone("52%", 22)}
-            {@render bone("44%")}
-          </div>
-        {/if}
-      </div>
-    </header>
+        </div>
+      </header>{/if}
 
     {#if record !== undefined && observation !== undefined}
       <div class="body">
@@ -201,23 +194,6 @@
     flex-direction: column;
     gap: 10px;
     max-width: 1180px;
-  }
-  .inner :global(.back) {
-    display: inline-flex;
-    align-items: center;
-    align-self: flex-start;
-    gap: 6px;
-    height: 24px;
-    margin-left: -2px;
-    padding: 0 6px 0 2px;
-    border-radius: var(--radius-sm);
-    color: var(--text-muted);
-    font: 500 12px/16px var(--font-sans);
-    text-decoration: none;
-  }
-  .inner :global(.back:hover) {
-    background: var(--overlay-hover);
-    color: var(--text-base);
   }
   .id-line {
     display: flex;

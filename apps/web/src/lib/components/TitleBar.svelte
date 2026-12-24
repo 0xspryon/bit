@@ -46,6 +46,8 @@
   import { tallyLine } from "../importerChat";
   import { parkedMark, parkedStart } from "../conversationParked";
   import { navItems } from "../mock";
+  import { observationListPlace, pathOf } from "../place";
+  import { routedInApp } from "../placeLink";
   import type { App } from "../app.svelte";
 
   let { app }: { app: App } = $props();
@@ -243,18 +245,24 @@
     findingShown
       ? { name: "Findings", go: () => app.closeFinding() }
       : observationShown
-        ? { name: "Observations", go: () => app.observations.closePage() }
+        ? {
+            name: "Observations",
+            go: () => app.observations.closePage(),
+            // The page's only way back, so a real link: the list with its filters and page.
+            href: pathOf(observationListPlace(app)),
+          }
         : { name: "Goals", go: () => app.toSection("goals") },
   );
 
   /**
    * The section crumb's form: a plain way back to Goals on a goal's page with the rail
-   * showing (A9 H1), or to the list on a finding's (A14) or an observation's (A19); the section switcher wherever the
-   * rail cannot switch; or none.
+   * showing (A9 H1), or to the list on a finding's (A14); on an observation's (A19) the same
+   * whatever the rail does, as the page has no way back of its own; the section switcher
+   * wherever the rail cannot switch; or none.
    */
   let sectionCrumb = $derived<"plain" | "picker" | "none">(
-    (goalPageShown || attemptShown || findingShown || observationShown) &&
-      !app.drawerHidden
+    observationShown ||
+      ((goalPageShown || attemptShown || findingShown) && !app.drawerHidden)
       ? "plain"
       : app.drawerHidden || importerShown || goalPageShown || settingsShown
         ? "picker"
@@ -558,15 +566,28 @@
       carry a "back" button, so its way out is where the design puts it.
     -->
       {#if sectionCrumb === "plain"}
-        <!-- A record's own page with the rail showing (A9 H1, A14, A19): its section is a
-           plain crumb, the way back to the list; the rail is the section switcher. -->
+        <!-- A record's own page (A9 H1, A14, A19): its section is a plain crumb, the way
+           back to the list; the rail is the section switcher. -->
         <IconAngleRight class="sep" width="12" height="12" />
-        <button
-          type="button"
-          class="crumb-plain"
-          title={plainSection.name}
-          onclick={plainSection.go}>{plainSection.name}</button
-        >
+        {#if plainSection.href !== undefined}
+          <a
+            class="crumb-plain"
+            href={plainSection.href}
+            title={plainSection.name}
+            onclick={(event) => {
+              if (!routedInApp(event)) return;
+              event.preventDefault();
+              plainSection.go();
+            }}>{plainSection.name}</a
+          >
+        {:else}
+          <button
+            type="button"
+            class="crumb-plain"
+            title={plainSection.name}
+            onclick={plainSection.go}>{plainSection.name}</button
+          >
+        {/if}
       {:else if sectionCrumb === "picker"}
         <IconAngleRight class="sep" width="12" height="12" />
         <CrumbPicker
@@ -1199,6 +1220,7 @@
     background: none;
     color: var(--text-muted);
     font: 400 12px/16px var(--font-sans);
+    text-decoration: none;
     cursor: pointer;
   }
   /* The attempt page's intent crumb (A12 W1): the question in mono, cut by CSS. */

@@ -142,6 +142,7 @@ const press = async (selector: string, words?: string): Promise<void> => {
 };
 const here = (app: App): string => pathOf(placeOf(app));
 const CARD = ".page .triage-card";
+const CRUMB = ".crumbs > a.crumb-plain";
 
 describe("the way there and back", () => {
   test("Open as page in the panel is a real link between Copy link and Close; it opens the page, crumb and all", async () => {
@@ -174,7 +175,7 @@ describe("the way there and back", () => {
     expect(text(".crumb-leaf")).toBe("#145");
   });
 
-  test("the back link goes to the list with its filters and page, nothing open, on the row it came from", async () => {
+  test("the Observations crumb goes to the list with its filters and page, nothing open, on the row it came from; a real link, with the rail closed too", async () => {
     const { app } = await showAt(
       "/t/acme-corp/observations?q=refund&outcome=positive&page=2&o=obs_145",
       (fake) => {
@@ -183,8 +184,19 @@ describe("the way there and back", () => {
     );
     await press(".panel [aria-label='Open as page']");
     const list = "/t/acme-corp/observations?q=refund&outcome=positive&page=2";
-    expect(document.querySelector("a.back")?.getAttribute("href")).toBe(list);
-    await press("a.back");
+    // The page has no back link of its own.
+    expect(all(".page a, .page button")).not.toContain("Observations");
+    app.drawerHidden = true;
+    await settle();
+    const crumb = document.querySelector(CRUMB)!;
+    expect([flat(crumb), crumb.getAttribute("href")]).toEqual([
+      "Observations",
+      list,
+    ]);
+    expect(clickOn(crumb, { ctrlKey: true }).defaultPrevented).toBe(false);
+    await settle();
+    expect(here(app)).toBe("/t/acme-corp/observations/obs_145");
+    await press(CRUMB);
     expect(here(app)).toBe(list);
     expect(text("h1")).toBe("Observations");
     expect(has(".panel")).toBe(false);
@@ -215,7 +227,7 @@ describe("the way there and back", () => {
     const { app } = await showPage(detailOf(NEGATIVE));
     expect(here(app)).toBe("/t/acme-corp/observations/obs_148");
     expect(text("h1")).toBe("Claim 148.");
-    await press(".crumbs button", "Observations");
+    await press(CRUMB);
     expect(here(app)).toBe("/t/acme-corp/observations");
     expect(all(".row .seq")[0]).toBe("#148");
   });
@@ -401,6 +413,8 @@ describe("no record", () => {
       "obs_9 is not an observation of this target.",
     );
     expect(text(".crumb-leaf")).toBe("Observation");
+    // Nothing to head the page with: no empty band above the sentence.
+    expect(has(".page header")).toBe(false);
     await press("[data-part='missing'] button");
     expect(here(app)).toBe("/t/acme-corp/observations");
   });
