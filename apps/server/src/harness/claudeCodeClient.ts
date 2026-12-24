@@ -1772,6 +1772,11 @@ export interface ClaudeCodeHarnessOptions {
    */
   readonly taskStopTimeout?: Duration.Input;
   /**
+   * How long a Stop waits, in milliseconds, for the tasks it stopped to say so. Defaults to
+   * {@link TASK_STOP_SETTLE_MILLIS}; tests shorten it.
+   */
+  readonly taskStopSettleMillis?: number;
+  /**
    * How long a Stop waits for the CLI to acknowledge its `interrupt()`. Defaults to
    * {@link DEFAULT_INTERRUPT_TIMEOUT}; tests shorten it.
    */
@@ -4342,7 +4347,7 @@ const trackTask = (record: SessionRecord, message: SDKMessage): void => {
  * `stopTask`; a task still listed after this is reported as possibly running, never as
  * stopped.
  */
-const TASK_STOP_SETTLE_MILLIS = 2_000;
+export const TASK_STOP_SETTLE_MILLIS = 2_000;
 
 /**
  * The signal a process exit code of 128 + n stands for, by the shell convention a process
@@ -4454,6 +4459,8 @@ export const claudeCodeHarness = (
         options.notificationQuellMillis ?? DEFAULT_NOTIFICATION_QUELL_MILLIS;
       const taskStopTimeout =
         options.taskStopTimeout ?? DEFAULT_TASK_STOP_TIMEOUT;
+      const taskStopSettleMillis =
+        options.taskStopSettleMillis ?? TASK_STOP_SETTLE_MILLIS;
       const interruptTimeout =
         options.interruptTimeout ?? DEFAULT_INTERRUPT_TIMEOUT;
 
@@ -7007,7 +7014,7 @@ export const claudeCodeHarness = (
               }),
             { concurrency: "unbounded", discard: true },
           );
-          const settleBy = Date.now() + TASK_STOP_SETTLE_MILLIS;
+          const settleBy = Date.now() + taskStopSettleMillis;
           while (
             !record.closed &&
             stopping.some((taskId) => record.tasks.has(taskId)) &&

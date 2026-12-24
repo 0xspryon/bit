@@ -82,6 +82,7 @@ import {
   BIT_MCP_TOOL_TIMEOUT_MS,
   claudeCodeHarness,
   DEFAULT_CLI_STOP_BOUNDS,
+  TASK_STOP_SETTLE_MILLIS,
   DEFAULT_INTERRUPT_TIMEOUT,
   liveClaudeCodeSdk,
   newClaudeCodeSessionId,
@@ -3261,6 +3262,15 @@ const withTurnDriven = <A>(
   );
 };
 
+/**
+ * For a test whose Stop leaves a task that never says it is over: the wait for it runs out,
+ * and after 200 ms the test has seen what it would after the default 2 s.
+ */
+const SHORT_SETTLE = { taskStopSettleMillis: 200 } as const;
+
+/** For a test whose control request never answers, and which waits for that bound. */
+const SHORT_CONTROL = { controlTimeout: "500 millis" } as const;
+
 const SESSION = "22222222-0000-4000-8000-000000000001";
 
 describe("U4: a steer taken, and a turn the harness ended in error", () => {
@@ -5449,19 +5459,22 @@ describe("stopping a conversation's turn (A6 F5)", () => {
   });
 
   test("a background task that will not stop is still reported running after the Stop", async () => {
-    const outcome = await withTurnDriven((harness, driver) =>
-      Effect.gen(function* () {
-        yield* talking(harness, driver);
-        driver.startTask("b2", "local_bash");
-        driver.emitResult();
-        yield* harness.waitForIdle(TALK);
-        driver.controls.ignoreStopTask = true;
-        const stopped = yield* harness.interruptSession(TALK);
-        const after = yield* harness.sessionStatus(TALK);
-        return { stopped, background: after.background };
-      }),
+    const outcome = await withTurnDriven(
+      (harness, driver) =>
+        Effect.gen(function* () {
+          yield* talking(harness, driver);
+          driver.startTask("b2", "local_bash");
+          driver.emitResult();
+          yield* harness.waitForIdle(TALK);
+          driver.controls.ignoreStopTask = true;
+          const stopped = yield* harness.interruptSession(TALK);
+          const after = yield* harness.sessionStatus(TALK);
+          return { stopped, background: after.background };
+        }),
+      SHORT_SETTLE,
     );
     expect(outcome).toEqual({ stopped: "background", background: true });
+    expect(TASK_STOP_SETTLE_MILLIS).toBe(2_000);
   }, 10_000);
 
   test("an ambient task is not activity: no background, and a Stop finds nothing to stop", async () => {
@@ -5569,13 +5582,14 @@ describe("stopping a conversation's turn (A6 F5)", () => {
             stopped,
             asked: [...driver.seen.stoppedTasks].sort(),
             otherAskedWithHung: Math.abs(otherAt - hungAt) < 100,
-            // 200 ms of ask, then the 2 s settle the hung task, still listed, runs out.
-            withinBound: took < 3_000,
+            // 200 ms of ask, then the 200 ms settle the hung task, still listed, runs out:
+            // under the 2 s the control timeout alone would take.
+            withinBound: took < 1_500,
             // Not claimed stopped: the hung task is still reported running.
             background: after.background,
           };
         }),
-      { taskStopTimeout: "200 millis" },
+      { taskStopTimeout: "200 millis", ...SHORT_SETTLE },
     );
     expect(outcome).toEqual({
       stopped: "background",
@@ -5995,25 +6009,27 @@ describe("switching a Claude Code session's model", () => {
      * would send nothing, and the session could stay on the model the operator just
      * backed out of. Both requests must go.
      */
-    const switches = await withTurnDriven((harness, driver) =>
-      Effect.gen(function* () {
-        yield* opened(harness, driver);
-        driver.controls.hang = "setModel";
-        yield* Effect.flip(
-          harness.switchModel(LIVE, "claude-opus-5", [
-            { id: "effort", value: "high" },
-          ]),
-        );
-        driver.controls.hang = undefined;
-        yield* harness.switchModel(LIVE, "claude-sonnet-5", [
-          { id: "effort", value: "low" },
-        ]);
-        // Settled now: the same switch again sends nothing.
-        yield* harness.switchModel(LIVE, "claude-sonnet-5", [
-          { id: "effort", value: "low" },
-        ]);
-        return [...driver.seen.switches];
-      }),
+    const switches = await withTurnDriven(
+      (harness, driver) =>
+        Effect.gen(function* () {
+          yield* opened(harness, driver);
+          driver.controls.hang = "setModel";
+          yield* Effect.flip(
+            harness.switchModel(LIVE, "claude-opus-5", [
+              { id: "effort", value: "high" },
+            ]),
+          );
+          driver.controls.hang = undefined;
+          yield* harness.switchModel(LIVE, "claude-sonnet-5", [
+            { id: "effort", value: "low" },
+          ]);
+          // Settled now: the same switch again sends nothing.
+          yield* harness.switchModel(LIVE, "claude-sonnet-5", [
+            { id: "effort", value: "low" },
+          ]);
+          return [...driver.seen.switches];
+        }),
+      SHORT_CONTROL,
     );
     expect(switches).toEqual([
       "model:claude-opus-5",
@@ -6050,12 +6066,14 @@ describe("switching a Claude Code session's model", () => {
   });
 
   test("a control request that never answers fails on the control bound", async () => {
-    const failure = await withTurnDriven((harness, driver) =>
-      Effect.gen(function* () {
-        yield* opened(harness, driver);
-        driver.controls.hang = "setModel";
-        return yield* Effect.flip(harness.switchModel(LIVE, "claude-opus-5"));
-      }),
+    const failure = await withTurnDriven(
+      (harness, driver) =>
+        Effect.gen(function* () {
+          yield* opened(harness, driver);
+          driver.controls.hang = "setModel";
+          return yield* Effect.flip(harness.switchModel(LIVE, "claude-opus-5"));
+        }),
+      SHORT_CONTROL,
     );
     expect(failure._tag).toBe("HarnessTransportError");
     if (failure._tag === "HarnessTransportError") {
@@ -6186,36 +6204,38 @@ describe("switching a Claude Code session's model", () => {
      * may be at high, and a later (haiku, low) is skipped as a no-op. Taken in turn, B's
      * timeout is the last word, and the later switch is sent.
      */
-    const switches = await withTurnDriven((harness, driver) =>
-      Effect.gen(function* () {
-        yield* opened(harness, driver);
-        driver.controls.hangOn = "effort:high";
-        const first = yield* Effect.forkChild(
-          harness.switchModel(LIVE, "claude-opus-5", [
-            { id: "effort", value: "low" },
-          ]),
-        );
-        const second = yield* Effect.forkChild(
-          Effect.flip(
-            harness.switchModel(LIVE, "claude-haiku-4-5", [
-              { id: "effort", value: "high" },
+    const switches = await withTurnDriven(
+      (harness, driver) =>
+        Effect.gen(function* () {
+          yield* opened(harness, driver);
+          driver.controls.hangOn = "effort:high";
+          const first = yield* Effect.forkChild(
+            harness.switchModel(LIVE, "claude-opus-5", [
+              { id: "effort", value: "low" },
             ]),
-          ),
-        );
-        yield* Fiber.join(first);
-        const timedOut = yield* Fiber.join(second);
-        driver.controls.hangOn = undefined;
-        yield* harness.switchModel(LIVE, "claude-haiku-4-5", [
-          { id: "effort", value: "low" },
-        ]);
-        return {
-          timedOut:
-            timedOut._tag === "HarnessTransportError"
-              ? timedOut.tag
-              : undefined,
-          all: [...driver.seen.switches],
-        };
-      }),
+          );
+          const second = yield* Effect.forkChild(
+            Effect.flip(
+              harness.switchModel(LIVE, "claude-haiku-4-5", [
+                { id: "effort", value: "high" },
+              ]),
+            ),
+          );
+          yield* Fiber.join(first);
+          const timedOut = yield* Fiber.join(second);
+          driver.controls.hangOn = undefined;
+          yield* harness.switchModel(LIVE, "claude-haiku-4-5", [
+            { id: "effort", value: "low" },
+          ]);
+          return {
+            timedOut:
+              timedOut._tag === "HarnessTransportError"
+                ? timedOut.tag
+                : undefined,
+            all: [...driver.seen.switches],
+          };
+        }),
+      SHORT_CONTROL,
     );
     expect(switches.timedOut).toBe("TimeoutError");
     expect(switches.all).toEqual([
@@ -10566,7 +10586,7 @@ describe("sub-agent cards: lines, activity, count and Stop (A7-S)", () => {
           driver.endUnrequestedTurn();
           return { afterStopAll, timer, stopped };
         }),
-      { notificationQuellMillis: 10_000 },
+      { notificationQuellMillis: 10_000, ...SHORT_SETTLE },
     );
     expect(counts).toEqual({ afterStopAll: 1, timer: 1, stopped: 2 });
   });
@@ -10648,7 +10668,7 @@ describe("sub-agent cards: lines, activity, count and Stop (A7-S)", () => {
           driver.endUnrequestedTurn();
           return { first, between, second, repeat };
         }),
-      { notificationQuellMillis: 10_000 },
+      { notificationQuellMillis: 10_000, ...SHORT_SETTLE },
     );
     expect(counts).toEqual({ first: 2, between: 2, second: 3, repeat: 3 });
   });
@@ -10701,7 +10721,7 @@ describe("sub-agent cards: lines, activity, count and Stop (A7-S)", () => {
           driver.endUnrequestedTurn();
           return { afterStopAll, after };
         }),
-      { notificationQuellMillis: 10_000 },
+      { notificationQuellMillis: 10_000, ...SHORT_SETTLE },
     );
     expect(counts).toEqual({ afterStopAll: 1, after: 1 });
   });
@@ -10760,7 +10780,7 @@ describe("sub-agent cards: lines, activity, count and Stop (A7-S)", () => {
           driver.endUnrequestedTurn();
           return { afterStopAll, stopped, quelled };
         }),
-      { notificationQuellMillis: 10_000 },
+      { notificationQuellMillis: 10_000, ...SHORT_SETTLE },
     );
     expect(counts).toEqual({
       afterStopAll: 1,
@@ -10788,7 +10808,7 @@ describe("sub-agent cards: lines, activity, count and Stop (A7-S)", () => {
           driver.endUnrequestedTurn();
           return { afterStopAll, mixed };
         }),
-      { notificationQuellMillis: 10_000 },
+      { notificationQuellMillis: 10_000, ...SHORT_SETTLE },
     );
     expect(counts).toEqual({ afterStopAll: 1, mixed: 1 });
   });
@@ -10811,7 +10831,7 @@ describe("sub-agent cards: lines, activity, count and Stop (A7-S)", () => {
           driver.endUnrequestedTurn();
           return { afterStopAll, finished };
         }),
-      { notificationQuellMillis: 10_000 },
+      { notificationQuellMillis: 10_000, ...SHORT_SETTLE },
     );
     expect(counts).toEqual({ afterStopAll: 1, finished: 1 });
   });
@@ -10844,7 +10864,7 @@ describe("sub-agent cards: lines, activity, count and Stop (A7-S)", () => {
           driver.endUnrequestedTurn();
           return { afterStopAll, operator, after };
         }),
-      { notificationQuellMillis: 10_000 },
+      { notificationQuellMillis: 10_000, ...SHORT_SETTLE },
     );
     expect(counts).toEqual({ afterStopAll: 1, operator: 1, after: 1 });
   });
