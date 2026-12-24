@@ -160,15 +160,27 @@ export const placeOfSession = (
             attempt: session.subjectId,
           }
         : { kind: "attempt", targetId, attemptId: session.subjectId };
-    // A check session lives on the attempt it checked (findings loop F4, A7 E9): its row's
-    // address is that attempt's place. A click opens the session itself, with no box, on this
-    // page, with that place as its way back; a middle-click opens the attempt.
+    // A check session has a page of its own (A7 E9, E10), with a link to the attempt it
+    // checked. A row that carries no run falls back to that attempt.
     case "triager":
     case "report_reviewer": {
-      const attemptId =
-        session.check?.attemptId ??
-        session.reportCheck?.attemptId ??
-        session.subjectId;
+      if (session.check !== undefined)
+        return {
+          kind: "checkSession",
+          targetId,
+          check: "triage",
+          runId: session.check.runId,
+        };
+      if (session.reportCheck !== undefined)
+        return {
+          kind: "checkSession",
+          targetId,
+          check:
+            session.reportCheck.stage === "triage"
+              ? "report-triage"
+              : "report-review",
+          runId: session.reportCheck.runId,
+        };
       return session.goalId !== undefined && session.intentId !== undefined
         ? {
             kind: "goal",
@@ -176,9 +188,9 @@ export const placeOfSession = (
             goalId: session.goalId,
             tab: "intents",
             intent: session.intentId,
-            attempt: attemptId,
+            attempt: session.subjectId,
           }
-        : { kind: "attempt", targetId, attemptId };
+        : { kind: "attempt", targetId, attemptId: session.subjectId };
     }
   }
 };

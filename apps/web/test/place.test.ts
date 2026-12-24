@@ -64,6 +64,29 @@ const INVENTORY: readonly (readonly [string, Place])[] = [
     "/t/acme-corp/findings/F-6?revision=2",
     { kind: "finding", targetId: T, findingId: "F-6", revision: 2 },
   ],
+  // One check session, open to read (A7 E9, E10): a positive's, and a report's two stages.
+  [
+    "/t/acme-corp/agent-sessions/triage/trun_1",
+    { kind: "checkSession", targetId: T, check: "triage", runId: "trun_1" },
+  ],
+  [
+    "/t/acme-corp/agent-sessions/report-triage/rrun_1",
+    {
+      kind: "checkSession",
+      targetId: T,
+      check: "report-triage",
+      runId: "rrun_1",
+    },
+  ],
+  [
+    "/t/acme-corp/agent-sessions/report-review/rrun_1",
+    {
+      kind: "checkSession",
+      targetId: T,
+      check: "report-review",
+      runId: "rrun_1",
+    },
+  ],
   [
     "/t/acme-corp/goals/goal_1",
     { kind: "goal", targetId: T, goalId: "goal_1", tab: "overview" },
@@ -791,6 +814,83 @@ describe("replaying a place", () => {
       });
       expect(placeOf(app)).toEqual(place);
     }
+  });
+
+  test("a check session is left for the list, for another check and for another section", async () => {
+    const triage: Place = {
+      kind: "checkSession",
+      targetId: T,
+      check: "triage",
+      runId: "trun_1",
+    };
+    const list: Place = {
+      kind: "section",
+      targetId: T,
+      section: "agent-sessions",
+    };
+    const app = await landed(triage);
+    expect(app.triage.session?.run.runId).toBe("trun_1");
+    // Back to the list, and Forward to the session again.
+    applyPlace(app, list);
+    expect(placeOf(app)).toEqual(list);
+    applyPlace(app, triage);
+    expect(placeOf(app)).toEqual(triage);
+    // Another check's address, the first still open: only the second is.
+    const review: Place = {
+      ...triage,
+      check: "report-review",
+      runId: "rrun_1",
+    };
+    applyPlace(app, review);
+    expect(placeOf(app)).toEqual(review);
+    applyPlace(app, triage);
+    expect(placeOf(app)).toEqual(triage);
+    // Another section and back by the rail is the list, not the session left open.
+    app.toSection("facts");
+    app.toSection("agent-sessions");
+    expect(placeOf(app)).toEqual(list);
+  });
+
+  test("a check session already open is not read again", async () => {
+    const place: Place = {
+      kind: "checkSession",
+      targetId: T,
+      check: "triage",
+      runId: "trun_1",
+    };
+    const app = await landed(place);
+    const held = app.triage.session;
+    applyPlace(app, place);
+    expect(app.triage.session === held).toBe(true);
+  });
+
+  test("opening a check session retires the arrival note, so its history entry is added and the list's is kept", async () => {
+    const app = await landed({
+      kind: "section",
+      targetId: T,
+      section: "agent-sessions",
+    });
+    app.arrivalNote = "That chat is gone.";
+    app.showCheckSession("triage", "trun_1");
+    expect(app.arrivalNote).toBe("");
+    expect(
+      historyWrite(
+        { pathname: "/t/acme-corp/agent-sessions", search: "" },
+        pathOf(placeOf(app)),
+      ),
+    ).toBe("push");
+  });
+
+  test("a check address with an unknown kind or no run is the list", () => {
+    for (const path of [
+      "/t/acme-corp/agent-sessions/triage",
+      "/t/acme-corp/agent-sessions/worker/run_1",
+    ])
+      expect(parsePath(path)).toEqual({
+        kind: "section",
+        targetId: T,
+        section: "agent-sessions",
+      });
   });
 
   test("moving between targets re-opens the target", async () => {

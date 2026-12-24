@@ -159,13 +159,12 @@ describe("report-reviewer sessions on Agent sessions (findings loop F6b-2, A7 E9
     ).toBe("dismissed,valid");
   });
 
-  test("the row's address is the attempt the report was submitted under", async () => {
+  test("the row's address is its own session's", async () => {
     await openSessions(() => ({ sessions: [REVIEW], checks: 0 }));
     const href =
       document.querySelector(".rows .row-item a.row")?.getAttribute("href") ??
       "";
-    expect(href).toContain("goal-1");
-    expect(href).toContain("attempt-2");
+    expect(href).toBe("/t/acme-corp/agent-sessions/report-review/rrun_1");
   });
 
   test("a review row opens its session on the page, read-only: the report it was given, the verdict card, no box, the attempt link and a way back", async () => {
@@ -265,6 +264,9 @@ describe("report-reviewer sessions on Agent sessions (findings loop F6b-2, A7 E9
         report: { ...view.report, reportId: "R-13", count: 2 },
       });
     };
+    expect(
+      document.querySelector(".rows .row-item a.row")?.getAttribute("href"),
+    ).toBe("/t/acme-corp/agent-sessions/report-triage/rrun_3");
     click(document.querySelector(".rows .row-item a.row") as HTMLElement);
     await settle();
     await settle();
@@ -277,6 +279,26 @@ describe("report-reviewer sessions on Agent sessions (findings loop F6b-2, A7 E9
       "Dismissed · 2 of 3",
     );
     expect(text(panel)).toContain("Triager sessions can't be messaged");
+  });
+
+  test("moving straight from a review to a report's triage names the triager throughout", async () => {
+    const { app, fake } = await openSessions(() => ({
+      sessions: [REVIEW],
+      checks: 0,
+    }));
+    app.showCheckSession("report-review", "rrun_1");
+    await settle();
+    await settle();
+    fake.onReportSession = (_b, targetId, runId) => {
+      const view = reportSessionView({ targetId, runId });
+      return ok({ ...view, run: { ...view.run, stage: "triage" } });
+    };
+    app.showCheckSession("report-triage", "rrun_3");
+    await settle();
+    await settle();
+    expect(text(document.querySelector("[data-report-check]"))).toContain(
+      "Triager sessions can't be messaged",
+    );
   });
 
   test("a report check that ran on Pi carries no not-confined warning: the reviewer and the triager are confined there too (Follow-ups H)", async () => {
