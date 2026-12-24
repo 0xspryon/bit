@@ -307,12 +307,20 @@ describe("the record", () => {
 
   test("an inconclusive summary: why, no result line said so, and its conditions", async () => {
     const detail = detailOf(INCONCLUSIVE);
-    const { setup: _, cases: __, ...common } = caseBased(INCONCLUSIVE);
+    const like = caseBased(INCONCLUSIVE);
     await showPage({
       ...detail,
       observation: {
-        ...common,
         _tag: "summary",
+        observationId: like.observationId,
+        sequence: like.sequence,
+        testedClaim: like.testedClaim,
+        outcome: like.outcome,
+        resultLine: like.resultLine,
+        interpretation: like.interpretation,
+        limitations: like.limitations,
+        untestedDimensions: like.untestedDimensions,
+        provenance: like.provenance,
         inconclusiveReason: "rate_limited",
         observedBehavior: "Every request after the tenth came back 429.",
         evidenceRefs: ["#351"],
