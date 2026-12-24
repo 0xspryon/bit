@@ -36,7 +36,10 @@
   let { app, intent, id }: { app: App; intent: IntentView; id: string } =
     $props();
 
-  readObservationsOf(() => app, () => intent);
+  readObservationsOf(
+    () => app,
+    () => intent,
+  );
   /** This intent's observations with the assets each linked (goal port G1). */
   let observations = $derived(
     app.goalObservations.filter(
