@@ -626,17 +626,15 @@
     return `${parkedTurn} Its session was not reopened.`;
   });
 
-  /** The intent's row on the Intents tab, this attempt in view: the way back. */
+  /** The intent's own page (A20), this attempt unfolded and in view: the way back. */
   let back = $derived(
     intent === undefined
       ? undefined
       : {
-          kind: "goal" as const,
+          kind: "intent" as const,
           targetId: app.viewTargetId,
           goalId: intent.goalId,
-          tab: "intents" as const,
-          intent: intent.intentId,
-          attempt: attemptId,
+          intentId: intent.intentId,
         },
   );
 
@@ -937,7 +935,7 @@
           onclick={(event) => {
             if (!routedInApp(event) || intent === undefined) return;
             event.preventDefault();
-            app.showIntent(intent.intentId, undefined, attemptId);
+            app.openIntentPage(intent.intentId, attemptId);
           }}
         >
           <IconAngleLeft width="13" height="13" aria-hidden="true" />

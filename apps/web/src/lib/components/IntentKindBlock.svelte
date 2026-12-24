@@ -14,14 +14,11 @@
    *
    * It draws nothing for an exploration intent nothing builds on — the quiet default.
    */
-  import {
-    MARKER_KIND_LABELS,
-    isIntentCompleted,
-    markerResultLabel,
-    type IntentView,
-  } from "@bit/contracts";
+  import type { IntentView } from "@bit/contracts";
 
   import { intentKindOf, intentStatusLabel } from "../goalFormat";
+  import { markersFrom } from "../intentText";
+  import IntentMarkers from "./IntentMarkers.svelte";
 
   let {
     intent,
@@ -33,19 +30,8 @@
   } = $props();
 
   let kind = $derived(intentKindOf(intent));
-  let markers = $derived(intent.markers ?? []);
   let linked = $derived(intent.linkedIntents ?? []);
   let usedBy = $derived(intent.usedBy ?? []);
-  /** Whether any worker of the intent is running: a marker then waits on it. */
-  let running = $derived(
-    intent.attemptList.some((attempt) => attempt.status === "running"),
-  );
-  /** Whether the intent has reached an outcome: its workers are done. */
-  let settled = $derived(isIntentCompleted(intent.status));
-  /** The attempt whose marker results are shown, when one has reported them. */
-  let reportedBy = $derived(
-    markers.find((marker) => marker.attemptNumber !== undefined)?.attemptNumber,
-  );
   const OUTCOME_GLYPH = { positive: "+", negative: "−", inconclusive: "?" };
 </script>
 
@@ -61,47 +47,14 @@
     <h3>
       Markers
       <span class="note"
-        >declared by the planner before any worker ran · fixed once created{reportedBy ===
-        undefined
+        >declared by the planner before any worker ran · fixed once created{markersFrom(
+          intent,
+        ) === undefined
           ? ""
-          : ` · results from attempt ${String(reportedBy)}`}</span
+          : ` · results from attempt ${String(markersFrom(intent))}`}</span
       >
     </h3>
-    <ol class="markers">
-      {#each markers as marker (marker.id)}
-        <li
-          class="marker"
-          data-marker={marker.id}
-          data-marker-kind={marker.kind}
-        >
-          <span class="marker-kind"
-            >{MARKER_KIND_LABELS[marker.kind]}
-            <span class="mono faint">{marker.id}</span></span
-          >
-          <span class="declared">
-            <span class="faint">Declared:</span>
-            {marker.text}
-          </span>
-          {#if marker.result === undefined}
-            <!-- Before any worker, and while one runs: not checked yet. Once the intent is
-                 settled, a marker no attempt reported is said to be that, not unchecked. -->
-            <span class="result unchecked" data-marker-result="none"
-              >{settled
-                ? "No worker reported it"
-                : `Not checked yet${running ? " · a worker is running" : ""}`}</span
-            >
-          {:else}
-            <span
-              class={["result", marker.result]}
-              data-marker-result={marker.result}
-            >
-              <strong>{markerResultLabel(marker.kind, marker.result)}</strong
-              >{#if marker.note !== undefined}: {marker.note}{/if}
-            </span>
-          {/if}
-        </li>
-      {/each}
-    </ol>
+    <IntentMarkers {intent} />
 
     {#if linked.length > 0}
       <h3>
@@ -227,50 +180,6 @@
   .claim {
     color: var(--text-base);
     font: 400 12px/18px var(--font-sans);
-  }
-  .markers {
-    display: flex;
-    flex-direction: column;
-    border: 1px solid var(--border-base);
-    border-radius: 6px;
-    background: var(--bg-base);
-  }
-  /* Kind · what was declared · what was seen: three columns, stacking when narrow. */
-  .marker {
-    display: grid;
-    grid-template-columns: 132px minmax(0, 1fr) minmax(0, 1fr);
-    gap: 4px 12px;
-    align-items: baseline;
-    padding: 8px 12px;
-    border-top: 1px solid var(--border-muted);
-    font: 400 12px/18px var(--font-sans);
-  }
-  .marker:first-child {
-    border-top: 0;
-  }
-  .marker-kind {
-    color: var(--text-base);
-    font-weight: 500;
-  }
-  .declared,
-  .result {
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-  .result.unchecked {
-    color: var(--text-faint);
-  }
-  .result strong {
-    color: var(--text-base);
-    font-weight: 500;
-  }
-  .result.not_checked strong {
-    color: var(--text-faint);
-  }
-  @container (max-width: 640px) {
-    .marker {
-      grid-template-columns: minmax(0, 1fr);
-    }
   }
   .links {
     display: flex;

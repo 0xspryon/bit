@@ -166,20 +166,22 @@ describe("the worker transcript's place (A12 W1)", () => {
     expect(crumbs).toContain(`Intents ${QUESTION} Attempt 1 · Worker 1`);
   });
 
-  test("its own path lands on it too, and Back to the intent opens the intent with the attempt in view", async () => {
+  test("its own path lands on it too, and Back to the intent opens the intent's own page with the attempt in view", async () => {
     const { app } = await arrived({ link: PAGE });
     expect(app.attemptPageOpen).toBe(true);
     const back = document.querySelector<HTMLAnchorElement>(
       ".attempt-page a.back",
     );
     expect(back?.getAttribute("href")).toBe(
-      `/t/acme-corp/goals/goal_1/intents?intent=intent-1&attempt=${ATTEMPT}`,
+      "/t/acme-corp/goals/goal_1/intents/intent-1",
     );
     back?.click();
     await settle();
     expect(app.attemptPageOpen).toBe(false);
-    expect(app.openGoalTab).toBe("intents");
-    expect(app.intentExpanded).toBe("intent-1");
+    expect(pathOf(placeOf(app))).toBe(
+      "/t/acme-corp/goals/goal_1/intents/intent-1",
+    );
+    expect(document.activeElement?.getAttribute("data-attempt")).toBe(ATTEMPT);
     expect(page()).toBeNull();
   });
 });

@@ -10,7 +10,8 @@
    * not retry on its own, so the card stays until one of the three is chosen.
    *
    * On the observation's own page (A19) the claim, its result and its requests are already
-   * there: `lean` leaves them out, and its id from the first line; nothing else changes.
+   * there: `lean` leaves them out, and its id from the first line; nothing else changes. On
+   * the intent's own page (A20, `page`) thirty requests stand beside the claim, not under it.
    */
   import {
     TRIAGE_CAUSE_LABELS,
@@ -19,7 +20,9 @@
   } from "@bit/contracts";
 
   import type { App } from "../app.svelte";
+  import { observationLabel } from "../intentText";
   import Button from "./Button.svelte";
+  import CitedRequests from "./CitedRequests.svelte";
   import CopyButton from "./CopyButton.svelte";
 
   let {
@@ -27,6 +30,7 @@
     triage,
     workerRunning,
     lean = false,
+    page = false,
   }: {
     app: App;
     triage: TriageView;
@@ -34,6 +38,8 @@
     workerRunning: boolean;
     /** Without the id, the claim, the result line and the cited requests. */
     lean?: boolean;
+    /** On the intent's own page (A20): the claim beside its requests, in little room. */
+    page?: boolean;
   } = $props();
 
   let dismissing = $state(false);
@@ -54,7 +60,9 @@
   let label = $derived(
     isResult
       ? "the result this attempt ended with"
-      : (triage.observationId ?? triage.triageId),
+      : page && triage.observationId !== null
+        ? observationLabel(triage.observationId)
+        : (triage.observationId ?? triage.triageId),
   );
   $effect(() => {
     // The page re-read it with the run that click started finished: "Checking…" goes.
@@ -68,7 +76,7 @@
 </script>
 
 <section
-  class="triage-card"
+  class={["triage-card", { page }]}
   data-triage={triage.triageId}
   aria-label="Triage pending"
 >
@@ -87,121 +95,130 @@
       <span class="cause">{TRIAGE_CAUSE_LABELS[triage.cause]}</span>
     {/if}
   </p>
-  <p class="why">
-    {#if checking}
-      The triager is checking this {isResult ? "result" : "positive"} now. The intent
-      stays open until it answers.
-    {:else}
-      {triagePendingSentence(triage.cause, workerRunning)}
-    {/if}
-  </p>
-  {#if triage.reason !== null && !checking}
-    <p class="detail">{triage.reason}</p>
-  {/if}
-  {#if !lean}
-    <p class="claim">{triage.testedClaim}</p>
-    <p class="result">{triage.resultLine}</p>
-    <ul class="cited" aria-label="Cited requests">
-      {#each triage.requests as request (request.caidoId + request.kind)}
-        <li>
-          <span class="req mono">{request.caidoId}</span>
-          <CopyButton text={request.caidoId} label="Copy request id" />
-          <span class="kind">{request.kind}</span>
-          {#if request.whyNotReplayed !== null}
-            <span class="not-replayed">{request.whyNotReplayed}</span>
-          {/if}
-          {#if request.identifies !== undefined}
-            <span class="not-replayed" data-identifies={request.identifies}
-              >identifies {request.identifies}</span
-            >
-          {/if}
-        </li>
-      {/each}
-    </ul>
-  {/if}
+  <div class="beside">
+    <div class="said">
+      <p class="why">
+        {#if checking}
+          The triager is checking this {isResult ? "result" : "positive"} now. The
+          intent stays open until it answers.
+        {:else}
+          {triagePendingSentence(triage.cause, workerRunning)}
+        {/if}
+      </p>
+      {#if triage.reason !== null && !checking}
+        <p class="detail">{triage.reason}</p>
+      {/if}
+      {#if !lean}
+        <p class="claim">{triage.testedClaim}</p>
+        <p class="result">{triage.resultLine}</p>
+        {#if !page}<ul class="cited" aria-label="Cited requests">
+            {#each triage.requests as request (request.caidoId + request.kind)}
+              <li>
+                <span class="req mono">{request.caidoId}</span>
+                <CopyButton text={request.caidoId} label="Copy request id" />
+                <span class="kind">{request.kind}</span>
+                {#if request.whyNotReplayed !== null}
+                  <span class="not-replayed">{request.whyNotReplayed}</span>
+                {/if}
+                {#if request.identifies !== undefined}
+                  <span
+                    class="not-replayed"
+                    data-identifies={request.identifies}
+                    >identifies {request.identifies}</span
+                  >
+                {/if}
+              </li>
+            {/each}
+          </ul>{/if}
+      {/if}
 
-  {#if triage.status !== "running"}
-    {#if dismissing}
-      <div class="decide">
-        <label class="reason">
-          <span>Why it is dismissed</span>
-          <textarea
-            rows="2"
-            bind:value={reason}
-            placeholder="What the cited requests show instead"></textarea>
-        </label>
-        <p class="follows">
-          The intent reopens for the next worker, with your reason.
-        </p>
-        <div class="actions">
-          <Button
-            size="sm"
-            variant="primary"
-            disabled={reason.trim() === "" || busy}
-            onclick={async () => {
-              if (await app.triage.dismiss(triage.triageId, reason.trim()))
-                dismissing = false;
-            }}>Dismiss</Button
-          >
-          <Button
-            size="sm"
-            disabled={busy}
-            onclick={() => {
-              dismissing = false;
-            }}>Cancel</Button
-          >
-        </div>
-      </div>
-    {:else if confirming}
-      <div class="decide">
-        <p class="follows">You are confirming this without the triager.</p>
-        <div class="actions">
-          <Button
-            size="sm"
-            variant="primary"
-            disabled={busy}
-            onclick={async () => {
-              if (await app.triage.markValid(triage.triageId))
-                confirming = false;
-            }}>Mark valid</Button
-          >
-          <Button
-            size="sm"
-            disabled={busy}
-            onclick={() => {
-              confirming = false;
-            }}>Cancel</Button
-          >
-        </div>
-      </div>
-    {:else}
-      <div class="actions">
-        <Button
-          size="sm"
-          disabled={busy || checking}
-          onclick={() => void app.triage.retriage(triage.triageId)}
-          >{checking ? "Checking…" : "Re-triage"}</Button
-        >
-        <Button
-          size="sm"
-          disabled={busy}
-          onclick={() => {
-            confirming = true;
-          }}>Mark valid</Button
-        >
-        <Button
-          size="sm"
-          disabled={busy}
-          onclick={() => {
-            dismissing = true;
-          }}>Dismiss…</Button
-        >
-      </div>
+      {#if triage.status !== "running"}
+        {#if dismissing}
+          <div class="decide">
+            <label class="reason">
+              <span>Why it is dismissed</span>
+              <textarea
+                rows="2"
+                bind:value={reason}
+                placeholder="What the cited requests show instead"></textarea>
+            </label>
+            <p class="follows">
+              The intent reopens for the next worker, with your reason.
+            </p>
+            <div class="actions">
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={reason.trim() === "" || busy}
+                onclick={async () => {
+                  if (await app.triage.dismiss(triage.triageId, reason.trim()))
+                    dismissing = false;
+                }}>Dismiss</Button
+              >
+              <Button
+                size="sm"
+                disabled={busy}
+                onclick={() => {
+                  dismissing = false;
+                }}>Cancel</Button
+              >
+            </div>
+          </div>
+        {:else if confirming}
+          <div class="decide">
+            <p class="follows">You are confirming this without the triager.</p>
+            <div class="actions">
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={busy}
+                onclick={async () => {
+                  if (await app.triage.markValid(triage.triageId))
+                    confirming = false;
+                }}>Mark valid</Button
+              >
+              <Button
+                size="sm"
+                disabled={busy}
+                onclick={() => {
+                  confirming = false;
+                }}>Cancel</Button
+              >
+            </div>
+          </div>
+        {:else}
+          <div class="actions">
+            <Button
+              size="sm"
+              disabled={busy || checking}
+              onclick={() => void app.triage.retriage(triage.triageId)}
+              >{checking ? "Checking…" : "Re-triage"}</Button
+            >
+            <Button
+              size="sm"
+              disabled={busy}
+              onclick={() => {
+                confirming = true;
+              }}>Mark valid</Button
+            >
+            <Button
+              size="sm"
+              disabled={busy}
+              onclick={() => {
+                dismissing = true;
+              }}>Dismiss…</Button
+            >
+          </div>
+        {/if}
+      {/if}
+      {#if refusal !== ""}
+        <p class="refusal" role="alert">{refusal}</p>
+      {/if}
+    </div>
+    {#if page && triage.requests.length > 0}
+      <div class="requests"><CitedRequests requests={triage.requests} /></div>
     {/if}
-  {/if}
-  {#if refusal !== ""}
-    <p class="refusal" role="alert">{refusal}</p>
-  {/if}
+  </div>
 </section>
 
 <style>
@@ -214,6 +231,47 @@
     border: 1px solid var(--state-border-warning);
     border-radius: 6px;
     background: var(--bg-base);
+  }
+  /* Only on the page are there columns; elsewhere the card is one. */
+  .beside,
+  .said {
+    display: contents;
+  }
+  .page {
+    max-width: none;
+    container-type: inline-size;
+  }
+  .page .beside {
+    display: grid;
+    grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+    gap: 16px 20px;
+  }
+  .page .said {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+  }
+  .page .claim {
+    font: 500 13px/20px var(--font-sans);
+  }
+  .page .result {
+    font: 400 13px/20px var(--font-sans);
+  }
+  .requests {
+    min-width: 0;
+    padding-left: 20px;
+    border-left: 1px solid var(--border-base);
+  }
+  @container (max-width: 639px) {
+    .page .beside {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .requests {
+      padding: 12px 0 0;
+      border: solid var(--border-base);
+      border-width: 1px 0 0;
+    }
   }
   .head {
     display: flex;
