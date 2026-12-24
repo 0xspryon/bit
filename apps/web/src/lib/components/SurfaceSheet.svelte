@@ -632,6 +632,10 @@
   .inner > section.observations:has(.scroll-list) {
     min-height: 128px;
   }
+  /* With none it is two short lines that must not shrink under the next section. */
+  .inner > section.observations:not(:has(.scroll-list)) {
+    flex: none;
+  }
   /* A template can hold dozens of assets, each with up to ten observations: the first
      card shows with some of its own, the rest scroll. */
   .asset-list {

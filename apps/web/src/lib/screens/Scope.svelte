@@ -666,13 +666,18 @@
     outline-offset: 2px;
     border-radius: 2px;
   }
-  /* The lists share whatever height is left, each scrolling on its own. */
+  /* The lists share whatever height is left, each scrolling on its own. When even their
+     floors do not fit, they scroll together rather than run under the importer strip. The
+     margin and padding leave room for the rows' hover surface, which this would clip. */
   .lists {
     display: flex;
     flex: 1 1 auto;
     flex-direction: column;
     gap: 22px;
     min-height: 0;
+    margin: 0 -10px;
+    padding: 0 10px;
+    overflow-y: auto;
   }
   /*
    * Every list is floored at what it needs to show *itself*: its heading, whatever sits
