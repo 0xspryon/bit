@@ -896,6 +896,9 @@ describe("check sessions on Agent sessions (A7 E9)", () => {
       sessions: [CHECK],
       checks: 0,
     }));
+    expect(
+      document.querySelector(".rows .row-item a.row")?.getAttribute("href"),
+    ).toBe("/t/acme-corp/agent-sessions/triage/trun_1");
     click(document.querySelector(".rows .row-item a.row") as HTMLElement);
     await settle();
     await settle();

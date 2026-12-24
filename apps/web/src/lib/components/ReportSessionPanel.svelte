@@ -101,7 +101,6 @@
   const follow = (place: Place, event: MouseEvent) => {
     if (!routedInApp(event)) return;
     event.preventDefault();
-    app.reports.closeSession();
     void applyPlace(app, place);
   };
 
@@ -176,7 +175,7 @@
 
 <div class="check" data-run={runId} data-report-check>
   <header class="check-head">
-    <button class="back" onclick={() => app.reports.closeSession()}>
+    <button class="back" onclick={() => app.toSection("agent-sessions")}>
       <IconAngleLeft width="11" height="11" />
       Agent sessions
     </button>

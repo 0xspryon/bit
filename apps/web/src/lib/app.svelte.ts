@@ -123,6 +123,7 @@ import {
   pathOf,
   type GoalTab,
   type TargetSettingsPage,
+  type CheckSessionKind,
 } from "./place";
 import type { LoadedFile } from "./attachmentFiles";
 import { ComposerFiles, FILES_WITHOUT_WORDS } from "./composerFiles.svelte";
@@ -2878,6 +2879,9 @@ export class App {
       this.importerOpen = false;
     }
     this.navItem = id;
+    // Going to a section is going to its list: an open check session is left (A7 E9).
+    this.triage.closeSession();
+    this.reports.closeSession();
     if (id === "goals") this.closeGoal();
     // Before any of the reads below, and before `applyPlace`'s attempt case calls
     // `loadTranscript` — which sets the id synchronously, so that one case gets its
@@ -2942,6 +2946,40 @@ export class App {
       void this.loadHarnesses();
       void this.loadAgentSessions(this.viewTargetId);
     }
+  }
+
+  /**
+   * The check session open on Agent sessions, as its address names it; `undefined` for the
+   * list (A7 E9, E10).
+   */
+  get checkSessionOpen():
+    { readonly check: CheckSessionKind; readonly runId: string } | undefined {
+    if (this.triage.sessionRunId !== "")
+      return { check: "triage", runId: this.triage.sessionRunId };
+    if (this.reports.sessionRunId !== "")
+      return {
+        check:
+          this.reports.sessionStage === "triage"
+            ? "report-triage"
+            : "report-review",
+        runId: this.reports.sessionRunId,
+      };
+    return undefined;
+  }
+
+  /** Opens one check session on Agent sessions: from its row, a link, or the address bar. */
+  showCheckSession(check: CheckSessionKind, runId: string) {
+    // Its note would make the route rename the list's history entry instead of adding one.
+    this.#retireArrivalNote();
+    if (this.navItem !== "agent-sessions") this.toSection("agent-sessions");
+    this.triage.closeSession();
+    this.reports.closeSession();
+    if (check === "triage") void this.triage.openSession(runId);
+    else
+      void this.reports.openSession(
+        runId,
+        check === "report-triage" ? "triage" : "review",
+      );
   }
 
   /** Back above target scope, to every target. */

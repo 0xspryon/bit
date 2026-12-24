@@ -134,6 +134,19 @@ export const PLAIN_SECTIONS = [
 export type PlainSection = (typeof PLAIN_SECTIONS)[number];
 
 /**
+ * The check sessions Agent sessions opens to read, as their address names them: a positive's
+ * triage, and a report's two stages. The stage is in the path so that a page opened cold
+ * names the right agent before its read answers.
+ */
+export const CHECK_SESSION_KINDS = [
+  "triage",
+  "report-triage",
+  "report-review",
+] as const;
+
+export type CheckSessionKind = (typeof CHECK_SESSION_KINDS)[number];
+
+/**
  * Where the app is, as the URL is able to say it.
  *
  * One case per row of the design's addressable inventory.
@@ -197,6 +210,16 @@ export type Place =
       readonly targetId: string;
       readonly findingId: string;
       readonly revision?: number | undefined;
+    }
+  /**
+   * One check session, open to read (A7 E9, E10): `/t/<id>/agent-sessions/<kind>/<run>`.
+   * The Agent sessions list is the plain section.
+   */
+  | {
+      readonly kind: "checkSession";
+      readonly targetId: string;
+      readonly check: CheckSessionKind;
+      readonly runId: string;
     }
   /** Target settings, on one of its pages (A10). */
   | {
@@ -321,6 +344,7 @@ const SURFACE_NODE_PARAM = "node";
 /** The Observations page's segment and parameters (round obev). */
 const OBSERVATIONS = "observations";
 const EVENTS = "events";
+const AGENT_SESSIONS = "agent-sessions";
 const Q_PARAM = "q";
 const OUTCOME_PARAM = "outcome";
 const GOAL_PARAM = "goal";
@@ -445,6 +469,12 @@ export const placeOf = (app: App): Place => {
     };
   }
 
+  // An open check session (A7 E9, E10); the list is the plain section below.
+  if (app.navItem === AGENT_SESSIONS) {
+    const open = app.checkSessionOpen;
+    if (open !== undefined) return { kind: "checkSession", targetId, ...open };
+  }
+
   // The Surface graph (SGP): its goal, query and open node.
   if (app.navItem === SURFACE) {
     const graph = app.surfaceGraph;
@@ -533,6 +563,8 @@ export const pathOf = (place: Place): string => {
           ? ""
           : `?${REVISION_PARAM}=${String(place.revision)}`
       }`;
+    case "checkSession":
+      return `${target}/${AGENT_SESSIONS}/${place.check}/${segment(place.runId)}`;
     case "goal":
       return place.tab === DEFAULT_GOAL_TAB
         ? `${target}/goals/${segment(place.goalId)}`
@@ -752,6 +784,14 @@ export const parsePath = (path: string): Place => {
     };
   }
 
+  // A check session (A7 E9, E10); an unknown kind or no run is the list.
+  if (second === AGENT_SESSIONS) {
+    const check = CHECK_SESSION_KINDS.find((known) => known === third);
+    const runId = parts[4] ?? "";
+    if (check !== undefined && runId !== "")
+      return { kind: "checkSession", targetId, check, runId };
+  }
+
   if (second === SURFACE) {
     const params = new URLSearchParams(query);
     const goal = params.get(SURFACE_GOAL_PARAM) ?? "";
@@ -930,6 +970,16 @@ export const applyPlace = (app: App, place: Place): Promise<void> => {
         return SETTLED;
       app.openFinding(place.findingId, place.revision);
       return SETTLED;
+    case "checkSession": {
+      const open = app.checkSessionOpen;
+      if (
+        app.navItem !== AGENT_SESSIONS ||
+        open?.runId !== place.runId ||
+        open.check !== place.check
+      )
+        app.showCheckSession(place.check, place.runId);
+      return SETTLED;
+    }
     case "targetSettings":
       if (app.navItem !== SETTINGS || app.targetSettingsPage !== place.page) {
         app.openTargetSettings(place.page);
