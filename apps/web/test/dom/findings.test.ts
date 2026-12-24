@@ -1,7 +1,7 @@
 /**
  * The Findings list (A13) and a Finding page (A14), findings loop F6a, mounted against a real
  * `App` over the hand-written control plane: what each state says, what Withdraw sends, an
- * old revision read-only, the rail's muted count and the live re-read. Asserted on strings,
+ * old revision read-only, the rail's count of live findings and the live re-read. Asserted on strings,
  * never on nodes.
  */
 import { afterEach, describe, expect, test } from "bun:test";
@@ -100,7 +100,32 @@ const detail = (over: Partial<FindingDetailView> = {}): FindingDetailView => {
       goalId: "goal_1",
       question: "Does GET /api/v2/invoices/{id} check the caller's account?",
       status: "completed_positive",
+      createdAt: AT - 86_400_000,
+      goalEndedAt: null,
     },
+    builtOn: [
+      {
+        intentId: "int_old",
+        question: "How do the invoice routes answer for a draft?",
+        status: "completed_positive",
+        goalId: "goal_old",
+        goalTitle: "Invoices, first pass",
+        goalStatus: "completed_met",
+        goalEndedAt: AT - 1_000,
+        linked: true,
+        observations: [
+          {
+            observationId: "obs_9",
+            goalId: "goal_old",
+            goalTitle: "Invoices, first pass",
+            goalEnded: true,
+            intentId: "int_old",
+            outcome: "positive",
+            line: "Drafts answer 404.",
+          },
+        ],
+      },
+    ],
     markers: [
       {
         kind: "present",
@@ -347,29 +372,88 @@ describe("the Findings list (A13)", () => {
   });
 });
 
-describe("the rail's Findings count", () => {
-  test("muted: the findings that need you, from the target's counts and then the list; none is no count, and never the warning colour", async () => {
-    const { app, fake } = await open((fake) => {
+describe("the rail's Findings count (round findpage)", () => {
+  /** The rail's own figure beside Findings, and whether it is drawn as anything but quiet. */
+  const badge = (): string => {
+    const count = document.querySelector('[data-item="findings"] .count');
+    return `${squash(count?.textContent)}${/attention|waiting|uncovered/.test(count?.className ?? "") ? " (loud)" : ""}`;
+  };
+  const withRail = async (
+    counted: number,
+    arrange: (fake: FakeServer) => void = () => {},
+  ) => {
+    const opened = await open((fake) => {
       fake.onTarget = (_baseUrl, targetId) =>
         ok(
           targetView(targetSummary({ id: targetId, name: targetId }), {
-            findingsNeedYou: 2,
+            findings: counted,
           }),
         );
+      arrange(fake);
     });
-    mounted = mountInto(Sidebar, { app });
+    mounted = mountInto(Sidebar, { app: opened.app });
     await settle();
-    expect(app.navCount("findings")).toBe(2);
+    return opened;
+  };
+  const LIVE_TWO = {
+    needsYou: 1,
+    findings: [
+      summary(3, {
+        report: { state: "current", sourceRevision: 1, needsOperator: true },
+      }),
+      summary(2, { withdrawnAt: AT, withdrawReason: "Out of scope." }),
+      summary(1),
+    ],
+  };
+
+  test("the live findings: the target's count before the list is read, then the list's, withdrawn ones out; quiet, whoever needs the operator", async () => {
+    const { app, fake } = await withRail(3);
+    expect(badge()).toBe("3");
     expect(app.navWaiting("findings")).toBe(false);
-    const count = document.querySelector('[data-item="findings"] .count');
-    expect(squash(count?.textContent)).toBe("2");
-    expect(count?.className ?? "").not.toMatch(/attention|waiting/);
-    // The list's own answer replaces it once read.
-    fake.findingsPage = { needsYou: 0, findings: [summary(1)] };
+    fake.findingsPage = LIVE_TWO;
     app.toSection("findings");
     await settle();
-    expect(app.navCount("findings")).toBeUndefined();
+    expect(badge()).toBe("2");
+    expect(app.navWaiting("findings")).toBe(false);
+  });
+
+  test("none, no count: from the target, and from a list of withdrawn ones only", async () => {
+    const { app, fake } = await withRail(0);
     expect(document.querySelector('[data-item="findings"] .count')).toBeNull();
+    fake.findingsPage = {
+      needsYou: 0,
+      findings: [summary(1, { withdrawnAt: AT, withdrawReason: "No." })],
+    };
+    app.toSection("findings");
+    await settle();
+    expect(app.findings.view?.findings).toHaveLength(1);
+    expect(document.querySelector('[data-item="findings"] .count')).toBeNull();
+  });
+
+  test("it moves on another page when a finding is stored, and again when one is withdrawn", async () => {
+    const { app, fake, clock } = await withRail(1);
+    app.toSection("observations");
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    expect(badge()).toBe("1");
+    const record = async (sequence: number, kind: string) => {
+      fake.watch.send(
+        liveItem({ id: `record:x${String(sequence)}`, sequence, kind }),
+      );
+      await settle();
+      clock.live.find((armed) => armed.ms === GOALS_REFRESH_MS)?.fire();
+      await settle();
+    };
+    fake.findingsPage = {
+      needsYou: 0,
+      findings: [summary(3), summary(2), summary(1)],
+    };
+    await record(1, "finding.stored");
+    expect(badge()).toBe("3");
+    fake.findingsPage = LIVE_TWO;
+    await record(2, "finding.withdrawn");
+    expect(badge()).toBe("2");
+    expect(app.navItem).toBe("observations");
   });
 });
 

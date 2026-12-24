@@ -479,11 +479,8 @@ export const TargetCounts = Schema.Struct({
    * goal's butler sent on. The rail's count.
    */
   waitingConstraints: Schema.Int,
-  /**
-   * Live findings whose report was flagged as needing the operator (findings loop F6a):
-   * the rail's muted count. A report behind its finding does not count.
-   */
-  findingsNeedYou: Schema.Int,
+  /** Live findings, the ones not withdrawn (round findpage): the rail's quiet count. */
+  findings: Schema.Int,
 });
 export type TargetCounts = typeof TargetCounts.Type;
 
@@ -2758,7 +2755,7 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
     }),
     /**
      * A target's findings (findings loop F6a): what its finding intents confirmed, needs the
-     * operator first, then newest; withdrawn ones included. `needsYou` is the rail's count.
+     * operator first, then newest; withdrawn ones included. `needsYou` is the page's own count of the first.
      */
     HttpApiEndpoint.get("findings", "/targets/:targetId/findings", {
       params: { targetId: Schema.String },

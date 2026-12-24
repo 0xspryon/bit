@@ -2029,7 +2029,7 @@ describe("opening a target", () => {
       uncoveredAssets: 0,
       events: 0,
       waitingConstraints: 0,
-      findingsNeedYou: 0,
+      findings: 0,
     });
     expect((response.body as { recoveries: unknown[] }).recoveries).toEqual([]);
   });
@@ -12578,7 +12578,7 @@ describe("a target's findings (findings loop F6a)", () => {
   const findings = (path = "", options?: { method?: string; body?: unknown }) =>
     signedIn(`/targets/${T}/findings${path}`, options).then(read);
 
-  test("the list puts what needs the operator first, and the target's counts carry it for the rail", async () => {
+  test("the list puts what needs the operator first, and the target's counts carry the live findings for the rail", async () => {
     const listed = await findings();
     expect(listed.status).toBe(200);
     const view = listed.body as unknown as {
@@ -12594,9 +12594,9 @@ describe("a target's findings (findings loop F6a)", () => {
     });
     const target = await signedIn(`/targets/${T}`).then(read);
     expect(
-      (target.body as unknown as { counts: { findingsNeedYou: number } }).counts
-        .findingsNeedYou,
-    ).toBe(1);
+      (target.body as unknown as { counts: { findings: number } }).counts
+        .findings,
+    ).toBe(2);
   });
 
   test("one finding, an old revision read-only, and 404 for what the target does not hold", async () => {
@@ -12654,6 +12654,8 @@ describe("a target's findings (findings loop F6a)", () => {
     expect(
       ((await findings()).body as unknown as { needsYou: number }).needsYou,
     ).toBe(0);
+    const target = await signedIn(`/targets/${T}`).then(read);
+    expect(target.body).toMatchObject({ counts: { findings: 1 } });
   });
 
   test("the routes need a session, and a target that exists", async () => {

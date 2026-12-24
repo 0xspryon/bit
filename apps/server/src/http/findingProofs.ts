@@ -35,7 +35,9 @@ import { dirname, isAbsolute, join, sep } from "node:path";
 
 import {
   FINDING_PROOF_READ_MAX_BYTES,
+  parseHttpCapture,
   proofRequestOf,
+  type FindingProofFileView,
   type FindingProofContentView,
   type FindingProofsView,
 } from "@bit/contracts";
@@ -149,6 +151,23 @@ const unreadable = (
   detail: `${name} cannot be read in ${findingId}'s proofs folder.`,
 });
 
+/**
+ * The one HTTP exchange a proof file holds, for its row (round findpage): read from the same
+ * bytes the page opens and by the same parser, so the row never says what the file does not.
+ */
+const exchangeOf = (
+  name: string,
+  real: string,
+  size: number,
+): FindingProofFileView["exchange"] => {
+  const read = readLocatedProof("", name, real, size);
+  if (read._tag === "refused") return null;
+  const capture = parseHttpCapture(read.view.content);
+  return capture === undefined
+    ? null
+    : { method: capture.method, path: capture.path, status: capture.status };
+};
+
 /** A finding's proofs as they stand on disk now: the page's Proofs block. */
 export const proofsOnDisk = (stored: StoredProofs): FindingProofsView => {
   const there = ownProofsFolder(stored.folder);
@@ -165,6 +184,10 @@ export const proofsOnDisk = (stored: StoredProofs): FindingProofsView => {
         size,
         present: size !== null,
         requestId: proofRequestOf(name, stored.cited),
+        exchange:
+          found?._tag === "file"
+            ? exchangeOf(name, found.real, found.size)
+            : null,
       };
     }),
   };

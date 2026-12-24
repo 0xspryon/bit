@@ -484,7 +484,10 @@ const detailOf = (over: {
       goalId: GOAL,
       question: "q",
       status: "completed_positive",
+      createdAt: 1,
+      goalEndedAt: null,
     },
+    builtOn: [],
     markers: [],
     attempts: [],
     observations: [

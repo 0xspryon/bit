@@ -28,6 +28,7 @@
  */
 import {
   type FindingAttemptView,
+  type FindingBuiltOnView,
   type FindingDetailView,
   type FindingMarkerView,
   type FindingObservationView,
@@ -36,6 +37,7 @@ import {
   type FindingSummary,
   type FindingsView,
   type MarkerResult,
+  GoalStatus,
   findingNeedsOperator,
   findingOneLine,
   findingReportState,
@@ -206,8 +208,10 @@ const FindingRow = Schema.Struct({
   claim: Schema.String,
   goal_title: Schema.String,
   goal_ended: Schema.Int,
+  goal_ended_at: Schema.NullOr(Schema.Finite),
   intent_question: Schema.String,
   intent_status: Schema.String,
+  intent_created_at: Schema.Finite,
   report_source_revision: Schema.NullOr(Schema.Int),
   report_needs_operator: Schema.NullOr(Schema.Int),
 });
@@ -326,7 +330,9 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
                  f.source_attempt_id AS source_attempt_id,
                  r.claim AS claim, goals.title AS goal_title,
                  (goals.ended_at IS NOT NULL) AS goal_ended,
+                 goals.ended_at AS goal_ended_at,
                  intents.question AS intent_question, intents.status AS intent_status,
+                 intents.created_at AS intent_created_at,
                  (SELECT source_revision FROM reports WHERE reports.finding_id = f.id
                    ORDER BY created_at DESC, rowid DESC LIMIT 1) AS report_source_revision,
                  (SELECT needs_operator FROM reports WHERE reports.finding_id = f.id
@@ -491,8 +497,18 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
     result_line: Schema.NullOr(Schema.String),
     tested_claim: Schema.String,
   });
-  const observationsOfTarget = (targetId: string, ids: readonly string[]) =>
-    ids.length === 0
+  /**
+   * The target's observations with these ids, or every counted one under these intents (one
+   * the triager dismissed is not an observation to anybody), oldest first.
+   */
+  const observationsOfTarget = (
+    targetId: string,
+    by:
+      | { readonly ids: readonly string[] }
+      | { readonly intents: readonly string[] },
+  ) => {
+    const wanted = "ids" in by ? by.ids : by.intents;
+    return wanted.length === 0
       ? Effect.succeed([] as (typeof ObservationRow.Type)[])
       : SqlSchema.findAll({
           Request: Schema.Void,
@@ -502,11 +518,60 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
                        (goals.ended_at IS NOT NULL) AS goal_ended, o.intent_id AS intent_id,
                        o.outcome AS outcome, o.result_line AS result_line,
                        o.tested_claim AS tested_claim
-                  FROM observations AS o
+                  FROM ${"ids" in by ? sql`observations` : sql`counted_observations`} AS o
                   JOIN intents ON intents.id = o.intent_id
                   JOIN goals ON goals.id = intents.goal_id
-                 WHERE o.target_id = ${targetId} AND o.id IN ${sql.in(ids)}`,
+                 WHERE o.target_id = ${targetId}
+                   AND ${"ids" in by ? sql`o.id` : sql`o.intent_id`} IN ${sql.in(wanted)}
+                 ORDER BY o.sequence`,
         })(undefined);
+  };
+  const observationView = (
+    row: typeof ObservationRow.Type,
+  ): FindingObservationView => ({
+    observationId: row.id,
+    goalId: row.goal_id,
+    goalTitle: row.goal_title,
+    goalEnded: row.goal_ended === 1,
+    intentId: row.intent_id,
+    outcome: row.outcome,
+    line: findingOneLine(row.result_line ?? row.tested_claim, 300),
+  });
+
+  const BuiltOnRow = Schema.Struct({
+    id: Schema.String,
+    question: Schema.String,
+    status: Schema.String,
+    goal_id: Schema.String,
+    goal_title: Schema.String,
+    goal_status: GoalStatus,
+    goal_ended_at: Schema.NullOr(Schema.Finite),
+    /** Its place among the finding intent's links; null for one it was not linked to. */
+    position: Schema.NullOr(Schema.Int),
+  });
+  /**
+   * The intents a finding builds on (A14 P1/P8): the exploration intents its finding intent
+   * was linked to when it was created, in that order, then the intents in `reached`.
+   */
+  const builtOnRows = (findingIntentId: string, reached: readonly string[]) =>
+    SqlSchema.findAll({
+      Request: Schema.Void,
+      Result: BuiltOnRow,
+      execute: () =>
+        sql`SELECT intents.id AS id, intents.question AS question,
+                   intents.status AS status, goals.id AS goal_id,
+                   goals.title AS goal_title, goals.status AS goal_status,
+                   goals.ended_at AS goal_ended_at, links.position AS position
+              FROM intents
+              JOIN goals ON goals.id = intents.goal_id
+              LEFT JOIN finding_intent_links AS links
+                ON links.exploration_intent_id = intents.id
+               AND links.finding_intent_id = ${findingIntentId}
+             WHERE intents.id <> ${findingIntentId}
+               AND (links.position IS NOT NULL
+                    OR ${reached.length === 0 ? sql`0` : sql`intents.id IN ${sql.in(reached)}`})
+             ORDER BY links.position IS NULL, links.position, intents.created_at, intents.id`,
+    })(undefined);
 
   /**
    * One finding's page (A14) at its current revision or, with `revision`, an old one opened
@@ -539,10 +604,27 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
         (each) => [each.marker, each] as const,
       ),
     );
-    const observations = yield* query(
-      observationsOfTarget(targetId, shown.observationIds),
+    const named = yield* query(
+      observationsOfTarget(targetId, { ids: shown.observationIds }),
     );
-    const byId = new Map(observations.map((each) => [each.id, each] as const));
+    const byId = new Map(
+      named.map((each) => [each.id, observationView(each)] as const),
+    );
+    const observations = shown.observationIds.flatMap(
+      (id) => byId.get(id) ?? [],
+    );
+    const builtOn = yield* query(
+      builtOnRows(row.source_intent_id, [
+        ...new Set(observations.map((each) => each.intentId)),
+      ]),
+    );
+    const ofLinked = (yield* query(
+      observationsOfTarget(targetId, {
+        intents: builtOn.flatMap((each) =>
+          each.position === null ? [] : [each.id],
+        ),
+      }),
+    )).map(observationView);
     // Who accepted it (F6b-2, A14 P2): the submission it came from, when it came through
     // the pipeline — the reviewer, or the operator without a review.
     const source = yield* findingProofs(targetId, findingId);
@@ -580,6 +662,8 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
         goalId: row.source_goal_id,
         question: row.intent_question,
         status: row.intent_status,
+        createdAt: row.intent_created_at,
+        goalEndedAt: row.goal_ended_at,
       },
       markers: withMarkerIds(markers).map((marker): FindingMarkerView => {
         const result = results.get(marker.id);
@@ -599,27 +683,20 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
         startedAt: attempt.started_at,
         endedAt: attempt.ended_at,
       })),
-      observations: shown.observationIds.flatMap(
-        (id): FindingObservationView[] => {
-          const found = byId.get(id);
-          return found === undefined
-            ? []
-            : [
-                {
-                  observationId: found.id,
-                  goalId: found.goal_id,
-                  goalTitle: found.goal_title,
-                  goalEnded: found.goal_ended === 1,
-                  intentId: found.intent_id,
-                  outcome: found.outcome,
-                  line: findingOneLine(
-                    found.result_line ?? found.tested_claim,
-                    300,
-                  ),
-                },
-              ];
-        },
-      ),
+      observations,
+      builtOn: builtOn.map((each): FindingBuiltOnView => ({
+        intentId: each.id,
+        question: each.question,
+        status: each.status,
+        goalId: each.goal_id,
+        goalTitle: each.goal_title,
+        goalStatus: each.goal_status,
+        goalEndedAt: each.goal_ended_at,
+        linked: each.position !== null,
+        observations: (each.position === null ? observations : ofLinked).filter(
+          (observation) => observation.intentId === each.id,
+        ),
+      })),
     };
     return view;
   });

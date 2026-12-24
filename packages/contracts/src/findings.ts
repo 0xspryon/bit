@@ -25,6 +25,8 @@
  */
 import { Schema } from "effect";
 
+import { GoalStatus } from "./goal";
+import { HttpExchangeView } from "./httpCapture";
 import { CitedIdentity } from "./reports";
 import { CONTESTED_MARK, TriageDecider } from "./triage";
 
@@ -159,10 +161,14 @@ export type FindingSummary = typeof FindingSummary.Type;
 export const FindingsView = Schema.Struct({
   /** Needs the operator first, then newest first. */
   findings: Schema.Array(FindingSummary),
-  /** How many need the operator ({@link findingNeedsOperator}): the rail's count. */
+  /** How many need the operator ({@link findingNeedsOperator}): said in the page's header. */
   needsYou: Schema.Int,
 });
 export type FindingsView = typeof FindingsView.Type;
+
+/** How many of a target's findings are live, not withdrawn: the rail's count. */
+export const liveFindingCount = (view: FindingsView): number =>
+  view.findings.filter((finding) => finding.withdrawnAt === null).length;
 
 /** A marker of the finding intent, with what the confirming worker reported of it. */
 export const FindingMarkerView = Schema.Struct({
@@ -246,6 +252,11 @@ export const FindingProofFileView = Schema.Struct({
   present: Schema.Boolean,
   /** The cited request it shows, where its name says: `req-5012`. Null otherwise. */
   requestId: Schema.NullOr(Schema.String),
+  /**
+   * The exchange it holds, read from its own content ({@link parseHttpCapture}): `GET /path`
+   * and the status. Null when the file is not one HTTP exchange, or is not there.
+   */
+  exchange: Schema.NullOr(HttpExchangeView),
 });
 export type FindingProofFileView = typeof FindingProofFileView.Type;
 
@@ -322,6 +333,27 @@ export const proofRequestOf = (
   return found.length === 1 ? (found[0] ?? null) : null;
 };
 
+/**
+ * An intent whose observations a finding builds on (A14 P1/P8): one its finding intent was
+ * linked to when it was created, or the intent of an observation the shown revision names.
+ * Possibly another goal's, possibly an ended goal's.
+ */
+export const FindingBuiltOnView = Schema.Struct({
+  intentId: Schema.String,
+  question: Schema.String,
+  status: Schema.String,
+  goalId: Schema.String,
+  goalTitle: Schema.String,
+  goalStatus: GoalStatus,
+  /** When its goal ended, epoch ms; null while it is open. */
+  goalEndedAt: Schema.NullOr(Schema.Finite),
+  /** Linked by the finding intent itself, rather than reached through an observation. */
+  linked: Schema.Boolean,
+  /** All of a linked intent's observations; otherwise the ones the shown revision names. */
+  observations: Schema.Array(FindingObservationView),
+});
+export type FindingBuiltOnView = typeof FindingBuiltOnView.Type;
+
 /** One finding's page (A14), at one revision. */
 export const FindingDetailView = Schema.Struct({
   finding: FindingSummary,
@@ -337,11 +369,19 @@ export const FindingDetailView = Schema.Struct({
     goalId: Schema.String,
     question: Schema.String,
     status: Schema.String,
+    createdAt: Schema.Finite,
+    /** When its goal ended, epoch ms; null while it is open. */
+    goalEndedAt: Schema.NullOr(Schema.Finite),
   }),
   markers: Schema.Array(FindingMarkerView),
   attempts: Schema.Array(FindingAttemptView),
   /** The observations the shown revision names, in its order; an unknown id is left out. */
   observations: Schema.Array(FindingObservationView),
+  /**
+   * The other intents it builds on: the linked ones in their order, then those reached only
+   * through {@link observations}.
+   */
+  builtOn: Schema.Array(FindingBuiltOnView),
   /**
    * Its proofs (findings loop F6b-2, A14 P1/P7), as they stand on disk when read; absent
    * for a finding with no proofs folder recorded.

@@ -66,10 +66,37 @@ describe("a finding's proofs on disk (A14 P1, P7)", () => {
           size: 29,
           present: true,
           requestId: "req-5012",
+          // No "HTTP/1.1": not a request line, so nothing is said of it.
+          exchange: null,
         },
-        { name: "nested/185.txt", size: 15, present: true, requestId: "185" },
+        {
+          name: "nested/185.txt",
+          size: 15,
+          present: true,
+          requestId: "185",
+          exchange: { method: null, path: null, status: 200 },
+        },
       ],
     });
+  });
+
+  test("a row's exchange is read from the file's own content, never from its name; none for a file that is not there or leads out", () => {
+    const { stored, root, folder } = world();
+    writeFileSync(
+      join(folder, "req-5012.http"),
+      "GET /api/v2/invoices/inv_8790 HTTP/1.1\r\nHost: a.test\r\n\r\nHTTP/1.1 403 Forbidden\r\n\r\n{}",
+    );
+    writeFileSync(join(root, "secret.txt"), "GET /secret HTTP/1.1");
+    symlinkSync(join(root, "secret.txt"), join(folder, "out.http"));
+    const files = [...stored.files, "out.http", "gone.http"];
+    expect(
+      proofsOnDisk({ ...stored, files }).files.map((each) => each.exchange),
+    ).toEqual([
+      { method: "GET", path: "/api/v2/invoices/inv_8790", status: 403 },
+      { method: null, path: null, status: 200 },
+      null,
+      null,
+    ]);
   });
 
   test("missing: the folder was moved; every row stays, none present", () => {

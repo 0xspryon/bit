@@ -466,7 +466,7 @@ export const targetCounts = (
   uncoveredAssets: 0,
   events: 6,
   waitingConstraints: 0,
-  findingsNeedYou: 0,
+  findings: 0,
   ...over,
 });
 

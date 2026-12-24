@@ -761,6 +761,121 @@ describe("a finding that rests on a contested positive says so", () => {
   });
 });
 
+describe("what a finding builds on (A14 P1, P8)", () => {
+  test("the linked intents in their order with every observation of theirs, then an intent only reached through an observation, with the ones the revision names", async () => {
+    const path = newDatabasePath();
+    const read = await onStore(path, (store) =>
+      Effect.gen(function* () {
+        // Three exploration intents: two linked (one in a goal that has ended), one not.
+        const recorded: Record<string, string[]> = {};
+        let caidoId = 7000;
+        for (const [intentId, goalId, count] of [
+          ["intent-b", "goal-2", 1],
+          ["intent-a", GOAL, 2],
+          ["intent-c", GOAL, 2],
+        ] as const) {
+          const attemptId = `att-${intentId}`;
+          yield* seed(store, attemptId, { intentId, goalId });
+          yield* store.claimIntent(HOST, intentId, attemptId);
+          for (let index = 0; index < count; index += 1) {
+            const one = yield* store.recordObservation(
+              callerFor(attemptId, intentId),
+              positive(`op-${intentId}-${String(index)}`, [
+                String((caidoId += 1)),
+              ]),
+            );
+            (recorded[intentId] ??= []).push(one.observationId);
+          }
+        }
+        yield* confirmRun(store, path, { attemptId: "att-1" });
+        for (const [linked, position] of [
+          ["intent-b", 0],
+          ["intent-a", 1],
+        ] as const)
+          yield* raw(
+            path,
+            `INSERT INTO finding_intent_links VALUES (?, ?, ?)`,
+            INTENT,
+            linked,
+            position,
+          );
+        yield* raw(
+          path,
+          `UPDATE goals SET status = 'completed_met', ended_at = 777 WHERE id = 'goal-2'`,
+        );
+        // Dismissed at triage: an observation to nobody.
+        yield* raw(
+          path,
+          `INSERT INTO observation_triage (id, target_id, intent_id, attempt_id, operation_key,
+             operation_id, caller_scope, harness_session_id, worker_id, request_hash, claim_key,
+             tested_claim, result_line, input, requests, observation_id, status, cause,
+             verdict_reason, decided_by, created_at, updated_at, subject)
+           VALUES ('tri-a1', ?, 'intent-a', 'att-intent-a', 'k-a1', 'op', 'sc', 'ses', 'w', 'h',
+             'ck', 'c', 'rl', '{}', '[]', ?, 'dismissed', NULL, 'no', 'triager', 1, 1,
+             'observation')`,
+          T,
+          recorded["intent-a"]?.[1],
+        );
+        const first = yield* store.findingDetail(T, "F-1");
+        yield* openRound(store, "rnd-1");
+        yield* store.updateFinding(round("rnd-1"), {
+          operationId: "op-u1",
+          findingId: "F-1",
+          baseRevision: 1,
+          observationIds: [
+            ...(first?.shown.observationIds ?? []),
+            recorded["intent-c"]?.[1] ?? "",
+          ],
+          whatChanged: "One more observation.",
+        });
+        return {
+          recorded,
+          first,
+          second: yield* store.findingDetail(T, "F-1"),
+        };
+      }),
+    );
+    const listed = (detail: typeof read.first) =>
+      detail?.builtOn.map((each) => ({
+        intentId: each.intentId,
+        linked: each.linked,
+        goal: [each.goalId, each.goalStatus, each.goalEndedAt],
+        observations: each.observations.map((one) => one.observationId),
+      }));
+    const { recorded } = read;
+    const linked = [
+      {
+        intentId: "intent-b",
+        linked: true,
+        goal: ["goal-2", "completed_met", 777],
+        observations: recorded["intent-b"],
+      },
+      {
+        intentId: "intent-a",
+        linked: true,
+        goal: [GOAL, "running", null],
+        observations: recorded["intent-a"]?.slice(0, 1),
+      },
+    ];
+    // The finding intent itself is not one of them: it has its own column.
+    expect(listed(read.first)).toEqual(linked as never);
+    expect(listed(read.second)).toEqual([
+      ...linked,
+      {
+        intentId: "intent-c",
+        linked: false,
+        goal: [GOAL, "running", null],
+        observations: [recorded["intent-c"]?.[1]],
+      },
+    ] as never);
+    expect(read.first?.intent).toMatchObject({
+      intentId: INTENT,
+      goalEndedAt: null,
+    });
+    expect(read.first?.intent.createdAt).toBeGreaterThan(0);
+  });
+});
+
 describe("update_finding: the revision moves only on report-relevant content", () => {
   const update = (
     store: Store,
