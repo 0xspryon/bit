@@ -1066,6 +1066,20 @@ describe("the live record", () => {
       "Order set in round 4 · The export decides the other two.",
     ]);
 
+    // Another intent's order says nothing on the page of one that has no place in it.
+    records.intents = [A({ status: "proposed" }), B];
+    fake.watch.send(
+      liveItem({
+        id: "record:evt-2b",
+        kind: "plan.order.set",
+        goalId: "goal_1",
+        sequence: 3,
+      }),
+    );
+    await settle();
+    await settle();
+    expect(has("[data-run-order]")).toBe(false);
+
     // Withdrawn: the record a closed draft writes too.
     records.intents = [
       A({
@@ -1086,7 +1100,7 @@ describe("the live record", () => {
         id: "record:evt-3",
         kind: "intent.chain",
         goalId: "goal_1",
-        sequence: 3,
+        sequence: 4,
       }),
     );
     await settle();

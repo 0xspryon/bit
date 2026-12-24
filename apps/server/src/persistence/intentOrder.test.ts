@@ -372,9 +372,16 @@ describe("set_intent_order in the store", () => {
           kind: "intent.chain.wound_down",
           payload: { resumeFrom: "att-0", workerIndex: 0, woundDown: true },
         });
-        return { claimed, held: yield* runOrder(store) };
+        const held = yield* runOrder(store);
+        const { order: left } = yield* store.runOrder("g");
+        yield* store.claimIntent(HOST, "i-3", "att-3");
+        const { order: gone } = yield* store.runOrder("g");
+        return { claimed, held, left, gone };
       }),
     );
+    // The order as every reader is told it holds what still waits, and is over with that.
+    expect(read.left?.intentIds).toEqual(["i-3"]);
+    expect(read.gone).toBeUndefined();
     expect(read.claimed).toEqual(["i-3", "i-1"]);
     expect(read.held).toEqual(["i-1", "i-3"]);
   });
@@ -668,12 +675,29 @@ describe("withdraw_intent in the store", () => {
         const same = { addressesDimension: address, question: "Same thing?" };
         yield* planned(store, "i-1", same);
         const taken = yield* refusal(planned(store, "i-2", same));
+        // Who has the question on, as a worker's and a planner's list of open ones reads it.
+        const scheduled = Effect.gen(function* () {
+          return [
+            ...(yield* store.dimensionSchedulesForIntent("i-a")),
+            ...(yield* store.dimensionSchedulesForGoal("g")),
+          ].map((each) => each.intentId);
+        });
+        const before = yield* scheduled;
         yield* withdraw(store, "i-1");
+        const after = yield* scheduled;
         const free = yield* refusal(planned(store, "i-3", same));
-        return { taken, free, waiting: yield* runOrder(store) };
+        return {
+          taken,
+          free,
+          before,
+          after,
+          waiting: yield* runOrder(store),
+        };
       }),
     );
     expect(read.taken.reason).toBe("duplicate");
+    expect(read.before).toEqual(["i-1", "i-1"]);
+    expect(read.after).toEqual([]);
     expect(read.free.reason).toBe("none");
     expect(read.waiting).toEqual(["i-a", "i-3"]);
   });
