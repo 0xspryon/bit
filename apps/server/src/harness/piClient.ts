@@ -412,6 +412,8 @@ export interface PiHarnessOptions {
   readonly startTimeout?: Duration.Input | undefined;
   /** How long a Stop may take to be acknowledged before the process is killed. */
   readonly interruptTimeout?: Duration.Input | undefined;
+  /** How long an end waits for each of its two polite asks ({@link END_ABORT_BOUND}). */
+  readonly endAbortBound?: Duration.Input | undefined;
   readonly stopBounds?: StopBounds | undefined;
   /**
    * Whether each process starts in a systemd user scope of its own (`userScopes.ts`), as
@@ -966,6 +968,7 @@ export const piHarness = (
       const startTimeout = options.startTimeout ?? DEFAULT_START_TIMEOUT;
       const interruptTimeout =
         options.interruptTimeout ?? DEFAULT_INTERRUPT_TIMEOUT;
+      const endAbortBound = options.endAbortBound ?? END_ABORT_BOUND;
       const stopBounds = options.stopBounds ?? DEFAULT_STOP_BOUNDS;
       const extensionPath = options.extensionPath ?? defaultExtensionPath();
       const memoryMax = options.memoryMax;
@@ -2145,10 +2148,10 @@ export const piHarness = (
           if (rpc !== undefined && !rpc.exited && rpc.stopping === undefined) {
             if (record.busy || record.untaken.length > 0) {
               yield* Effect.ignore(
-                command(rpc, { type: "clear_queue" }, END_ABORT_BOUND),
+                command(rpc, { type: "clear_queue" }, endAbortBound),
               );
               yield* Effect.ignore(
-                command(rpc, { type: "abort" }, END_ABORT_BOUND),
+                command(rpc, { type: "abort" }, endAbortBound),
               );
             }
           }
