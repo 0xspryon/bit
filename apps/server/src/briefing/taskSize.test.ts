@@ -189,6 +189,9 @@ const sizesAt = (intents: number, observationsEach: number, linked = false) =>
       Effect.gen(function* () {
         const store = yield* ObservationStore;
         const sql = yield* SqlClient.SqlClient;
+        // Seeding is thousands of commits, and nothing here outlives the test: not one of
+        // them waits for the disk (3.6 ms each on the operator's, half this file's time).
+        yield* sql`PRAGMA synchronous = OFF`;
         yield* openStartedGoal(store, HOST, {
           operationId: "open-goal-1",
           goalId: GOAL,
