@@ -32,7 +32,7 @@ export const previewCounts: TargetCounts = {
   uncoveredAssets: 4,
   events: 212,
   waitingConstraints: 0,
-  findingsNeedYou: 0,
+  findings: 0,
 };
 
 /**

@@ -32,6 +32,7 @@ export * from "./agentFiles";
 export * from "./briefFiles";
 export * from "./skillFiles";
 export * from "./facts";
+export * from "./httpCapture";
 export * from "./findings";
 export * from "./reports";
 export * from "./constraints";

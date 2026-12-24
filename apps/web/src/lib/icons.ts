@@ -107,5 +107,6 @@ export { default as IconEllipsisH } from "line-awesome/svg/ellipsis-h-solid.svg?
 export { default as IconBan } from "line-awesome/svg/ban-solid.svg?component";
 export { default as IconExternal } from "line-awesome/svg/external-link-alt-solid.svg?component";
 export { default as IconStop } from "line-awesome/svg/stop-solid.svg?component";
+export { default as IconArrowLeft } from "line-awesome/svg/long-arrow-alt-left-solid.svg?component";
 export { default as IconArrowRight } from "line-awesome/svg/long-arrow-alt-right-solid.svg?component";
 export { default as IconUndo } from "line-awesome/svg/undo-solid.svg?component";

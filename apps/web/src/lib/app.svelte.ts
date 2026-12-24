@@ -41,6 +41,7 @@ import {
   LIVE_SILENCE_LIMIT_SECONDS,
   type GoalOperatorEndStatus,
   goalIsOpen,
+  liveFindingCount,
   type GoalSettingsSource,
   type GoalBriefingView,
   type GoalConversationView,
@@ -1808,10 +1809,10 @@ export class App {
       return waiting > 0 ? waiting : undefined;
     }
     if (id === "findings") {
-      // Live findings whose report was flagged for the operator (findings loop F6a): a
-      // muted count, never the warning colour, and a report behind its finding is not one.
-      const needsYou = this.#findingsNeedYou();
-      return needsYou > 0 ? needsYou : undefined;
+      // The live findings (round findpage), every one not withdrawn; none, no count. Quiet
+      // like Observations': which of them need the operator is the Findings list's to say.
+      const live = this.#liveFindings();
+      return live > 0 ? live : undefined;
     }
     if (id === "observations") return this.viewCounts?.observations;
     // The assets the hunt has recorded, on the page that lists them (round estate): the
@@ -1861,13 +1862,19 @@ export class App {
     return id === "assets" && (this.viewCounts?.uncoveredAssets ?? 0) > 0;
   }
 
-  /** How many findings need the operator on the open target: the list's answer once read. */
-  #findingsNeedYou(): number {
+  /**
+   * How many live findings the open target has: the list's answer once it was read — a
+   * stored or withdrawn finding re-reads it on any screen ({@link #refreshFindingsFor}) —
+   * else the count the target opened with.
+   */
+  #liveFindings(): number {
     const view =
       this.findings.targetId === this.viewTargetId
         ? this.findings.view
         : undefined;
-    return view?.needsYou ?? this.viewCounts?.findingsNeedYou ?? 0;
+    return view === undefined
+      ? (this.viewCounts?.findings ?? 0)
+      : liveFindingCount(view);
   }
 
   /** How many constraints wait for the operator on the open target. */
@@ -7281,6 +7288,9 @@ export class App {
               void this.refreshGoal(this.openGoalId);
               void this.loadIntents(this.openGoalId);
             }
+            // The findings too (round findpage, R1-M1): the rail counts the list once it
+            // was read, on every screen.
+            if (this.findings.targetId === targetId) this.#readFindingsAgain();
           }
         }
         this.applyLiveFrame(targetId, frame);
@@ -7781,11 +7791,18 @@ export class App {
     if (this.#findingsRefresh !== undefined) return;
     this.#findingsRefresh = this.countdown.after(GOALS_REFRESH_MS, () => {
       this.#findingsRefresh = undefined;
-      if (this.viewTargetId !== targetId) return;
-      void this.findings.load(targetId);
-      if (this.navItem === "findings" && this.findings.openId !== "")
-        void this.findings.reload();
+      this.#readFindingsAgain();
     });
+  }
+
+  /** The open target's list of findings and the open Finding page, as they are now. */
+  #readFindingsAgain() {
+    // The target open now, for {@link #refreshAssetsFor}'s reason.
+    const open = this.viewTargetId;
+    if (open === "") return;
+    void this.findings.load(open);
+    if (this.navItem === "findings" && this.findings.openId !== "")
+      void this.findings.reload();
   }
 
   /**

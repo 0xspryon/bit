@@ -90,6 +90,7 @@ import {
   type GoalObservationView,
   type GoalView,
   goalIsOpen,
+  liveFindingCount,
   goalSettingsCheck,
   goalSettingsProblems,
   normalizedGoalSettings,
@@ -2304,12 +2305,9 @@ const fleetHandlers = HttpApiBuilder.group(
               targetId,
               (store) => store.waitingConstraintCount(targetId),
             ).pipe(Effect.orDie),
-            findingsNeedYou: yield* withTargetStore(stores, targetId, (store) =>
+            findings: yield* withTargetStore(stores, targetId, (store) =>
               store.findingsForTarget(targetId),
-            ).pipe(
-              Effect.map((view) => view.needsYou),
-              Effect.orDie,
-            ),
+            ).pipe(Effect.map(liveFindingCount), Effect.orDie),
           } satisfies TargetCounts,
           recoveries: recoveries.map((recovery) => ({
             attemptId: recovery.attempt_id,

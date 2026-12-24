@@ -59,6 +59,8 @@ export class FindingsState {
   proof = $state<FindingProofContentView | undefined>(undefined);
   /** Why it could not be read; "" when it was, or while it is read. */
   proofDetail = $state("");
+  /** The cited request under the pointer or the focus: its proof row is lit (A14 P1). */
+  citedLit = $state("");
 
   clear(): void {
     this.view = undefined;
@@ -79,6 +81,7 @@ export class FindingsState {
     this.pageDetail = "";
     this.busy = false;
     this.withdrawDetail = "";
+    this.citedLit = "";
     this.closeProof();
   }
 
@@ -88,15 +91,17 @@ export class FindingsState {
     this.proofDetail = "";
   }
 
-  /** Opens one proof file of the open finding, or closes it when it is the one open. */
+  /** A proof row's click: opens the file, or closes it when it is the one open. */
+  async toggleProof(name: string): Promise<void> {
+    if (this.proofOpen === name) this.closeProof();
+    else await this.openProof(name);
+  }
+
+  /** Opens one proof file of the open finding; one already open is left as it is. */
   async openProof(name: string): Promise<void> {
     const targetId = this.#host.viewTargetId;
     const findingId = this.openId;
-    if (targetId === "" || findingId === "") return;
-    if (this.proofOpen === name) {
-      this.closeProof();
-      return;
-    }
+    if (targetId === "" || findingId === "" || this.proofOpen === name) return;
     this.proofOpen = name;
     this.proof = undefined;
     this.proofDetail = "";

@@ -218,12 +218,26 @@
     if (goalId !== app.openGoalId) app.openGoal(goalId, app.openGoalTab);
   }
 
+  /** A finding's page is open (A14): its id is the last crumb, Findings the way back. */
+  let findingShown = $derived(
+    app.screen === "target" &&
+      app.navItem === "findings" &&
+      app.findings.openId !== "",
+  );
+  /** The section a plain crumb names, and the way back to it. */
+  let plainSection = $derived(
+    findingShown
+      ? { name: "Findings", go: () => app.closeFinding() }
+      : { name: "Goals", go: () => app.toSection("goals") },
+  );
+
   /**
    * The section crumb's form: a plain way back to Goals on a goal's page with the rail
-   * showing (A9 H1), the section switcher wherever the rail cannot switch, or none.
+   * showing (A9 H1), or to Findings on a finding's (A14); the section switcher wherever the
+   * rail cannot switch; or none.
    */
   let sectionCrumb = $derived<"plain" | "picker" | "none">(
-    (goalPageShown || attemptShown) && !app.drawerHidden
+    (goalPageShown || attemptShown || findingShown) && !app.drawerHidden
       ? "plain"
       : app.drawerHidden || importerShown || goalPageShown || settingsShown
         ? "picker"
@@ -261,8 +275,8 @@
       out.push({
         key: "section",
         kind: "Section",
-        name: "Goals",
-        go: () => app.toSection("goals"),
+        name: plainSection.name,
+        go: plainSection.go,
       });
     } else if (sectionCrumb === "picker") {
       const at = section;
@@ -271,6 +285,14 @@
         kind: "Section",
         name: at?.label ?? "Settings",
         go: () => (at === undefined ? app.toSettings() : app.toSection(at.id)),
+      });
+    }
+    if (findingShown) {
+      out.push({
+        key: "leaf",
+        kind: "",
+        name: app.findings.openId,
+        go: stay,
       });
     }
     if (goal !== undefined) {
@@ -519,14 +541,14 @@
       carry a "back" button, so its way out is where the design puts it.
     -->
       {#if sectionCrumb === "plain"}
-        <!-- A goal's page with the rail showing (A9 H1): Goals is a plain crumb, the way back
-           to the list; the rail is the section switcher. -->
+        <!-- A goal's or a finding's page with the rail showing (A9 H1, A14): its section is a
+           plain crumb, the way back to the list; the rail is the section switcher. -->
         <IconAngleRight class="sep" width="12" height="12" />
         <button
           type="button"
           class="crumb-plain"
-          title="Goals"
-          onclick={() => app.toSection("goals")}>Goals</button
+          title={plainSection.name}
+          onclick={plainSection.go}>{plainSection.name}</button
         >
       {:else if sectionCrumb === "picker"}
         <IconAngleRight class="sep" width="12" height="12" />
@@ -580,6 +602,12 @@
             {/each}
           {/snippet}
         </CrumbPicker>
+      {/if}
+
+      {#if findingShown}
+        <IconAngleRight class="sep" width="12" height="12" />
+        <span class="crumb-leaf" aria-current="page">{app.findings.openId}</span
+        >
       {/if}
 
       {#if goal !== undefined}

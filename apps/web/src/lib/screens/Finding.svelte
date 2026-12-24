@@ -1,69 +1,65 @@
 <script lang="ts">
   /**
-   * One finding (A14, findings loop F6a): `/t/<id>/findings/<F-n>`, an old revision read-only
-   * as `?revision=<n>`.
+   * One finding (A14): `/t/<id>/findings/<F-n>`, an old revision read-only as
+   * `?revision=<n>`.
    *
-   * - **Header**: the claim at the revision shown, where it came from, the report's state and
-   *   when it was confirmed. Withdraw… (a reason is required) on a live finding at its current
-   *   revision; there is no un-withdraw, and nothing else here is editable.
-   * - **Claim** (claim, impact, limitations) and **Markers** (declared up front, with the
-   *   confirming worker's results).
-   * - **Report**: the stored report, else "No report yet". One written from an older revision
-   *   is behind the finding, never invalid.
-   * - **Where it came from**: the source goal, the finding intent, its attempts, the
-   *   observations the revision rests on (possibly another goal's, or an ended goal's), and
-   *   the proxy requests they cite.
-   * - **History** at the bottom: the withdrawal (its own line, not a revision), then every
-   *   revision, newest first; an old one opens read-only; the one the report was written
-   *   from says so.
+   * - **Header**, which stays while the page scrolls: the way back and the id, the claim at
+   *   the revision shown, the goal and the intent it came from on one line, the report's
+   *   state and when it was confirmed. Withdraw… (a reason is required) on a live finding at
+   *   its current revision; there is no un-withdraw, and nothing else here is editable. On an
+   *   old revision, Back to current, and a band that says which one this is.
+   * - What the operator should see before anything else is a panel at the top: the reviewer's
+   *   notes when the report was flagged for them (P2), the withdrawal and its reason (P5).
+   * - **Claim** and **Markers** — declared up front, with the confirming worker's results and
+   *   the requests that show them; **Report draft** and **Proofs** (`FindingReport`,
+   *   `FindingProofs`); **Where it came from** (`FindingOrigin`); **History**
+   *   (`FindingHistory`).
    * - An observation F5 marks **contested** says so where it is listed, and so does each
-   *   request its dismissed result check was over (F6a review 1, L3): the finding may rest
-   *   on it, but not unflagged.
+   *   request its dismissed result check was over (F6a review 1, L3): the finding may rest on
+   *   it, but not unflagged.
    *
-   * - **Report** and **Proofs** side by side (findings loop F6b-2, A14 P1/P2/P7): who
-   *   accepted the report — the reviewer, the reviewer after three returns flagged for you,
-   *   or you without a review; each proof file the report cited, copied with the finding,
-   *   with its size and the request it shows, opening as captured. A cited request id in
-   *   the report highlights its proof row on hover and opens it on a click. A folder that
-   *   was moved reads *proofs missing*, naming the path; its rows stay and do not open.
-   *   The identity requests the report cites are listed under it, as its review session
-   *   lists them (encv R1-n2).
-   * - At 768 px every pair stacks in reading order (P10).
-   *
-   * Left out until they exist: Verify and verification (v2).
+   * Every claim, note and report here is text an agent wrote, shown as text: code only where
+   * it is marked as code, a link only for a cited request that has a proof. A cited request
+   * lights its proof's row and a click opens it, from wherever on the page it is cited.
    */
+  import { onDay } from "../dates";
   import {
+    MAX_REPORT_RETURNS,
     WITHDRAW_REASON_MAX_CHARS,
-    citedIdentityWords,
-    findingContestedRequestWords,
-    findingContestedRequests,
-    type FindingRevisionView,
+    type FindingMarkerView,
   } from "@bit/contracts";
   import Banner from "../components/Banner.svelte";
   import Button from "../components/Button.svelte";
+  import FindingHistory from "../components/FindingHistory.svelte";
+  import FindingOrigin from "../components/FindingOrigin.svelte";
+  import FindingProofs from "../components/FindingProofs.svelte";
+  import FindingReport from "../components/FindingReport.svelte";
+  import FindingCitation from "../components/FindingCitation.svelte";
+  import FindingSection from "../components/FindingSection.svelte";
+  import FindingText from "../components/FindingText.svelte";
   import Modal from "../components/Modal.svelte";
+  import PlaceLink from "../components/PlaceLink.svelte";
   import When from "../components/When.svelte";
   import {
-    IconAngleLeft,
     IconArchive,
+    IconArrowLeft,
     IconCheck,
+    IconEye,
     IconHistory,
     IconWarning,
   } from "../icons";
   import {
     MARKER_LABELS,
-    citedPieces,
-    contestedLine,
+    fieldWrittenIn,
+    markerHeld,
     markerResultLine,
-    proofSize,
-    proofsStateNote,
-    reportCell,
+    pageReport,
     revisionAuthor,
-    revisionChanges,
+    textPieces,
+    withoutMarks,
+    type RevisionField,
   } from "../findingsText";
-  import { acceptedByWords } from "../reportsText";
-  import { applyPlace, pathOf, type Place } from "../place";
-  import { routedInApp } from "../placeLink";
+  import type { Place } from "../place";
   import type { App } from "../app.svelte";
 
   let { app }: { app: App } = $props();
@@ -82,27 +78,18 @@
       shown.revision !== finding.revision,
   );
   const withdrawn = $derived(finding?.withdrawnAt != null);
-  const cell = $derived(
-    finding === undefined
-      ? undefined
-      : reportCell(finding.report, finding.revision, withdrawn),
+  /** The report waits for the operator: its notes are open at the top, not folded (P2). */
+  const flagged = $derived(
+    page?.report?.needsOperator === true && !withdrawn && !old,
   );
-  /** The shown revision's requests a contested observation's dismissed check was over. */
-  const contestedRequests = $derived(
-    shown === undefined || page === undefined
-      ? new Map()
-      : findingContestedRequests(shown.evidenceIds, page.observations),
-  );
-  /** The proof rows by the request they show: what a citation in the report points at. */
-  const proofByRequest = $derived(
+  /** The proof files by the request they show: what a cited request links to. */
+  const proofs = $derived(
     new Map(
       (page?.proofs?.files ?? []).flatMap((file) =>
         file.requestId === null ? [] : [[file.requestId, file] as const],
       ),
     ),
   );
-  /** The request a hovered citation names: its proof row is highlighted. */
-  let highlighted = $state("");
   const confirming = $derived(
     finding?.sourceAttemptId == null
       ? undefined
@@ -110,50 +97,28 @@
           (attempt) => attempt.attemptId === finding.sourceAttemptId,
         ),
   );
+  const title = $derived(shown === undefined ? "" : withoutMarks(shown.claim));
 
-  /* ── Links ─────────────────────────────────────────────────────────────── */
-  const follow = (place: Place, event: MouseEvent) => {
-    if (!routedInApp(event)) return;
-    event.preventDefault();
-    void applyPlace(app, place);
-  };
-  const listPlace = (): Place => ({
+  const listPlace = $derived<Place>({
     kind: "section",
     targetId: app.viewTargetId,
     section: "findings",
   });
-  const revisionPlace = (revision: number | undefined): Place => ({
+  const currentPlace = $derived<Place>({
     kind: "finding",
     targetId: app.viewTargetId,
     findingId: findings.openId,
-    ...(revision === undefined ? {} : { revision }),
   });
-  const goalPlace = (goalId: string): Place => ({
-    kind: "goal",
-    targetId: app.viewTargetId,
-    goalId,
-    tab: "overview",
-  });
-  const intentPlace = (
-    goalId: string,
-    intentId: string,
-    observation?: string,
-  ): Place => ({
-    kind: "goal",
-    targetId: app.viewTargetId,
-    goalId,
-    tab: "intents",
-    intent: intentId,
-    ...(observation === undefined ? {} : { observation }),
-  });
-  const attemptPlace = (attemptId: string): Place => ({
-    kind: "attempt",
-    targetId: app.viewTargetId,
-    attemptId,
-    ...(page === undefined
-      ? {}
-      : { goalId: page.intent.goalId, intentId: page.intent.intentId }),
-  });
+
+  /** The requests that show a marker's result, less the ones its own line already names. */
+  const alsoCited = (marker: FindingMarkerView): readonly string[] => {
+    const said = new Set(
+      textPieces(marker.note ?? "", marker.requestIds).map(
+        (piece) => piece.requestId,
+      ),
+    );
+    return marker.requestIds.filter((id) => !said.has(id));
+  };
 
   /* ── Withdraw ──────────────────────────────────────────────────────────── */
   let withdrawing = $state(false);
@@ -166,497 +131,344 @@
   const withdraw = async () => {
     if (await findings.withdraw(reason.trim())) withdrawing = false;
   };
-
-  const before = (
-    revision: FindingRevisionView,
-  ): FindingRevisionView | undefined =>
-    page?.history.find((each) => each.revision === revision.revision - 1);
 </script>
 
-{#snippet link(place: Place, text: string, cls = "")}
-  <a class={cls} href={pathOf(place)} onclick={(event) => follow(place, event)}
-    >{text}</a
-  >
+{#snippet field(label: string, name: RevisionField, text: string | null)}
+  <div class={["field", name]} data-part={`field-${name}`}>
+    <h3>{label}</h3>
+    {#if text === null}
+      <p class="none">Not written yet.</p>
+    {:else}
+      <p class="prose"><FindingText {findings} {text} {proofs} /></p>
+    {/if}
+    {#if page !== undefined && shown !== undefined}
+      {@const written = fieldWrittenIn(page.history, shown.revision, name)}
+      {#if written !== undefined}
+        <p class="written" data-part="written-in">
+          <span title={revisionAuthor(written.by)}
+            >{written.by.author === "bit" ? "bit" : "Planner"} · revision {written
+              .by.revision}</span
+          >
+          {#if !old && page.report !== null && page.report.sourceRevision < written.by.revision}
+            <span class="chip"
+              ><IconHistory
+                width="11"
+                height="11"
+                aria-hidden="true"
+              />{written.added ? "Added" : "Changed"} in revision {written.by
+                .revision} · not in the report</span
+            >
+          {/if}
+        </p>
+      {/if}
+    {/if}
+  </div>
 {/snippet}
 
-<div class={["page", app.drawerHidden && "centered"]}>
-  <div class="inner">
-    <nav class="crumb">
-      <a
-        class="back"
-        aria-label="Back to Findings"
-        href={pathOf(listPlace())}
-        onclick={(event) => {
-          if (!routedInApp(event)) return;
-          event.preventDefault();
-          app.closeFinding();
-        }}><IconAngleLeft width="13" height="13" /></a
-      >
-      <span class="mono">{findings.openId}</span>
-    </nav>
-
-    {#if page === undefined || finding === undefined || shown === undefined || cell === undefined}
-      {#if findings.pageState === "missing"}
-        <section class="card gone" data-part="missing">
-          <h2>No such finding</h2>
-          <p>{findings.pageDetail}</p>
-          <Button size="sm" onclick={() => app.closeFinding()}
-            >Back to Findings</Button
+<div class="page">
+  <header>
+    <div class="top">
+      <div class="titles">
+        <div class="id-line">
+          <PlaceLink
+            {app}
+            cls="back"
+            label="Back to Findings"
+            place={listPlace}
+            onfollow={() => app.closeFinding()}
+            ><IconArrowLeft width="15" height="15" /></PlaceLink
           >
-        </section>
-      {:else if findings.pageState === "failed"}
-        <p class="quiet" role="status">{findings.pageDetail}</p>
-        <Button onclick={() => void findings.reload()}>Try again</Button>
-      {:else}
-        <p class="quiet" role="status">Reading this finding…</p>
-      {/if}
-    {:else}
-      <header class="head">
-        <div class="titles">
-          <!-- Clamped to three lines: the Claim block below holds it whole. -->
-          <h1 data-part="claim-title" title={shown.claim}>{shown.claim}</h1>
-          <p class="from">
-            {@render link(
-              goalPlace(finding.sourceGoal.goalId),
-              finding.sourceGoal.title,
-              "goal",
-            )}{#if finding.sourceGoal.ended}<span class="ended"
-                >{" (ended)"}</span
-              >{/if}
-            <span class="sep" aria-hidden="true">›</span>
-            {@render link(
-              intentPlace(page.intent.goalId, page.intent.intentId),
-              page.intent.question,
-              "intent mono",
-            )}
-            <span class="sep" aria-hidden="true">·</span>
-            <a class="rev" href="#finding-history"
-              >Revision {finding.revision} · history</a
+          <span class="id">{findings.openId}</span>
+          {#if withdrawn}
+            <span class="chip" data-part="withdrawn-chip"
+              ><IconArchive
+                width="11"
+                height="11"
+                aria-hidden="true"
+              />Withdrawn</span
             >
+          {/if}
+        </div>
+        {#if page !== undefined && finding !== undefined && shown !== undefined}
+          <!-- Two lines at most, for it stays in view: the Claim block holds it whole. -->
+          <h1 class={{ dim: withdrawn }} data-part="claim-title" {title}>
+            {title}
+          </h1>
+          <p class="from">
+            <span class="goal" title={finding.sourceGoal.title}
+              ><PlaceLink
+                {app}
+                place={{
+                  kind: "goal",
+                  targetId: app.viewTargetId,
+                  goalId: finding.sourceGoal.goalId,
+                  tab: "overview",
+                }}>{finding.sourceGoal.title}</PlaceLink
+              ></span
+            >{#if finding.sourceGoal.ended}<span class="fixed faint"
+                >(ended)</span
+              >{/if}
+            <span class="fixed" aria-hidden="true">›</span>
+            <span class="intent" title={page.intent.question}
+              ><PlaceLink
+                {app}
+                place={{
+                  kind: "goal",
+                  targetId: app.viewTargetId,
+                  goalId: page.intent.goalId,
+                  tab: "intents",
+                  intent: page.intent.intentId,
+                }}>{page.intent.question}</PlaceLink
+              ></span
+            >
+            <span class="fixed" aria-hidden="true">·</span>
+            {#if old}
+              <span class="fixed rev"
+                >Revision {shown.revision} of {finding.revision}
+                <span class="faint">· read-only</span></span
+              >
+            {:else}
+              <a class="fixed rev" href="#finding-history"
+                >Revision {finding.revision} · history</a
+              >
+            {/if}
           </p>
-          <dl class="meta">
-            <div>
-              <dt>Report</dt>
-              <dd class={["report", cell.tone]} data-part="report-state">
-                {#if cell.tone === "attention"}<IconWarning
-                    width="12"
-                    height="12"
-                  />{:else if cell.tone === "behind"}<IconHistory
-                    width="12"
-                    height="12"
-                  />{/if}
-                {cell.label}{#if cell.sub !== ""}<span class="sub-l"
-                    >{` · ${cell.sub}`}</span
-                  >{/if}
-              </dd>
-            </div>
-            <div>
-              <dt>Confirmed</dt>
-              <dd>
-                <When at={finding.createdAt} />{#if confirming !== undefined},
-                  from
-                  {@render link(
-                    attemptPlace(confirming.attemptId),
-                    `Attempt ${String(confirming.number)}`,
-                  )}{/if}
-              </dd>
-            </div>
-          </dl>
-        </div>
-        {#if !withdrawn && !old}
-          <div class="actions">
-            <Button size="page" onclick={openWithdraw}>
-              <IconArchive width="12" height="12" /> Withdraw…
-            </Button>
-          </div>
         {/if}
-      </header>
-
-      {#if withdrawn}
-        <div class="banner-wrap" data-part="withdrawn">
-          <Banner tone="warning"
-            >Withdrawn by you <When at={finding.withdrawnAt ?? 0} />: {finding.withdrawReason}
-            Agents are told it is withdrawn and not to pursue it again.</Banner
+      </div>
+      {#if page !== undefined && old}
+        <div class="actions">
+          <PlaceLink {app} cls="act" place={currentPlace}
+            ><IconArrowLeft width="13" height="13" aria-hidden="true" />Back to
+            current</PlaceLink
+          >
+        </div>
+      {:else if page !== undefined && !withdrawn}
+        <div class="actions">
+          <button type="button" class="act" onclick={openWithdraw}
+            ><IconArchive
+              width="13"
+              height="13"
+              aria-hidden="true"
+            />Withdraw…</button
           >
         </div>
       {/if}
-      {#if old}
-        <div class="banner-wrap" data-part="old-revision">
-          <Banner tone="info"
-            >Viewing revision {shown.revision} of {finding.revision}, read-only
-            ·
-            {@render link(revisionPlace(undefined), "Back to current")}</Banner
-          >
+    </div>
+    {#if page !== undefined && finding !== undefined && shown !== undefined}
+      {@const cell = pageReport(
+        finding,
+        shown.revision,
+        page.report?.acceptedBy,
+      )}
+      <dl>
+        <div>
+          <dt>Report</dt>
+          <dd class={cell.tone} data-part="report-state">
+            <span class="state"
+              >{#if cell.tone === "attention"}<IconWarning
+                  width="12"
+                  height="12"
+                  aria-hidden="true"
+                />{:else if cell.tone === "behind"}<IconHistory
+                  width="12"
+                  height="12"
+                  aria-hidden="true"
+                />{/if}<span
+                ><span class="state-label">{cell.label}</span>{cell.tail}</span
+              ></span
+            >
+            {#if cell.sub !== ""}<span class="state-sub">{cell.sub}</span>{/if}
+          </dd>
         </div>
-      {/if}
-
-      <div class="grid">
-        <section class="block" aria-label="Claim">
-          <h2 class="caps">
-            Claim <span class="k">at revision {shown.revision}</span>
-          </h2>
-          <h3>Claim</h3>
-          <p class="prose">{shown.claim}</p>
-          <h3>Impact</h3>
-          {#if shown.impact === null}<p class="none">
-              Not written yet.
-            </p>{:else}<p class="prose">
-              {shown.impact}
-            </p>{/if}
-          <h3>Limitations</h3>
-          {#if shown.limitations === null}<p class="none">
-              Not written yet.
-            </p>{:else}<p class="prose">{shown.limitations}</p>{/if}
-        </section>
-
-        <section class="block" aria-label="Markers">
-          <h2 class="caps">
-            Markers <span class="k">{page.markers.length}</span>
-          </h2>
-          {#if page.markers.length === 0}
-            <p class="none">This intent declared no markers.</p>
-          {:else}
-            <p class="note">
-              Declared before testing{confirming === undefined
-                ? ""
-                : ` · results from Attempt ${String(confirming.number)}`}
-            </p>
-            <ul class="markers">
-              {#each page.markers as marker, index (index)}
-                <li class="marker">
-                  <span class="mk">{MARKER_LABELS[marker.kind]}</span>
-                  <div>
-                    <p class="declared">Declared: {marker.text}</p>
-                    <p class={["result", marker.result === "observed" && "ok"]}>
-                      {#if marker.result === "observed"}<IconCheck
-                          width="11"
-                          height="11"
-                        />{/if}
-                      {markerResultLine(marker.result, marker.note)}
-                    </p>
-                  </div>
-                </li>
-              {/each}
-            </ul>
-          {/if}
-        </section>
-      </div>
-
-      <div class="grid">
-        <section class="block" aria-label="Report" data-part="report">
-          <h2 class="caps">Report</h2>
-          {#if page.report === null}
-            <p class="none">No report yet.</p>
-          {:else}
-            <p class="note">
-              Written from revision {page.report.sourceRevision} ·
-              <When
-                at={page.report.createdAt}
-              />{#if page.report.sourceRevision < finding.revision}{` · behind the finding, which is at revision ${String(finding.revision)}`}{/if}
-            </p>
-            {#if page.report.acceptedBy !== undefined}
-              <!-- Who accepted it (F6b-2, A14 P2). -->
-              <p
-                class={[
-                  "accepted-by",
-                  page.report.acceptedBy === "operator" && "by-you",
-                ]}
-                data-part="accepted-by"
-              >
-                {acceptedByWords({
-                  decidedBy: page.report.acceptedBy,
-                  needsOperator: page.report.needsOperator,
-                })}{#if page.report.reportId !== undefined}<span class="k"
-                    >{` · report ${page.report.reportId}`}</span
-                  >{/if}
-              </p>
-            {/if}
-            {#if page.report.needsOperator && !withdrawn}
-              <div class="banner-wrap">
-                <Banner tone="warning"
-                  >The reviewer flagged this report: it needs your attention.</Banner
-                >
-              </div>
-            {/if}
-            <pre
-              class="report-text"
-              data-part="report-text">{#each citedPieces( page.report.content, [...proofByRequest.keys()] ) as piece, index (index)}{#if piece.requestId === undefined}{piece.text}{:else}<button
-                    type="button"
-                    class={["cite", highlighted === piece.requestId && "lit"]}
-                    data-cite={piece.requestId}
-                    title="Open its proof"
-                    onmouseenter={() => (highlighted = piece.requestId ?? "")}
-                    onmouseleave={() => (highlighted = "")}
-                    onfocus={() => (highlighted = piece.requestId ?? "")}
-                    onblur={() => (highlighted = "")}
-                    onclick={() => {
-                      const file = proofByRequest.get(piece.requestId ?? "");
-                      if (file !== undefined && file.present)
-                        void findings.openProof(file.name);
-                    }}>{piece.text}</button
-                  >{/if}{/each}</pre>
-            {#if page.report.identities !== undefined}
-              <!-- The identity requests the report cites (Follow-ups M; encv R1-n2), in the
-                   words its review session shows them. -->
-              <p class="note" data-part="identities">
-                Identity requests: {#each page.report.identities as mark, index (`${mark.caidoId} ${mark.actorId}`)}{index ===
-                  0
-                    ? ""
-                    : " · "}<span class="mono">{mark.caidoId}</span>
-                  <span data-identifies={mark.actorId}
-                    >{citedIdentityWords(mark)}</span
-                  >{/each}
-              </p>
-            {/if}
-            {#if page.report.reviewNotes !== null}
-              <p class="note">Reviewer's notes: {page.report.reviewNotes}</p>
-            {/if}
-          {/if}
-        </section>
-
-        <section class="block" aria-label="Proofs" data-part="proofs">
-          <h2 class="caps">
-            Proofs <span class="k">{page.proofs?.files.length ?? 0}</span>
-          </h2>
-          {#if page.proofs === undefined}
-            <p class="none">
-              No proofs: this finding was not confirmed by a report.
-            </p>
-          {:else}
-            <p class="folder mono" data-part="proofs-folder">
-              {page.proofs.folder}
-            </p>
-            {#if proofsStateNote(page.proofs) !== undefined}
-              <p
-                class={["proofs-note", page.proofs.state]}
-                data-part="proofs-state"
-                data-state={page.proofs.state}
-              >
-                {proofsStateNote(page.proofs)}
-              </p>
-            {/if}
-            <ul class="proofs">
-              {#each page.proofs.files as file (file.name)}
-                {@const open = findings.proofOpen === file.name}
-                <li
-                  class={[
-                    "proof",
-                    !file.present && "absent",
-                    file.requestId !== null &&
-                      highlighted === file.requestId &&
-                      "lit",
-                  ]}
-                  data-proof={file.name}
-                  data-request={file.requestId ?? ""}
-                >
-                  <button
-                    type="button"
-                    class="proof-row"
-                    disabled={!file.present}
-                    aria-expanded={file.present ? open : undefined}
-                    onclick={() => void findings.openProof(file.name)}
-                  >
-                    <span class="req mono">{file.requestId ?? "—"}</span>
-                    <span class="pname mono">{file.name}</span>
-                    {#if file.present && file.size !== null}
-                      <span class="size">{proofSize(file.size)}</span>
-                    {:else}
-                      <span class="missing">Missing on disk</span>
-                    {/if}
-                  </button>
-                  {#if open}
-                    {#if findings.proof !== undefined && findings.proof.name === file.name}
-                      <pre class="proof-text" data-part="proof-text">{findings
-                          .proof.content}</pre>
-                      {#if findings.proof.truncated}
-                        <p class="note">
-                          Cut at {proofSize(findings.proof.shownBytes)} of {proofSize(
-                            findings.proof.size,
-                          )}: the whole file is at {page.proofs
-                            .folder}/{file.name}.
-                        </p>
-                      {/if}
-                    {:else if findings.proofDetail !== ""}
-                      <p class="note" role="alert">{findings.proofDetail}</p>
-                    {:else}
-                      <p class="note" role="status">Reading…</p>
-                    {/if}
-                  {/if}
-                </li>
-              {/each}
-            </ul>
-            <p class="note">
-              Shown as captured: cookies and tokens included, as the
-              engagement's test accounts sent them.
-            </p>
-          {/if}
-        </section>
-      </div>
-
-      <section class="block wide" aria-label="Where it came from">
-        <h2 class="caps">Where it came from</h2>
-        <dl class="trace">
-          <dt>Source goal</dt>
-          <dd>
-            {@render link(
-              goalPlace(finding.sourceGoal.goalId),
-              finding.sourceGoal.title,
-            )}{finding.sourceGoal.ended ? " (ended)" : ""}
-          </dd>
-          <dt>Finding intent</dt>
-          <dd>
-            {@render link(
-              intentPlace(page.intent.goalId, page.intent.intentId),
-              page.intent.question,
-            )}
-            <span class="faint mono">{page.intent.status}</span>
-          </dd>
-          <dt>Attempts</dt>
-          <dd>
-            {#if page.attempts.length === 0}<span class="none">None.</span>{/if}
-            <ul class="lines">
-              {#each page.attempts as attempt (attempt.attemptId)}
-                <li>
-                  {@render link(
-                    attemptPlace(attempt.attemptId),
-                    `Attempt ${String(attempt.number)}`,
-                  )}
-                  <span class="faint"
-                    >· {attempt.verdict ?? attempt.status} · {attempt.worker} ·
-                    <When at={attempt.startedAt} /></span
-                  >{#if attempt.attemptId === finding.sourceAttemptId}<span
-                      class="tag">confirmed it</span
-                    >{/if}
-                </li>
-              {/each}
-            </ul>
-          </dd>
-          <dt>Observations</dt>
-          <dd>
-            {#if page.observations.length === 0}<span class="none"
-                >None recorded on this target under these ids.</span
+        <div>
+          <dt>Confirmed</dt>
+          <dd data-part="confirmed">
+            <When at={finding.createdAt} />{#if confirming !== undefined}, from <PlaceLink
+                {app}
+                place={{
+                  kind: "attempt",
+                  targetId: app.viewTargetId,
+                  attemptId: confirming.attemptId,
+                  goalId: page.intent.goalId,
+                  intentId: page.intent.intentId,
+                }}>Attempt {confirming.number}</PlaceLink
               >{/if}
-            <ul class="lines">
-              {#each page.observations as observation (observation.observationId)}
-                <li data-observation={observation.observationId}>
-                  {@render link(
-                    intentPlace(
-                      observation.goalId,
-                      observation.intentId,
-                      observation.observationId,
-                    ),
-                    observation.observationId,
-                    "mono",
-                  )}
-                  <span class="faint">· {observation.outcome}</span>
-                  {#if observation.goalId !== finding.sourceGoal.goalId}<span
-                      class="faint"
-                      >· goal {observation.goalTitle}{observation.goalEnded
-                        ? " (ended)"
-                        : ""}</span
-                    >{/if}
-                  <span class="line">{observation.line}</span>
-                  {#if observation.contested !== undefined}<span
-                      class="contested"
-                      data-part="contested"
-                      ><IconWarning width="11" height="11" />{contestedLine(
-                        observation.contested,
-                      )}</span
-                    >{/if}
-                </li>
-              {/each}
-            </ul>
           </dd>
-          <dt>Requests</dt>
-          <dd>
-            {#if shown.evidenceIds.length === 0}<span class="none">None.</span
-              >{:else}<span class="mono">{shown.evidenceIds.join(" · ")}</span
-              >{/if}
-            {#if contestedRequests.size > 0}
-              <ul class="lines contested-requests">
-                {#each [...contestedRequests] as [id, mark] (id)}
-                  <li data-request={id}>
-                    <span class="contested" data-part="contested"
-                      ><IconWarning width="11" height="11" /><span
-                        ><span class="mono">{id}</span
-                        >{`, cited by ${mark.observationId}: ${findingContestedRequestWords(mark.observationId)}`}</span
-                      ></span
-                    >
+        </div>
+      </dl>
+    {/if}
+  </header>
+
+  {#if page !== undefined && finding !== undefined && shown !== undefined && old}
+    <div class="band" data-part="old-revision" role="status">
+      <IconEye width="14" height="14" aria-hidden="true" />
+      <span
+        ><strong>Viewing revision {shown.revision} (read-only)</strong> · <PlaceLink
+          {app}
+          place={currentPlace}>Back to current</PlaceLink
+        ></span
+      >
+      <span class="band-more"
+        ><When at={shown.createdAt} /> · {revisionAuthor(shown)} · the finding is
+        now at revision {finding.revision}</span
+      >
+    </div>
+  {/if}
+
+  <div class="scroll">
+    <div class="body">
+      {#if page === undefined || finding === undefined || shown === undefined}
+        {#if findings.pageState === "missing"}
+          <section class="gone" data-part="missing">
+            <h2>No such finding</h2>
+            <p>{findings.pageDetail}</p>
+            <Button size="sm" onclick={() => app.closeFinding()}
+              >Back to Findings</Button
+            >
+          </section>
+        {:else if findings.pageState === "failed"}
+          <div class="gone" data-part="failed">
+            <p role="status">{findings.pageDetail}</p>
+            <Button size="sm" onclick={() => void findings.reload()}
+              >Try again</Button
+            >
+          </div>
+        {:else}
+          <p class="none" role="status">Reading this finding…</p>
+        {/if}
+      {:else}
+        {#if withdrawn}
+          <section class="panel" data-part="withdrawn" aria-label="Withdrawn">
+            <p class="panel-title">
+              <IconArchive width="14" height="14" aria-hidden="true" />
+              <span
+                >Withdrawn by you {onDay(finding.withdrawnAt ?? 0)}<When
+                  at={finding.withdrawnAt ?? 0}
+                /></span
+              >
+            </p>
+            <p class="quote">“{finding.withdrawReason}”</p>
+            <p class="panel-more">
+              Agents keep seeing this finding as withdrawn, with your reason, so
+              they do not raise it again. There is no un-withdraw in this
+              version.
+            </p>
+          </section>
+        {/if}
+        {#if flagged && page.report !== null}
+          <section
+            class="panel flagged"
+            data-part="flagged"
+            aria-label="Needs your attention"
+          >
+            <p class="panel-title">
+              <IconWarning width="15" height="15" aria-hidden="true" />
+              <span>The reviewer flagged this report: needs your attention</span
+              >
+              {#if page.report.acceptedBy === "reviewer"}
+                <span class="panel-aside"
+                  >returned to its worker {MAX_REPORT_RETURNS} times without agreement</span
+                >
+              {/if}
+            </p>
+            <h3>Reviewer's notes</h3>
+            {#if page.report.reviewNotes === null}
+              <p class="notes none">The reviewer left no notes.</p>
+            {:else}
+              <p class="notes" data-part="review-notes">
+                <FindingText
+                  {findings}
+                  text={page.report.reviewNotes}
+                  {proofs}
+                />
+              </p>
+            {/if}
+          </section>
+        {/if}
+
+        <div class="grid wide-gap">
+          <FindingSection
+            title="Claim"
+            count={`at revision ${String(shown.revision)}`}
+            gap={14}
+          >
+            {@render field("Claim", "claim", shown.claim)}
+            {@render field("Impact", "impact", shown.impact)}
+            {@render field("Limitations", "limitations", shown.limitations)}
+          </FindingSection>
+
+          <FindingSection
+            title="Markers"
+            count={String(page.markers.length)}
+            gap={0}
+          >
+            {#if page.markers.length === 0}
+              <p class="none">This intent declared no markers.</p>
+            {:else}
+              <p class="declared-note">
+                declared before testing{confirming === undefined
+                  ? ""
+                  : ` · results from Attempt ${String(confirming.number)}`}
+              </p>
+              <ul class="markers">
+                {#each page.markers as marker, index (index)}
+                  <li class="marker" data-held={markerHeld(marker)}>
+                    <span class="kind">{MARKER_LABELS[marker.kind]}</span>
+                    <div>
+                      <p class="declared">
+                        Declared: <FindingText
+                          {findings}
+                          text={marker.text}
+                          {proofs}
+                          ids={[]}
+                        />
+                      </p>
+                      <p class={["result", marker.result === null && "none"]}>
+                        <span class="tick" aria-hidden="true"
+                          >{#if markerHeld(marker)}<IconCheck
+                              width="13"
+                              height="13"
+                            />{/if}</span
+                        >
+                        <span
+                          ><FindingText
+                            {findings}
+                            text={markerResultLine(marker.result, marker.note)}
+                            {proofs}
+                            ids={marker.requestIds}
+                          />{#each alsoCited(marker) as id (id)}
+                            {@const file = proofs.get(id)}
+                            {" "}<span class="cited"
+                              >{#if file === undefined}{id}{:else}<FindingCitation
+                                  {findings}
+                                  {file}
+                                  text={id}
+                                />{/if}</span
+                            >{/each}</span
+                        >
+                      </p>
+                    </div>
                   </li>
                 {/each}
               </ul>
             {/if}
-          </dd>
-        </dl>
-      </section>
+          </FindingSection>
+        </div>
 
-      <section
-        id="finding-history"
-        class="block wide"
-        aria-label="History"
-        data-part="history"
-      >
-        <h2 class="caps">
-          History <span class="k"
-            >{page.history.length + (withdrawn ? 1 : 0)}</span
-          >
-        </h2>
-        <ol class="history">
-          {#if withdrawn}
-            <!-- The withdrawal is its own line, newest, and not a revision (F6a review 1, L2). -->
-            <li class="rev-row withdrawal" data-part="withdrawal-line">
-              <span class="rn"><IconArchive width="12" height="12" /></span>
-              <span class="rwhen"><When at={finding.withdrawnAt ?? 0} /></span>
-              <span class="rwhat">
-                Withdrawn: {finding.withdrawReason}
-                <span class="faint">
-                  · not a revision: revision {finding.revision} stays current</span
-                >
-              </span>
-              <span class="rby faint">You · the operator</span>
-              <span class="ropen"></span>
-            </li>
-          {/if}
-          {#each page.history as revision (revision.revision)}
-            {@const changes = revisionChanges(revision, before(revision))}
-            <li
-              class={[
-                "rev-row",
-                revision.revision === shown.revision && "shown",
-              ]}
-            >
-              <span class="rn mono">{revision.revision}</span>
-              <span class="rwhen"><When at={revision.createdAt} /></span>
-              <span class="rwhat">
-                {revision.whatChanged}
-                {#if changes.length > 0}<span class="faint">
-                    · changed {changes.join(", ")}</span
-                  >{/if}
-                {#if page.report !== null && page.report.sourceRevision === revision.revision}<span
-                    class="chip"
-                    data-part="report-source">Report written from this</span
-                  >{/if}
-              </span>
-              <span class="rby faint">{revisionAuthor(revision)}</span>
-              <span class="ropen">
-                {#if revision.revision === shown.revision}
-                  <span class="faint">{old ? "Open" : "Current"}</span>
-                {:else}
-                  {@render link(
-                    revisionPlace(
-                      revision.revision === finding.revision
-                        ? undefined
-                        : revision.revision,
-                    ),
-                    revision.revision === finding.revision ? "Current" : "Open",
-                  )}
-                {/if}
-              </span>
-            </li>
-          {/each}
-        </ol>
-      </section>
-    {/if}
+        <!-- An old revision is read for what it says: the report gets the page's width. -->
+        <div class={["grid", old ? "one" : "report-first"]}>
+          {#key finding.findingId}
+            <FindingReport {findings} {page} {proofs} notesAbove={flagged} />
+          {/key}
+          <FindingProofs {findings} proofs={page.proofs} />
+        </div>
+
+        {#key finding.findingId}
+          <FindingOrigin {app} {page} {proofs} />
+          <FindingHistory {app} {page} />
+        {/key}
+      {/if}
+    </div>
   </div>
 </div>
 
@@ -664,42 +476,51 @@
   <Modal
     title="Withdraw {finding.findingId}?"
     width={520}
+    closeButton={false}
+    plain
     onclose={() => (withdrawing = false)}
   >
     {#snippet body()}
       <p class="copy">
-        Agents stop treating it as live: every brief lists it as withdrawn with
-        your reason, and the main agent can no longer qualify it. It stays on
-        the Findings list, dimmed. A withdrawal cannot be undone.
+        Agents keep seeing this finding as withdrawn, with your reason, so they
+        do not raise it again.
       </p>
-      <label class="field-label" for="finding-withdraw-reason">Reason</label>
-      <!-- svelte-ignore a11y_autofocus -->
-      <textarea
-        id="finding-withdraw-reason"
-        rows="3"
-        autofocus
-        maxlength={WITHDRAW_REASON_MAX_CHARS}
-        placeholder="Why it is not a finding to report: a known issue, out of scope, a duplicate…"
-        bind:value={reason}
-        disabled={findings.busy}></textarea>
-      {#if findings.withdrawDetail !== ""}
-        <div class="banner-wrap">
-          <Banner tone="danger">{findings.withdrawDetail}</Banner>
+      <div class="reason">
+        <div class="reason-head">
+          <label for="finding-withdraw-reason">Reason</label>
+          <span class="required">Required</span>
         </div>
+        <!-- svelte-ignore a11y_autofocus -->
+        <textarea
+          id="finding-withdraw-reason"
+          rows="3"
+          autofocus
+          required
+          maxlength={WITHDRAW_REASON_MAX_CHARS}
+          placeholder="Why it is not a finding to report: a known issue, out of scope, a duplicate…"
+          bind:value={reason}
+          disabled={findings.busy}></textarea>
+      </div>
+      {#if findings.withdrawDetail !== ""}
+        <Banner tone="danger">{findings.withdrawDetail}</Banner>
       {/if}
+      <p class="undo">There is no un-withdraw in this version.</p>
     {/snippet}
     {#snippet footer()}
-      <Button variant="quiet" onclick={() => (withdrawing = false)}
-        >Cancel</Button
+      <Button
+        variant="neutral"
+        size="page"
+        onclick={() => (withdrawing = false)}>Cancel</Button
       >
-      <!-- A normal primary action, not a red one: nothing is deleted (A14 board). -->
+      <!-- A normal primary action, not a red one: nothing is deleted (A14 P9). -->
       <Button
         variant="primary"
+        size="page"
         loading={findings.busy}
         disabled={reason.trim() === ""}
         onclick={() => void withdraw()}
       >
-        <IconArchive width="12" height="12" /> Withdraw
+        <IconArchive width="13" height="13" /> Withdraw
       </Button>
     {/snippet}
   </Modal>
@@ -707,205 +528,395 @@
 
 <style>
   .page {
+    --side: 32px;
+    display: flex;
     flex: 1;
+    flex-direction: column;
     min-width: 0;
     min-height: 0;
-    overflow: auto;
     container-type: inline-size;
   }
-  .inner {
-    box-sizing: border-box;
-    max-width: 1180px;
-    margin: 0 auto;
-    padding: 20px 24px 56px;
-    /* Agent text can hold one long unbroken token (a URL, an id, a payload): it wraps
-       inside its column rather than run over the next one (F6a review 1, L4). */
+  /* ── The header, which stays ─────────────────────────────────────────── */
+  header {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 12px;
+    padding: 16px var(--side) 14px;
+    border-bottom: 1px solid var(--border-base);
     overflow-wrap: anywhere;
   }
-  .crumb {
+  .top {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px 24px;
+  }
+  .titles {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+  .id-line {
     display: flex;
     align-items: center;
     gap: 10px;
-    margin-bottom: 8px;
-    color: var(--text-muted);
-    font: 500 12px/16px var(--font-mono);
+    min-height: 28px;
   }
-  .back {
+  .id-line :global(.back) {
     display: inline-flex;
-    padding: 4px;
-    border-radius: var(--radius-sm);
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: var(--radius-md);
+    color: var(--icon-base);
+  }
+  .id-line :global(.back:hover) {
+    background: var(--overlay-hover);
+  }
+  .id {
+    color: var(--text-muted);
+    font: 500 13px/20px var(--font-mono);
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    box-sizing: border-box;
+    height: 22px;
+    padding: 0 8px;
+    border: 1px solid var(--border-base);
+    border-radius: 11px;
+    background: var(--bg-layer-01);
+    color: var(--text-muted);
+    font: 500 11px/16px var(--font-sans);
+    white-space: nowrap;
+  }
+  .chip :global(svg) {
     color: var(--icon-muted);
-  }
-  .back:hover {
-    background: var(--bg-layer-02);
-  }
-  .head {
-    display: flex;
-    align-items: flex-start;
-    gap: 16px;
-    margin-bottom: 16px;
-    padding-bottom: 16px;
-    border-bottom: 1px solid var(--border-base);
-  }
-  .titles {
-    flex: 1;
-    min-width: 0;
   }
   h1 {
     display: -webkit-box;
-    margin: 0 0 6px;
+    margin: 0 0 0 38px;
     overflow: hidden;
-    font: 530 20px/28px var(--font-sans);
-    letter-spacing: -0.01em;
     color: var(--text-base);
+    font: 530 20px/28px var(--font-sans);
+    letter-spacing: -0.005em;
     text-wrap: pretty;
     -webkit-box-orient: vertical;
-    -webkit-line-clamp: 3;
-    line-clamp: 3;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+  h1.dim {
+    color: var(--text-muted);
   }
   .from {
-    margin: 0 0 12px;
-    color: var(--text-muted);
+    display: flex;
+    gap: 6px;
+    margin: 0 0 0 38px;
+    color: var(--text-faint);
     font: 400 12px/18px var(--font-sans);
+    white-space: nowrap;
   }
-  .from :global(.intent) {
-    font-size: 11.5px;
+  /* Both give way, the intent first: the goal's name says which work this was. */
+  .goal,
+  .intent {
+    overflow: hidden;
+    color: var(--text-muted);
+    text-overflow: ellipsis;
   }
-  .ended {
-    color: var(--text-faint);
+  .goal {
+    flex: 0 1 auto;
+    min-width: 72px;
+    max-width: 40%;
   }
-  .sep {
-    color: var(--text-faint);
+  .intent {
+    flex: 0 4 auto;
+    min-width: 120px;
+    max-width: 560px;
+    font-family: var(--font-mono);
   }
-  a {
-    color: inherit;
-    text-decoration: underline;
-    text-decoration-color: var(--border-strong);
-    text-underline-offset: 2px;
+  .from :global(a) {
+    text-decoration-color: transparent;
   }
-  a:hover {
+  .from :global(a:hover) {
     text-decoration-color: currentColor;
+  }
+  .fixed {
+    flex: none;
   }
   .rev {
     color: var(--text-base);
   }
-  .meta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px 40px;
-    margin: 0;
-  }
-  .meta dt {
-    color: var(--text-faint);
-    font: 500 11px/16px var(--font-sans);
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-  }
-  .meta dd {
-    margin: 2px 0 0;
-    color: var(--text-base);
-    font: 400 12px/18px var(--font-sans);
-  }
-  .report {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-  }
-  .report.attention {
-    color: var(--state-fg-warning);
-    font-weight: 530;
-  }
-  .sub-l {
-    color: var(--text-muted);
-    font-weight: 400;
-  }
-  .actions {
-    flex: none;
-  }
-  .actions :global(.label) {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .banner-wrap {
-    margin: 0 0 14px;
-  }
-  .quiet {
-    color: var(--text-faint);
-    font: 400 12px/16px var(--font-sans);
-  }
-  .mono {
-    font-family: var(--font-mono);
+  .from a.rev {
+    text-decoration: underline;
+    text-decoration-color: var(--border-strong);
+    text-underline-offset: 2px;
   }
   .faint {
     color: var(--text-faint);
   }
+  .actions {
+    flex: none;
+  }
+  .actions :global(.act) {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    box-sizing: border-box;
+    height: 30px;
+    padding: 0 12px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
+    background: none;
+    color: var(--text-base);
+    font: 500 12px/16px var(--font-sans);
+    text-decoration: none;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .actions :global(.act:hover) {
+    background: var(--overlay-hover);
+  }
+  .actions :global(.act:focus-visible) {
+    outline: 1px solid var(--border-focus);
+    outline-offset: 2px;
+  }
+  dl {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 32px;
+    margin: 0 0 0 38px;
+  }
+  dl > div {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  dt,
+  h3 {
+    margin: 0;
+    color: var(--text-faint);
+    font: 500 10px/14px var(--font-sans);
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+  }
+  dd {
+    margin: 0;
+    color: var(--text-muted);
+    font: 400 12px/16px var(--font-sans);
+  }
+  .state {
+    display: flex;
+    gap: 6px;
+  }
+  .state :global(svg) {
+    flex: none;
+    margin-top: 2px;
+  }
+  dd.behind .state-label {
+    color: var(--text-base);
+  }
+  dd.attention .state {
+    color: var(--state-fg-warning);
+    font-weight: 530;
+  }
+  .state-sub {
+    display: block;
+    max-width: 440px;
+    margin-top: 3px;
+    font: 400 11px/16px var(--font-sans);
+  }
+  /* ── The old revision's band ─────────────────────────────────────────── */
+  .band {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 12px;
+    padding: 9px var(--side);
+    border-bottom: 1px solid var(--border-base);
+    background: var(--bg-layer-02);
+    color: var(--text-base);
+    font: 400 13px/20px var(--font-sans);
+  }
+  .band :global(svg) {
+    flex: none;
+    color: var(--icon-base);
+  }
+  .band strong {
+    font-weight: 530;
+  }
+  .band-more {
+    color: var(--text-muted);
+    font-size: 12px;
+  }
+  /* ── The page under it ───────────────────────────────────────────────── */
+  .scroll {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+  }
+  .body {
+    display: flex;
+    flex-direction: column;
+    gap: 36px;
+    box-sizing: content-box;
+    max-width: 1144px;
+    padding: 24px var(--side) 40px;
+    /* Agent text can hold one long unbroken token (a URL, an id, a payload): it wraps
+       inside its column rather than run over the next one (F6a review 1, L4). */
+    overflow-wrap: anywhere;
+  }
+  .grid {
+    display: grid;
+    gap: 36px 32px;
+    align-items: start;
+  }
+  .grid.one {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .grid.wide-gap {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: 40px;
+  }
+  .grid.report-first {
+    grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
+  }
+  @container (max-width: 860px) {
+    header,
+    .band,
+    .body {
+      --side: 24px;
+    }
+    /* The button keeps the id's line, so that the title has the whole width under it. */
+    .top {
+      position: relative;
+    }
+    .actions {
+      position: absolute;
+      top: 0;
+      right: 0;
+    }
+    .intent {
+      max-width: 340px;
+    }
+    .grid.wide-gap,
+    .grid.report-first {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
   .none {
     margin: 0;
     color: var(--text-faint);
-    font: 400 12px/18px var(--font-sans);
+    font: 400 13px/20px var(--font-sans);
   }
-  .card {
-    border: 1px solid var(--border-base);
-    border-radius: var(--radius-lg);
-    background: var(--bg-layer-01);
+  dd.none {
+    font: 400 12px/16px var(--font-sans);
   }
   .gone {
-    max-width: 560px;
-    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+    color: var(--text-muted);
+    font: 400 13px/20px var(--font-sans);
   }
   .gone h2 {
-    margin: 0 0 6px;
+    margin: 0;
+    color: var(--text-base);
     font: 530 14px/20px var(--font-sans);
   }
   .gone p {
-    margin: 0 0 12px;
-    color: var(--text-muted);
+    margin: 0;
+  }
+  /* ── What is said before anything else ───────────────────────────────── */
+  .panel {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px 16px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-lg);
+    background: var(--bg-layer-01);
+  }
+  .panel p {
+    margin: 0;
+  }
+  .panel .panel-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 10px;
+    color: var(--text-base);
+    font: 530 14px/20px var(--font-sans);
+  }
+  .panel-title :global(svg) {
+    flex: none;
+  }
+  .panel-aside {
+    color: var(--text-faint);
     font: 400 12px/18px var(--font-sans);
   }
-
-  .grid {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: 32px;
+  .quote {
+    color: var(--text-base);
+    font: 400 14px/22px var(--font-sans);
+    white-space: pre-wrap;
   }
-  .block {
-    margin-bottom: 28px;
-  }
-  .caps {
-    margin: 0 0 10px;
+  .panel-more {
     color: var(--text-muted);
-    font: 600 11px/16px var(--font-sans);
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
+    font: 400 13px/20px var(--font-sans);
   }
-  .caps .k {
-    margin-left: 6px;
-    color: var(--text-faint);
-    font: 400 11px/16px var(--font-mono);
-    letter-spacing: 0;
-    text-transform: none;
+  .panel.flagged {
+    border-color: var(--state-border-warning);
+    background: var(--state-bg-warning);
   }
-  h3 {
-    margin: 14px 0 4px;
-    color: var(--text-faint);
-    font: 500 10.5px/14px var(--font-sans);
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
+  .panel.flagged .panel-title {
+    color: var(--state-fg-warning);
+  }
+  .panel.flagged .panel-aside,
+  .panel.flagged h3,
+  .panel.flagged .none {
+    color: var(--text-muted);
+  }
+  .notes {
+    color: var(--text-base);
+    font: 400 13px/20px var(--font-sans);
+    white-space: pre-wrap;
+  }
+  /* ── Claim ───────────────────────────────────────────────────────────── */
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
   }
   .prose {
     margin: 0;
-    max-width: 640px;
     color: var(--text-base);
-    font: 400 13.5px/21px var(--font-sans);
+    font: 400 13px/20px var(--font-sans);
     text-wrap: pretty;
-    white-space: pre-wrap;
+    white-space: pre-line;
   }
-  .note {
-    margin: 0 0 10px;
+  .claim .prose {
+    font: 400 14px/22px var(--font-sans);
+  }
+  .written {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    margin: 0;
     color: var(--text-faint);
-    font: 400 12px/16px var(--font-sans);
+    font: 400 11px/16px var(--font-sans);
+  }
+  /* ── Markers ─────────────────────────────────────────────────────────── */
+  .declared-note {
+    margin: -2px 0 4px;
+    color: var(--text-faint);
+    font: 400 11px/16px var(--font-sans);
   }
   .markers {
     margin: 0;
@@ -914,317 +925,99 @@
   }
   .marker {
     display: grid;
-    grid-template-columns: 120px minmax(0, 1fr);
-    gap: 12px;
-    padding: 10px 0;
+    grid-template-columns: 112px minmax(0, 1fr);
+    gap: 4px 14px;
+    padding: 12px 0;
     border-top: 1px solid var(--border-muted);
   }
-  .mk {
+  .marker:first-child {
+    border-top: 0;
+  }
+  .kind {
+    padding-top: 2px;
     color: var(--text-faint);
-    font: 500 10.5px/18px var(--font-sans);
-    letter-spacing: 0.06em;
+    font: 500 10px/14px var(--font-sans);
+    letter-spacing: 0.05em;
     text-transform: uppercase;
   }
-  .declared {
-    margin: 0 0 4px;
-    color: var(--text-muted);
-    font: 400 12px/18px var(--font-sans);
-  }
-  .result {
-    display: flex;
-    align-items: baseline;
-    gap: 6px;
-    margin: 0;
-    color: var(--text-muted);
-    font: 400 12.5px/18px var(--font-sans);
-  }
-  .result.ok {
-    color: var(--text-base);
-  }
-  .report-text {
-    max-height: 480px;
-    margin: 0;
-    padding: 14px 16px;
-    overflow: auto;
-    border: 1px solid var(--border-base);
-    border-radius: var(--radius-lg);
-    background: var(--bg-deep);
-    color: var(--text-base);
-    font: 400 12px/19px var(--font-mono);
-    white-space: pre-wrap;
-  }
-  /* A cited request with a proof row (F6b-2, A14 P1): hover lights its row, click opens it. */
-  .cite {
-    display: inline;
-    margin: 0;
-    padding: 0 2px;
-    border: 0;
-    border-bottom: 1px dotted var(--text-muted);
-    border-radius: 2px;
-    background: none;
-    color: inherit;
-    font: inherit;
-    cursor: pointer;
-  }
-  .cite.lit,
-  .cite:hover {
-    background: var(--bg-base);
-    border-bottom-color: var(--text-base);
-  }
-  .accepted-by {
-    margin: 0 0 10px;
-    color: var(--text-base);
-    font: 500 12.5px/18px var(--font-sans);
-  }
-  .accepted-by.by-you {
-    color: var(--state-fg-warning);
-  }
-  .folder {
-    margin: 0 0 8px;
-    color: var(--text-muted);
-    font-size: 11.5px;
-    overflow-wrap: anywhere;
-  }
-  .proofs-note {
-    margin: 0 0 10px;
-    padding: 8px 10px;
-    border: 1px dashed var(--border-base);
-    border-radius: 6px;
-    color: var(--text-muted);
-    font: 400 12px/18px var(--font-sans);
-    overflow-wrap: anywhere;
-  }
-  .proofs {
+  .marker > div {
     display: flex;
     flex-direction: column;
     gap: 6px;
-    margin: 0 0 10px;
-    padding: 0;
-    list-style: none;
-  }
-  .proof {
-    border: 1px solid var(--border-base);
-    border-radius: 6px;
-    background: var(--bg-deep);
-  }
-  .proof.absent {
-    border-style: dashed;
-    background: none;
-  }
-  .proof.lit {
-    border-color: var(--text-muted);
-    box-shadow: 0 0 0 1px var(--text-muted);
-  }
-  .proof-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 4px 10px;
-    width: 100%;
-    padding: 8px 10px;
-    border: 0;
-    background: none;
-    color: var(--text-base);
-    font: 400 12.5px/18px var(--font-sans);
-    text-align: left;
-    cursor: pointer;
-  }
-  .proof-row:disabled {
-    cursor: default;
-  }
-  .proof-row .req {
-    font-weight: 500;
-  }
-  .proof-row .pname {
-    flex: 1 1 auto;
     min-width: 0;
-    color: var(--text-muted);
-    font-size: 11.5px;
-    overflow-wrap: anywhere;
   }
-  .proof-row .size,
-  .proof-row .missing {
-    color: var(--text-muted);
-    font-size: 11.5px;
-  }
-  .proof-text {
-    max-height: 360px;
+  .declared {
     margin: 0;
-    padding: 10px 12px;
-    overflow: auto;
-    border-top: 1px solid var(--border-base);
+    color: var(--text-muted);
+    font: 400 12px/18px var(--font-sans);
+    text-wrap: pretty;
+  }
+  .result {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    margin: 0;
     color: var(--text-base);
-    font: 400 11.5px/18px var(--font-mono);
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
+    font: 400 13px/20px var(--font-sans);
+    text-wrap: pretty;
   }
-  .trace {
-    display: grid;
-    grid-template-columns: 140px minmax(0, 1fr);
-    gap: 10px 16px;
-    margin: 0;
-    font: 400 12.5px/19px var(--font-sans);
-  }
-  .trace dt {
+  .result.none {
     color: var(--text-faint);
-    font: 500 10.5px/19px var(--font-sans);
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
   }
-  .trace dd {
-    margin: 0;
-    min-width: 0;
-    color: var(--text-base);
-  }
-  .lines {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-  .lines li + li {
-    margin-top: 6px;
-  }
-  .line {
-    display: block;
-    color: var(--text-muted);
-  }
-  .contested {
+  .tick {
     display: flex;
-    align-items: baseline;
-    gap: 6px;
-    margin-top: 2px;
-    color: var(--state-fg-warning);
-    font: 400 12px/18px var(--font-sans);
-  }
-  .contested :global(svg) {
     flex: none;
-    align-self: center;
+    justify-content: center;
+    width: 13px;
+    padding-top: 3px;
+    color: var(--icon-base);
   }
-  .contested-requests {
-    margin-top: 6px;
-  }
-  .chip {
-    display: inline-flex;
-    align-items: center;
-    height: 20px;
-    margin-left: 8px;
-    padding: 0 8px;
-    border: 1px solid var(--border-base);
-    border-radius: 10px;
-    background: var(--bg-layer-01);
+  .cited {
     color: var(--text-muted);
-    font: 500 11px/16px var(--font-sans);
+    font: 400 12px/20px var(--font-mono);
     white-space: nowrap;
-    vertical-align: 1px;
   }
-  .withdrawal .rn {
-    display: inline-flex;
-    align-items: center;
-    color: var(--icon-muted);
-  }
-  .tag {
-    margin-left: 8px;
-    padding: 1px 6px;
-    border-radius: var(--radius-sm);
-    background: var(--bg-layer-02);
-    color: var(--text-muted);
-    font-size: 11px;
-  }
-  .history {
+  /* ── The withdraw dialog (P9) ────────────────────────────────────────── */
+  .copy,
+  .undo {
     margin: 0;
-    padding: 0;
-    list-style: none;
-    border: 1px solid var(--border-base);
-    border-radius: var(--radius-lg);
+    color: var(--text-muted);
+    font: 400 13px/20px var(--font-sans);
   }
-  .rev-row {
-    display: grid;
-    grid-template-columns: 28px 76px minmax(0, 1fr) 220px 64px;
-    gap: 12px;
-    padding: 9px 12px;
-    font: 400 12px/18px var(--font-sans);
+  .undo {
+    color: var(--text-faint);
+    font-size: 12px;
+    line-height: 18px;
+  }
+  .reason {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .reason-head {
+    display: flex;
+    justify-content: space-between;
     color: var(--text-base);
+    font: 500 12px/16px var(--font-sans);
   }
-  .rev-row + .rev-row {
-    border-top: 1px solid var(--border-muted);
-  }
-  .rev-row.shown {
-    background: var(--bg-layer-01);
-  }
-  .rn {
-    color: var(--text-muted);
-  }
-  .rwhen {
-    color: var(--text-muted);
-  }
-  .ropen {
-    text-align: right;
-  }
-  .copy {
-    margin: 0 0 14px;
-    color: var(--text-muted);
-    font: 400 12.5px/19px var(--font-sans);
-  }
-  .field-label {
-    display: block;
-    margin-bottom: 6px;
-    color: var(--text-base);
-    font: 530 12px/16px var(--font-sans);
+  .required {
+    color: var(--text-faint);
+    font-weight: 400;
   }
   textarea {
-    display: block;
     box-sizing: border-box;
     width: 100%;
-    padding: 9px 12px;
+    min-height: 84px;
+    padding: 10px 12px;
     border: 1px solid var(--border-strong);
     border-radius: var(--radius-md);
-    background: var(--bg-base);
+    background: var(--bg-deep);
     color: var(--text-base);
     font: 400 13px/20px var(--font-sans);
     resize: vertical;
-    margin-bottom: 10px;
   }
   textarea:focus-visible {
-    outline: 2px solid var(--border-focus);
-    outline-offset: 1px;
-  }
-
-  @container (max-width: 900px) {
-    .grid {
-      grid-template-columns: minmax(0, 1fr);
-      gap: 0;
-    }
-    .trace {
-      grid-template-columns: minmax(0, 1fr);
-      gap: 2px;
-    }
-    .trace dd {
-      margin-bottom: 10px;
-    }
-    /* Every cell placed by name: left to auto-placement, the text column landed in the
-       narrow last track and wrapped one word per line. */
-    .rev-row {
-      grid-template-columns: 24px minmax(0, 1fr) 56px;
-      grid-template-areas:
-        "rn when open"
-        ". what what"
-        ". by by";
-      row-gap: 2px;
-    }
-    .rn {
-      grid-area: rn;
-    }
-    .rwhen {
-      grid-area: when;
-    }
-    .rwhat {
-      grid-area: what;
-    }
-    .rby {
-      grid-area: by;
-    }
-    .ropen {
-      grid-area: open;
-    }
+    border-color: var(--border-focus);
+    outline: none;
   }
 </style>

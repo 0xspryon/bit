@@ -51,6 +51,7 @@ import {
   triageClaimKey,
   triagePendingDetail,
   type FindingDetailView,
+  type FindingObservationView,
   type StoredCitedRequest,
   type TriageCause,
   OBSERVATION_WRITE_FORMAT,
@@ -10994,17 +10995,20 @@ const makeStore = Effect.fnUntraced(function* () {
       findingId,
       revision,
     );
-    if (detail === undefined || detail.observations.length === 0) return detail;
-    const wanted = new Set(
-      detail.observations.map((each) => each.observationId),
-    );
+    if (detail === undefined) return detail;
+    // The intents it builds on list observations of their own (round findpage): the mark
+    // goes with an observation wherever the page names it.
+    const listed = [
+      ...detail.observations,
+      ...detail.builtOn.flatMap((each) => each.observations),
+    ];
+    if (listed.length === 0) return detail;
+    const wanted = new Set(listed.map((each) => each.observationId));
     const marks = new Map<
       string,
       NonNullable<NonNullable<Observation["triage"]>["contested"]>
     >();
-    for (const intentId of new Set(
-      detail.observations.map((each) => each.intentId),
-    ))
+    for (const intentId of new Set(listed.map((each) => each.intentId)))
       // A row that no longer decodes fails the page as every other finding read does: as a
       // DatabaseError, the one failure FindingOperations.findingDetail declares.
       for (const observation of yield* observationsForIntent(intentId).pipe(
@@ -11025,23 +11029,30 @@ const makeStore = Effect.fnUntraced(function* () {
       }
     if (marks.size === 0) return detail;
     // The requests come with F5's mark (F6a review 2, L1): no second read of the check.
+    const marked = (
+      observation: FindingObservationView,
+    ): FindingObservationView => {
+      const mark = marks.get(observation.observationId);
+      if (mark === undefined) return observation;
+      return {
+        ...observation,
+        contested: {
+          reason: mark.reason,
+          decidedBy: mark.decidedBy,
+          ...(mark.byAttemptId === undefined
+            ? {}
+            : { byAttemptId: mark.byAttemptId }),
+          requestIds: mark.requestIds ?? [],
+        },
+      };
+    };
     const view: FindingDetailView = {
       ...detail,
-      observations: detail.observations.map((observation) => {
-        const mark = marks.get(observation.observationId);
-        if (mark === undefined) return observation;
-        return {
-          ...observation,
-          contested: {
-            reason: mark.reason,
-            decidedBy: mark.decidedBy,
-            ...(mark.byAttemptId === undefined
-              ? {}
-              : { byAttemptId: mark.byAttemptId }),
-            requestIds: mark.requestIds ?? [],
-          },
-        };
-      }),
+      observations: detail.observations.map(marked),
+      builtOn: detail.builtOn.map((each) => ({
+        ...each,
+        observations: each.observations.map(marked),
+      })),
     };
     return view;
   });
