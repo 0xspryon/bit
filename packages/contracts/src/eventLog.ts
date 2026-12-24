@@ -75,6 +75,7 @@ export const EVENT_KIND_LABELS: Readonly<Record<string, string>> = {
   "plan.question.dismissed": "Planner question dismissed",
   "plan.note.sent": "Note sent to the planner",
   "plan.note.resolved": "Planner note resolved",
+  "plan.order.set": "Planner set the run order",
   "plan.attempt.steered": "Planner steered a worker",
   "plan.attempt.stopped": "Planner stopped a worker",
   "plan.draft.saved": "Planner draft saved",

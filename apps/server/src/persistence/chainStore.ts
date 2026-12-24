@@ -92,7 +92,10 @@ export const decodeRoundChain = Schema.decodeUnknownOption(RoundChainJson);
  *   already promoted or closed, or is the caller's own (fix 1, L5: one code per rule);
  * - `worker_stage` — a worker stage that did not draft or change the intent;
  * - `citation` — a closed draft cites no attempt, or one outside the goal;
- * - `worker_skills` — an intent names a worker skill the target does not offer (findings F3).
+ * - `worker_skills` — an intent names a worker skill the target does not offer (findings F3);
+ * - `unknown_intent`, `not_waiting`, `operators_intent` — `set_intent_order` and
+ *   `withdraw_intent` (round intentorder): an id that is no intent of the goal, an intent
+ *   that does not wait to start, and one the operator put there.
  */
 export class ChainWriteRefused extends Schema.TaggedError<ChainWriteRefused>()(
   "ChainWriteRefused",
@@ -109,6 +112,9 @@ export class ChainWriteRefused extends Schema.TaggedError<ChainWriteRefused>()(
       "worker_stage",
       "citation",
       "worker_skills",
+      "unknown_intent",
+      "not_waiting",
+      "operators_intent",
     ]),
     detail: Schema.String,
   },

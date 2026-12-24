@@ -767,6 +767,22 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
         outcome: outcome === "" ? null : outcome,
       };
     }
+    case "plan.order.set": {
+      const listed = (event.payload as { intentIds?: unknown } | null)
+        ?.intentIds;
+      const count = Array.isArray(listed) ? listed.length : 0;
+      const reason = text(event.payload, "reason");
+      return {
+        ...base,
+        kind: "plan.order.set",
+        headline: count === 0 ? "Run order cleared" : "Run order set",
+        body:
+          count === 0
+            ? `The main agent cleared the order: waiting intents start oldest first. ${reason}`
+            : `The main agent set which ${count === 1 ? "waiting intent starts" : `${String(count)} waiting intents start`} first: ${reason}`,
+        outcome: null,
+      };
+    }
     case "intent.released": {
       const held = text(event.payload, "attemptStatus");
       const attempt = text(event.payload, "claimedByAttemptId");

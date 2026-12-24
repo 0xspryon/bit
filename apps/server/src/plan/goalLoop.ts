@@ -33,10 +33,24 @@
  * refused by name, never moved elsewhere. Two caps hold at once: at most the goal's "Run at
  * most" of its intents, and at most the target's "Run at most (whole target)" across all its
  * goals (goal port W1). An intent counts from its claim until its chain lets it go, so a
- * handoff summary counts. Oldest first across the target's goals. A refused start is recorded
+ * handoff summary counts. A refused start is recorded
  * on the intent (once while its sentence does not change) and retried on the next check; a
  * start refused because the target filled meanwhile (`target_at_capacity`, an operator's Run)
  * ends the check unrecorded: the intent is only waiting.
+ *
+ * **Which intent goes next** (round intentorder). Between goals: a free slot is the turn of
+ * the goal whose waiting intent is the oldest. Within it: the first of that goal's run order
+ * (`dispatchableIntents`) — what its pause held, then the list its planner saved with
+ * `set_intent_order`, then the rest oldest first. Each check reads the order again, and
+ * nothing waits for a round: when an intent ends, the next one starts by the order saved
+ * last. An intent whose start is refused passes, and the goal's next turn takes the one
+ * behind it.
+ *
+ * A list moves a goal's own intents about and nothing else: when a younger intent starts on
+ * the turn an older one earned, the older one takes over the younger one's turn
+ * (`handTurn`). So the target's slots go round its goals exactly as they would with no list
+ * saved. Without that, an old intent ordered last would keep its goal at the front of the
+ * target's queue for as long as it waited.
  *
  * **A check is per target** (goal port W1, B1 review L2): it walks every goal of the target,
  * since they share its cap. It runs when an intent becomes open, when a run of the target
@@ -65,7 +79,7 @@
 import { Context, Effect, FiberMap, Layer, PubSub } from "effect";
 
 import { FleetStore } from "../persistence/fleet";
-import type { PauseHeld } from "../persistence/goalLoopStore";
+import type { WaitingIntent } from "../persistence/goalLoopStore";
 import { TargetStores } from "../persistence/targetStores";
 import { RunSupervisor } from "../run/supervisor";
 import { LoopSignals, type LoopSignal } from "../run/steering";
@@ -546,12 +560,10 @@ export class GoalLoop extends Context.Service<
             });
             yield* retryWakes(targetId, wakeWaits);
             if (!room || targetSlots <= 0) return;
-            const waiting: {
-              readonly goalId: string;
-              readonly intentId: string;
-              readonly createdAt: number;
-              readonly resume?: PauseHeld | undefined;
-            }[] = [];
+            /** Each goal's waiting intents in the order it starts them. */
+            const lines = new Map<string, WaitingIntent[]>();
+            /** Every waiting intent's turn, and whose it is now. */
+            const turns: { goalId: string; at: number; owner: string }[] = [];
             for (const [goalId] of caps) {
               const slots = goalSlots.get(goalId) ?? 0;
               if (slots <= 0) continue;
@@ -560,20 +572,29 @@ export class GoalLoop extends Context.Service<
                   store.dispatchableIntents(goalId),
                 ),
               );
-              for (const intent of intents)
-                if (!heldOnly.has(goalId) || intent.resume !== undefined)
-                  waiting.push({ goalId, ...intent });
+              const line = intents.filter(
+                (intent) =>
+                  !busy.all.has(intent.intentId) &&
+                  (!heldOnly.has(goalId) || intent.resume !== undefined),
+              );
+              lines.set(goalId, line);
+              for (const intent of line)
+                turns.push({
+                  goalId,
+                  at: intent.turnAt,
+                  owner: intent.intentId,
+                });
             }
-            // Oldest first across the target's goals: they share its cap.
-            waiting.sort(
-              (a, b) =>
-                a.createdAt - b.createdAt ||
-                a.intentId.localeCompare(b.intentId),
-            );
-            for (const { goalId, intentId, resume } of waiting) {
+            // The goals' turns at the cap they share, oldest waiting intent first; each
+            // turn starts its goal's next intent in that goal's own run order.
+            turns.sort((a, b) => a.at - b.at || a.owner.localeCompare(b.owner));
+            for (const turn of turns) {
               if (targetSlots <= 0) return;
+              const { goalId } = turn;
               if ((goalSlots.get(goalId) ?? 0) <= 0) continue;
-              if (busy.all.has(intentId)) continue;
+              const next = lines.get(goalId)?.shift();
+              if (next === undefined) continue;
+              const { intentId, resume } = next;
               const placement = {
                 ...placed,
                 intentId,
@@ -595,6 +616,17 @@ export class GoalLoop extends Context.Service<
                 goalSlots.set(goalId, (goalSlots.get(goalId) ?? 0) - 1);
                 busy.all.add(intentId);
                 lastRefusal.delete(`intent:${targetId}/${intentId}`);
+                // Started on another's turn: that one stands for this one's from now on.
+                const { owner } = turn;
+                const own = turns.find((each) => each.owner === intentId);
+                if (own !== undefined && own !== turn) {
+                  own.owner = owner;
+                  yield* Effect.scoped(
+                    Effect.flatMap(stores.open(targetId), (store) =>
+                      store.handTurn(owner, own.at),
+                    ),
+                  );
+                }
                 yield* Effect.logInfo(
                   "the goal loop started an intent's first worker",
                   {

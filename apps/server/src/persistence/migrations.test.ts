@@ -376,6 +376,7 @@ describe("a fresh database", () => {
       "import_sessions",
       "intent_anchors",
       "intent_nodes",
+      "intent_orders",
       "intent_skills",
       "intents",
       "observation_assets",
@@ -1536,6 +1537,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [60, "dimension_nodes"],
       [61, "observation_placements"],
       [62, "goal_definition"],
+      [63, "intent_order"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -3538,6 +3540,8 @@ describe("0032: the operator's skills, and the skills an intent's workers get (f
         kind: "exploration",
         statement: null,
         fact_id: null,
+        // 0063 gives no intent a turn of its own.
+        turn_at: null,
       })),
     );
     expect(after.counts).toEqual([
@@ -6539,6 +6543,66 @@ describe("0062: a goal's definition (round goaldef)", () => {
         negative_criterion: null,
         end_basis: null,
       },
+    ]);
+    expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
+    expect(after.keys).toEqual([]);
+  });
+});
+
+describe("0063: the order a goal's waiting intents start in (round intentorder)", () => {
+  test("upgrading a 0062 database: no goal has an order and no intent a turn of its own; one list per goal, each naming a goal and a round that exist", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 63,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g', 't', 'Running', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at)
+          VALUES ('i-1', 'g', 't', 'Is it single use?', 2)`;
+        yield* sql`INSERT INTO planner_rounds (id, goal_id, target_id, write_fence,
+            started_at, started_at_sequence, status, budget)
+          VALUES ('r-1', 'g', 't', 0, 3, 0, 'running', 4)`;
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const save = (goalId: string, roundId: string) =>
+          Effect.result(
+            sql`INSERT INTO intent_orders (goal_id, intent_ids, reason, round_id, saved_at)
+              VALUES (${goalId}, '["i-1"]', 'It decides the rest.', ${roundId}, 4)`,
+          ).pipe(Effect.map((result) => result._tag));
+        const orders = yield* sql`SELECT * FROM intent_orders`;
+        return {
+          orders,
+          intents: yield* sql`SELECT id, status, turn_at FROM intents`,
+          noGoal: yield* save("nope", "r-1"),
+          noRound: yield* save("g", "nope"),
+          first: yield* save("g", "r-1"),
+          second: yield* save("g", "r-1"),
+          integrity: yield* sql<{
+            integrity_check: string;
+          }>`PRAGMA integrity_check`,
+          keys: yield* sql.unsafe("PRAGMA foreign_key_check"),
+        };
+      }),
+    );
+    expect(after.orders).toEqual([]);
+    expect(after.intents).toEqual([
+      { id: "i-1", status: "open", turn_at: null },
+    ]);
+    expect([after.noGoal, after.noRound, after.first, after.second]).toEqual([
+      "Failure",
+      "Failure",
+      "Success",
+      "Failure",
     ]);
     expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
     expect(after.keys).toEqual([]);
