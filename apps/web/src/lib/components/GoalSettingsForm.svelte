@@ -1,4 +1,6 @@
 <script lang="ts">
+  import type { Snippet } from "svelte";
+
   import { resolvePill, type DefinitionAction } from "../modelPill";
   /**
    * The goal settings sections (A9 H6, A10 T1): **one component for a goal's Settings tab and
@@ -58,7 +60,7 @@
     onreload,
     onedit,
     ondefinition,
-    targetMax,
+    targetLimit,
     dirty = $bindable(false),
   }: {
     /** The record as last saved. */
@@ -70,10 +72,10 @@
     /** The server's configured ceiling on a rendered briefing, once read. */
     briefingCeilingChars: number | undefined;
     /**
-     * The target's "Run at most (whole target)" (goal port W1), said beside the goal's own;
-     * absent where it is shown and set elsewhere on the page.
+     * The target's "Run at most (whole target)" (goal port W1), said under the goal's own, whose
+     * number in the field it is given; absent where it is shown and set elsewhere on the page.
      */
-    targetMax?: number | undefined;
+    targetLimit?: Snippet<[number]> | undefined;
     saving: boolean;
     /** The server's warnings for {@link settings} (`warnings` on the view it answered). */
     serverWarnings?: readonly SettingsProblem[] | undefined;
@@ -796,12 +798,7 @@
             edit({ maxConcurrent: event.currentTarget.valueAsNumber })}
         />
         <span class="unit">intents at once</span>
-        {#if targetMax !== undefined}
-          <p class="applies target-max">
-            And at most {targetMax} at once across all this target's goals: Run at
-            most (whole target), in Target settings › Goal defaults.
-          </p>
-        {/if}
+        {@render targetLimit?.(draft.maxConcurrent)}
         {@render fieldProblems("maxConcurrent")}
       </div>
     </div>
@@ -938,11 +935,6 @@
   .follow:focus-visible {
     outline: 2px solid var(--border-focus, currentColor);
     outline-offset: 2px;
-  }
-  /* Under the goal's own Run at most, a line of its own (goal port W1). */
-  .target-max {
-    flex-basis: 100%;
-    margin: 0;
   }
   .control {
     display: flex;

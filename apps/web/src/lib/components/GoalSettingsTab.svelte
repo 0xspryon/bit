@@ -24,6 +24,7 @@
   import ConfirmAction from "./ConfirmAction.svelte";
   import GoalReadsFrom from "./GoalReadsFrom.svelte";
   import GoalSettingsForm from "./GoalSettingsForm.svelte";
+  import TargetRunLimitNote from "./TargetRunLimitNote.svelte";
   import { IconCopy, IconWarning } from "../icons";
   import type { App } from "../app.svelte";
 
@@ -187,7 +188,6 @@
         settings={view.settings}
         definitions={view.definitions}
         briefingCeilingChars={settingsState.briefingCeiling}
-        targetMax={view.targetMaxConcurrent}
         instances={app.harnesses}
         {editable}
         saving={settingsState.saving}
@@ -211,7 +211,16 @@
             settingsState.acknowledge();
           }
         }}
-      />
+      >
+        {#snippet targetLimit(goalMax)}
+          <TargetRunLimitNote
+            {app}
+            targetMax={view.targetMaxConcurrent}
+            {goalMax}
+            {editable}
+          />
+        {/snippet}
+      </GoalSettingsForm>
     {/key}
   {/if}
 </div>

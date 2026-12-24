@@ -1149,6 +1149,75 @@ describe("a goal's Settings tab (H6)", () => {
     );
   });
 
+  test("a goal's Run at most above the target's says it is held back, and raises the target's from there without losing the draft (round runlimit)", async () => {
+    const { app, fake } = await open([COUPON], {
+      goal: "goal_coupon",
+      tab: "settings",
+    });
+    const note = (): Element => {
+      const found = document.querySelector(".target-max");
+      if (found === null) throw new Error("no note");
+      return found;
+    };
+    const input = document.getElementById(
+      "settings-max-concurrent",
+    ) as HTMLInputElement | null;
+    if (input === null) throw new Error("no field");
+    const type = async (value: string): Promise<void> => {
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+    };
+    // Not above it: no warning, no button; the words lead to the setting.
+    expect(note().classList.contains("held-back")).toBe(false);
+    expect(note().querySelector("button")).toBeNull();
+    expect(note().querySelector("a")?.getAttribute("href")).toBe(
+      "/t/acme-corp/settings/goal-defaults",
+    );
+    await type("2");
+    expect(note().classList.contains("held-back")).toBe(true);
+    expect(text(note())).toStartWith(
+      "The target's limit holds this back: at most 1 at once across all this target's goals, whatever is set here.",
+    );
+    // A number no limit can take is not offered.
+    await type("99");
+    expect(note().querySelector("button")).toBeNull();
+    await type("2");
+    fake.onSaveTargetRunLimit = () =>
+      refused(
+        new GoalSettingsInvalid({
+          record: "target",
+          problems: [],
+          detail: "It could not be saved.",
+        }),
+      );
+    click(button("Raise the target's limit to 2"));
+    await settle();
+    expect(text(note().querySelector('[role="alert"]') ?? undefined)).toBe(
+      "It could not be saved.",
+    );
+    fake.onSaveTargetRunLimit = (_b, targetId, maxConcurrent) =>
+      ok({ targetId, maxConcurrent, updatedAt: NOW });
+    click(button("Raise the target's limit to 2"));
+    await settle();
+    expect(
+      fake.calls
+        .filter((call) => call.method === "saveTargetRunLimit")
+        .at(-1)
+        ?.args.slice(1),
+    ).toEqual(["acme-corp", 2]);
+    expect(note().classList.contains("held-back")).toBe(false);
+    expect(text(note())).toStartWith("And at most 2 at once");
+    // The goal's own number is still the operator's unsaved one, and nothing else was saved.
+    expect(input.isConnected && input.value).toBe("2");
+    expect(document.activeElement?.id).toBe("settings-max-concurrent");
+    expect(text()).toContain("Unsaved changes");
+    expect(fake.calls.some((call) => call.method === "saveGoalSettings")).toBe(
+      false,
+    );
+    expect(app.goalSettings.goal?.targetMaxConcurrent).toBe(2);
+  });
+
   test("adding a challenger and saving sends the chain with the main agent last", async () => {
     const { fake } = await open([COUPON], {
       goal: "goal_coupon",
