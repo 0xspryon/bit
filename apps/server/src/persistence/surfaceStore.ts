@@ -1825,9 +1825,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
       const placed = Option.isSome(stored)
         ? yield* inTx(selectPlacement(stored.value.id))
         : Option.none<NodeRow>();
-      const grpcChainOf = Effect.fnUntraced(function* (
-        operation: OperationIdentity,
-      ) {
+      const grpcChainOf = (operation: OperationIdentity): SurfaceNodeStep[] => {
         return [
           hostStep,
           ...(operation.prefix === ""
@@ -1839,7 +1837,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
             key: step.key,
           })),
         ];
-      });
+      };
       // A declared gRPC method is the whole endpoint: the write hangs the asset on it
       // (`placeOne`), re-hanging one that hung on its plain REST chain, so that REST chain
       // is no node the call can name (ptree measurement 2). One already on a gRPC method
@@ -1856,7 +1854,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
         (grpc === undefined || placed.value.protocol === "grpc")
           ? tree.chainOf(placed.value.id).map(stepOf)
           : grpc !== undefined
-            ? yield* grpcChainOf(grpc)
+            ? grpcChainOf(grpc)
             : link.identity.kind === "host" ||
                 link.identity.path === null ||
                 link.identity.method === null
@@ -1879,7 +1877,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
           operation.protocol === "grpc"
             ? operation === grpc
               ? own
-              : yield* grpcChainOf(operation)
+              : grpcChainOf(operation)
             : [
                 ...own,
                 ...operation.steps.map((step): SurfaceNodeStep => ({

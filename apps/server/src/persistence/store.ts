@@ -1906,7 +1906,9 @@ export const storedRequests = (
  * cites — needs no row but its own (round graphids).
  */
 const bareClaim = (input: RecordObservationInput): RecordObservationInput => {
-  const { assets: _assets, node: _node, ...rest } = input;
+  const rest = { ...input };
+  delete rest.assets;
+  delete rest.node;
   return {
     ...rest,
     addressesDimensions: [],

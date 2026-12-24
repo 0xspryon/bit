@@ -1654,7 +1654,7 @@ describe("a verdict the store refuses to record (triage-stuck, 2026-12-24)", () 
     }
     if (begun.success._tag !== "started") throw new Error(begun.success._tag);
     const triageId = begun.success.triageId;
-    const answer = await each.check(triageId, "att-1");
+    await each.check(triageId, "att-1");
     const row = await each.inStore((store) => store.triage(triageId));
     const checking = await each.runtime.runPromise(
       Effect.map(Triage, (triage) => triage.checking(triageId)),
@@ -1679,9 +1679,8 @@ describe("a verdict the store refuses to record (triage-stuck, 2026-12-24)", () 
     }
     const triageId = first.success.triageId;
     await each.check(triageId, "att-1");
-    const again = await begin();
-    const second = await each.check(triageId, "att-1");
-    const row = await each.inStore((store) => store.triage(triageId));
+    await begin();
+    await each.check(triageId, "att-1");
     expect(each.recorder.created).toHaveLength(1);
     await each.runtime.dispose();
   });
@@ -1710,7 +1709,7 @@ describe("a verdict the store refuses to record (triage-stuck, 2026-12-24)", () 
     const read = async (id: string) =>
       (await each.inStore((store) => store.triage(id)))?.status;
     // The operator's two ways out of a claim that waits.
-    const mark = await each.inStore((store) =>
+    await each.inStore((store) =>
       Effect.result(
         store.resolvePendingTriage(stuck, {
           status: "valid",
@@ -1719,7 +1718,7 @@ describe("a verdict the store refuses to record (triage-stuck, 2026-12-24)", () 
         }),
       ),
     );
-    const again = await each.inStore((store) =>
+    await each.inStore((store) =>
       Effect.result(store.recordRetriageRequested(stuck)),
     );
     expect({
