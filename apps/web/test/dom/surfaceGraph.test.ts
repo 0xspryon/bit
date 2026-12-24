@@ -2339,6 +2339,40 @@ describe("only the assets read fails (round display)", () => {
     expect(text(`.row[data-node="n_host"] .host-assets`)).toBe("6 assets");
   });
 
+  test("in one goal's view, a Refresh whose assets fail keeps that goal's counts too (review 1, L2)", async () => {
+    const { app, fake } = await showEstate();
+    expect(app.surfaceGraph.wholeTarget).toBe(false);
+    const before = fake.countOf("goalSurface");
+    fake.onAssets = busy;
+    click(button("Refresh"));
+    await settle();
+    await settle();
+    expect(all(".refresh-bar")).toHaveLength(1);
+    // Its new counts are not even asked for: they would stand over the old tree.
+    expect(fake.countOf("goalSurface")).toBe(before);
+  });
+
+  test("a first read from an earlier visit does not land over this one's (review 1, L4)", async () => {
+    const { app, fake } = await showEstate();
+    const graph = app.surfaceGraph;
+    const release = fake.holdOne("assets");
+    graph.clear();
+    graph.arrive("acme-corp", {});
+    await settle();
+    // Away and back while that read is out; the second visit's read answers first.
+    graph.clear();
+    graph.arrive("acme-corp", {});
+    await settle();
+    await settle();
+    expect(tallies()).toEqual(["In scope 4", "Excluded 2", "Not covered 1"]);
+    fake.onAssets = busy;
+    release();
+    await settle();
+    await settle();
+    expect(tallies()).toEqual(["In scope 4", "Excluded 2", "Not covered 1"]);
+    expect(document.querySelector(".assets-bar")).toBeNull();
+  });
+
   test("the live re-read brings them too, and takes the bar with it", async () => {
     let fail = true;
     const { app } = await showEstate((fake, estate) => {
@@ -2685,8 +2719,9 @@ describe("the asset counts are live (round estate, UAT item 1)", () => {
     expect(tallies()).toEqual(["In scope 5", "Excluded 2", "Not covered 1"]);
   });
 
-  test("a read that fails keeps the numbers on screen", async () => {
-    const { fake, clock, estate } = await showEstate();
+  test("a read that fails keeps the numbers on screen and says so, until one succeeds (round display, review 1 L1, L3)", async () => {
+    const { app, fake, clock, estate } = await showEstate();
+    const answers = fake.onAssets;
     fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
     await settle();
     oneMore(estate);
@@ -2710,6 +2745,34 @@ describe("the asset counts are live (round estate, UAT item 1)", () => {
     expect(tallies()).toEqual(["In scope 4", "Excluded 2", "Not covered 1"]);
     expect(text(`.row[data-node="n_host"] .host-assets`)).toBe("6 assets");
     expect(document.querySelector(".failed")).toBeNull();
+    expect(all(".refresh-bar")).toHaveLength(1);
+    expect(text(".refresh-bar")).toContain(
+      "Refresh didn't work: bit's server answered 409. Busy. The tree below is from the last read.",
+    );
+
+    fake.onAssets = answers;
+    await app.surfaceGraph.assetsMoved();
+    await settle();
     expect(document.querySelector(".refresh-bar")).toBeNull();
+    expect(tallies()).toEqual(["In scope 5", "Excluded 2", "Not covered 1"]);
+  });
+
+  test("a live re-read that began before a Refresh does not land over it", async () => {
+    const { app, fake, estate } = await showEstate();
+    const old = [...estate.assets];
+    const release = fake.holdOne("assets");
+    const late = app.surfaceGraph.assetsMoved();
+    await settle();
+    oneMore(estate);
+    click(button("Refresh"));
+    await settle();
+    await settle();
+    expect(tallies()).toEqual(["In scope 5", "Excluded 2", "Not covered 1"]);
+    // The earlier read answers last, with what was true when it was asked.
+    fake.onAssets = () => ok({ assets: old });
+    release();
+    await late;
+    await settle();
+    expect(tallies()).toEqual(["In scope 5", "Excluded 2", "Not covered 1"]);
   });
 });
