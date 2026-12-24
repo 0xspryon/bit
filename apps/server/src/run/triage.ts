@@ -1017,7 +1017,7 @@ export const triageLayer = (options?: {
             const told = new Set<string>();
             // The newest first: of a claim and its resent copy, both left running, the copy
             // is recorded and the claim is then closed beside it (round graphids, R1-L2).
-            for (const triageId of left.running.toReversed())
+            for (const triageId of [...left.running].reverse())
               yield* Effect.gen(function* () {
                 const row = yield* withStore(targetId, (store) =>
                   store.triage(triageId),
