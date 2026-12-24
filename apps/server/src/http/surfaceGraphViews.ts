@@ -1,11 +1,12 @@
 /**
  * The Surface graph page's node read (SGP): what one goal has recorded on one node, built
- * from the reads bit's agents already make. Nothing here counts, scores or derives anything
- * of its own:
+ * from the reads bit's agents already make and the page's own counts. Nothing here counts,
+ * scores or derives anything of its own:
  *
  * - **observations** are the node read's (`nodeObservations`, `ancestors: false`) — the one
  *   query `read_node_observations` runs, so the goals the goal reads (ST4) are in it and a
- *   dismissed observation is not — each filled in from its goal's own `observationsForGoal`;
+ *   dismissed observation is not — and the positives the page counts here
+ *   (`surfaceCounts`), each filled in from its goal's own `observationsForGoal`;
  * - **questions** are the briefing's own derivation, `openQuestionsOf`, over each readable
  *   goal's four reads (what `list_open_questions` and `read_observation` run), kept where
  *   the question is about this node and still open — "not answered with evidence", which
@@ -38,6 +39,7 @@ const isUnfinished = (status: string): status is Unfinished =>
  */
 export const surfaceNodeRecords = (
   store: ObservationStore["Service"],
+  targetId: string,
   goalId: string,
   path: string,
 ) =>
@@ -55,6 +57,11 @@ export const surfaceNodeRecords = (
     const titleOf = (id: string) => titles.get(id) ?? id;
 
     const onNode = new Set(found.rows.map((row) => row.observationId));
+    // A positive with no placement counts on the lowest node above everything it tested,
+    // which it need not have tested itself: what the row counts, the sheet lists.
+    const { places } = yield* store.surfaceCounts(targetId, goalId);
+    for (const [observationId, place] of places)
+      if (place === nodePath) onNode.add(observationId);
     const observations: SurfaceNodeObservation[] = [];
     const questions: SurfaceNodeQuestion[] = [];
     for (const each of readable) {

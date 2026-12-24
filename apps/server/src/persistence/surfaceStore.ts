@@ -70,6 +70,7 @@ import {
   type ObservationAssetRelation,
   type OperationIdentity,
   type SurfaceNodeStep,
+  type SurfaceNodeCounts,
   type SurfaceNodeView,
   type SurfaceStructureNode,
 } from "@bit/contracts";
@@ -264,11 +265,25 @@ export interface NodeObservations {
   }[];
 }
 
+/** One place of the tree whose segments a butler judges ({@link SurfaceOperations.mergePlaces}). */
+export interface MergePlace {
+  /** The path of the node the segments are under. */
+  readonly parent: string;
+  /** Its literal segments, as a request sent them. */
+  readonly segments: readonly string[];
+  /** The templates already there, `{id}`. */
+  readonly templates: readonly string[];
+  /** When the newest of the segments was made a node. */
+  readonly newest: number;
+}
+
 interface LoadedTree {
   readonly nodes: ReadonlyMap<string, LoadedNode>;
   readonly children: ReadonlyMap<string, readonly LoadedNode[]>;
   readonly hosts: readonly LoadedNode[];
   readonly assets: readonly LoadedAsset[];
+  /** The segment rules: by parent, the node each raw path segment falls to there. */
+  readonly rules: ReadonlyMap<string, ReadonlyMap<string, string>>;
   /** From the host down to the node, the node included. */
   readonly chainOf: (nodeId: string) => readonly LoadedNode[];
   readonly pathOf: (nodeId: string) => string;
@@ -324,6 +339,80 @@ export const nearestPaths = (
     )
     .slice(0, limit)
     .map((entry) => entry.path);
+};
+
+/** The REST namespaces under a parent. */
+const namespacesUnder = (
+  tree: LoadedTree,
+  parentId: string,
+): readonly LoadedNode[] =>
+  (tree.children.get(parentId) ?? []).filter(
+    (child) => child.level === "namespace" && child.protocol === "rest",
+  );
+
+/**
+ * The child one raw path segment falls to under a parent, or undefined when none holds it:
+ * what `ensureRestNamespaces` writes by, read from a loaded tree — the child of exactly that
+ * segment, its rule, else the parent's id template for an id-like one. Saving and every
+ * lookup of a path read a segment by this one order (round graphids).
+ */
+const segmentChild = (
+  tree: LoadedTree,
+  parentId: string,
+  segment: string,
+): LoadedNode | undefined => {
+  const { key, inferred } = segmentKeyOf(segment);
+  const children = namespacesUnder(tree, parentId);
+  return (
+    children.find((child) => child.key === `/${segment}`) ??
+    tree.nodes.get(tree.rules.get(parentId)?.get(segment) ?? "") ??
+    (inferred ? children.find((child) => child.inferred) : undefined) ??
+    children.find((child) => child.key === key)
+  );
+};
+
+/** `METHOD host:port/path …`, cut into its method, host, REST path and what follows. */
+const PATH_PARTS = /^([A-Z][A-Z-]* )?([^\s/]+)(\/\S*)?( .*)?$/u;
+
+/**
+ * A path as the tree spells it now (round graphids): its REST segments walked from the host
+ * as {@link segmentChild} saves them, so an id as a request sent it, and a path from before
+ * a merge, name the node that holds them today. A `{name}` no child has names the one
+ * template at its place; with several there, `several` lists them, since the name does not
+ * say which. From the first segment nothing holds, the rest is spelled as it would be saved.
+ */
+const pathAsKept = (
+  tree: LoadedTree,
+  wanted: string,
+): { readonly path: string; readonly several?: readonly string[] } => {
+  const parts = PATH_PARTS.exec(wanted);
+  const [, method = "", hostKey = "", path, after = ""] = parts ?? [];
+  const host = tree.hosts.find((each) => each.key === hostKey);
+  if (host === undefined || path === undefined) return { path: wanted };
+  const keys: string[] = [];
+  let at: string | undefined = host.id;
+  for (const segment of pathSegments(path)) {
+    let child: LoadedNode | undefined =
+      at === undefined ? undefined : segmentChild(tree, at, segment);
+    if (
+      at !== undefined &&
+      child === undefined &&
+      isTemplateKey(`/${segment}`)
+    ) {
+      const templates: readonly LoadedNode[] = namespacesUnder(tree, at).filter(
+        (each) => isTemplateKey(each.key),
+      );
+      if (templates.length > 1)
+        return {
+          path: wanted,
+          several: templates.map((each) => tree.pathOf(each.id)).sort(),
+        };
+      child = templates[0];
+    }
+    at = child?.id;
+    keys.push(child?.key ?? segmentKeyOf(segment).key);
+  }
+  return { path: `${method}${hostKey}${keys.join("")}${after}` };
 };
 
 /** A path as it is matched: trimmed, runs of whitespace as one space. */
@@ -521,6 +610,20 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
            ORDER BY p.asset_id`,
   });
 
+  const selectTargetRules = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: Schema.Struct({
+      parent_id: Schema.String,
+      segment: Schema.String,
+      node_id: Schema.String,
+    }),
+    execute: (targetId) =>
+      sql`SELECT r.parent_id AS parent_id, r.segment AS segment, r.node_id AS node_id
+            FROM surface_segment_rules r
+            JOIN surface_nodes n ON n.id = r.parent_id
+           WHERE n.target_id = ${targetId}`,
+  });
+
   const readableGoalIds = deps.readableGoals;
 
   /**
@@ -595,6 +698,46 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
             JOIN intents i ON i.id = o.intent_id
            WHERE i.goal_id IN ${sql.in(goalIds)} AND d.node_id IS NOT NULL
            GROUP BY d.node_id`,
+  });
+
+  /** The positives of some goals that still count, each with the node it was placed on. */
+  const selectPositives = SqlSchema.findAll({
+    Request: Schema.Array(Schema.String),
+    Result: Schema.Struct({
+      observation_id: Schema.String,
+      node_id: Schema.NullOr(Schema.String),
+    }),
+    execute: (goalIds) =>
+      sql`SELECT o.id AS observation_id, p.node_id AS node_id
+            FROM counted_observations o
+            JOIN intents i ON i.id = o.intent_id
+            LEFT JOIN observation_placements p ON p.observation_id = o.id
+           WHERE i.goal_id IN ${sql.in(goalIds)} AND o.outcome = 'positive'`,
+  });
+
+  /** What each unplaced positive of some goals tested: one row per (observation, node). */
+  const selectUnplacedPositiveNodes = SqlSchema.findAll({
+    Request: Schema.Array(Schema.String),
+    Result: Schema.Struct({
+      observation_id: Schema.String,
+      node_id: Schema.String,
+    }),
+    execute: (goalIds) =>
+      sql`SELECT DISTINCT n.observation_id AS observation_id, n.node_id AS node_id
+            FROM observation_nodes n
+            JOIN counted_observations o ON o.id = n.observation_id
+            JOIN intents i ON i.id = o.intent_id
+           WHERE i.goal_id IN ${sql.in(goalIds)} AND o.outcome = 'positive'
+             AND n.relation = 'tested'
+             AND NOT EXISTS (SELECT 1 FROM observation_placements p
+                              WHERE p.observation_id = o.id)`,
+  });
+
+  const selectTargetGoalIds = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: Schema.Struct({ id: Schema.String }),
+    execute: (targetId) =>
+      sql`SELECT id FROM goals WHERE target_id = ${targetId}`,
   });
 
   /** The nodes a goal's intents name, with each intent's status, in each intent's order. */
@@ -787,6 +930,17 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
   }) {
     let parentId = input.hostNodeId;
     for (const segment of pathSegments(input.path)) {
+      const exact = yield* inTx(
+        selectChild({
+          targetId: input.targetId,
+          parentId,
+          key: `/${segment}`,
+        }),
+      );
+      if (Option.isSome(exact)) {
+        parentId = exact.value.id;
+        continue;
+      }
       const rule = yield* inTx(selectRule({ parentId, segment }));
       if (Option.isSome(rule)) {
         parentId = rule.value.node_id;
@@ -1611,38 +1765,25 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
    * (an operator's rule, the parent's inferred template for an id-like segment, a child by
    * key), with a new literal or template from the first segment nothing holds yet.
    */
-  const namespaceStepsOf = Effect.fnUntraced(function* (
+  const namespaceStepsOf = (
     tree: LoadedTree,
     hostId: string | undefined,
     path: string,
-  ) {
-    const steps: SurfaceNodeStep[] = [];
+  ): readonly SurfaceNodeStep[] => {
     let at = hostId;
-    for (const segment of pathSegments(path)) {
-      const { key, inferred } = segmentKeyOf(segment);
-      if (at !== undefined) {
-        const rule = yield* inTx(selectRule({ parentId: at, segment }));
-        const ruled = Option.isSome(rule)
-          ? tree.nodes.get(rule.value.node_id)
-          : undefined;
-        const template = inferred
-          ? (tree.children.get(at) ?? []).find((child) => child.inferred)
-          : undefined;
-        const existing =
-          ruled ??
-          template ??
-          (tree.children.get(at) ?? []).find((child) => child.key === key);
-        if (existing !== undefined) {
-          steps.push(stepOf(existing));
-          at = existing.id;
-          continue;
-        }
-        at = undefined;
-      }
-      steps.push({ level: "namespace", protocol: "rest", key });
-    }
-    return steps;
-  });
+    return pathSegments(path).map((segment) => {
+      const existing =
+        at === undefined ? undefined : segmentChild(tree, at, segment);
+      at = existing?.id;
+      return existing === undefined
+        ? {
+            level: "namespace",
+            protocol: "rest",
+            key: segmentKeyOf(segment).key,
+          }
+        : stepOf(existing);
+    });
+  };
 
   /**
    * The paths of every node on the way to what one observation's asset links are recorded
@@ -1684,21 +1825,19 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
       const placed = Option.isSome(stored)
         ? yield* inTx(selectPlacement(stored.value.id))
         : Option.none<NodeRow>();
-      const grpcChainOf = Effect.fnUntraced(function* (
-        operation: OperationIdentity,
-      ) {
+      const grpcChainOf = (operation: OperationIdentity): SurfaceNodeStep[] => {
         return [
           hostStep,
           ...(operation.prefix === ""
             ? []
-            : yield* namespaceStepsOf(tree, hostId, operation.prefix)),
+            : namespaceStepsOf(tree, hostId, operation.prefix)),
           ...operation.steps.map((step): SurfaceNodeStep => ({
             level: step.level,
             protocol: operation.protocol,
             key: step.key,
           })),
         ];
-      });
+      };
       // A declared gRPC method is the whole endpoint: the write hangs the asset on it
       // (`placeOne`), re-hanging one that hung on its plain REST chain, so that REST chain
       // is no node the call can name (ptree measurement 2). One already on a gRPC method
@@ -1715,18 +1854,14 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
         (grpc === undefined || placed.value.protocol === "grpc")
           ? tree.chainOf(placed.value.id).map(stepOf)
           : grpc !== undefined
-            ? yield* grpcChainOf(grpc)
+            ? grpcChainOf(grpc)
             : link.identity.kind === "host" ||
                 link.identity.path === null ||
                 link.identity.method === null
               ? [hostStep]
               : [
                   hostStep,
-                  ...(yield* namespaceStepsOf(
-                    tree,
-                    hostId,
-                    link.identity.path,
-                  )),
+                  ...namespaceStepsOf(tree, hostId, link.identity.path),
                   {
                     level: "operation",
                     protocol: "rest",
@@ -1742,7 +1877,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
           operation.protocol === "grpc"
             ? operation === grpc
               ? own
-              : yield* grpcChainOf(operation)
+              : grpcChainOf(operation)
             : [
                 ...own,
                 ...operation.steps.map((step): SurfaceNodeStep => ({
@@ -1773,6 +1908,14 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
         if (!paths.includes(path)) paths.push(path);
       }
     return paths as readonly string[];
+  });
+
+  /** A path as the target's tree spells it now ({@link pathAsKept}), whether it exists or not. */
+  const keptPath = Effect.fnUntraced(function* (
+    targetId: string,
+    path: string,
+  ) {
+    return pathAsKept(yield* loadTree(targetId), normalisedPath(path)).path;
   });
 
   const selectObservationPlacement = SqlSchema.findOneOption({
@@ -1836,13 +1979,12 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
         a.path.localeCompare(b.path),
     );
     const wanted = normalisedPath(input.path);
-    // An asset's own raw path names the node it hangs on, as in every read (`nodeAt`).
-    const holder = tree.assets.find((asset) => asset.raw.includes(wanted));
-    const hit =
-      accepted.find((each) => each.path === wanted) ??
-      (holder === undefined
-        ? undefined
-        : accepted.find((each) => each.nodeId === holder.nodeId));
+    // Any spelling every read takes (`nodeAt`): an asset's raw path, a path from before a
+    // merge, a `{name}` of the one template there.
+    const named = yield* Effect.option(nodeAt(tree, wanted));
+    const hit = Option.isNone(named)
+      ? undefined
+      : accepted.find((each) => each.nodeId === named.value.id);
     if (hit === undefined) {
       const refusal: {
         readonly refused: string;
@@ -1927,6 +2069,12 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
   const loadTree = Effect.fnUntraced(function* (targetId: string) {
     const rows = yield* query(selectTargetNodes(targetId));
     const placements = yield* query(selectTargetPlacements(targetId));
+    const rules = new Map<string, Map<string, string>>();
+    for (const rule of yield* query(selectTargetRules(targetId))) {
+      const under = rules.get(rule.parent_id) ?? new Map<string, string>();
+      under.set(rule.segment, rule.node_id);
+      rules.set(rule.parent_id, under);
+    }
     const nodes = new Map<string, LoadedNode>();
     const children = new Map<string, LoadedNode[]>();
     const hosts: LoadedNode[] = [];
@@ -1962,6 +2110,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
       nodes,
       children,
       hosts,
+      rules,
       assets: placements.map((row) => ({
         assetId: row.asset_id,
         nodeId: row.node_id,
@@ -2108,19 +2257,20 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
   });
 
   /**
-   * The node a path names in a loaded tree — by its own path, or by the raw path of an asset
-   * that hangs on it — or the refusal that names the nearest paths.
+   * The node a path names in a loaded tree — by its own path, by the raw path of an asset
+   * that hangs on it, or by a spelling the tree keeps under another one now
+   * ({@link pathAsKept}) — or the refusal that names the nearest paths.
    */
   const nodeAt = (
     tree: LoadedTree,
     path: string,
   ): Effect.Effect<LoadedNode, SurfaceRefused> => {
     const wanted = normalisedPath(path);
-    const paths: string[] = [];
+    const paths = new Map<string, LoadedNode>();
     for (const node of tree.nodes.values()) {
       const own = tree.pathOf(node.id);
       if (own === wanted) return Effect.succeed(node);
-      paths.push(own);
+      if (!paths.has(own)) paths.set(own, node);
     }
     // An asset's own raw path names the node the asset hangs on (ST1 review 1, N4): an
     // agent that has only seen `GET …/api/orders/101` means the node that holds it.
@@ -2128,7 +2278,19 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     const held =
       holder === undefined ? undefined : tree.nodes.get(holder.nodeId);
     if (held !== undefined) return Effect.succeed(held);
-    const nearest = nearestPaths(wanted, paths);
+    const kept = pathAsKept(tree, wanted);
+    if (kept.several !== undefined)
+      return Effect.fail(
+        new SurfaceRefused({
+          reason: "unknown_path",
+          path,
+          nearest: kept.several,
+          detail: `'${wanted}' does not say which template it means: several are at that place: ${kept.several.join("; ")}. Name one of them.`,
+        }),
+      );
+    const now = paths.get(kept.path);
+    if (now !== undefined) return Effect.succeed(now);
+    const nearest = nearestPaths(kept.path, [...paths.keys()]);
     return Effect.fail(
       new SurfaceRefused({
         reason: "unknown_path",
@@ -2143,7 +2305,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
   };
 
   /**
-   * The node one path names, by exact match, or a refusal naming the nearest paths that
+   * The node one path names ({@link nodeAt}), or a refusal naming the nearest paths that
    * exist.
    */
   const resolveSurfacePath = Effect.fn("SurfaceStore.resolveSurfacePath")(
@@ -2447,6 +2609,116 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
   });
 
   /**
+   * What the Surface graph page counts (round graphids, {@link SurfaceNodeCounts}): for one
+   * goal, its positives and questions with those of the goals it reads and its own intents, as
+   * {@link structureOf} takes them; without one, every goal's of the target.
+   *
+   * A positive counts once, at its main place: its placement, else the lowest node above
+   * everything it tested. One with neither is in `unplacedPositives`.
+   */
+  const surfaceCounts = Effect.fn("SurfaceStore.surfaceCounts")(function* (
+    targetId: string,
+    goalId?: string,
+  ) {
+    const tree = yield* loadTree(targetId);
+    const own =
+      goalId === undefined
+        ? (yield* query(selectTargetGoalIds(targetId))).map((row) => row.id)
+        : [goalId];
+    const readable =
+      goalId === undefined ? own : yield* readableGoalIds(goalId);
+
+    const tested = new Map<string, string[]>();
+    for (const row of yield* query(selectUnplacedPositiveNodes(readable)))
+      tested.set(row.observation_id, [
+        ...(tested.get(row.observation_id) ?? []),
+        row.node_id,
+      ]);
+    /** The lowest node on every chain: the last step the chains still agree on. */
+    const above = (nodeIds: readonly string[]): string | undefined => {
+      const chains = nodeIds.map((id) =>
+        tree.chainOf(id).map((node) => node.id),
+      );
+      return chains[0]
+        ?.filter((id, index) => chains.every((chain) => chain[index] === id))
+        .at(-1);
+    };
+    const positivesOn = new Map<string, number>();
+    /** Each positive's main place, as a path: what the sheet of that node lists. */
+    const places = new Map<string, string>();
+    let unplacedPositives = 0;
+    for (const row of yield* query(selectPositives(readable))) {
+      const place = row.node_id ?? above(tested.get(row.observation_id) ?? []);
+      if (place === undefined) unplacedPositives += 1;
+      else {
+        positivesOn.set(place, (positivesOn.get(place) ?? 0) + 1);
+        places.set(row.observation_id, tree.pathOf(place));
+      }
+    }
+    const questionsOn = new Map(
+      (yield* query(selectGoalNodeQuestions(readable))).map((row) => [
+        row.node_id,
+        row.open_questions,
+      ]),
+    );
+    const intentsOn = new Map<string, Set<string>>();
+    for (const goal of own)
+      for (const row of yield* query(selectGoalIntentNodes(goal))) {
+        if (!LIVE_INTENT_STATUSES.has(row.status)) continue;
+        const set = intentsOn.get(row.node_id) ?? new Set<string>();
+        set.add(row.intent_id);
+        intentsOn.set(row.node_id, set);
+      }
+
+    const byPath = (a: LoadedNode, b: LoadedNode): number => {
+      const left = tree.pathOf(a.id);
+      const right = tree.pathOf(b.id);
+      return left < right ? -1 : left > right ? 1 : 0;
+    };
+    const counts: SurfaceNodeCounts[] = [];
+    // A positive and a question are on one node each, so they add up; an intent can name a
+    // node and one below it, so its ids are gathered.
+    const visit = (
+      node: LoadedNode,
+    ): { positives: number; questions: number; intents: Set<string> } => {
+      const index = counts.length;
+      const naming = intentsOn.get(node.id) ?? new Set<string>();
+      const line: SurfaceNodeCounts = {
+        path: tree.pathOf(node.id),
+        positives: positivesOn.get(node.id) ?? 0,
+        positivesBelow: 0,
+        openQuestions: questionsOn.get(node.id) ?? 0,
+        openQuestionsBelow: 0,
+        intents: naming.size,
+        intentsBelow: 0,
+      };
+      counts.push(line);
+      const below = {
+        positives: line.positives,
+        questions: line.openQuestions,
+        intents: new Set(naming),
+      };
+      for (const child of [...(tree.children.get(node.id) ?? [])].sort(
+        byPath,
+      )) {
+        const under = visit(child);
+        below.positives += under.positives;
+        below.questions += under.questions;
+        for (const id of under.intents) below.intents.add(id);
+      }
+      counts[index] = {
+        ...line,
+        positivesBelow: below.positives,
+        openQuestionsBelow: below.questions,
+        intentsBelow: below.intents.size,
+      };
+      return below;
+    };
+    for (const host of [...tree.hosts].sort(byPath)) visit(host);
+    return { counts, unplacedPositives, places };
+  });
+
+  /**
    * Every node of a target in tree order — parents before their children, siblings by path —
    * with its path as the tree stands: what the constraints are grouped and resolved by.
    */
@@ -2694,19 +2966,21 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
       VALUES (${parentId}, ${segment}, ${nodeId}, ${at})
       ON CONFLICT (parent_id, segment) DO UPDATE SET node_id = excluded.node_id`);
 
-  const operatorEvent = (
+  /** A correction's event: the operator's, or a butler's under its round's scope. */
+  const correctionEvent = (
     targetId: string,
     kind: string,
     operation: string,
     nodeId: string,
     payload: Record<string, unknown>,
     at: number,
+    callerScope = `${targetId}/operator`,
   ) =>
     inTx(
       deps.appendEvent({
         kind,
         targetId,
-        callerScope: `${targetId}/operator`,
+        callerScope,
         intentId: null,
         attemptId: null,
         operation,
@@ -2812,8 +3086,87 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     return undefined;
   };
 
+  /** A segment the operator took out of a template: its rule names its own literal node. */
+  const takenOut = (tree: LoadedTree, node: LoadedNode): boolean =>
+    tree.rules.get(node.parentId ?? "")?.get(node.key.slice(1)) === node.id;
+
   /**
-   * Merges REST path nodes under one parent into one template (the operator's correction).
+   * Why a butler may not make this merge, or undefined (round graphids). It acts by itself,
+   * so it never undoes the operator: not a segment they took out of a template, and not two
+   * templates, which somebody named apart. And one segment alone shows no kind.
+   */
+  const butlerMergeProblem = (
+    tree: LoadedTree,
+    parentId: string,
+    merged: readonly LoadedNode[],
+    beside: readonly LoadedNode[],
+  ): string | undefined => {
+    const kept = merged.filter((node) => takenOut(tree, node));
+    if (kept.length > 0)
+      return `The operator took ${kept.map((node) => tree.pathOf(node.id)).join(" and ")} out of a template: leave ${kept.length === 1 ? "it" : "them"} as ${kept.length === 1 ? "it is" : "they are"}, and send the call again without ${kept.length === 1 ? "it" : "them"} if others remain.`;
+    const templates = merged.filter((node) => isTemplateKey(node.key));
+    if (templates.length > 1)
+      return `${templates.map((node) => tree.pathOf(node.id)).join(" and ")} are two templates, and only the operator makes two into one.`;
+    if (merged.length === templates.length)
+      return `Every path given is the template ${tree.pathOf(templates[0]?.id ?? "")} already: there is nothing left to merge.`;
+    if (merged.length === 1 && beside.length !== 1)
+      return `${tree.pathOf(merged[0]?.id ?? "")} is one segment, and one value does not show a kind: name at least two under ${tree.pathOf(parentId)}, or the template it belongs to beside it.`;
+    return undefined;
+  };
+
+  /**
+   * The places of a target's tree where path segments may be values of one kind (round
+   * graphids): every node with two or more literal REST segments under it, or one beside a
+   * template — what a round's butler is handed to judge. A segment the operator took out of
+   * a template is not among them. The places with the most segments first: a place where a
+   * new segment keeps appearing is the likeliest to hold ids.
+   */
+  const mergePlaces = Effect.fn("SurfaceStore.mergePlaces")(function* (
+    targetId: string,
+  ) {
+    const made = new Map(
+      (yield* query(selectTargetNodes(targetId))).map((row) => [
+        row.id,
+        row.created_at,
+      ]),
+    );
+    const tree = yield* loadTree(targetId);
+    const places: MergePlace[] = [];
+    for (const parent of tree.nodes.values()) {
+      const children = namespacesUnder(tree, parent.id);
+      const literals = children.filter(
+        (node) =>
+          !isTemplateKey(node.key) && node.key !== "/" && !takenOut(tree, node),
+      );
+      const templates = children.filter((node) => isTemplateKey(node.key));
+      if (literals.length + Math.min(templates.length, 1) < 2) continue;
+      if (literals.length === 0) continue;
+      places.push({
+        parent: tree.pathOf(parent.id),
+        segments: literals.map((node) => node.key.slice(1)).sort(),
+        templates: templates.map((node) => node.key.slice(1)).sort(),
+        newest: Math.max(...literals.map((node) => made.get(node.id) ?? 0)),
+      });
+    }
+    places.sort(
+      (a, b) =>
+        b.segments.length - a.segments.length ||
+        a.parent.localeCompare(b.parent),
+    );
+    // When a butler of this target last read its inbox and finished.
+    const looked = yield* query(
+      sql<{ at: number | null }>`SELECT MAX(s.started_at) AS at
+          FROM round_stages s JOIN planner_rounds r ON r.id = s.round_id
+         WHERE r.target_id = ${targetId} AND s.kind = 'butler'
+           AND s.status = 'done'`,
+    );
+    const since = looked[0]?.at ?? 0;
+    return { places, unseen: places.some((place) => place.newest > since) };
+  });
+
+  /**
+   * Merges REST path nodes under one parent into one template (the operator's correction,
+   * and a round's butler's: {@link butlerMergeProblem}).
    *
    * The template is the sibling already named as asked, else a template among the merged
    * (renamed when a name was given), else a new node `{name}` — `{id}` when no name was
@@ -2832,6 +3185,8 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     function* (
       targetId: string,
       input: { readonly paths: readonly string[]; readonly name?: string },
+      /** A round's butler merging by itself: its caller scope. Absent: the operator. */
+      butler?: string,
     ) {
       return yield* transaction(
         Effect.gen(function* () {
@@ -2872,9 +3227,20 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
             );
           }
           const templates = merged.filter((node) => isTemplateKey(node.key));
+          const beside = namespacesUnder(tree, parentId).filter((node) =>
+            isTemplateKey(node.key),
+          );
+          if (butler !== undefined) {
+            const problem = butlerMergeProblem(tree, parentId, merged, beside);
+            if (problem !== undefined)
+              return yield* refuse(first, `${problem} Nothing was changed.`);
+          }
+          // The butler gives no name: a place that has one template keeps it.
+          const only =
+            butler !== undefined && beside.length === 1 ? beside[0] : undefined;
           const key =
             name === undefined
-              ? (templates[0]?.key ?? INFERRED_TEMPLATE_KEY)
+              ? (templates[0]?.key ?? only?.key ?? INFERRED_TEMPLATE_KEY)
               : `/{${name}}`;
           const sibling = (tree.children.get(parentId) ?? []).find(
             (node) => node.key === key,
@@ -2896,15 +3262,15 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
               );
             }
             // "The template beside it" only when the literal has one (ST1 review 2, R2-5).
-            const beside = (
+            const near = (
               tree.children.get(conflict.other.parentId ?? "") ?? []
             ).find((node) => isRestNamespace(node) && isTemplateKey(node.key));
             return yield* refuse(
               first,
               `These disagree about the segment '${conflict.segment}': it is its own node at ${other} and inside the template ${template}. Merged, it would be both. Make them agree first — split '${conflict.segment}' out of ${template}, or ${
-                beside === undefined
+                near === undefined
                   ? `merge ${other} by itself, which makes it a template`
-                  : `merge ${other} into the template beside it, ${tree.pathOf(beside.id)}`
+                  : `merge ${other} into the template beside it, ${tree.pathOf(near.id)}`
               } — then merge again. Nothing was changed.`,
             );
           }
@@ -2951,13 +3317,20 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
           yield* adoptInference(parentId);
           const after = yield* loadTree(targetId);
           const path = after.pathOf(templateId);
-          yield* operatorEvent(
+          yield* correctionEvent(
             targetId,
             "surface.merged",
             "merge_surface_nodes",
             templateId,
-            { merged: merged.map((node) => tree.pathOf(node.id)), into: path },
+            {
+              merged: merged
+                .filter((node) => node.id !== templateId || merged.length === 1)
+                .map((node) => tree.pathOf(node.id)),
+              into: path,
+              ...(butler === undefined ? {} : { by: "butler" }),
+            },
             at,
+            butler,
           );
           return path;
         }),
@@ -3106,7 +3479,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
           }
           const after = yield* loadTree(targetId);
           const paths = literals.map((id) => after.pathOf(id));
-          yield* operatorEvent(
+          yield* correctionEvent(
             targetId,
             "surface.split",
             "split_surface_template",
@@ -3135,6 +3508,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     dimensionNode,
     /** The nodes an observation's links name, read before its write; inside the caller's. */
     placementCandidates,
+    keptPath,
     /** Places one observation on a node; inside the caller's transaction. */
     placeObservation,
     /** What one observation's placement covers; inside the caller's transaction. */
@@ -3153,8 +3527,10 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     intentNodePaths,
     intentNodesForGoal,
     surfaceStructure,
+    surfaceCounts,
     surfaceNodeOrder,
     nodeObservations,
+    mergePlaces,
     mergeSurfaceNodes,
     splitSurfaceTemplate,
   };

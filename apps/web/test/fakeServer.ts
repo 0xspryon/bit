@@ -43,6 +43,7 @@ import {
   FindingNotFound,
   FindingProofRefused,
   ObservationNotFound,
+  SurfacePathUnknown,
   type EventsView,
   type TargetObservationDetail,
   type TargetObservationsView,
@@ -2089,7 +2090,11 @@ export class FakeServer implements ServerClient {
     ok({ ...this.goalReadsView, goalId });
 
   /** The Surface graph page's reads (SGP): the whole tree, one goal's, one node's records. */
-  surfaceTree: SurfaceTreeView = { nodes: [] };
+  surfaceTree: SurfaceTreeView = {
+    nodes: [],
+    counts: [],
+    unplacedPositives: 0,
+  };
   goalSurfaces = new Map<string, GoalSurfaceView>();
   /** One node's records, by `<goalId> <path>`; a node with none reads as empty lists. */
   surfaceRecords = new Map<string, SurfaceNodeRecordsView>();
@@ -2099,7 +2104,34 @@ export class FakeServer implements ServerClient {
   onGoalSurface: (
     ...args: Parameters<ServerClient["goalSurface"]>
   ) => Answer<"goalSurface"> = (_baseUrl, _targetId, goalId) =>
-    ok(this.goalSurfaces.get(goalId) ?? { goalId, nodes: [] });
+    ok(
+      this.goalSurfaces.get(goalId) ?? {
+        goalId,
+        nodes: [],
+        counts: [],
+        unplacedPositives: 0,
+      },
+    );
+  /** Takes a segment out of a template: a test replaces it, or {@link surfaceTree}. */
+  onSplitSurfaceTemplate: (
+    ...args: Parameters<ServerClient["splitSurfaceTemplate"]>
+  ) => Answer<"splitSurfaceTemplate"> = () =>
+    ok({ paths: [], nodes: this.surfaceTree.nodes });
+  /** The node a path names now: by default the tree's own, else refused as unknown. */
+  onSurfaceNode: (
+    ...args: Parameters<ServerClient["surfaceNode"]>
+  ) => Answer<"surfaceNode"> = (_baseUrl, _targetId, path) => {
+    const node = this.surfaceTree.nodes.find((each) => each.path === path);
+    return node === undefined
+      ? refused(
+          new SurfacePathUnknown({
+            path,
+            nearest: [],
+            detail: "No such node.",
+          }),
+        )
+      : ok(node);
+  };
   onGoalSurfaceNode: (
     ...args: Parameters<ServerClient["goalSurfaceNode"]>
   ) => Answer<"goalSurfaceNode"> = (_baseUrl, _targetId, goalId, path) =>
@@ -2816,10 +2848,18 @@ export class FakeServer implements ServerClient {
     this.record("linkGoalRead", args, () => this.onLinkGoalRead(...args));
   unlinkGoalRead = (...args: Parameters<ServerClient["unlinkGoalRead"]>) =>
     this.record("unlinkGoalRead", args, () => this.onUnlinkGoalRead(...args));
+  splitSurfaceTemplate = (
+    ...args: Parameters<ServerClient["splitSurfaceTemplate"]>
+  ) =>
+    this.record("splitSurfaceTemplate", args, () =>
+      this.onSplitSurfaceTemplate(...args),
+    );
   surface = (...args: Parameters<ServerClient["surface"]>) =>
     this.record("surface", args, () => this.onSurface(...args));
   goalSurface = (...args: Parameters<ServerClient["goalSurface"]>) =>
     this.record("goalSurface", args, () => this.onGoalSurface(...args));
+  surfaceNode = (...args: Parameters<ServerClient["surfaceNode"]>) =>
+    this.record("surfaceNode", args, () => this.onSurfaceNode(...args));
   goalSurfaceNode = (...args: Parameters<ServerClient["goalSurfaceNode"]>) =>
     this.record("goalSurfaceNode", args, () => this.onGoalSurfaceNode(...args));
   constraints = (...args: Parameters<ServerClient["constraints"]>) =>

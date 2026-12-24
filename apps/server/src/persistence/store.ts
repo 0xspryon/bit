@@ -1900,6 +1900,67 @@ export const storedRequests = (
       : { identifies: request.identifies }),
   }));
 
+/**
+ * A claim with nothing the store can refuse: no asset links, node, addressed questions or
+ * abouts. What is left — the claim, its cases, its questions' text and the requests it
+ * cites — needs no row but its own (round graphids).
+ */
+const bareClaim = (input: RecordObservationInput): RecordObservationInput => {
+  const rest = { ...input };
+  delete rest.assets;
+  delete rest.node;
+  return {
+    ...rest,
+    addressesDimensions: [],
+    untestedDimensions: input.untestedDimensions.map(untestedDimensionText),
+  };
+};
+
+/** The one case of {@link rowClaim}: an observation has at least one. */
+const UNREADABLE_CASE: RecordObservationInput["cases"][number] = {
+  id: "unreadable",
+  purpose: "The claim's own cases no longer read.",
+  actors: [
+    {
+      id: "worker",
+      account: null,
+      role: null,
+      clientIdentity: "The worker that sent the claim.",
+    },
+  ],
+  relationships: [],
+  actions: [
+    {
+      actorId: "worker",
+      method: "-",
+      endpoint: "-",
+      description: "Not readable.",
+      requestCount: 0,
+      observedBehavior: "Not readable.",
+      evidenceRefs: [],
+    },
+  ],
+  configuration: "Not readable.",
+  windowStart: 0,
+  windowEnd: 0,
+  testBounds: "Not readable.",
+  limitations: [],
+};
+
+/** The same, from the row's own columns, for a claim whose stored input no longer reads. */
+const rowClaim = (row: TriageSettleRow): RecordObservationInput => ({
+  operationId: row.operation_id,
+  testedClaim: row.tested_claim,
+  outcome: "positive",
+  resultLine: row.result_line,
+  setup: "Not readable: the claim as the worker sent it no longer reads.",
+  cases: [UNREADABLE_CASE],
+  interpretation: "Not readable.",
+  limitations: [],
+  untestedDimensions: [],
+  addressesDimensions: [],
+});
+
 /** What settling a claim reads of its row. */
 interface TriageSettleRow {
   readonly id: string;
@@ -1914,6 +1975,7 @@ interface TriageSettleRow {
   readonly request_hash: string;
   readonly claim_key: string;
   readonly tested_claim: string;
+  readonly result_line: string;
   readonly input: string;
   readonly status: string;
   readonly verdict_reason: string | null;
@@ -4518,6 +4580,8 @@ const makeStore = Effect.fnUntraced(function* () {
   const checkedObservation = Effect.fnUntraced(function* (
     worker: AttemptCaller,
     input: RecordObservationInput,
+    /** A triaged positive: a question whose about names no node never refuses it. */
+    triaged = false,
   ) {
     // The pairing rule (findings loop F1): an inconclusive outcome names its
     // reason, and no other outcome carries one. After the receipt, so a retry of
@@ -4566,7 +4630,7 @@ const makeStore = Effect.fnUntraced(function* () {
     );
     for (const [position, dimension] of input.untestedDimensions.entries()) {
       const about = dimensionAbout(dimension);
-      if (about === undefined) continue;
+      if (about === undefined || triaged) continue;
       const spelled = memberKeyOf(about);
       if (!isMemberRefusal(spelled) && named.includes(spelled.key)) continue;
       if (linkedHosts.has(pathHost(about))) continue;
@@ -4602,6 +4666,7 @@ const makeStore = Effect.fnUntraced(function* () {
     const { addressed, assetLinks } = yield* checkedObservation(
       { ...worker, _tag: "attempt", attemptFence: 0 },
       input,
+      triage !== undefined,
     );
 
     // Allocated inside the transaction, so a sequence gap cannot outlive a rollback.
@@ -4681,7 +4746,10 @@ const makeStore = Effect.fnUntraced(function* () {
       },
     );
 
-    // The node each dimension is about (encv), now that its members are nodes.
+    // The node each dimension is about (encv), now that its members are nodes. A path that
+    // names none refuses the call, but never a triaged positive (round graphids): its
+    // verdict is in, so the question is kept without a node and the receipt says so.
+    const unplacedQuestions: string[] = [];
     for (const [position, dimension] of input.untestedDimensions.entries()) {
       const about = dimensionAbout(dimension);
       if (about === undefined) continue;
@@ -4690,11 +4758,21 @@ const makeStore = Effect.fnUntraced(function* () {
         about,
         members,
       });
-      if ("refused" in found)
-        return yield* new MutationError({
-          reason: "invalid",
-          detail: `untested_dimensions[${String(position)}].${found.refused}. Nothing was recorded`,
-        });
+      if ("refused" in found) {
+        if (triage === undefined)
+          return yield* new MutationError({
+            reason: "invalid",
+            detail: `untested_dimensions[${String(position)}].${found.refused}. Nothing was recorded`,
+          });
+        yield* Effect.logWarning(
+          "a triaged positive's question names no node; it was recorded without one",
+          { observationId, position, about },
+        );
+        unplacedQuestions.push(
+          `untested_dimensions[${String(position)}] is recorded on no node: ${found.refused}. The observation is recorded; do not send it again for this.`,
+        );
+        continue;
+      }
       yield* sql`UPDATE observation_dimensions SET node_id = ${found.nodeId}
           WHERE observation_id = ${observationId} AND position = ${position}`.pipe(
         Effect.mapError(asDatabaseError("transaction")),
@@ -4763,6 +4841,7 @@ const makeStore = Effect.fnUntraced(function* () {
       provenance,
       ...(input.assets === undefined ? {} : { assets: linked }),
       ...(placed === undefined ? {} : { placed }),
+      ...(unplacedQuestions.length === 0 ? {} : { unplacedQuestions }),
       ...(triage === undefined ? {} : { triage }),
     };
 
@@ -4841,6 +4920,13 @@ const makeStore = Effect.fnUntraced(function* () {
     const accepted = yield* nodeCandidates(worker.targetId, input.assets ?? []);
     const wanted = input.node.trim().replace(/\s+/gu, " ");
     if (accepted.paths.includes(wanted) || accepted.raw.includes(wanted))
+      return;
+    // The path as the tree spells it now, for one from before a merge (round graphids).
+    if (
+      accepted.paths.includes(
+        yield* surfaceOperations.keptPath(worker.targetId, wanted),
+      )
+    )
       return;
     return yield* new MutationError({
       reason: "invalid",
@@ -5165,7 +5251,7 @@ const makeStore = Effect.fnUntraced(function* () {
           }
 
           yield* checkAttemptAuthority(worker);
-          yield* checkedObservation(worker, input);
+          yield* checkedObservation(worker, input, true);
           yield* refuseContradictingOperations(worker, input);
           yield* refuseMisplacedNode(worker, input);
 
@@ -5361,6 +5447,11 @@ const makeStore = Effect.fnUntraced(function* () {
    *
    * The attempt's authority is **not** checked again: the claim was accepted under it, and a
    * triage a Stop cut short must still be recorded after the attempt has settled.
+   *
+   * `kept` is the caller's second try, after storing the claim whole failed (round
+   * graphids): why it failed. The claim is then stored with nothing that can be refused —
+   * no asset links, node or addressed questions — so it is on the operator's card, and
+   * never left `running` with no check behind it.
    */
   const settleTriage = Effect.fn("ObservationStore.settleTriage")(function* (
     triageId: string,
@@ -5372,6 +5463,7 @@ const makeStore = Effect.fnUntraced(function* () {
           readonly reason: string | null;
         }
       | { readonly status: "dismissed"; readonly reason: string },
+    kept?: string,
   ) {
     const at = yield* Clock.currentTimeMillis;
     return yield* sql
@@ -5383,7 +5475,13 @@ const makeStore = Effect.fnUntraced(function* () {
           // observation is written for it — what settles is the attempt's own end.
           if (row.subject === "result")
             return yield* settleResultTriage(row, outcome, at);
-          const input = yield* decodeTriageInput(row);
+          const input =
+            kept === undefined
+              ? yield* decodeTriageInput(row)
+              : yield* decodeTriageInput(row).pipe(
+                  Effect.map(bareClaim),
+                  Effect.orElseSucceed(() => rowClaim(row)),
+                );
           const base = {
             targetId: row.target_id,
             intentId: row.intent_id,
@@ -5405,7 +5503,10 @@ const makeStore = Effect.fnUntraced(function* () {
               : {
                   status: "pending",
                   cause: outcome.cause,
-                  detail: triagePendingDetail(outcome.cause),
+                  detail:
+                    kept === undefined
+                      ? triagePendingDetail(outcome.cause)
+                      : `This positive is recorded for the operator to decide on, without its asset links, node and addressed questions: bit could not store them (${kept}). Nothing waits on you: carry on, and do not record it again.`,
                 };
           const { result, treeChanges } = yield* insertObservation(
             {
@@ -5475,12 +5576,92 @@ const makeStore = Effect.fnUntraced(function* () {
       );
   });
 
+  /**
+   * Settles a claim a stopped server left `running` after its **valid** verdict, when the
+   * worker has meanwhile sent the same claim again and that copy is recorded (round
+   * graphids): the same attempt, the same claim over the same requests, begun later. Nothing is stored — a second
+   * copy of one observation would count one positive twice — and the row is closed as one
+   * that came to nothing (`dismissed`, by nobody, with no dismissal number, as a voided
+   * result's is), its reason naming the observation that stands. Answers that observation's
+   * id, or undefined when there is no such copy and the claim is the caller's to settle.
+   */
+  const voidResentTriage = Effect.fn("ObservationStore.voidResentTriage")(
+    function* (triageId: string) {
+      const at = yield* Clock.currentTimeMillis;
+      return yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const row = yield* triageRowOrFail(triageId);
+            if (row.status !== "running" || row.subject !== "observation")
+              return undefined;
+            const copies = yield* sql<{
+              observation_id: string;
+            }>`SELECT other.observation_id AS observation_id
+                FROM observation_triage AS other
+                JOIN observation_triage AS own ON own.id = ${row.id}
+               WHERE other.attempt_id = own.attempt_id
+                 AND other.claim_key = own.claim_key
+                 AND (SELECT json_group_array(id) FROM
+                       (SELECT json_extract(value, '$.caidoId') AS id
+                          FROM json_each(other.requests) ORDER BY id))
+                   = (SELECT json_group_array(id) FROM
+                       (SELECT json_extract(value, '$.caidoId') AS id
+                          FROM json_each(own.requests) ORDER BY id))
+                 AND other.subject = 'observation' AND other.id <> own.id
+                 AND other.created_at >= own.created_at
+                 AND other.status IN ('valid', 'pending')
+                 AND EXISTS (SELECT 1 FROM triage_runs
+                              WHERE triage_runs.triage_id = own.id
+                                AND triage_runs.verdict = 'valid')
+               ORDER BY other.created_at, other.id LIMIT 1`.pipe(
+              Effect.mapError(asDatabaseError("transaction")),
+            );
+            const recorded = copies[0]?.observation_id;
+            if (recorded === undefined) return undefined;
+            const reason = `Not stored a second time: the triager found this claim valid, bit could not store it then, and the worker sent it again. That copy is recorded as ${recorded}.`;
+            yield* sql`UPDATE observation_triage
+                SET status = 'dismissed', verdict_reason = ${reason},
+                    decided_by = NULL, dismissal = NULL, updated_at = ${at}
+                WHERE id = ${row.id}`.pipe(
+              Effect.mapError(asDatabaseError("transaction")),
+            );
+            yield* appendEvent({
+              kind: "observation.triage.voided",
+              targetId: row.target_id,
+              intentId: row.intent_id,
+              attemptId: row.attempt_id,
+              callerScope: null,
+              operation: "triage",
+              operationId: row.operation_id,
+              subjectId: row.id,
+              payload: {
+                triageId: row.id,
+                subject: "observation",
+                observationId: recorded,
+                testedClaim: row.tested_claim,
+                reason,
+              },
+              recordedAt: at,
+            });
+            return recorded;
+          }),
+        )
+        .pipe(
+          Effect.mapError((error) =>
+            error._tag === "SqlError"
+              ? asDatabaseError("transaction")(error)
+              : error,
+          ),
+        );
+    },
+  );
+
   /** One triage row with what a settlement needs of it, or a refusal naming it. */
   const triageRowOrFail = Effect.fnUntraced(function* (triageId: string) {
     const rows =
       yield* sql<TriageSettleRow>`SELECT id, target_id, intent_id, attempt_id,
           operation_key, operation_id, caller_scope, harness_session_id, worker_id,
-          request_hash, claim_key, tested_claim, input, status, verdict_reason,
+          request_hash, claim_key, tested_claim, result_line, input, status, verdict_reason,
           dismissal, observation_id, subject, decided_by
         FROM observation_triage WHERE id = ${triageId}`.pipe(
         Effect.mapError(asDatabaseError("transaction")),
@@ -16402,10 +16583,12 @@ const makeStore = Effect.fnUntraced(function* () {
     intentNodePaths: surfaceOperations.intentNodePaths,
     intentNodesForGoal: surfaceOperations.intentNodesForGoal,
     surfaceStructure: surfaceOperations.surfaceStructure,
+    surfaceCounts: surfaceOperations.surfaceCounts,
     nodeObservations: surfaceOperations.nodeObservations,
     observationPlacement: surfaceOperations.observationPlacement,
     observationNodeCandidates,
     moveObservation,
+    mergePlaces: surfaceOperations.mergePlaces,
     mergeSurfaceNodes: surfaceOperations.mergeSurfaceNodes,
     splitSurfaceTemplate: surfaceOperations.splitSurfaceTemplate,
     roundStages: chainOperations.roundStages,
@@ -16506,6 +16689,7 @@ const makeStore = Effect.fnUntraced(function* () {
     recordObservation,
     beginTriage,
     settleTriage,
+    voidResentTriage,
     ...triageOperations,
     ...reportOperations,
     recordAttemptEnd,
@@ -16751,6 +16935,7 @@ export class ObservationStore extends Context.Service<
       | "writeIntentNodes"
       | "copyIntentNodes"
       | "placementCandidates"
+      | "keptPath"
       | "placeObservation"
       | "placementReceipt"
     > &
@@ -17220,8 +17405,15 @@ export class ObservationStore extends Context.Service<
               readonly reason: string | null;
             }
           | { readonly status: "dismissed"; readonly reason: string },
+        kept?: string,
       ) => Effect.Effect<
         TriageSettled,
+        MutationError | DatabaseError | StoredRowError
+      >;
+      readonly voidResentTriage: (
+        triageId: string,
+      ) => Effect.Effect<
+        string | undefined,
         MutationError | DatabaseError | StoredRowError
       >;
       readonly recordAttemptEnd: (

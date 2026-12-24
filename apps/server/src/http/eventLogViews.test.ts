@@ -116,6 +116,25 @@ describe("the detail chips", () => {
       chipsOf("goal.resumed", { from: "paused", to: "running" }, none),
     ).toEqual(["paused → running"]);
     expect(chipsOf("plan.question.asked", {}, none)).toEqual(["to you"]);
+    // Who merged what into what (round graphids).
+    const merged = {
+      merged: ["shop.test:443/x/ex_1", "shop.test:443/x/ex_2"],
+      into: "shop.test:443/x/{id}",
+    };
+    expect(
+      chipsOf("surface.merged", { ...merged, by: "butler" }, none),
+    ).toEqual(["by the butler", "ex_1, ex_2", "→ /x/{id}"]);
+    expect(chipsOf("surface.merged", merged, none)).toEqual([
+      "ex_1, ex_2",
+      "→ /x/{id}",
+    ]);
+    expect(
+      chipsOf(
+        "surface.split",
+        { template: "shop.test:443/x/{id}", into: ["shop.test:443/x/me"] },
+        none,
+      ),
+    ).toEqual(["me", "out of /x/{id}"]);
     expect(
       chipsOf(
         "intent.goal_message",

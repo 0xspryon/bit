@@ -316,6 +316,23 @@ export const BriefedConstraint = Schema.Struct({
 });
 export type BriefedConstraint = typeof BriefedConstraint.Type;
 
+/** Where path segments may be ids of one kind (round graphids): a round's butler's to judge. */
+export const BriefedMergePlaces = Schema.Struct({
+  /** The places, the one with the most segments first. */
+  places: Schema.Array(
+    Schema.Struct({
+      /** The path of the node the segments are under. */
+      parent: Schema.String,
+      segments: Schema.Array(Schema.String),
+      /** The templates already under it. */
+      templates: Schema.Array(Schema.String),
+      newest: Schema.Finite,
+    }),
+  ),
+  /** Whether a segment is newer than the last look a butler of this target finished. */
+  unseen: Schema.Boolean,
+});
+
 /**
  * The target's constraints as a round's stages are handed them (surface tree ST3b-2): the
  * approved ones in tree order for every stage, and for the butler also its goal's
@@ -562,6 +579,11 @@ export const GoalBriefing = Schema.Struct({
    * constraint and the goal no proposal waiting for its butler.
    */
   constraints: Schema.optionalKey(BriefedConstraints),
+  /**
+   * Where path segments may be ids of one kind, for the round's butler to judge (round
+   * graphids). Absent when no place of the tree has two segments to compare.
+   */
+  mergePlaces: Schema.optionalKey(BriefedMergePlaces),
   /**
    * The coverage gap, as a hint (goal port G1): the target's in-scope endpoints no
    * observation of this goal linked as `tested`, oldest first, at most a few named and the

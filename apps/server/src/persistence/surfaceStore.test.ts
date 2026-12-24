@@ -514,6 +514,14 @@ describe("the one inference: id-like path segments", () => {
     expect(isIdSegment("0b8f2d3c-1e2a-4b5c-9d8e-7f6a5b4c3d2e")).toBe(true);
     expect(isIdSegment("5f2b9c0e1d3a4f6b")).toBe(true);
     expect(isIdSegment("v1")).toBe(false);
+    // A ULID, in either case (round graphids); not one letter it has none of, one that
+    // starts past 7, or one a character short — and never a prefixed id.
+    expect(isIdSegment("01ARZ3NDEKTSV4RRFFQ69G5FAV")).toBe(true);
+    expect(isIdSegment("01arz3ndektsv4rrffq69g5fav")).toBe(true);
+    expect(isIdSegment("01ARZ3NDEKTSV4RRFFQ69G5FAU")).toBe(false);
+    expect(isIdSegment("81ARZ3NDEKTSV4RRFFQ69G5FAV")).toBe(false);
+    expect(isIdSegment("01ARZ3NDEKTSV4RRFFQ69G5FA")).toBe(false);
+    expect(isIdSegment("ex_2625c5ee236e")).toBe(false);
     expect(isIdSegment("orders")).toBe(false);
     expect(isIdSegment("beef")).toBe(false);
     expect(
@@ -1713,12 +1721,12 @@ describe("resolving a node path", () => {
             TARGET,
             "GET http://shop.test:8080/api/orders/17",
           ),
-          // An id nothing was recorded under is no asset's path: refused, the template
+          // A word nothing was recorded under is no asset's path: refused, the template
           // among the nearest.
           unrecorded: yield* surfaceRefused(
             store.resolveSurfacePath(
               TARGET,
-              "GET shop.test:8080/api/orders/18",
+              "GET shop.test:8080/api/orders/latest",
             ),
           ),
           // No host: the words still find it.
@@ -1756,7 +1764,7 @@ describe("resolving a node path", () => {
     );
     expect(read.unrecorded.nearest).toHaveLength(3);
     expect(read.unrecorded.detail).toBe(
-      `No node has the path 'GET shop.test:8080/api/orders/18'. The nearest that exist: ${read.unrecorded.nearest.join("; ")}. Pass a path exactly as bit printed it.`,
+      `No node has the path 'GET shop.test:8080/api/orders/latest'. The nearest that exist: ${read.unrecorded.nearest.join("; ")}. Pass a path exactly as bit printed it.`,
     );
     expect(read.bare.nearest[0]).toBe(
       "POST shop.test:8080/graphql graphql:Mutation.refundOrder",
@@ -2347,6 +2355,394 @@ describe("the operator merges path segments into a template", () => {
   });
 });
 
+describe("a path is looked up the way it is saved (round graphids)", () => {
+  const resolved = (store: Store, path: string) =>
+    store.resolveSurfacePath(TARGET, path).pipe(
+      Effect.map((view) => view.path),
+      Effect.catchTag("SurfaceRefused", (refusal) =>
+        Effect.succeed(refusal.detail),
+      ),
+    );
+  /** Two exchanges with a parameter each, one shop with a template of its own name. */
+  const merged = (store: Store) =>
+    Effect.gen(function* () {
+      for (const id of ["ex_1", "ex_2"])
+        yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: `obs-${id}`,
+            assets: [
+              {
+                url: `${BASE}/api/exchanges/${id}/members/m_1?role=a`,
+                method: "GET",
+                relation: "tested",
+                members: ["query: role"],
+              },
+            ],
+          }),
+        );
+      yield* endpoint(store, "POST", "/api/exchanges/join");
+      yield* store.mergeSurfaceNodes(TARGET, {
+        paths: [`${HOST}/api/exchanges/ex_1`, `${HOST}/api/exchanges/ex_2`],
+      });
+      // A second merge one level down, under the template the first one made.
+      yield* store.mergeSurfaceNodes(TARGET, {
+        paths: [`${HOST}/api/exchanges/ex_1/members/m_1`],
+        name: "member",
+      });
+    });
+
+  test("a path from before a merge names what holds it now: the folder, the endpoint and the parameter, through a merge at each depth", async () => {
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        yield* merged(store);
+        return yield* Effect.forEach(
+          [
+            `${HOST}/api/exchanges/ex_2`,
+            `${HOST}/api/exchanges/ex_2/members/m_1`,
+            // No asset has this one as its raw path: the second exchange's, by hand.
+            `GET ${HOST}/api/exchanges/ex_1/members/m_1`,
+            `GET ${HOST}/api/exchanges/ex_2/members/m_1 query: role`,
+            // Half old, half new.
+            `GET ${HOST}/api/exchanges/{id}/members/m_1 query: role`,
+          ],
+          (path) => resolved(store, path),
+        );
+      }),
+    );
+    const folder = `${HOST}/api/exchanges/{id}`;
+    const operation = `GET ${folder}/members/{member}`;
+    expect(read).toEqual([
+      folder,
+      `${folder}/members/{member}`,
+      operation,
+      `${operation} query: role`,
+      `${operation} query: role`,
+    ]);
+  });
+
+  test("any {name} names the one template at its place; an exact name wins among several, and another is refused with them listed; with none the refusal is as before", async () => {
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        yield* merged(store);
+        const one = yield* resolved(
+          store,
+          `GET ${HOST}/api/exchanges/{shop_id}/members/{id} query: role`,
+        );
+        const none = yield* resolved(store, `${HOST}/api/{id}`);
+        yield* endpoint(store, "GET", "/api/exchanges/zed");
+        yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/api/exchanges/zed`],
+          name: "slug",
+        });
+        return {
+          one,
+          none,
+          exact: yield* resolved(store, `${HOST}/api/exchanges/{slug}`),
+          several: yield* resolved(store, `${HOST}/api/exchanges/{shop_id}`),
+        };
+      }),
+    );
+    expect(read.one).toBe(
+      `GET ${HOST}/api/exchanges/{id}/members/{member} query: role`,
+    );
+    expect(read.none).toStartWith(`No node has the path '${HOST}/api/{id}'`);
+    expect(read.exact).toBe(`${HOST}/api/exchanges/{slug}`);
+    expect(read.several).toContain(
+      `several are at that place: ${HOST}/api/exchanges/{id}; ${HOST}/api/exchanges/{slug}. Name one of them.`,
+    );
+  });
+
+  test("a word never falls into a template; an id nobody recorded does, by its shape alone", async () => {
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        yield* endpoint(store, "GET", "/users/42");
+        return yield* Effect.forEach(
+          ["me", "ex_9", "43", "01ARZ3NDEKTSV4RRFFQ69G5FAV"],
+          (segment) => resolved(store, `GET ${HOST}/users/${segment}`),
+        );
+      }),
+    );
+    expect(read[0]).toStartWith("No node has the path");
+    expect(read[1]).toStartWith("No node has the path");
+    expect(read.slice(2)).toEqual([
+      `GET ${HOST}/users/{id}`,
+      `GET ${HOST}/users/{id}`,
+    ]);
+  });
+
+  test("an observation's node, a question's about, an intent's nodes and a move all take the old path", async () => {
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        yield* merged(store);
+        const old = `GET ${HOST}/api/exchanges/ex_2/members/m_1`;
+        const observed = yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: "obs-old",
+            // Listed by another id: its raw path is not the one the call names.
+            assets: [
+              {
+                url: `${BASE}/api/exchanges/ex_1/members/m_1`,
+                method: "GET",
+                relation: "tested",
+              },
+            ],
+            node: `${HOST}/api/exchanges/ex_2`,
+            untestedDimensions: [{ question: "And a viewer?", about: old }],
+          }),
+        );
+        yield* addIntent(store, "intent-old", [old]);
+        const moved = yield* store.moveObservation(CALLER, {
+          observationId: observed.observationId,
+          node: `${HOST}/api/exchanges/{shop_id}/members`,
+        });
+        return {
+          placed: observed.placed,
+          about: (yield* store.dimensionsForGoal("goal-1")).map(
+            (each) => each.about,
+          ),
+          intent: yield* store.intentNodePaths("intent-old"),
+          moved: moved.placed,
+        };
+      }),
+    );
+    const folder = `${HOST}/api/exchanges/{id}`;
+    expect(read.placed).toStartWith(`placed on ${folder}: `);
+    expect(read.about).toContain(`GET ${folder}/members/{member}`);
+    expect(read.intent).toEqual([`GET ${folder}/members/{member}`]);
+    expect(read.moved).toStartWith(`placed on ${folder}/members: `);
+  });
+
+  test("a ULID saved as a word before it was read as an id keeps its node: what is recorded on it later goes there, and another ULID goes to {id}", async () => {
+    const old = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    const tree = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        yield* endpoint(store, "GET", "/api/shops/old");
+        yield* sql`UPDATE surface_nodes SET key = ${`/${old}`} WHERE key = '/old'`;
+        yield* endpoint(store, "PUT", `/api/shops/${old}`);
+        yield* endpoint(store, "GET", "/api/shops/01BX5ZZKBKACTAV9WEVGEMMVRZ");
+        return yield* treeLines(store);
+      }),
+    );
+    expect(tree.slice(3)).toEqual([
+      `${HOST}/api/shops/${old} [namespace] 0/0`,
+      `GET ${HOST}/api/shops/${old} [operation] 1/0`,
+      `PUT ${HOST}/api/shops/${old} [operation] 1/0`,
+      `${HOST}/api/shops/{id} [namespace] 0/0`,
+      `GET ${HOST}/api/shops/{id} [operation] 1/0`,
+    ]);
+  });
+});
+
+describe("a round's butler merges by itself (round graphids)", () => {
+  const BUTLER = `${TARGET}/butler/round-7`;
+  const at = (segment: string) => `${HOST}/api/exchanges/${segment}`;
+  const seeded = (store: Store, ...segments: readonly string[]) =>
+    Effect.forEach(segments, (segment) =>
+      endpoint(store, "GET", `/api/exchanges/${segment}`),
+    );
+
+  test("it needs no name, takes the template that is there, and its event is its round's and says who and what", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        yield* seeded(store, "ex_1", "ex_2", "join");
+        const first = yield* store.mergeSurfaceNodes(
+          TARGET,
+          { paths: [at("ex_1"), at("ex_2")] },
+          BUTLER,
+        );
+        // The operator's own name for it stays through the butler's next merges.
+        yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [at("{id}")],
+          name: "exchange",
+        });
+        yield* seeded(store, "ex_3", "ex_4", "ex_5");
+        const later = [
+          yield* store.mergeSurfaceNodes(
+            TARGET,
+            { paths: [at("ex_3"), at("ex_4")] },
+            BUTLER,
+          ),
+          yield* store.mergeSurfaceNodes(
+            TARGET,
+            { paths: [at("ex_5"), at("{exchange}")] },
+            BUTLER,
+          ),
+        ];
+        return {
+          first,
+          later,
+          tree: yield* treeLines(store),
+          events: yield* sql<{
+            caller_scope: string;
+            payload: string;
+          }>`SELECT caller_scope, payload FROM events
+              WHERE kind = 'surface.merged' ORDER BY sequence`,
+        };
+      }),
+    );
+    expect(read.first).toBe(at("{id}"));
+    expect(read.later).toEqual([at("{exchange}"), at("{exchange}")]);
+    expect(read.tree.slice(3)).toEqual([
+      `${at("join")} [namespace] 0/0`,
+      `GET ${at("join")} [operation] 1/0`,
+      `${at("{exchange}")} [namespace] 0/0`,
+      `GET ${at("{exchange}")} [operation] 5/0`,
+    ]);
+    expect(read.events.map((event) => event.caller_scope)).toEqual([
+      BUTLER,
+      `${TARGET}/operator`,
+      BUTLER,
+      BUTLER,
+    ]);
+    expect(
+      [0, 1, 3].map((index) => {
+        const payload = JSON.parse(
+          read.events[index]?.payload ?? "{}",
+        ) as Record<string, unknown>;
+        return [payload["by"], payload["merged"], payload["into"]];
+      }),
+    ).toEqual([
+      ["butler", [at("ex_1"), at("ex_2")], at("{id}")],
+      [undefined, [at("{id}")], at("{exchange}")],
+      ["butler", [at("ex_5")], at("{exchange}")],
+    ]);
+  });
+
+  test("it never undoes the operator and never merges one segment alone: a segment taken out, two templates, one value and a merge already made are each refused, and nothing changes", async () => {
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        yield* seeded(store, "ex_1", "ex_2", "ex_3", "odd");
+        const alone = yield* surfaceRefused(
+          store.mergeSurfaceNodes(TARGET, { paths: [at("odd")] }, BUTLER),
+        );
+        yield* store.mergeSurfaceNodes(
+          TARGET,
+          { paths: [at("ex_1"), at("ex_2"), at("odd")] },
+          BUTLER,
+        );
+        yield* store.splitSurfaceTemplate(TARGET, {
+          path: at("{id}"),
+          segments: ["odd"],
+        });
+        const before = yield* treeLines(store);
+        const refusals = [
+          alone,
+          yield* surfaceRefused(
+            store.mergeSurfaceNodes(
+              TARGET,
+              { paths: [at("odd"), at("ex_3")] },
+              BUTLER,
+            ),
+          ),
+          yield* surfaceRefused(
+            store.mergeSurfaceNodes(
+              TARGET,
+              { paths: [at("ex_1"), at("ex_2")] },
+              BUTLER,
+            ),
+          ),
+        ];
+        const after = yield* treeLines(store);
+        yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [at("ex_3")],
+          name: "slug",
+        });
+        refusals.push(
+          yield* surfaceRefused(
+            store.mergeSurfaceNodes(
+              TARGET,
+              { paths: [at("{id}"), at("{slug}")] },
+              BUTLER,
+            ),
+          ),
+        );
+        // The operator may put it back.
+        const back = yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [at("odd"), at("{id}")],
+        });
+        return {
+          details: refusals.map((refusal) => refusal.detail),
+          before,
+          after,
+          back,
+        };
+      }),
+    );
+    expect(read.details[0]).toContain("one value does not show a kind");
+    expect(read.details[1]).toContain(
+      `The operator took ${at("odd")} out of a template`,
+    );
+    expect(read.details[2]).toContain("there is nothing left to merge");
+    expect(read.details[3]).toContain("only the operator makes two into one");
+    expect(read.after).toEqual(read.before);
+    expect(read.back).toBe(at("{id}"));
+  });
+
+  test("the places it is handed: siblings to compare, never one the operator took out, the fullest first; and whether any is newer than the last butler that finished", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        const none = yield* store.mergePlaces(TARGET);
+        yield* seeded(store, "ex_1", "ex_2", "join");
+        yield* endpoint(store, "GET", "/api/users/alice");
+        yield* endpoint(store, "GET", "/api/users/7");
+        yield* endpoint(store, "GET", "/api/lone/only");
+        const fresh = yield* store.mergePlaces(TARGET);
+        yield* store.mergeSurfaceNodes(
+          TARGET,
+          { paths: [at("ex_1"), at("ex_2")] },
+          BUTLER,
+        );
+        yield* store.splitSurfaceTemplate(TARGET, {
+          path: at("{id}"),
+          segments: ["ex_2"],
+        });
+        const round = (status: string, startedAt: number) =>
+          Effect.gen(function* () {
+            const id = `round-${status}`;
+            yield* sql`INSERT INTO planner_rounds
+                (id, goal_id, target_id, status, started_at, started_at_sequence, budget)
+              VALUES (${id}, 'goal-1', ${TARGET}, 'concluded', 1, 0, 1)`;
+            yield* sql`INSERT INTO round_stages
+                (round_id, stage, kind, definition_id, brief, status, started_at)
+              VALUES (${id}, 0, 'butler', 'butler', '', ${status}, ${startedAt})`;
+          });
+        yield* round("skipped", Date.now() + 60_000);
+        const skipped = yield* store.mergePlaces(TARGET);
+        yield* round("done", Date.now() + 60_000);
+        return {
+          none,
+          fresh,
+          skipped,
+          seen: yield* store.mergePlaces(TARGET),
+        };
+      }),
+    );
+    const shown = (places: typeof read.fresh) =>
+      places.places.map(
+        (place) =>
+          `${place.parent}: ${place.segments.join(",")} | ${place.templates.join(",")}`,
+      );
+    expect(read.none).toEqual({ places: [], unseen: false });
+    expect(shown(read.fresh)).toEqual([
+      `${HOST}/api: exchanges,lone,users | `,
+      `${HOST}/api/exchanges: ex_1,ex_2,join | `,
+      `${HOST}/api/users: alice | {id}`,
+    ]);
+    expect(shown(read.seen)).toEqual([
+      `${HOST}/api: exchanges,lone,users | `,
+      `${HOST}/api/exchanges: join | {id}`,
+      `${HOST}/api/users: alice | {id}`,
+    ]);
+    expect([read.fresh.unseen, read.skipped.unseen, read.seen.unseen]).toEqual([
+      true,
+      true,
+      false,
+    ]);
+  });
+});
+
 describe("the operator splits segments out of a template", () => {
   test("a raw segment becomes its own literal node with the assets and observation rows recorded under it, operations declared below its endpoint go with it, the rest stays, and it stays literal for what is recorded later", async () => {
     const read = await withSeeded((store, sql) =>
@@ -2629,7 +3025,7 @@ describe("the operator splits segments out of a template", () => {
           ),
           unknownPath: yield* surfaceRefused(
             store.splitSurfaceTemplate(TARGET, {
-              path: `${HOST}/users/{id}`,
+              path: `${HOST}/users/carol`,
               segments: ["alice"],
             }),
           ),
@@ -3428,6 +3824,85 @@ describe("what is recorded on a node, and the structure (surface tree ST2)", () 
     expect(read.top).toEqual([`0 ${HOST} 1/3 i2/2`]);
     expect(read.unknown.reason).toBe("unknown_path");
     expect(read.noGoal).toEqual([]);
+  });
+
+  test("what the page counts: a positive once, at its main place — its placement, else the lowest node above everything it tested; one with neither on no row; a pending one counts, a dismissed or a negative one does not; one goal's own, the whole target's together (round graphids)", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        const made = yield* recorded(store);
+        const at = (path: string) => ({
+          url: `${BASE}${path}`,
+          method: "GET",
+          relation: "tested" as const,
+        });
+        const record = (input: Parameters<typeof multiCaseInput>[0]) =>
+          Effect.map(
+            store.recordObservation(
+              CALLER,
+              multiCaseInput({ operationId: nextOperation(), ...input }),
+            ),
+            (each) => each.observationId,
+          );
+        const placed = yield* record({
+          assets: [at("/api/orders/3")],
+          node: `${HOST}/api`,
+          untestedDimensions: [
+            { question: "And a guest?", about: `GET ${HOST}/api/orders/3` },
+          ],
+        });
+        yield* record({ assets: [at("/api/orders/3")], outcome: "negative" });
+        const used = yield* record({
+          assets: [{ ...at("/api/orders/3"), relation: "used" }],
+        });
+        const checked = (observationId: string, status: string) => sql`
+          INSERT INTO observation_triage (id, target_id, intent_id, attempt_id,
+            operation_key, operation_id, caller_scope, harness_session_id,
+            worker_id, request_hash, claim_key, tested_claim, result_line, input,
+            requests, observation_id, status, cause, created_at, updated_at)
+          VALUES (${`tri-${observationId}`}, ${TARGET}, 'intent-1', 'attempt-1',
+            ${observationId}, 'op', 's', 'h', 'w', 'r', 'c', 'claim', 'line',
+            '{}', '[]', ${observationId}, ${status},
+            ${status === "pending" ? "timed_out" : null}, 1, 1)`;
+        const pending = yield* record({ assets: [at("/api/orders/3")] });
+        yield* checked(pending, "pending");
+        yield* checked(
+          yield* record({ assets: [at("/api/orders/3")] }),
+          "dismissed",
+        );
+        yield* addIntent(store, "i-both", [ORDERS, HOST]);
+        return {
+          ids: { ...made, placed, used, pending },
+          goal: yield* store.surfaceCounts(TARGET, "goal-1"),
+          whole: yield* store.surfaceCounts(TARGET),
+        };
+      }),
+    );
+    const { ids: made } = read;
+    expect(Object.fromEntries(read.goal.places)).toEqual({
+      [made.host]: HOST,
+      [made.first]: ORDERS,
+      // It tested an order and the cart: the lowest node above both.
+      [made.second]: `${HOST}/api`,
+      [made.placed]: `${HOST}/api`,
+      [made.pending]: ORDERS,
+    });
+    // The one that only used an order, and nothing else.
+    expect(read.goal.unplacedPositives).toBe(1);
+    const line = (from: typeof read.goal, path: string) => {
+      const found = from.counts.find((each) => each.path === path);
+      return found === undefined
+        ? undefined
+        : `${String(found.positives)}/${String(found.positivesBelow)} ${String(found.openQuestions)}/${String(found.openQuestionsBelow)} ${String(found.intents)}/${String(found.intentsBelow)}`;
+    };
+    // The new intent names both and is one in the host's total, beside the seeded one, which
+    // was given the first host.
+    expect(line(read.goal, HOST)).toBe("1/5 0/1 2/2");
+    expect(line(read.goal, `${HOST}/api`)).toBe("2/4 0/1 0/1");
+    expect(line(read.goal, ORDERS)).toBe("2/2 1/1 1/1");
+    expect(line(read.goal, `POST ${HOST}/api/cart`)).toBe("0/0 0/0 0/0");
+    // The other goal's positive on the order is in the whole target's.
+    expect(line(read.whole, ORDERS)).toBe("3/3 1/1 1/1");
+    expect(line(read.whole, HOST)).toBe("1/6 0/1 3/3");
   });
 });
 

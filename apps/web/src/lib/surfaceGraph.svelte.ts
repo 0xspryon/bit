@@ -9,7 +9,9 @@
  * recorded or imported asset (or a scope change) makes the app call {@link assetsMoved},
  * which reads the tree, the assets and the scope again — so the scope filters' counts, each
  * host's asset count and the header's follow a worker as it records (round estate, UAT
- * item 1). One goal's numbers and the open node's records still wait for Refresh.
+ * item 1). One goal's numbers and the open node's records still wait for Refresh. A merge or a
+ * split changes paths all over the tree, so it reads all of it again ({@link treeMoved}), and
+ * so does the feed coming back after a gap, which may have missed one.
  *
  * The goal, the query and the open node are the page's place (`place.ts`): a link and a
  * reload restore them. Which branches are open is not — it is how the operator arranged
@@ -36,10 +38,13 @@ import {
   goalCountsOf,
   initialExpanded,
   matchesOf,
+  moreIdOf,
+  nodeCountsOf,
   rowsOf,
   scopeTally,
   type GoalCounts,
   type Graph,
+  type NodeCounts,
   type ScopeTally,
 } from "./surfaceGraph";
 
@@ -107,6 +112,8 @@ export class SurfaceGraphState {
    * answered before the change, so one quiet re-read follows it ({@link #readMoved}).
    */
   #movedMeanwhile = false;
+  /** The same for a merge or a split: one whole re-read follows. */
+  #treeMovedMeanwhile = false;
   constraints = $state<ConstraintsView | undefined>(undefined);
   goals = $state<readonly GoalView[]>([]);
   /** The chosen goal's tree, once read. */
@@ -142,6 +149,10 @@ export class SurfaceGraphState {
   records = $state<SurfaceNodeRecordsView | undefined>(undefined);
   recordsState = $state<SurfaceReadState>("idle");
   recordsDetail = $state("");
+  /** A segment is being taken out of a template. */
+  splitting = $state(false);
+  /** Why the last one was not taken out, or "". */
+  splitRefusal = $state("");
 
   /** The chosen goal's counts by path; undefined for the whole target (or not yet read). */
   readonly goalCounts: GoalCounts | undefined = $derived(
@@ -162,9 +173,33 @@ export class SurfaceGraphState {
       this.goalCounts === undefined,
   );
 
+  readonly #wholeCounts: NodeCounts = $derived(
+    nodeCountsOf(this.tree?.counts ?? []),
+  );
+
+  /** What the rows count, in either view; undefined while the chosen goal's is being read. */
+  readonly counts: NodeCounts | undefined = $derived(
+    this.countsPending
+      ? undefined
+      : this.goalTree !== undefined && this.goalCounts !== undefined
+        ? nodeCountsOf(this.goalTree.counts)
+        : this.#wholeCounts,
+  );
+
+  /** The view's positives that are on no row. */
+  readonly unplacedPositives: number = $derived(
+    this.countsPending
+      ? 0
+      : this.goalCounts !== undefined
+        ? (this.goalTree?.unplacedPositives ?? 0)
+        : (this.tree?.unplacedPositives ?? 0),
+  );
+
   readonly graph: Graph = $derived(
     buildGraph(this.tree?.nodes ?? [], {
       goal: this.goalCounts,
+      // While a goal is being read, the whole target's say which members have something.
+      counts: this.counts ?? this.#wholeCounts,
       scope: this.scope,
       constraintPaths: constrainedPaths(this.constraints),
       assets: this.assets,
@@ -179,7 +214,7 @@ export class SurfaceGraphState {
   readonly wholeTarget: boolean = $derived(this.goal === WHOLE_TARGET);
 
   readonly matches: ReadonlySet<string> | undefined = $derived(
-    matchesOf(this.graph, this.query, this.goalCounts),
+    matchesOf(this.graph, this.query, this.goalCounts, this.counts),
   );
 
   readonly rows = $derived(rowsOf(this.graph, this.expanded, this.matches));
@@ -208,6 +243,9 @@ export class SurfaceGraphState {
     this.#movedTicket += 1;
     this.#visit += 1;
     this.#movedMeanwhile = false;
+    this.#treeMovedMeanwhile = false;
+    this.splitting = false;
+    this.splitRefusal = "";
     this.constraints = undefined;
     this.goals = [];
     this.goalTree = undefined;
@@ -393,6 +431,7 @@ export class SurfaceGraphState {
     const targetId = this.targetId;
     this.goal = goal;
     this.switchFailure = undefined;
+    this.#untuck(this.selected);
     if (goal === WHOLE_TARGET || this.goalTree?.goalId === goal) {
       this.#settledGoal = goal;
       if (this.selected !== "") void this.loadRecords();
@@ -403,6 +442,7 @@ export class SurfaceGraphState {
     if (ticket !== this.#switchTicket || this.targetId !== targetId) return;
     if (failed !== undefined) this.#switchFailed(goal, before, failed);
     else this.#settledGoal = goal;
+    this.#untuck(this.selected);
     if (this.selected !== "") void this.loadRecords();
   }
 
@@ -434,6 +474,30 @@ export class SurfaceGraphState {
     };
   }
 
+  /**
+   * The whole target reads no records, so an open path its tree does not hold — a merge
+   * renamed it, or a link is from before one — is asked for by itself. One the server does
+   * not know either stays as it is: nothing is open.
+   */
+  async #followRenamed(path: string): Promise<void> {
+    if (this.graph.byPath.has(path)) return;
+    const targetId = this.targetId;
+    const call = await this.#host.client.surfaceNode(
+      this.#host.serverUrl,
+      targetId,
+      path,
+    );
+    if (
+      call._tag !== "Ok" ||
+      this.targetId !== targetId ||
+      this.selected !== path ||
+      !this.graph.byPath.has(call.value.path)
+    )
+      return;
+    this.selected = call.value.path;
+    this.#openTo(call.value.path);
+  }
+
   /** Reads the open node's records for the chosen goal. */
   async loadRecords(): Promise<void> {
     const path = this.selected;
@@ -442,6 +506,7 @@ export class SurfaceGraphState {
     if (path === "" || goal === "" || goal === WHOLE_TARGET) {
       this.records = undefined;
       this.recordsState = "idle";
+      if (path !== "" && goal === WHOLE_TARGET) await this.#followRenamed(path);
       return;
     }
     if (this.records?.path !== path || this.records.goalId !== goal)
@@ -459,6 +524,14 @@ export class SurfaceGraphState {
     )
       return;
     if (call._tag === "Ok") {
+      // A link from before a merge: the server knows what holds that path now.
+      if (
+        !this.graph.byPath.has(path) &&
+        this.graph.byPath.has(call.value.path)
+      ) {
+        this.selected = call.value.path;
+        this.#openTo(call.value.path);
+      }
       this.records = call.value;
       this.recordsState = "ready";
       this.recordsDetail = "";
@@ -528,6 +601,7 @@ export class SurfaceGraphState {
       if (constraints._tag === "Ok") this.constraints = constraints.value;
       this.refreshFailure = undefined;
       this.switchFailure = undefined;
+      this.#untuck(this.selected);
       if (this.selected !== "") await this.loadRecords();
     } finally {
       if (visit === this.#visit) {
@@ -537,8 +611,14 @@ export class SurfaceGraphState {
     }
   }
 
-  /** The one read after a first read or a Refresh, when the assets moved during it. */
+  /** The one read after a first read or a Refresh, when something moved during it. */
   #readMoved(): void {
+    if (this.#treeMovedMeanwhile) {
+      this.#treeMovedMeanwhile = false;
+      this.#movedMeanwhile = false;
+      void this.refresh();
+      return;
+    }
     if (!this.#movedMeanwhile) return;
     this.#movedMeanwhile = false;
     void this.assetsMoved();
@@ -596,13 +676,73 @@ export class SurfaceGraphState {
     if (wasEmpty) this.expanded = initialExpanded(this.graph);
   }
 
+  /**
+   * The tree itself moved: the operator or a round's butler merged path segments, or one was
+   * taken out. Paths changed all over it, so all of it is read again, as Refresh does; during
+   * a read that may have been answered before the change, once more after it.
+   */
+  async treeMoved(): Promise<void> {
+    if (this.readState === "loading" || this.refreshing) {
+      this.#treeMovedMeanwhile = true;
+      return;
+    }
+    if (this.targetId === "" || this.readState !== "ready") return;
+    await this.refresh();
+  }
+
+  /**
+   * Takes one raw segment out of a template: it becomes a node of its own, and the tree is
+   * read again. True when it was; a refusal is in {@link splitRefusal}.
+   */
+  async takeOut(template: string, segment: string): Promise<boolean> {
+    const targetId = this.targetId;
+    if (targetId === "" || this.splitting) return false;
+    const visit = this.#visit;
+    this.splitting = true;
+    this.splitRefusal = "";
+    const call = await this.#host.client.splitSurfaceTemplate(
+      this.#host.serverUrl,
+      targetId,
+      { path: template, segments: [segment] },
+    );
+    if (visit !== this.#visit) return false;
+    this.splitting = false;
+    if (call._tag !== "Ok") {
+      this.splitRefusal =
+        this.#failureOf(call, `POST /targets/${targetId}/surface/split`)
+          ?.detail ?? "";
+      return false;
+    }
+    await this.treeMoved();
+    // The template's last segment took the open node with it: follow it.
+    const moved = this.selected.replace(template, call.value.paths[0] ?? "");
+    if (
+      visit === this.#visit &&
+      this.selected !== "" &&
+      !this.graph.byPath.has(this.selected) &&
+      this.graph.byPath.has(moved)
+    )
+      this.select(moved);
+    return true;
+  }
+
+  /** Opens the "+N more" a node is behind, so its row is not lost while it is the open one. */
+  #untuck(path: string): void {
+    const node = this.graph.byPath.get(path);
+    if (node === undefined || !node.tucked || node.parentId === null) return;
+    this.setExpanded(moreIdOf(node.parentId), true);
+  }
+
   /** Opens every drawn ancestor of a node, so its row is on screen. */
   #openTo(path: string): void {
     const node = this.graph.byPath.get(path);
     if (node === undefined) return;
     const next = new Set(this.expanded);
-    for (const each of ancestorsOf(this.graph, node.nodeId))
-      next.add(each.nodeId);
+    for (const each of [...ancestorsOf(this.graph, node.nodeId), node]) {
+      if (each !== node) next.add(each.nodeId);
+      if (each.tucked && each.parentId !== null)
+        next.add(moreIdOf(each.parentId));
+    }
     this.expanded = next;
   }
 
@@ -610,6 +750,7 @@ export class SurfaceGraphState {
   select(path: string): void {
     if (path === this.selected) return;
     this.selected = path;
+    this.splitRefusal = "";
     this.records = undefined;
     this.#openTo(path);
     void this.loadRecords();

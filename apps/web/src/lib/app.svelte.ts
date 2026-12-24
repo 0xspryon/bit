@@ -36,6 +36,8 @@ import {
   MODEL_OPTION_DEFAULT_CHOICE,
   modelOptionDescriptors,
   SCOPE_IMPORT_MAX_LINKS,
+  SURFACE_MERGED_HEADLINE,
+  SURFACE_SPLIT_HEADLINE,
   type RunStopped,
   type AttemptNarration,
   LIVE_SILENCE_LIMIT_SECONDS,
@@ -269,6 +271,12 @@ const assetFrame = (frame: LiveItem): boolean =>
   frame.kind === "asset.imported" ||
   frame.kind === "scope.entry.added" ||
   (frame.kind === "record.other" && frame.headline.startsWith("scope."));
+
+/** A merge or a split of the surface tree (round graphids). */
+const treeFrame = (frame: LiveItem): boolean =>
+  frame.kind === "record.other" &&
+  (frame.headline === SURFACE_MERGED_HEADLINE ||
+    frame.headline === SURFACE_SPLIT_HEADLINE);
 
 /** `setTimeout`, as a {@link Countdown}. What the app runs with. */
 export const realCountdown: Countdown = {
@@ -1053,6 +1061,8 @@ export class App {
   #observationsRefresh: (() => void) | undefined;
   /** The pending re-read of the asset counts (the rail's, the open graph's), or none. */
   #assetsRefresh: (() => void) | undefined;
+  /** The tree was merged or split since the last of those re-reads. */
+  #treeMoved = false;
   /** The pending read of new events behind the Event log, or none. */
   #eventLogRefresh: (() => void) | undefined;
   /** Titles already read, by row key, which a refresh that asks for none keeps. */
@@ -7270,11 +7280,15 @@ export class App {
             // The open Surface graph with it (round estate fix 1, M1): an asset recorded
             // while the feed was down, or while this page first read, arrived as history,
             // which refreshes nothing — and the rail beside the graph would say otherwise.
+            // After a gap all of the graph: a round's butler may have merged segments in
+            // it, and the goal's counts would keep the old paths (round graphids, R1-M1).
             if (
               this.navItem === "surface" &&
               this.surfaceGraph.targetId === targetId
             )
-              void this.surfaceGraph.assetsMoved();
+              void (afterGap
+                ? this.surfaceGraph.treeMoved()
+                : this.surfaceGraph.assetsMoved());
           }
           /*
            * Back after a gap (bug-forge C1 fix 1, M1): what changed meanwhile arrived as
@@ -7846,17 +7860,23 @@ export class App {
    */
   #refreshAssetsFor(targetId: string, frame: LiveItem) {
     if (!this.liveCaughtUp || this.viewTargetId !== targetId) return;
-    if (frame.origin !== "record" || !assetFrame(frame)) return;
+    if (frame.origin !== "record") return;
+    if (!assetFrame(frame) && !treeFrame(frame)) return;
+    if (treeFrame(frame)) this.#treeMoved = true;
     if (this.#assetsRefresh !== undefined) return;
     this.#assetsRefresh = this.countdown.after(ASSETS_REFRESH_MS, () => {
       this.#assetsRefresh = undefined;
       // The target open now, not the one the frame was for: a frame for a target opened
       // inside this delay found the slot taken, and this one read is its answer too.
       const open = this.viewTargetId;
+      const treeMoved = this.#treeMoved;
+      this.#treeMoved = false;
       if (open === "") return;
       void this.#refreshCountsQuietly(open);
-      if (this.navItem === "surface" && this.surfaceGraph.targetId === open)
-        void this.surfaceGraph.assetsMoved();
+      if (this.navItem !== "surface" || this.surfaceGraph.targetId !== open)
+        return;
+      if (treeMoved) void this.surfaceGraph.treeMoved();
+      else void this.surfaceGraph.assetsMoved();
     });
   }
 

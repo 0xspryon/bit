@@ -522,7 +522,7 @@ Every record_observation that lists assets names a node: the place on the surfac
 
 <host> is host and port, e.g. 127.0.0.1:8080.
 - host: <host>
-- REST namespace: <host>/v1/orders (an id segment is {id})
+- REST namespace: <host>/v1/orders. A number, a UUID, a ULID or 16+ hex digits is {id}. Any other id stays as you sent it until the ids beside it are merged; the path you sent keeps working after that.
 - REST operation: GET <host>/v1/orders/{id}
 - GraphQL, JSON-RPC, MCP: POST <host>/graphql (the endpoint), then graphql:Query, graphql:Query.invoices
 - gRPC: <host> grpc:/pkg.Service/Method, or under a gateway prefix <host>/prefix grpc:/pkg.Service/Method
@@ -897,6 +897,12 @@ export const RecordObservationResult = Schema.Struct({
    */
   placed: Schema.optionalKey(Schema.String),
   /**
+   * Of a positive's untested dimensions, those whose `about` named no node (round
+   * graphids): each a line saying which, and why. The question is recorded without a node.
+   * Absent when there is none; for any other outcome such an `about` refuses the call.
+   */
+  unplacedQuestions: Schema.optionalKey(Schema.Array(Schema.String)),
+  /**
    * What the triager made of a positive (findings loop F4): `valid`, or `pending` with the
    * cause when it could not be checked. Absent for any other outcome. A dismissal is never
    * here: it fails the call.
@@ -932,7 +938,12 @@ export const RecordObservationResultWire = Schema.Struct({
       recordedAt: "recorded_at",
     }),
   ),
-}).pipe(Schema.encodeKeys({ observationId: "observation_id" }));
+}).pipe(
+  Schema.encodeKeys({
+    observationId: "observation_id",
+    unplacedQuestions: "unplaced_questions",
+  }),
+);
 
 /**
  * The separator between an observation id and the index of one of its untested

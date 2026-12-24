@@ -76,6 +76,8 @@ import {
   TRIAGE_CAUSE_LABELS,
   TRIAGE_CAUSE_SENTENCES,
   TriageCause,
+  SURFACE_MERGED_HEADLINE,
+  SURFACE_SPLIT_HEADLINE,
   ScopeKind,
   SteerNotDeliveredReason,
   bareToolName,
@@ -1135,8 +1137,17 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
     // review 2, N2): the observation it rested on was dismissed meanwhile. Not the
     // triager's dismissal of the result, and none of the worker's three. A row written
     // before the kind existed is a `…dismissed` with `voided: true`, and reads the same.
+    // Of an observation (round graphids): the same claim was recorded from a second call.
     case "observation.triage.voided":
-      return voidedResult();
+      return text(event.payload, "subject") === "observation"
+        ? {
+            ...base,
+            kind: "triage.voided",
+            headline: "Positive sent twice, kept once",
+            body: text(event.payload, "reason"),
+            outcome: null,
+          }
+        : voidedResult();
     case "observation.triage.dismissed":
     case "observation.triage.operator_dismissed": {
       if (field(event.payload, "voided") === true) return voidedResult();
@@ -1211,21 +1222,24 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
         body: "",
         outcome: null,
       };
-    // The operator's corrections to the surface tree (surface tree ST1; review 1, L4):
+    // The operator's corrections to the surface tree (surface tree ST1; review 1, L4), and
+    // the butler's merges (round graphids), each naming who made it:
     // plain lines in words, like the goal defaults below. The paths are the payload's, as
     // the nodes stood — the record of the change; the node id beside them is not, since a
     // later merge or split may delete that node.
     case "surface.merged": {
       const merged = texts(event.payload, "merged");
       const into = text(event.payload, "into");
+      const who =
+        text(event.payload, "by") === "butler" ? "The butler" : "The operator";
       return {
         ...base,
         kind: "record.other",
-        headline: "Surface nodes merged",
+        headline: SURFACE_MERGED_HEADLINE,
         body:
           merged.length === 1
-            ? `The operator made ${merged[0] ?? ""} the template ${into}. What is recorded under it from now on lands in that template.`
-            : `The operator merged ${merged.join(" and ")} into the template ${into}. What is recorded under those segments from now on lands in that template.`,
+            ? `${who} made ${merged[0] ?? ""} the template ${into}. What is recorded under it from now on lands in that template.`
+            : `${who} merged ${merged.join(" and ")} into the template ${into}. What is recorded under those segments from now on lands in that template.`,
         outcome: null,
       };
     }
@@ -1236,7 +1250,7 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
       return {
         ...base,
         kind: "record.other",
-        headline: "Surface template split",
+        headline: SURFACE_SPLIT_HEADLINE,
         body: `The operator took ${segments.map((segment) => `'${segment}'`).join(", ")} out of the template ${text(event.payload, "template")}: ${into.join(", ")} ${one ? "is its own node" : "are their own nodes"} now, and what is recorded under ${one ? "that segment" : "those segments"} from now on stays there.`,
         outcome: null,
       };

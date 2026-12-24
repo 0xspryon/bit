@@ -4,11 +4,16 @@
    * the counts bit already keeps for one goal (or the whole target), a filter, and a sheet
    * that lists one node's records.
    *
-   * **It shows only what bit already records and reads.** Every number in a row is the
-   * node's own as the server's tree says it; a collapsed row adds one roll-up the tree
-   * carries, for observations (and, for the whole target, assets) and nothing else: one
-   * goal's "N below" (`observationsUnder`), the whole target's "N in all" (`…Below`).
-   * Refresh re-reads; one thing follows the record on its own, the asset figures (below).
+   * **It shows only what bit already records and reads.** A row counts open questions,
+   * positives at their main place, and unfinished intents (round graphids): an open row its
+   * own, a closed one with how many more are inside it ("+N"). The whole target follows the
+   * same rules over every goal, with its assets beside them. A positive that no node holds is
+   * said under the rows. Refresh re-reads; the asset figures follow the record on their own
+   * (below), and a merge or a split of the tree re-reads all of it.
+   *
+   * **Parameters are tucked away (round graphids).** A cookie or a field with nothing counted
+   * on it is behind its parent's "+N more" row, which opens as a node does. A filter, a link
+   * and the keyboard reach it all the same.
    *
    * **Scope is on the rows (round estate).** The Assets page's Estate tab was this tree
    * again; what only it had is here. A host's row says whether it is in scope, excluded or
@@ -33,6 +38,7 @@
   import { tick, untrack } from "svelte";
 
   import Button from "../components/Button.svelte";
+  import ConfirmAction from "../components/ConfirmAction.svelte";
   import CopyButton from "../components/CopyButton.svelte";
   import MenuButton, { type MenuItem } from "../components/MenuButton.svelte";
   import SurfaceBadge from "../components/SurfaceBadge.svelte";
@@ -55,7 +61,6 @@
     SCOPE_CHIP_LABELS,
     WHOLE_TARGET,
     ancestorsOf,
-    asksPerGoal,
     assetsText,
     columnsOf,
     constraintsOn,
@@ -69,6 +74,9 @@
     toggleScope,
     type Column,
     type GraphNode,
+    type MoreRow,
+    type NodeRow,
+    type NodeTemplate,
     type Row,
     type ScopeAction,
   } from "../surfaceGraph";
@@ -87,22 +95,20 @@
   const UNMEASURED = 960;
 
   const COLUMN_LABELS: Readonly<Record<Column, string>> = {
-    q: "Q",
-    obs: "Obs",
-    int: "Int",
     assets: "Assets",
+    q: "Q",
+    pos: "Positives",
+    int: "Int",
   };
+  const INSIDE = "+N on a closed row: that many more inside it.";
   const COLUMN_TITLES: Readonly<Record<Column, string>> = {
-    q: "Open questions on the node",
-    obs: "Observations on the node",
-    int: "Unfinished intents on the node",
-    assets: "Hosts and endpoints recorded on the node",
+    assets: `Hosts and endpoints recorded on the node. ${INSIDE}`,
+    q: `Open questions about the node. ${INSIDE}`,
+    pos: `Positives, each counted once, where its worker placed the claim. One still being checked counts; a dismissed one does not. ${INSIDE}`,
+    int: `Unfinished intents that name the node. ${INSIDE}`,
   };
 
   let columns = $derived(columnsOf(graph.goal));
-  let chips = $derived(
-    CHIPS.filter((chip) => !graph.wholeTarget || !chip.goalOnly),
-  );
   let tokens = $derived(parseQuery(graph.query));
   let filtering = $derived(graph.matches !== undefined);
   /** The scope filter that is on, if one is. */
@@ -127,7 +133,7 @@
   let clearFilters = $state<HTMLButtonElement | undefined>(undefined);
   let scrollTop = $state(0);
   let viewport = $state(0);
-  /** The row that holds the keyboard focus (its node id); "" for the first row. */
+  /** The row that holds the keyboard focus (its id); "" for the first row. */
   let cursor = $state("");
 
   let rows = $derived(graph.rows);
@@ -140,13 +146,11 @@
     ),
   );
   let focusId = $derived(
-    cursor !== "" && rows.some((row) => row.node.nodeId === cursor)
+    cursor !== "" && rows.some((row) => row.id === cursor)
       ? cursor
-      : (rows[0]?.node.nodeId ?? ""),
+      : (rows[0]?.id ?? ""),
   );
-  let focusIndex = $derived(
-    rows.findIndex((row) => row.node.nodeId === focusId),
-  );
+  let focusIndex = $derived(rows.findIndex((row) => row.id === focusId));
   /**
    * The rows drawn: the window, plus the focused row when it is outside it, in tree order.
    * Each carries its index in {@link rows}; one outside the window is laid at its own place.
@@ -169,9 +173,9 @@
     const sizes = new Map<string | null, number>();
     const places = new Map<string, number>();
     for (const row of rows) {
-      const size = (sizes.get(row.node.parentId) ?? 0) + 1;
-      sizes.set(row.node.parentId, size);
-      places.set(row.node.nodeId, size);
+      const size = (sizes.get(row.parentId) ?? 0) + 1;
+      sizes.set(row.parentId, size);
+      places.set(row.id, size);
     }
     return { sizes, places };
   });
@@ -187,14 +191,14 @@
       ...goals.map((goal, index) => ({
         id: goal.goalId,
         label: goal.title,
-        hint: `${statusLabel(goal.status)} · Q, Obs and Int for this goal`,
+        hint: `${statusLabel(goal.status)} · counts for this goal`,
         current: graph.goal === goal.goalId,
         separator: index === goals.length - 1,
       })),
       {
         id: WHOLE_TARGET,
         label: "Whole target",
-        hint: "All goals · Assets and Obs only",
+        hint: "Every goal together, with assets",
         current: graph.wholeTarget,
       },
     ];
@@ -246,13 +250,13 @@
       ?.click();
   };
 
-  const rowIndex = (nodeId: string): number =>
-    rows.findIndex((row) => row.node.nodeId === nodeId);
+  const rowIndex = (id: string): number =>
+    rows.findIndex((row) => row.id === id);
 
   /** Scrolls a row into the window and puts the focus on it. */
-  async function focusRow(nodeId: string): Promise<void> {
-    cursor = nodeId;
-    const index = rowIndex(nodeId);
+  async function focusRow(id: string): Promise<void> {
+    cursor = id;
+    const index = rowIndex(id);
     if (index === -1) return;
     if (scroller !== undefined) {
       const height = viewport > 0 ? viewport : UNMEASURED;
@@ -264,7 +268,7 @@
     await tick();
     const element = [
       ...(scroller?.querySelectorAll<HTMLElement>("[data-node]") ?? []),
-    ].find((each) => each.dataset["node"] === nodeId);
+    ].find((each) => each.dataset["node"] === id);
     element?.focus();
   }
 
@@ -282,11 +286,11 @@
       const before = rowsBefore;
       rowsBefore = now;
       if (cursor === "") return;
-      const stayed = new Set(now.map((row) => row.node.nodeId));
+      const stayed = new Set(now.map((row) => row.id));
       if (stayed.has(cursor)) return;
-      const at = before.findIndex((row) => row.node.nodeId === cursor);
+      const at = before.findIndex((row) => row.id === cursor);
       if (at === -1) return;
-      const isHere = (row: Row): boolean => stayed.has(row.node.nodeId);
+      const isHere = (row: Row): boolean => stayed.has(row.id);
       const next =
         before.slice(at + 1).find(isHere) ??
         before.slice(0, at).findLast(isHere);
@@ -295,9 +299,9 @@
         document.activeElement?.closest<HTMLElement>(".row")?.dataset[
           "node"
         ] === cursor;
-      cursor = next?.node.nodeId ?? "";
+      cursor = next?.id ?? "";
       if (!held) return;
-      if (next !== undefined) void focusRow(next.node.nodeId);
+      if (next !== undefined) void focusRow(next.id);
       else void tick().then(() => clearFilters?.focus());
     });
   });
@@ -306,8 +310,8 @@
    * A row's Exclude or Include. The focus goes to the row, where ↑ ↓ → ← work: the button
    * is the row's, and it can change its words or leave with the row.
    */
-  function labelRow(row: Row, action: ScopeAction): void {
-    void focusRow(row.node.nodeId);
+  function labelRow(row: NodeRow, action: ScopeAction): void {
+    void focusRow(row.id);
     void app.labelScope(action.draft);
   }
 
@@ -319,8 +323,14 @@
   function onSheetArrow(event: KeyboardEvent): void {
     const open = rowIndex(graph.selectedNode?.nodeId ?? "");
     const from = open === -1 ? focusIndex : open;
-    const step = event.key === "ArrowUp" ? -1 : open === -1 ? 0 : 1;
-    const next = rows[Math.max(0, Math.min(rows.length - 1, from + step))];
+    const up = event.key === "ArrowUp";
+    const step = up ? -1 : open === -1 ? 0 : 1;
+    const at = Math.max(0, Math.min(rows.length - 1, from + step));
+    // The sheet is always a node's: a "+N more" row is stepped over.
+    const isNode = (row: Row): row is NodeRow => row.kind === "node";
+    const next = up
+      ? rows.slice(0, at + 1).findLast(isNode)
+      : rows.slice(at).find(isNode);
     if (next === undefined) return;
     event.preventDefault();
     openSheet(next);
@@ -346,9 +356,19 @@
    * the row the operator pressed, whatever moved the pointer (a mouse focuses it anyway; a
    * touch or an assistive click may not).
    */
-  function openSheet(row: Row): void {
+  function openSheet(row: NodeRow): void {
     graph.select(row.node.path);
-    void focusRow(row.node.nodeId);
+    void focusRow(row.id);
+  }
+
+  /** A press on a row, or Enter: a node opens its sheet, "+N more" opens or closes. */
+  function press(row: Row): void {
+    if (row.kind === "node") {
+      openSheet(row);
+      return;
+    }
+    toggle(row);
+    void focusRow(row.id);
   }
 
   function closeSheet(): void {
@@ -359,7 +379,7 @@
 
   function toggle(row: Row): void {
     if (row.open === undefined || filtering) return;
-    graph.setExpanded(row.node.nodeId, !row.open);
+    graph.setExpanded(row.id, !row.open);
   }
 
   function onTableKey(event: KeyboardEvent): void {
@@ -371,8 +391,9 @@
       event.preventDefault();
       const next = rows[Math.max(0, Math.min(rows.length - 1, to))];
       if (next === undefined) return;
-      void focusRow(next.node.nodeId);
-      if (graph.selected !== "") graph.select(next.node.path);
+      void focusRow(next.id);
+      if (graph.selected !== "" && next.kind === "node")
+        graph.select(next.node.path);
     };
     switch (event.key) {
       case "ArrowDown":
@@ -389,23 +410,21 @@
         return;
       case "ArrowRight":
         event.preventDefault();
-        if (row.open === false && !filtering)
-          graph.setExpanded(row.node.nodeId, true);
+        if (row.open === false && !filtering) graph.setExpanded(row.id, true);
         else if (row.open === true) move(index + 1);
         return;
       case "ArrowLeft":
         event.preventDefault();
-        if (row.open === true && !filtering)
-          graph.setExpanded(row.node.nodeId, false);
-        else if (row.node.parentId !== null) {
-          const parent = rowIndex(row.node.parentId);
+        if (row.open === true && !filtering) graph.setExpanded(row.id, false);
+        else if (row.parentId !== null) {
+          const parent = rowIndex(row.parentId);
           if (parent !== -1) move(parent);
         }
         return;
       case "Enter":
       case " ":
         event.preventDefault();
-        openSheet(row);
+        press(row);
         return;
     }
   }
@@ -459,6 +478,35 @@
     closeSheet();
   }
 
+  /** Every positive of the view, on the Observations page: where the unplaced ones are. */
+  const observationsPlace = $derived<Place>({
+    kind: "observations",
+    targetId: graph.targetId,
+  });
+
+  /** The segment the operator asked to take out of a template, until they answer. */
+  let takingOut = $state<
+    { readonly template: NodeTemplate; readonly segment: string } | undefined
+  >(undefined);
+  /** What the question says of it: the path it gets, and how much moves. */
+  let takeOutPath = $derived(
+    takingOut === undefined
+      ? ""
+      : `${takingOut.template.name.slice(0, takingOut.template.name.lastIndexOf("/"))}/${takingOut.segment}`,
+  );
+  let takeOutAssets = $derived(
+    takingOut?.template.members.find(
+      (member) => member.segment === takingOut?.segment,
+    )?.assets ?? 0,
+  );
+
+  async function takeOut(): Promise<void> {
+    if (takingOut === undefined) return;
+    await graph.takeOut(takingOut.template.path, takingOut.segment);
+    // Refused or not, the question is answered: the sheet says why it was refused.
+    takingOut = undefined;
+  }
+
   const goToGoals = (): void => {
     app.toSection("goals");
   };
@@ -475,19 +523,8 @@
   {/if}
 {/snippet}
 
-{#snippet countCellView(row: Row, column: Column)}
-  {@const cell = countCell(
-    row.node,
-    column,
-    graph.goalCounts,
-    row.open === false,
-  )}
-  {@const rollUp =
-    cell.below !== undefined
-      ? { count: cell.below, word: "below" }
-      : cell.inAll !== undefined
-        ? { count: cell.inAll, word: "in all" }
-        : undefined}
+{#snippet countCellView(row: NodeRow, column: Column)}
+  {@const cell = countCell(row.node, column, graph.counts, row.open === false)}
   {#if graph.countsPending}
     <!-- The chosen goal's tree has not landed: no figure, not even another view's. -->
     <span
@@ -498,21 +535,56 @@
     >
   {:else}
     <span class={["cell", "num", column]} role="gridcell">
-      {#if rollUp !== undefined}
-        {#if cell.own > 0}<span class={["own", column === "q" && "warn"]}
-            >{cell.own}</span
-          >{" "}<span class="sep" aria-hidden="true">·</span>{" "}{/if}<span
-          class="below"
-          >{rollUp.count}<span class="roll-word">{` ${rollUp.word}`}</span
-          ></span
-        >
-      {:else if cell.own > 0}
-        <span class={["own", column === "q" && "warn"]}>{cell.own}</span>
-      {:else}
+      {#if cell.own === 0 && cell.inside === 0}
         <span class="zero" aria-label="0">·</span>
       {/if}
+      {#if cell.own > 0}<span class={["own", column === "q" && "warn"]}
+          >{cell.own}</span
+        >{/if}
+      {#if cell.inside > 0}<span
+          class="inside"
+          title={`${String(cell.inside)} more inside`}
+          aria-label={`${String(cell.inside)} more inside`}>+{cell.inside}</span
+        >{/if}
     </span>
   {/if}
+{/snippet}
+
+<!-- A node's parameters with nothing counted on them, behind one row: a press, Enter or →
+     opens it, and they follow it. -->
+{#snippet moreRow(row: MoreRow, index: number, out: boolean)}
+  <div
+    class={["row", "more", out && "away"]}
+    style:top={out ? `${String(index * ROW)}px` : null}
+    role="row"
+    aria-level={row.depth + 1}
+    aria-rowindex={index + 2}
+    aria-posinset={siblings.places.get(row.id)}
+    aria-setsize={siblings.sizes.get(row.parentId)}
+    aria-expanded={row.open}
+    tabindex={focusId === row.id ? 0 : -1}
+    data-node={row.id}
+    title="Parameters with no open question, unfinished intent or positive on them"
+    onclick={() => press(row)}
+    onfocus={() => (cursor = row.id)}
+  >
+    <span
+      class="cell node"
+      role="gridcell"
+      style:padding-left="{8 + 18 * row.depth}px"
+    >
+      <span class="chevron" aria-hidden="true">
+        {#if row.open}
+          <IconAngleDown width="12" height="12" />
+        {:else}
+          <IconAngleRight width="12" height="12" />
+        {/if}
+      </span>
+      <span class="more-text"
+        >+{row.count} more {row.count === 1 ? "parameter" : "parameters"}</span
+      >
+    </span>
+  </div>
 {/snippet}
 
 {#snippet tableHead()}
@@ -603,7 +675,7 @@
 
   <div class="chip-row">
     <div class="chips" role="group" aria-label="Quick filters">
-      {#each chips as chip (chip.has)}
+      {#each CHIPS as chip (chip.has)}
         {@const on = hasToken(graph.query, chip.has)}
         <button
           type="button"
@@ -801,7 +873,7 @@
       <div class="table">
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         <div
-          class="grid"
+          class={["grid", graph.wholeTarget && "whole"]}
           role="treegrid"
           aria-label="Surface tree"
           aria-rowcount={rows.length + 1}
@@ -827,12 +899,6 @@
                       ? "No node matches this filter."
                       : `No node matches these ${String(tokens.length)} filters.`}
                 </p>
-                {#if graph.wholeTarget && asksPerGoal(graph.query)}
-                  <p>
-                    Questions and intents are kept per goal. Pick a goal to
-                    filter on them.
-                  </p>
-                {/if}
                 <button
                   type="button"
                   class="clear-filters"
@@ -843,120 +909,124 @@
               </div>
             {:else}
               <div class="spacer" style:height="{first * ROW}px"></div>
-              {#each shown as drawn (drawn.row.node.nodeId)}
+              {#each shown as drawn (drawn.row.id)}
                 {@const row = drawn.row}
-                {@const node = row.node}
-                {@const selected = graph.selected === node.path}
-                {@const action = rowAction(node)}
-                <div
-                  class={[
-                    "row",
-                    selected && "selected",
-                    row.role === "match" && "match",
-                    row.role === "context" && "context",
-                    node.outOfScope && "out",
-                    drawn.out && "away",
-                  ]}
-                  style:top={drawn.out
-                    ? `${String(drawn.index * ROW)}px`
-                    : null}
-                  role="row"
-                  aria-level={node.depth + 1}
-                  aria-rowindex={drawn.index + 2}
-                  aria-posinset={siblings.places.get(node.nodeId)}
-                  aria-setsize={siblings.sizes.get(node.parentId)}
-                  aria-expanded={row.open}
-                  aria-selected={selected}
-                  tabindex={focusId === node.nodeId ? 0 : -1}
-                  data-node={node.nodeId}
-                  onclick={() => openSheet(row)}
-                  onfocus={() => (cursor = node.nodeId)}
-                >
-                  <span
-                    class="cell node"
-                    role="gridcell"
-                    style:padding-left="{8 + 18 * node.depth}px"
+                {#if row.kind === "more"}
+                  {@render moreRow(row, drawn.index, drawn.out)}
+                {:else}
+                  {@const node = row.node}
+                  {@const selected = graph.selected === node.path}
+                  {@const action = rowAction(node)}
+                  <div
+                    class={[
+                      "row",
+                      selected && "selected",
+                      row.role === "match" && "match",
+                      row.role === "context" && "context",
+                      node.outOfScope && "out",
+                      drawn.out && "away",
+                    ]}
+                    style:top={drawn.out
+                      ? `${String(drawn.index * ROW)}px`
+                      : null}
+                    role="row"
+                    aria-level={node.depth + 1}
+                    aria-rowindex={drawn.index + 2}
+                    aria-posinset={siblings.places.get(node.nodeId)}
+                    aria-setsize={siblings.sizes.get(node.parentId)}
+                    aria-expanded={row.open}
+                    aria-selected={selected}
+                    tabindex={focusId === node.nodeId ? 0 : -1}
+                    data-node={node.nodeId}
+                    onclick={() => press(row)}
+                    onfocus={() => (cursor = node.nodeId)}
                   >
-                    <span class="chevron">
-                      {#if row.open !== undefined}
+                    <span
+                      class="cell node"
+                      role="gridcell"
+                      style:padding-left="{8 + 18 * node.depth}px"
+                    >
+                      <span class="chevron">
+                        {#if row.open !== undefined}
+                          <button
+                            type="button"
+                            tabindex="-1"
+                            aria-label={row.open ? "Collapse" : "Expand"}
+                            disabled={filtering}
+                            onclick={(event) => {
+                              event.stopPropagation();
+                              toggle(row);
+                            }}
+                          >
+                            {#if row.open}
+                              <IconAngleDown
+                                width="12"
+                                height="12"
+                                aria-hidden="true"
+                              />
+                            {:else}
+                              <IconAngleRight
+                                width="12"
+                                height="12"
+                                aria-hidden="true"
+                              />
+                            {/if}
+                          </button>
+                        {/if}
+                      </span>
+                      <SurfaceBadge {node} {selected} />
+                      <span
+                        class={["name", node.level === "host" && "host-name"]}
+                        title={node.level === "host" ? node.name : undefined}
+                        >{node.name}</span
+                      >
+                      {#if node.carries !== null}<span class="carries"
+                          >{node.carries}</span
+                        >{/if}
+                      {#if node.scope !== undefined && node.scopeShown}<span
+                          class={[
+                            "scope",
+                            node.scope,
+                            node.ownScope !== undefined && "with-own",
+                          ]}>{SCOPE_CHIP_LABELS[node.scope]}</span
+                        >{/if}
+                      {#if node.ownScope !== undefined}<span
+                          class={["scope", "own-scope", node.ownScope]}
+                          title={`The host's own asset is labelled by itself: ${SCOPE_CHIP_LABELS[node.ownScope]}. The rest of the host is ${SCOPE_CHIP_LABELS[node.scope ?? "mixed"]}.`}
+                          >itself {SCOPE_CHIP_LABELS[node.ownScope]}</span
+                        >{/if}
+                      {#if node.notSeen}<span
+                          class="not-seen"
+                          title="Imported from the program's page; no worker has seen it yet"
+                          >not yet seen</span
+                        >{/if}
+                      {#if node.level === "host"}<span class="host-assets"
+                          >{assetsText(node.whole.assetsBelow)}</span
+                        >{/if}
+                      {#if action !== undefined}
                         <button
                           type="button"
+                          class="row-act"
                           tabindex="-1"
-                          aria-label={row.open ? "Collapse" : "Expand"}
-                          disabled={filtering}
+                          aria-disabled={app.scopeBusy}
+                          title={reachOf(node, action)}
+                          aria-label={reachOf(node, action)}
                           onclick={(event) => {
                             event.stopPropagation();
-                            toggle(row);
-                          }}
+                            labelRow(row, action);
+                          }}>{action.label}</button
                         >
-                          {#if row.open}
-                            <IconAngleDown
-                              width="12"
-                              height="12"
-                              aria-hidden="true"
-                            />
-                          {:else}
-                            <IconAngleRight
-                              width="12"
-                              height="12"
-                              aria-hidden="true"
-                            />
-                          {/if}
-                        </button>
                       {/if}
+                      {#if row.role === "match"}<span
+                          class="match-dot"
+                          aria-label="matches the filter"
+                        ></span>{/if}
                     </span>
-                    <SurfaceBadge {node} {selected} />
-                    <span
-                      class={["name", node.level === "host" && "host-name"]}
-                      title={node.level === "host" ? node.name : undefined}
-                      >{node.name}</span
-                    >
-                    {#if node.carries !== null}<span class="carries"
-                        >{node.carries}</span
-                      >{/if}
-                    {#if node.scope !== undefined && node.scopeShown}<span
-                        class={[
-                          "scope",
-                          node.scope,
-                          node.ownScope !== undefined && "with-own",
-                        ]}>{SCOPE_CHIP_LABELS[node.scope]}</span
-                      >{/if}
-                    {#if node.ownScope !== undefined}<span
-                        class={["scope", "own-scope", node.ownScope]}
-                        title={`The host's own asset is labelled by itself: ${SCOPE_CHIP_LABELS[node.ownScope]}. The rest of the host is ${SCOPE_CHIP_LABELS[node.scope ?? "mixed"]}.`}
-                        >itself {SCOPE_CHIP_LABELS[node.ownScope]}</span
-                      >{/if}
-                    {#if node.notSeen}<span
-                        class="not-seen"
-                        title="Imported from the program's page; no worker has seen it yet"
-                        >not yet seen</span
-                      >{/if}
-                    {#if node.level === "host"}<span class="host-assets"
-                        >{assetsText(node.whole.assetsBelow)}</span
-                      >{/if}
-                    {#if action !== undefined}
-                      <button
-                        type="button"
-                        class="row-act"
-                        tabindex="-1"
-                        aria-disabled={app.scopeBusy}
-                        title={reachOf(node, action)}
-                        aria-label={reachOf(node, action)}
-                        onclick={(event) => {
-                          event.stopPropagation();
-                          labelRow(row, action);
-                        }}>{action.label}</button
-                      >
-                    {/if}
-                    {#if row.role === "match"}<span
-                        class="match-dot"
-                        aria-label="matches the filter"
-                      ></span>{/if}
-                  </span>
-                  {#each columns as column (column)}
-                    {@render countCellView(row, column)}
-                  {/each}
-                </div>
+                    {#each columns as column (column)}
+                      {@render countCellView(row, column)}
+                    {/each}
+                  </div>
+                {/if}
               {/each}
               <div
                 class="spacer"
@@ -965,21 +1035,34 @@
             {/if}
           </div>
         </div>
+        {#if graph.unplacedPositives > 0}
+          <!-- Counted here or nowhere: these positives have no node of their own. -->
+          <p class="unplaced">
+            <b>{graph.unplacedPositives}</b>
+            {graph.unplacedPositives === 1 ? "positive is" : "positives are"} on no
+            row: {graph.unplacedPositives === 1 ? "it has" : "they have"} no main
+            place on the graph.
+            <a
+              href={pathOf(observationsPlace)}
+              onclick={(event) => {
+                if (!routedInApp(event)) return;
+                event.preventDefault();
+                void applyPlace(app, observationsPlace);
+              }}>Open Observations</a
+            >
+          </p>
+        {/if}
         <footer class="legend">
           <span class="legend-text">
             <b>Scope</b> on each host, and on a row that differs from it
             <span class="gap"></span>
             {#if graph.wholeTarget}
-              <b>Assets</b> hosts and endpoints recorded on the node · in all,
-              on or below it, on collapsed rows <span class="gap"></span>
-              <b>Obs</b> observations on the node · in all, on or below it, on collapsed
-              rows
-            {:else}
-              <b>Q</b> open questions <span class="gap"></span>
-              <b>Obs</b> observations on the node · below, on collapsed rows
-              <span class="gap"></span>
-              <b>Int</b> unfinished intents
+              <b>Assets</b> hosts and endpoints <span class="gap"></span>
             {/if}
+            <b>Q</b> open questions <span class="gap"></span>
+            <b>Positives</b> each at its main place <span class="gap"></span>
+            <b>Int</b> unfinished intents <span class="gap"></span>
+            <b>+N</b> more inside a closed row
           </span>
           <span class="keys">
             <kbd>↑</kbd> <kbd>↓</kbd> move <kbd>→</kbd> <kbd>←</kbd> open/close
@@ -998,6 +1081,10 @@
       assetsKnown={graph.assets !== undefined}
       ancestors={ancestorsOf(graph.graph, node.nodeId)}
       wholeTarget={graph.wholeTarget}
+      counts={graph.counts?.get(node.path)}
+      splitting={graph.splitting}
+      splitRefusal={graph.splitRefusal}
+      ontakeout={(template, segment) => (takingOut = { template, segment })}
       records={graph.records?.path === node.path &&
       graph.records.goalId === graph.goal &&
       !graph.countsPending
@@ -1027,6 +1114,32 @@
     />
   {/if}
 </div>
+
+{#if takingOut !== undefined}
+  <ConfirmAction
+    title={`Take ${takingOut.segment} out?`}
+    confirmLabel="Take out"
+    workingLabel="Taking out…"
+    working={graph.splitting}
+    onconfirm={() => void takeOut()}
+    oncancel={() => (takingOut = undefined)}
+  >
+    {#snippet body()}
+      <p class="asks">
+        <code>{takeOutPath}</code> becomes a node of its own beside
+        <code>{takingOut?.template.name}</code>, with the {assetsText(
+          takeOutAssets,
+        )} recorded under it and what was observed there. What is recorded under it
+        later goes there too, and the butler will not merge it again.
+      </p>
+      <p class="asks">
+        Questions, intents, constraints and facts stay on
+        <code>{takingOut?.template.name}</code>. Only where nothing else is left
+        on a node do its questions and intents move along.
+      </p>
+    {/snippet}
+  </ConfirmAction>
+{/if}
 
 <style>
   .page {
@@ -1403,11 +1516,11 @@
   }
   .cell.q,
   .cell.int {
-    width: 40px;
+    width: 64px;
   }
-  .cell.obs,
+  .cell.pos,
   .cell.assets {
-    width: 118px;
+    width: 88px;
   }
   .chevron {
     display: inline-flex;
@@ -1539,11 +1652,18 @@
      shows — Exclude says the host is in scope, Include that it is not. The sheet has them
      all. */
   @container surface-table (max-width: 620px) {
-    .cell.obs,
-    .cell.assets {
-      width: 72px;
+    .cell.q,
+    .cell.int {
+      width: 44px;
     }
-    .roll-word {
+    .cell.pos {
+      width: 68px;
+    }
+    .cell.assets {
+      width: 56px;
+    }
+    /* The Assets column says it: the host's name gets the room. */
+    .whole .host-assets {
       display: none;
     }
     .scope.with-own,
@@ -1565,14 +1685,36 @@
   .own.warn {
     color: var(--state-fg-warning);
   }
-  .sep,
   .zero {
     color: var(--text-faint);
     font: 500 12px/16px var(--font-sans);
   }
-  .below {
+  .inside {
     color: var(--text-muted);
     font: 400 11px/16px var(--font-mono);
+  }
+  .asks {
+    margin: 0;
+  }
+  .more-text {
+    color: var(--text-muted);
+    font: 400 12px/18px var(--font-sans);
+  }
+  .unplaced {
+    flex: none;
+    margin: 0;
+    padding: 7px 14px;
+    border-top: 1px solid var(--border-base);
+    color: var(--text-muted);
+    font: 400 12px/18px var(--font-sans);
+  }
+  .unplaced b {
+    color: var(--text-base);
+    font: 600 12px/16px var(--font-mono);
+  }
+  .unplaced a {
+    color: var(--text-base);
+    text-underline-offset: 3px;
   }
   .legend {
     display: flex;

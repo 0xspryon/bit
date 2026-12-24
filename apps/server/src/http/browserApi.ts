@@ -3803,10 +3803,16 @@ const fleetHandlers = HttpApiBuilder.group(
       /** One target's surface tree: the skeleton, with counts (surface tree ST1). */
       surface: Effect.fn(function* ({ params }) {
         const row = yield* openableTarget(fleet, params.targetId);
-        const nodes = yield* withTargetStore(stores, row.targetId, (store) =>
-          store.surfaceTree(row.targetId),
+        return yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            const nodes = yield* store.surfaceTree(row.targetId);
+            // Every goal's, by the same rules as one goal's (round graphids).
+            const { counts, unplacedPositives } = yield* store.surfaceCounts(
+              row.targetId,
+            );
+            return { nodes, counts, unplacedPositives };
+          }),
         ).pipe(Effect.orDie);
-        return { nodes };
       }),
 
       /** The node one path names, or the nearest paths that exist. */
@@ -4761,26 +4767,35 @@ const fleetHandlers = HttpApiBuilder.group(
       }),
 
       /**
-       * One goal's surface tree (SGP): `surfaceStructure` as its agents read it, unchanged.
+       * One goal's surface tree (SGP): `surfaceStructure` as its agents read it, unchanged,
+       * and beside it what only the page counts (round graphids).
        */
       goalSurface: Effect.fn(function* ({ params }) {
         const row = yield* openableTarget(fleet, params.targetId);
-        const nodes = yield* withTargetStore(stores, row.targetId, (store) =>
+        const read = yield* withTargetStore(stores, row.targetId, (store) =>
           Effect.gen(function* () {
             const goal = yield* store.loadGoal(params.goalId);
             if (goal === undefined || goal.targetId !== row.targetId)
               return undefined;
-            return yield* store.surfaceStructure(params.goalId);
+            const { counts, unplacedPositives } = yield* store.surfaceCounts(
+              row.targetId,
+              params.goalId,
+            );
+            return {
+              nodes: yield* store.surfaceStructure(params.goalId),
+              counts,
+              unplacedPositives,
+            };
           }),
         ).pipe(Effect.orDie);
-        if (nodes === undefined) {
+        if (read === undefined) {
           return yield* new GoalNotFound({
             targetId: row.targetId,
             goalId: params.goalId,
             detail: `no goal '${params.goalId}' is recorded in this target`,
           });
         }
-        return { goalId: params.goalId, nodes };
+        return { goalId: params.goalId, ...read };
       }),
 
       /** What one goal has recorded on one node (SGP), from the agents' own reads. */
@@ -4791,7 +4806,12 @@ const fleetHandlers = HttpApiBuilder.group(
             const goal = yield* store.loadGoal(params.goalId);
             if (goal === undefined || goal.targetId !== row.targetId)
               return undefined;
-            return yield* surfaceNodeRecords(store, params.goalId, query.path);
+            return yield* surfaceNodeRecords(
+              store,
+              row.targetId,
+              params.goalId,
+              query.path,
+            );
           }),
         ).pipe(
           // A read changes nothing, so the one refusal it has is the unknown path.

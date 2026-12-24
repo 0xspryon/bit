@@ -804,8 +804,9 @@ export const attemptReads = (
             row.intent_id,
           )).filter((message) => message.attemptId === row.id);
           // What the triager dismissed of it (findings loop F4): records, not observations.
+          // A claim closed beside its resent copy (round graphids) was dismissed by nobody.
           const dismissed = (yield* store.triagesForAttempt(row.id)).filter(
-            (claim) => claim.status === "dismissed",
+            (claim) => claim.status === "dismissed" && claim.decidedBy !== null,
           );
           const compactions = (yield* store.compactionsOfAttempts([
             row.id,

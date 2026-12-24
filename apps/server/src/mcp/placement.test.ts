@@ -532,7 +532,7 @@ describe("every read by node reads the placement (round ptree)", () => {
 
   test("the Surface graph's sheet and tree, and the Observations panel, read it too", async () => {
     const sheet = await withStore((store) =>
-      surfaceNodeRecords(store, "goal-1", `${HOST}/api/admin`),
+      surfaceNodeRecords(store, "target-1", "goal-1", `${HOST}/api/admin`),
     );
     expect(sheet.observations.map((each) => each.observationId)).toEqual([
       adminId,

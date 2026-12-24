@@ -9,7 +9,6 @@ import type {
   ScopeState,
   ScopeView,
   SurfaceNodeView,
-  SurfaceStructureNode,
 } from "@bit/contracts";
 
 import {
@@ -24,16 +23,18 @@ import {
   countCell,
   defaultGoalOf,
   foundBy,
-  goalCountsOf,
   hasToken,
   hostAction,
   hostScopeOf,
   initialExpanded,
   matchesOf,
+  moreIdOf,
+  nodeCountsOf,
   notYetSeen,
   observedText,
   parseQuery,
   rowAction,
+  rowsOf,
   scopeReason,
   scopeTally,
   scopeToken,
@@ -41,6 +42,7 @@ import {
   sizeText,
   toggleHas,
   toggleScope,
+  type Graph,
 } from "../src/lib/surfaceGraph";
 import { assetView, emptyScope, goalView } from "./fakeServer";
 
@@ -128,122 +130,152 @@ describe("the first arrangement", () => {
 });
 
 describe("a count cell", () => {
-  const tree = [
+  const graph = buildGraph([
     node("h", null, {
       path: "h:80",
       level: "host",
       assets: 1,
       assetsBelow: 4,
-      observations: 2,
-      observationsBelow: 5,
     }),
-  ];
-  const graph = buildGraph(tree);
+  ]);
   const host = graph.nodes[0]!;
-  const goal = goalCountsOf([
+  const counts = nodeCountsOf([
     {
       path: "h:80",
-      depth: 0,
-      level: "host",
-      observations: 1,
-      observationsBelow: 4,
-      observationsUnder: 3,
-      questions: 2,
-      openQuestions: 1,
-      intents: 1,
+      positives: 1,
+      positivesBelow: 4,
+      openQuestions: 2,
+      openQuestionsBelow: 2,
+      intents: 0,
       intentsBelow: 5,
-    } satisfies SurfaceStructureNode,
+    },
   ]);
 
-  test("one goal: own numbers; below for Obs only, and only when collapsed", () => {
-    expect(countCell(host, "obs", goal, true)).toEqual({ own: 1, below: 3 });
-    expect(countCell(host, "obs", goal, false)).toEqual({ own: 1 });
-    expect(countCell(host, "q", goal, true)).toEqual({ own: 1 });
-    expect(countCell(host, "int", goal, true)).toEqual({ own: 1 });
+  test("an open row shows its own; a closed one adds how many more are inside, for every column", () => {
+    expect(countCell(host, "pos", counts, false)).toEqual({
+      own: 1,
+      inside: 0,
+    });
+    expect(countCell(host, "pos", counts, true)).toEqual({ own: 1, inside: 3 });
+    expect(countCell(host, "q", counts, true)).toEqual({ own: 2, inside: 0 });
+    expect(countCell(host, "int", counts, true)).toEqual({ own: 0, inside: 5 });
+    expect(countCell(host, "assets", counts, true)).toEqual({
+      own: 1,
+      inside: 3,
+    });
   });
 
-  test("one goal's below is the store's observationsUnder, as read", () => {
-    // observationsBelow (4) − observations (1) would be 3 as well here; the next case
-    // pulls them apart, so the figure can only be the field.
-    const apart = goalCountsOf([
+  test("a node the counts do not name shows nothing", () => {
+    expect(countCell(host, "pos", new Map(), true)).toEqual({
+      own: 0,
+      inside: 0,
+    });
+  });
+});
+
+describe("members with nothing on them", () => {
+  const member = (id: string, path: string) =>
+    node(id, "h", { path, level: "member", key: path.slice(5) });
+  const TREE = [
+    node("h", null, { path: "h:80", level: "host" }),
+    member("m1", "h:80 cookie: a"),
+    member("m2", "h:80 cookie: b"),
+    member("m3", "h:80 cookie: c"),
+    node("op", "h", { path: "GET h:80/x", key: "GET", level: "operation" }),
+  ];
+  const counts = (over: object) =>
+    nodeCountsOf([
       {
-        path: "h:80",
-        depth: 0,
-        level: "host",
-        observations: 1,
-        observationsBelow: 1,
-        observationsUnder: 1,
-        questions: 0,
+        path: "h:80 cookie: b",
+        positives: 0,
+        positivesBelow: 0,
         openQuestions: 0,
+        openQuestionsBelow: 0,
         intents: 0,
         intentsBelow: 0,
-      } satisfies SurfaceStructureNode,
+        ...over,
+      },
     ]);
-    expect(countCell(host, "obs", apart, true)).toEqual({ own: 1, below: 1 });
-  });
+  const ids = (graph: Graph, open: string[], matches?: Set<string>) =>
+    rowsOf(graph, new Set(open), matches).map((row) => row.id);
 
-  test("the whole target: the tree's on-or-below total itself, in all — never total less own", () => {
-    expect(countCell(host, "assets", undefined, true)).toEqual({
-      own: 1,
-      inAll: 4,
-    });
-    expect(countCell(host, "obs", undefined, true)).toEqual({
-      own: 2,
-      inAll: 5,
-    });
-    expect(countCell(host, "obs", undefined, false)).toEqual({ own: 2 });
-  });
-
-  test("an observation on an operation and on its member: the whole target shows 1 · 1 in all, one goal 1 · 1 below", () => {
-    // The store counts the observation once in the operation's on-or-below total, so a
-    // subtraction would say nothing is below it; each view shows its own field instead.
-    const cart = buildGraph([
-      node("h", null, { path: "h:80", level: "host" }),
-      node("op", "h", {
-        path: "GET h:80/api/cart",
-        key: "GET",
-        level: "operation",
-        protocol: "rest",
-        observations: 1,
-        observationsBelow: 1,
-      }),
-      node("m", "op", {
-        path: "GET h:80/api/cart query: ref",
-        key: "query: ref",
-        level: "member",
-        observations: 1,
-        observationsBelow: 1,
-      }),
-    ]).byId.get("op")!;
-    expect(countCell(cart, "obs", undefined, true)).toEqual({
-      own: 1,
-      inAll: 1,
-    });
-    const goalCart = goalCountsOf([
-      {
-        path: "GET h:80/api/cart",
-        depth: 1,
-        level: "operation",
-        observations: 1,
-        observationsBelow: 1,
-        observationsUnder: 1,
-        questions: 0,
-        openQuestions: 0,
-        intents: 0,
-        intentsBelow: 0,
-      } satisfies SurfaceStructureNode,
+  test("a positive, an open question or an unfinished intent of its own keeps a member's row; an operation is never tucked away", () => {
+    for (const over of [
+      { positives: 1, positivesBelow: 1 },
+      { openQuestions: 1, openQuestionsBelow: 1 },
+      { intents: 1, intentsBelow: 1 },
+    ])
+      expect(ids(buildGraph(TREE, { counts: counts(over) }), ["h"])).toEqual([
+        "h",
+        "m2",
+        "h+more",
+        "op",
+      ]);
+    expect(ids(buildGraph(TREE, { counts: counts({}) }), ["h"])).toEqual([
+      "h",
+      "h+more",
+      "op",
     ]);
-    expect(countCell(cart, "obs", goalCart, true)).toEqual({
-      own: 1,
-      below: 1,
-    });
   });
 
-  test("a collapsed row with nothing on or below it shows no roll-up", () => {
-    const bare = buildGraph([node("e", null, { path: "e:80", level: "host" })])
-      .nodes[0]!;
-    expect(countCell(bare, "obs", undefined, true)).toEqual({ own: 0 });
-    expect(countCell(bare, "assets", undefined, true)).toEqual({ own: 0 });
+  test("open, the row is followed by what it held; a filter draws a member with no such row", () => {
+    const graph = buildGraph(TREE, { counts: counts({}) });
+    expect(ids(graph, ["h", moreIdOf("h")])).toEqual([
+      "h",
+      "h+more",
+      "m1",
+      "m2",
+      "m3",
+      "op",
+    ]);
+    expect(ids(graph, [], new Set(["m3"]))).toEqual(["h", "m3"]);
+  });
+});
+
+describe("a folded namespace", () => {
+  const TREE = [
+    node("h", null, { path: "h:80", level: "host", key: "h:80" }),
+    node("t", "h", {
+      path: "h:80/o/{id}",
+      key: "/{id}",
+      level: "namespace",
+      protocol: "rest",
+      template: true,
+      members: [{ segment: "7", assets: 1 }],
+    }),
+    node("op", "t", {
+      path: "GET h:80/o/{id}",
+      key: "GET",
+      level: "operation",
+      protocol: "rest",
+    }),
+  ];
+
+  test("its template's segments are the endpoint's under it; drawn, they are its own and not the endpoint's", () => {
+    const template = {
+      path: "h:80/o/{id}",
+      name: "/o/{id}",
+      members: [{ segment: "7", assets: 1 }],
+    };
+    const folded = buildGraph(TREE);
+    expect(folded.byId.get("t")).toBeUndefined();
+    expect(folded.byId.get("op")?.templates).toEqual([template]);
+    // A count on the namespace itself draws it: no number is lost with a folded row.
+    const drawn = buildGraph(TREE, {
+      counts: nodeCountsOf([
+        {
+          path: "h:80/o/{id}",
+          positives: 1,
+          positivesBelow: 1,
+          openQuestions: 0,
+          openQuestionsBelow: 0,
+          intents: 0,
+          intentsBelow: 0,
+        },
+      ]),
+    });
+    expect(drawn.byId.get("t")?.templates).toEqual([template]);
+    expect(drawn.byId.get("op")?.templates).toEqual([]);
   });
 });
 
@@ -542,9 +574,9 @@ describe("scope on the graph (round estate)", () => {
       false,
     ]);
     // The filter that counts the asset finds the row that now says why.
-    expect(matchesOf(graph, "scope:excluded", undefined)?.has("shop")).toBe(
-      true,
-    );
+    expect(
+      matchesOf(graph, "scope:excluded", undefined, undefined)?.has("shop"),
+    ).toBe(true);
     // Any other node says it in its one chip.
     expect(at(graph, "order").ownScope).toBeUndefined();
   });
@@ -574,7 +606,7 @@ describe("the scope filter (round estate)", () => {
   const namesFor = (query: string): string[] => {
     const graph = estate();
     // No goal's counts: a scope filter reads the target's assets, in either view.
-    return [...(matchesOf(graph, query, undefined) ?? [])].sort();
+    return [...(matchesOf(graph, query, undefined, undefined) ?? [])].sort();
   };
 
   test("scope: matches the nodes holding an asset in that state", () => {

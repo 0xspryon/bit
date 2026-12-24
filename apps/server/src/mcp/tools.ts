@@ -1202,7 +1202,7 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
               (failure) =>
                 new RecordObservationRefused({
                   reason: "unavailable",
-                  detail: `${failure.detail}. Send the same observation again under the same operation_id: it is answered with what the triage came to, and nothing is triaged twice`,
+                  detail: `${failure.detail}. Send the same observation again under the same operation_id: it is answered with what the triage came to, and a verdict already given is not asked for again`,
                 }),
             ),
           );
