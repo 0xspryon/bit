@@ -107,6 +107,10 @@
   let filtering = $derived(graph.matches !== undefined);
   /** The scope filter that is on, if one is. */
   let scopeOn = $derived(scopeToken(graph.query));
+  /** A scope filter is on and the assets it reads are not known: no match is not an answer. */
+  let scopeUnknown = $derived(
+    scopeOn !== undefined && graph.assets === undefined,
+  );
 
   /** What a row's Exclude or Include reaches, for its title: the contract's own clause. */
   const reachOf = (node: GraphNode, action: ScopeAction): string =>
@@ -222,6 +226,7 @@
       ? ""
       : `${failure.route}\nstatus: ${failure.status}${failure.tag === "" ? "" : ` (${failure.tag})`}\n${failure.detail}`;
   let refreshErrorText = $derived(detailsOf(graph.refreshFailure));
+  let assetsErrorText = $derived(detailsOf(graph.assetsFailure));
   let switchErrorText = $derived(detailsOf(graph.switchFailure?.failure));
 
   /** "bit's server answered 409", or that it did not answer at all. */
@@ -614,7 +619,8 @@
     </div>
     <!-- The scope filters (round estate): one at a time, each with the count of assets
          under it — the node's own assets, each by its own state. The dashed one is the
-         group nothing covers, which is the one that waits for a decision. -->
+         group nothing covers, which is the one that waits for a decision. While the assets
+         are not known the count is a dash, never 0. -->
     <div class="chips scope-chips" role="group" aria-label="Scope filters">
       {#each SCOPE_CHIPS as chip (chip.value)}
         {@const on = scopeOn === chip.value}
@@ -626,11 +632,15 @@
           onclick={() => (graph.query = toggleScope(graph.query, chip.value))}
         >
           {chip.label}
-          <span class="tally">{graph.tally[chip.chip]}</span>
+          {#if graph.tally === undefined}
+            <span class="tally" title="Not known yet">–</span>
+          {:else}
+            <span class="tally">{graph.tally[chip.chip]}</span>
+          {/if}
         </button>
       {/each}
     </div>
-    {#if filtering && graph.readState === "ready" && !graph.countsPending}
+    {#if filtering && graph.readState === "ready" && !graph.countsPending && !scopeUnknown}
       <span class="summary" role="status"
         >{graph.matches?.size ?? 0}
         {graph.matches?.size === 1 ? "node matches" : "nodes match"} · {tokens.length}
@@ -649,6 +659,28 @@
         >
         <CopyButton
           text={refreshErrorText}
+          label="Copy error details"
+          words="Copy error details"
+        />
+      </div>
+    {/if}
+
+    <!-- Only the assets failed: the tree below stands, and says what it cannot show. -->
+    {#if graph.assetsFailure !== undefined && graph.readState === "ready"}
+      <div class="refresh-bar assets-bar" role="alert">
+        <IconWarning width="13" height="13" aria-hidden="true" />
+        <span
+          >The assets couldn't be read: {answeredText(graph.assetsFailure)}. {graph
+            .assetsFailure.detail} The scope filters have no counts, and each row
+          below shows only its host's scope.</span
+        >
+        <Button
+          size="sm"
+          disabled={graph.refreshing}
+          onclick={() => void graph.refresh()}>Try again</Button
+        >
+        <CopyButton
+          text={assetsErrorText}
           label="Copy error details"
           words="Copy error details"
         />
@@ -789,9 +821,11 @@
             {:else if rows.length === 0}
               <div class="no-match">
                 <p>
-                  {tokens.length === 1
-                    ? "No node matches this filter."
-                    : `No node matches these ${String(tokens.length)} filters.`}
+                  {scopeUnknown
+                    ? "The scope filter needs the assets, and they couldn't be read."
+                    : tokens.length === 1
+                      ? "No node matches this filter."
+                      : `No node matches these ${String(tokens.length)} filters.`}
                 </p>
                 {#if graph.wholeTarget && asksPerGoal(graph.query)}
                   <p>
@@ -961,6 +995,7 @@
     {@const node = graph.selectedNode}
     <SurfaceSheet
       {node}
+      assetsKnown={graph.assets !== undefined}
       ancestors={ancestorsOf(graph.graph, node.nodeId)}
       wholeTarget={graph.wholeTarget}
       records={graph.records?.path === node.path &&

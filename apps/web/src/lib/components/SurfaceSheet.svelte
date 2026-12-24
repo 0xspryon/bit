@@ -74,6 +74,7 @@
 
   let {
     node,
+    assetsKnown,
     ancestors,
     wholeTarget,
     records,
@@ -92,6 +93,8 @@
     onpickgoal,
   }: {
     node: GraphNode;
+    /** The target's assets were read: without them, none listed does not mean none. */
+    assetsKnown: boolean;
     /** The node's drawn ancestors, host first. */
     ancestors: readonly GraphNode[];
     wholeTarget: boolean;
@@ -318,8 +321,13 @@
     </section>
 
     <section class="assets" aria-label="Assets">
-      {@render sectionHead("Assets", node.assets.length)}
-      {#if node.assets.length === 0}
+      {@render sectionHead(
+        "Assets",
+        assetsKnown ? node.assets.length : undefined,
+      )}
+      {#if !assetsKnown}
+        <p class="empty">The assets couldn't be read.</p>
+      {:else if node.assets.length === 0}
         <p class="empty">No asset is recorded on this node itself.</p>
       {:else}
         <ul class="cards scroll-list asset-list">
