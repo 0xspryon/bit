@@ -13,6 +13,8 @@
  * | --- | --- |
  * | `create_exploration_intent` | yes — wraps `store.addRoundIntent` |
  * | `close_draft` | yes — closes a draft attempts already answer (slice 4a) |
+ * | `set_intent_order` | yes — the order the goal's waiting intents start in, whole (round intentorder) |
+ * | `withdraw_intent` | yes — closes a waiting intent a result answered or made pointless (round intentorder) |
  * | `record_round_disposition` | yes — and ends the goal on `objective_met`; refused while a note the round took is unresolved (slice 4b), unless its butler did not finish (ST3b-1 fix 1) |
  * | `resolve_planner_note` | yes — adopts or declines one of the round's notes (slice 4b) |
  * | `ask_operator` | yes — at most two questions per round; they hold nothing back (slice 4b) |
@@ -134,6 +136,7 @@ import {
 } from "../briefing/readable";
 import {
   CLOSURE_REASON_LINE_MAX,
+  ORDER_REASON_MAX,
   observationRecord,
 } from "../briefing/goalBriefing";
 import { askListings, isReady, type HarnessListing } from "../harness/resolver";
@@ -204,6 +207,12 @@ export class PlannerToolRefused extends Schema.TaggedError<PlannerToolRefused>()
       /** `worker_skills` names a skill this target does not offer its workers (findings F3). */
       "worker_skills",
       "citation",
+      /** An id that is no intent of this goal (round intentorder). */
+      "unknown_intent",
+      /** `withdraw_intent` on an intent that does not wait to start (round intentorder). */
+      "not_waiting",
+      /** `withdraw_intent` on one the operator added, approved or reopened. */
+      "operators_intent",
       /** A finding intent's markers are not what they must be (findings loop F5). */
       "markers",
       /** A finding intent links an intent it may not build on (findings loop F5). */
@@ -276,6 +285,9 @@ export const CHAIN_REASONS = [
   "worker_stage",
   "citation",
   "worker_skills",
+  "unknown_intent",
+  "not_waiting",
+  "operators_intent",
 ] as const;
 
 /** The findings store's reasons, answered as they are (findings loop F6a). */
@@ -1200,6 +1212,45 @@ export const ListIntents = Tool.make("list_intents", {
   failureMode: "return",
 }).addDependency(McpInvocation);
 
+/** A waiting intent's place, and why the order is what it is, in a `list_intents` answer. */
+export const RUN_ORDER_FIELDS = {
+  /** On an intent that waits to start: its place among the goal's, 1 starts next. */
+  entry: { runs_next: Schema.optionalKey(Schema.Int) },
+  /** The order a planner round saved last; null when none is saved (oldest first). */
+  answer: {
+    run_order: Schema.NullOr(
+      Schema.Struct({ round: Schema.Int, reason: Schema.String }),
+    ),
+  },
+} as const;
+
+/** What {@link RUN_ORDER_FIELDS} mean, for the two roles that are given them. */
+export const RUN_ORDER_LINES = [
+  "runs_next is an intent's place among those that wait to start: 1 starts next, as soon",
+  "as there is room. An intent without it does not wait: it runs, it ended, or the operator",
+  "or a triage decides about it first. run_order says which round set the order last and",
+  "why; null means nobody did, and they start oldest first.",
+] as const;
+
+/**
+ * The main agent's `list_intents` (round intentorder): the same read, with each waiting
+ * intent's place in the order they start. A challenger keeps {@link ListIntents}: it orders
+ * nothing.
+ */
+export const PlannerListIntents = Tool.make("list_intents", {
+  description: [ListIntents.description, "", ...RUN_ORDER_LINES].join("\n"),
+  parameters: ListIntentsArgs,
+  success: Schema.Struct({
+    ...ListIntentsOutcome.fields,
+    ...RUN_ORDER_FIELDS.answer,
+    intents: Schema.Array(
+      Schema.Struct({ ...PlannerIntentWire.fields, ...RUN_ORDER_FIELDS.entry }),
+    ),
+  }),
+  failure: PlannerToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
 export const PlannerObservationWire = Schema.Struct({
   observation_id: Schema.String,
   /**
@@ -1407,12 +1458,12 @@ export const PlannerReadObservation = Tool.make("read_observation", {
 
 /**
  * The main agent's `read_attempt` (thin briefing fix 1, M2): the same read, with the line
- * saying that `close_draft` cites only attempts it returned this round.
+ * saying that a closure cites only attempts it returned this round.
  */
 export const PlannerReadAttempt = Tool.make("read_attempt", {
   description: [
     READ_ATTEMPT_DESCRIPTION,
-    "close_draft cites an attempt only after this tool returned it to you in this round.",
+    "close_draft and withdraw_intent cite an attempt only after this tool returned it to you in this round.",
   ].join("\n"),
   parameters: ReadAttemptArgs,
   success: ReadAttemptOutcome,
@@ -1644,6 +1695,109 @@ export const CloseDraft = Tool.make("close_draft", {
   ].join("\n"),
   parameters: CloseDraftArgs,
   success: CloseDraftOutcome,
+  failure: PlannerToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
+/* ── set_intent_order, withdraw_intent (round intentorder) ───────────────────── */
+
+export const SetIntentOrderArgs = Schema.Struct({
+  operation_id: Schema.NonEmptyString.annotate({
+    description:
+      "Stable operation identity. An exact retry replays; the same id with different arguments is refused.",
+  }),
+  intent_ids: Schema.Array(Schema.NonEmptyString).annotate({
+    description:
+      "The intents in the order they should start, the next one first. The whole list each time: it replaces the last one. Empty clears it.",
+  }),
+  reason: Schema.NonEmptyString.annotate({
+    description: `Why this order, once for the list, in a sentence or two. At most ${String(ORDER_REASON_MAX)} characters. The operator reads it.`,
+  }),
+});
+
+export const SetIntentOrderOutcome = Schema.Struct({
+  goal_id: Schema.String,
+  /** Every waiting intent in the order they start now, those you did not list included. */
+  run_order: Schema.Array(
+    Schema.Struct({
+      intent_id: Schema.String,
+      runs_next: Schema.Int,
+      /** False: not in your list, so it starts after the listed ones, oldest first. */
+      listed: Schema.Boolean,
+    }),
+  ),
+  /** Listed ones that are proposed: each takes its place once the operator approves it. */
+  awaiting_approval: Schema.Array(Schema.String),
+  /** Listed ones that no longer wait to start, each with why. Nothing to correct. */
+  skipped: Schema.Array(
+    Schema.Struct({ intent_id: Schema.String, why: Schema.String }),
+  ),
+  replayed: Schema.Boolean,
+});
+
+export const SetIntentOrder = Tool.make("set_intent_order", {
+  description: [
+    "Set the order this goal's waiting intents start in. bit starts the next one by itself",
+    "as soon as there is room, by the order saved last; it never waits for a round.",
+    "",
+    "Give the ids in order, the next one first. The list is saved whole and replaces the",
+    "last one, whichever round set that; an empty list clears it. Intents you do not list",
+    "start after the listed ones, oldest first. Work that was running when the goal was",
+    "paused is resumed before any of them.",
+    "",
+    "Only intents of this goal that wait to start, or are proposed: a proposed one takes its",
+    "place once the operator approves it. An id that is no intent of this goal, or listed",
+    "twice, refuses the whole list and the last order stands. One that started or ended",
+    "meanwhile is skipped and named in the answer: nothing to correct.",
+    "",
+    "The answer is the order as it now stands. This starts and stops nothing.",
+  ].join("\n"),
+  parameters: SetIntentOrderArgs,
+  success: SetIntentOrderOutcome,
+  failure: PlannerToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
+export const WithdrawIntentArgs = Schema.Struct({
+  operation_id: Schema.NonEmptyString.annotate({
+    description:
+      "Stable operation identity. An exact retry replays; the same id with different arguments is refused.",
+  }),
+  intent_id: Schema.NonEmptyString.annotate({
+    description:
+      "The open intent to withdraw: one of this goal's that has not started.",
+  }),
+  reason: Schema.NonEmptyString.annotate({
+    description: `What answered it or made it pointless, in a sentence or two, and what the withdrawal does not cover. At least four words and at most ${String(CLOSURE_REASON_LINE_MAX)} characters; a generic reason ('not promising', 'covered') is refused.`,
+  }),
+  attempt_ids: optionalNone(Schema.Array(Schema.NonEmptyString), {
+    description:
+      "The attempts whose results it rests on, all under this goal, each read this round. Omit for none.",
+  }),
+});
+
+export const WithdrawIntentOutcome = Schema.Struct({
+  intent_id: Schema.String,
+  /** Always `closed_by_planner`. */
+  status: IntentStatus,
+  replayed: Schema.Boolean,
+});
+
+export const WithdrawIntent = Tool.make("withdraw_intent", {
+  description: [
+    "Withdraw an open intent that has not started, when a result has answered it or made it",
+    "pointless. It becomes 'closed by planner' with your reason: it does not run, that is",
+    "not a test result, and the operator can reopen it. Not for an intent that is only less",
+    "interesting than another: put that one last with set_intent_order.",
+    "",
+    "Refused, saying what to do instead: an intent that runs or already ended, a proposed",
+    "one, one its workers left for the operator or a triage to decide, and one the operator",
+    "added, approved or reopened. The question it took on is open again for another intent.",
+    "Withdrawing gives none of this round's limit back.",
+    READ_BEFORE_CITE_RULE,
+  ].join("\n"),
+  parameters: WithdrawIntentArgs,
+  success: WithdrawIntentOutcome,
   failure: PlannerToolRefused,
   failureMode: "return",
 }).addDependency(McpInvocation);
@@ -2073,11 +2227,14 @@ export const PlannerToolkit = roleToolkit("main", {
   // A side-quest for the operator (findings loop F8b).
   propose_intent: ProposeIntent,
   close_draft: CloseDraft,
+  // What starts next, and taking back what need not start (round intentorder).
+  set_intent_order: SetIntentOrder,
+  withdraw_intent: WithdrawIntent,
   read_drafts: ReadDrafts,
   record_round_disposition: RecordRoundDisposition,
   resolve_planner_note: ResolvePlannerNote,
   ask_operator: AskOperator,
-  list_intents: ListIntents,
+  list_intents: PlannerListIntents,
   read_intent: ReadIntent,
   list_observations: ListObservations,
   read_observation: PlannerReadObservation,
@@ -2542,7 +2699,8 @@ export const intentWholeRead = (intent: { readonly intentId: string }) =>
  * `finished` false lists the unfinished ones only and counts the rest in `finished_omitted`
  * — a planner's default; `includeFinishedArg` puts `include_finished: true` in the next
  * page's call, which only a planner's read takes. The goal agent's read lists every intent
- * and its entries carry `created_at`. Each tool's success schema keeps its own fields: what
+ * and its entries carry `created_at`. The main agent's and the goal agent's carry the run
+ * order (round intentorder). Each tool's success schema keeps its own fields: what
  * the other role's carries is not encoded into its answer.
  */
 export const intentList = (
@@ -2554,6 +2712,11 @@ export const intentList = (
   Effect.gen(function* () {
     const all = yield* store.intentsForGoal(goalId);
     const nodes = yield* store.intentNodesForGoal(goalId);
+    // The order the waiting ones start in, from the same read dispatch starts them by.
+    const { waiting, order } = yield* store.runOrder(goalId);
+    const places = new Map(
+      waiting.map((intent, at) => [intent.intentId, at + 1] as const),
+    );
     const page = pageAfter(all, (intent) => intent.intentId, args, {
       keep: (intent) =>
         options.finished || LIVE_INTENT_STATUSES.includes(intent.status),
@@ -2567,10 +2730,17 @@ export const intentList = (
     return {
       goal_id: goalId,
       ...fields,
+      run_order:
+        order === undefined
+          ? null
+          : { round: order.roundNumber, reason: order.reason },
       intents: listed.map((intent) => ({
         intent_id: intent.intentId,
         question: intent.question,
         status: intent.status,
+        ...(places.has(intent.intentId)
+          ? { runs_next: places.get(intent.intentId) ?? 0 }
+          : {}),
         anchored_to: intent.anchoredTo,
         addresses_dimension: intent.addressesDimension,
         attempts: intent.attemptCount,
@@ -2877,8 +3047,8 @@ const refuseUnreadNodes = (
   });
 
 /**
- * Refuses a `close_draft` citing attempts this session has not read this round (thin
- * briefing fix 1, M2), naming them. As for anchors, only this goal's attempts are held to
+ * Refuses a `close_draft` or a `withdraw_intent` citing attempts this session has not read
+ * this round (thin briefing fix 1, M2), naming them. As for anchors, only this goal's attempts are held to
  * it; any other id goes on to the store's citation refusal.
  */
 const refuseUnreadCitations = (
@@ -3339,6 +3509,76 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
             };
           }),
 
+          set_intent_order: Effect.fn("set_intent_order")(function* (input) {
+            const caller = yield* roundCaller();
+            const length = Array.from(input.reason).length;
+            if (input.reason.trim() === "" || length > ORDER_REASON_MAX) {
+              return yield* refused(
+                "invalid",
+                `The reason is ${length > ORDER_REASON_MAX ? `${String(length)} characters; the operator reads it above the list, and it holds at most ${String(ORDER_REASON_MAX)}` : "blank"}. Say in a sentence or two why the first one starts first. Nothing was saved and the last order stands.`,
+              );
+            }
+            const saved = yield* onCallersStore(
+              stores,
+              caller.targetId,
+              (store) =>
+                store.setIntentOrder(caller, {
+                  operationId: input.operation_id,
+                  intentIds: input.intent_ids,
+                  reason: input.reason.trim(),
+                }),
+            );
+            return {
+              goal_id: caller.goalId,
+              run_order: saved.runOrder.map((each, at) => ({
+                intent_id: each.intentId,
+                runs_next: at + 1,
+                listed: each.listed,
+              })),
+              awaiting_approval: saved.awaitingApproval,
+              skipped: saved.skipped.map((each) => ({
+                intent_id: each.intentId,
+                why: each.why,
+              })),
+              replayed: saved.replayed,
+            };
+          }),
+
+          withdraw_intent: Effect.fn("withdraw_intent")(function* (input) {
+            const caller = yield* roundCaller();
+            // The same two rules a draft's closure reason has: later rounds read both.
+            if (!isSpecificReason(input.reason)) {
+              return yield* refused(
+                "invalid",
+                `${SPECIFIC_REASON_REFUSAL} Say which result answered this intent or made it pointless. If neither happened, leave it open and put it last with set_intent_order. Nothing was withdrawn.`,
+              );
+            }
+            if (Array.from(input.reason).length > CLOSURE_REASON_LINE_MAX) {
+              return yield* refused(
+                "invalid",
+                `The reason is ${String(Array.from(input.reason).length)} characters; later rounds read at most ${String(CLOSURE_REASON_LINE_MAX)}. Say it in a sentence or two. Nothing was withdrawn.`,
+              );
+            }
+            const attemptIds = input.attempt_ids ?? [];
+            yield* refuseUnreadCitations(stores, reads, caller, attemptIds);
+            const withdrawn = yield* onCallersStore(
+              stores,
+              caller.targetId,
+              (store) =>
+                store.withdrawIntent(caller, {
+                  operationId: input.operation_id,
+                  intentId: input.intent_id,
+                  reason: input.reason,
+                  attemptIds,
+                }),
+            );
+            return {
+              intent_id: withdrawn.intentId,
+              status: "closed_by_planner" as const,
+              replayed: withdrawn.replayed,
+            };
+          }),
+
           read_drafts: Effect.fn("read_drafts")(function* () {
             const caller = yield* roundCaller();
             return yield* onCallersStore(stores, caller.targetId, (store) =>
@@ -3511,6 +3751,8 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
           "create_fact_check_intent",
           "propose_intent",
           "close_draft",
+          "set_intent_order",
+          "withdraw_intent",
           "record_round_disposition",
           "resolve_planner_note",
           "ask_operator",

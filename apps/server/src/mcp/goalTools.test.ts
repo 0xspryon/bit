@@ -1214,6 +1214,58 @@ describe("what the agent can read", () => {
     expect(outcome.data["cursor"]).toBe(ATTEMPT.intentId);
   });
 
+  test("list_intents says each waiting intent's place and which round set the order, and neither order tool is offered (round intentorder)", async () => {
+    const names = ["order-a", "order-b"];
+    const database = new Database(databaseFile);
+    const placed = async () => {
+      const listed = await callGoal("list_intents");
+      return {
+        order: listed.data["run_order"],
+        places: (listed.data["intents"] as Array<Record<string, unknown>>)
+          // Only this test's two: the suite's own intent waits too, after both.
+          .filter((intent) => names.includes(String(intent["intent_id"])))
+          .map((intent) => [intent["intent_id"], intent["runs_next"]]),
+      };
+    };
+    try {
+      for (const [at, name] of names.entries())
+        database
+          .query(
+            "INSERT INTO intents (id, goal_id, target_id, question, status, created_at) VALUES (?, ?, ?, ?, 'open', ?)",
+          )
+          .run(name, GOAL, TARGET, `Does ${name} hold?`, at + 1);
+      expect(await placed()).toEqual({
+        order: null,
+        places: [
+          ["order-a", 1],
+          ["order-b", 2],
+        ],
+      });
+      const round = database
+        .query<{ id: string }, [string]>(
+          "SELECT id FROM planner_rounds WHERE goal_id = ? LIMIT 1",
+        )
+        .get(GOAL);
+      database
+        .query(
+          "INSERT INTO intent_orders (goal_id, intent_ids, reason, round_id, saved_at) VALUES (?, ?, ?, ?, ?)",
+        )
+        .run(GOAL, JSON.stringify(["order-b"]), "b first.", round?.id ?? "", 5);
+      expect(await placed()).toMatchObject({
+        order: { reason: "b first." },
+        places: [
+          ["order-a", 2],
+          ["order-b", 1],
+        ],
+      });
+    } finally {
+      database.query("DELETE FROM intent_orders WHERE goal_id = ?").run(GOAL);
+      for (const name of names)
+        database.query("DELETE FROM intents WHERE id = ?").run(name);
+      database.close();
+    }
+  });
+
   test("list_attempts answers what has actually been run, with provenance", async () => {
     const outcome = await callGoal("list_attempts");
 

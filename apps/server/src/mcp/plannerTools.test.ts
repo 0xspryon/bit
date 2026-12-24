@@ -748,7 +748,10 @@ describe("the tool surface matches the authority", () => {
       "read_task",
       "record_round_disposition",
       "resolve_planner_note",
+      // The order its waiting intents start in, and taking one back (round intentorder).
+      "set_intent_order",
       "update_finding",
+      "withdraw_intent",
     ]);
     // Steering and stopping a worker are the butler's (surface tree ST3b-1).
     expect(names).not.toContain("steer_attempt");
@@ -3815,7 +3818,7 @@ describe("read before build: create_exploration_intent and close_draft (thin bri
       "create_exploration_intent accepts an anchor only after this tool returned it to you in this round",
     );
     expect(main.get("read_attempt")).toContain(
-      "close_draft cites an attempt only after this tool returned it to you in this round",
+      "close_draft and withdraw_intent cite an attempt only after this tool returned it to you in this round",
     );
     const challenger = await described(challengerUrl, stageToken);
     expect(challenger.get("read_observation")).not.toContain(
@@ -4022,6 +4025,292 @@ describe("read before build: create_exploration_intent and close_draft (thin bri
       nextToken,
     );
     expect(accepted.isError).toBe(false);
+  });
+});
+
+/* ── The order the waiting intents start in, and withdrawing one (round intentorder) ──── */
+
+describe("set_intent_order and withdraw_intent (round intentorder)", () => {
+  const GOAL_ORDER = "goal-order";
+  const ROUND_ORDER = "rnd-order";
+  const DONE_ATTEMPT = "attempt-order";
+  let grantScope: Scope.Closeable;
+  let token = "";
+  let stage = "";
+
+  const create = async (question: string): Promise<string> => {
+    const made = await callPlanner(
+      "create_exploration_intent",
+      {
+        operation_id: `op-${question}`,
+        question,
+        anchor_observation_ids: [],
+        addresses_dimension: null,
+      },
+      token,
+    );
+    expect(made.isError).toBe(false);
+    return String(made.data["intent_id"]);
+  };
+  const placesOf = async () => {
+    const listed = await callPlanner("list_intents", {}, token);
+    return {
+      order: listed.data["run_order"],
+      places: (listed.data["intents"] as Array<Record<string, unknown>>)
+        .filter((intent) => "runs_next" in intent)
+        .map((intent) => [intent["intent_id"], intent["runs_next"]] as const)
+        .sort((a, b) => Number(a[1]) - Number(b[1])),
+    };
+  };
+  let first = "";
+  let second = "";
+  let third = "";
+
+  beforeAll(async () => {
+    grantScope = await Effect.runPromise(Scope.make());
+    const issued = await runtime.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        const credentials = yield* McpCredentials;
+        yield* store.seedAttempt({
+          targetId: TARGET,
+          goalId: GOAL_ORDER,
+          goal: "Coupons are single use.",
+          intentId: "intent-order-running",
+          question: "Redeem a coupon in two carts.",
+          attemptId: DONE_ATTEMPT,
+          workerId: "worker-order",
+          harnessInstanceId: "pi",
+          providerId: "openai",
+          modelId: "gpt-5.6-sol",
+          modelOptions: null,
+          harnessSessionId: "ses_order_worker",
+        });
+        yield* store.claimIntent(HOST, "intent-order-running", DONE_ATTEMPT);
+        const round = yield* store.openRound(HOST, {
+          goalId: GOAL_ORDER,
+          roundId: ROUND_ORDER,
+          budget: 6,
+          harnessInstanceId: "pi",
+          providerId: "openai",
+          modelId: "gpt-5.6-sol",
+          harnessSessionId: "ses_order",
+        });
+        const grant = {
+          targetId: TARGET,
+          goalId: GOAL_ORDER,
+          roundId: ROUND_ORDER,
+          roundFence: round.writeFence,
+        };
+        const main = yield* credentials
+          .issue({ _tag: "round", ...grant })
+          .pipe(Scope.provide(grantScope));
+        const challenger = yield* credentials
+          .issue({ _tag: "challenger", ...grant, stage: 1 })
+          .pipe(Scope.provide(grantScope));
+        return {
+          main: Redacted.value(main.token),
+          challenger: Redacted.value(challenger.token),
+        };
+      }),
+    );
+    token = issued.main;
+    stage = issued.challenger;
+    first = await create("Does the coupon survive a refund?");
+    second = await create("Does the coupon apply to a gift card?");
+    third = await create("Is the coupon tied to one account?");
+  });
+
+  afterAll(async () => {
+    await Effect.runPromise(Scope.close(grantScope, Exit.void));
+  });
+
+  test("both wait for the main agent to read its task; neither writes anything before", async () => {
+    const registration = await Effect.runPromise(
+      taskRegistry.register({
+        key: `round:${ROUND_ORDER}`,
+        role: "main",
+        read: Effect.succeed({
+          task: { round: ROUND_ORDER },
+          fingerprint: "order",
+        }),
+      }),
+    );
+    try {
+      for (const refusal of [
+        await callPlanner(
+          "set_intent_order",
+          { operation_id: "op-gate-1", intent_ids: [third], reason: "First." },
+          token,
+        ),
+        await callPlanner(
+          "withdraw_intent",
+          {
+            operation_id: "op-gate-2",
+            intent_id: third,
+            reason: "attempt-order showed the coupon is tied to one account.",
+          },
+          token,
+        ),
+      ]) {
+        expect(refusal.isError).toBe(true);
+        expect(refusal.data).toMatchObject({ reason: "task_unread" });
+      }
+      expect(await placesOf()).toEqual({
+        order: null,
+        places: [
+          [first, 1],
+          [second, 2],
+          [third, 3],
+        ],
+      });
+    } finally {
+      await Effect.runPromise(registration.release);
+    }
+  });
+
+  test("the answer is the whole order, unlisted ones after, with what was skipped; list_intents says the same with the round and reason", async () => {
+    const saved = await callPlanner(
+      "set_intent_order",
+      {
+        operation_id: "op-order-1",
+        intent_ids: [third, "intent-order-running", second],
+        reason: "The account tie decides the other two.",
+      },
+      token,
+    );
+    expect(saved.isError).toBe(false);
+    expect(saved.data["run_order"]).toEqual([
+      { intent_id: third, runs_next: 1, listed: true },
+      { intent_id: second, runs_next: 2, listed: true },
+      { intent_id: first, runs_next: 3, listed: false },
+    ]);
+    expect(saved.data["awaiting_approval"]).toEqual([]);
+    const skipped = saved.data["skipped"] as Array<Record<string, unknown>>;
+    expect(skipped.map((each) => each["intent_id"])).toEqual([
+      "intent-order-running",
+    ]);
+    expect(String(skipped[0]?.["why"])).not.toBe("");
+    expect(saved.data["replayed"]).toBe(false);
+    expect(await placesOf()).toEqual({
+      order: { round: 1, reason: "The account tie decides the other two." },
+      places: [
+        [third, 1],
+        [second, 2],
+        [first, 3],
+      ],
+    });
+  });
+
+  test("an unknown id, or an id twice, refuses the whole list and the last order stands", async () => {
+    const before = await placesOf();
+    const unknown = await callPlanner(
+      "set_intent_order",
+      {
+        operation_id: "op-order-unknown",
+        intent_ids: [first, "intent_nobody"],
+        reason: "First things first.",
+      },
+      token,
+    );
+    expect(unknown.isError).toBe(true);
+    expect(unknown.data["reason"]).toBe("unknown_intent");
+    expect(String(unknown.data["detail"])).toContain("intent_nobody");
+    const twice = await callPlanner(
+      "set_intent_order",
+      {
+        operation_id: "op-order-twice",
+        intent_ids: [first, first],
+        reason: "First things first.",
+      },
+      token,
+    );
+    expect(twice.isError).toBe(true);
+    expect(String(twice.data["detail"])).toContain(first);
+    expect(await placesOf()).toEqual(before);
+  });
+
+  test("the reason is one the operator can read: not blank, at most 500 characters", async () => {
+    for (const reason of ["   ", "a".repeat(501)]) {
+      const refusal = await callPlanner(
+        "set_intent_order",
+        { operation_id: "op-order-reason", intent_ids: [first], reason },
+        token,
+      );
+      expect(refusal.isError).toBe(true);
+      expect(refusal.data["reason"]).toBe("invalid");
+      expect(String(refusal.data["detail"])).toContain("the last order stands");
+    }
+  });
+
+  test("a withdrawal needs a specific reason and a read of what it cites; then the intent is closed by planner and out of the order", async () => {
+    const generic = await callPlanner(
+      "withdraw_intent",
+      {
+        operation_id: "op-w-generic",
+        intent_id: second,
+        reason: "not promising",
+      },
+      token,
+    );
+    expect(generic.data["reason"]).toBe("invalid");
+    expect(String(generic.data["detail"])).toContain("set_intent_order");
+
+    const cited = {
+      intent_id: second,
+      reason: "attempt-order showed the coupon is refused on a gift card.",
+      attempt_ids: [DONE_ATTEMPT],
+    };
+    const unread = await callPlanner(
+      "withdraw_intent",
+      { operation_id: "op-w-unread", ...cited },
+      token,
+    );
+    expect(unread.data["reason"]).toBe("unread");
+    expect(String(unread.data["detail"])).toContain(DONE_ATTEMPT);
+
+    expect(
+      (await callPlanner("read_attempt", { attempt_id: DONE_ATTEMPT }, token))
+        .isError,
+    ).toBe(false);
+    const withdrawn = await callPlanner(
+      "withdraw_intent",
+      { operation_id: "op-w-read", ...cited },
+      token,
+    );
+    expect(withdrawn.isError).toBe(false);
+    expect(withdrawn.data).toEqual({
+      intent_id: second,
+      status: "closed_by_planner",
+      replayed: false,
+    });
+    expect((await placesOf()).places).toEqual([
+      [third, 1],
+      [first, 2],
+    ]);
+  });
+
+  test("a running intent is not withdrawn: the refusal says whose work stopping is", async () => {
+    const refusal = await callPlanner(
+      "withdraw_intent",
+      {
+        operation_id: "op-w-running",
+        intent_id: "intent-order-running",
+        reason: "The refund answer already covers the second cart.",
+      },
+      token,
+    );
+    expect(refusal.isError).toBe(true);
+    expect(refusal.data["reason"]).toBe("not_waiting");
+    expect(String(refusal.data["detail"])).toContain("butler");
+  });
+
+  test("a challenger is told no order: its list_intents has neither the places nor the reason", async () => {
+    const listed = await callChallenger("list_intents", {}, stage);
+    expect(listed.isError).toBe(false);
+    expect(Object.keys(listed.data)).not.toContain("run_order");
+    for (const intent of listed.data["intents"] as Array<object>)
+      expect(Object.keys(intent)).not.toContain("runs_next");
   });
 });
 

@@ -621,6 +621,9 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
     goalOf: readable.goalOf,
   });
 
+  // The order the waiting intents start in (round intentorder): dispatch's own read.
+  const { waiting, order } = yield* store.runOrder(goalId);
+
   const draft: GoalBriefing = {
     targetId: goal.targetId,
     goalId: goal.goalId,
@@ -636,6 +639,16 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
       : { negativeCriterion: goal.negativeCriterion }),
     preparedAtSequence: sequence,
     intents: briefedIntents,
+    ...(waiting.length < 2 && order === undefined
+      ? {}
+      : {
+          runOrder: {
+            intentIds: waiting.map((each) => each.intentId),
+            awaitingApproval: order?.awaitingApproval ?? [],
+            roundNumber: order?.roundNumber ?? null,
+            reason: order?.reason ?? null,
+          },
+        }),
     index,
     // The goals it reads (surface tree ST4): the side-quest rule rides with them (F8b).
     ...(readable.goals.some((each) => each !== goalId)
@@ -671,7 +684,11 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
     const challenger =
       challengerOpening === undefined
         ? undefined
-        : renderGoalBriefing({ ...briefing, opening: challengerOpening }, form);
+        : renderGoalBriefing(
+            // A challenger orders nothing, so it is not told the run order.
+            { ...withoutRunOrder(briefing), opening: challengerOpening },
+            form,
+          );
     return { main, challenger };
   };
   const longest = (briefing: GoalBriefing): number => {
@@ -698,6 +715,52 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
     ...(challengerRendered === undefined ? {} : { challengerRendered }),
   } satisfies PreparedGoalBriefing;
 });
+
+const withoutRunOrder = ({
+  runOrder: _,
+  ...briefing
+}: GoalBriefing): GoalBriefing => briefing;
+
+/** A waiting intent's place in the run order, 1 for the next; undefined for any other. */
+const runsNext = (
+  runOrder: GoalBriefing["runOrder"],
+  intentId: string,
+): number | undefined => {
+  const at = runOrder?.intentIds.indexOf(intentId) ?? -1;
+  return at === -1 ? undefined : at + 1;
+};
+
+/** An intent's status, and its place when it waits to start: `open, runs_next: 2`. */
+const withPlace = (
+  status: string,
+  runOrder: GoalBriefing["runOrder"],
+  intentId: string,
+): string => {
+  const place = runsNext(runOrder, intentId);
+  return place === undefined
+    ? status
+    : `${status}, runs_next: ${String(place)}`;
+};
+
+/**
+ * The order a round set, in one line above the intents that carry their places (round
+ * intentorder): which round and why. The intents are not listed twice, what `runs_next`
+ * means is in the role protocol, and with no order set the places say it all.
+ */
+const runOrderLines = (
+  runOrder: GoalBriefing["runOrder"],
+): readonly string[] => {
+  if (runOrder === undefined || runOrder.reason === null) return [];
+  const waiting = runOrder.awaitingApproval;
+  return [
+    ``,
+    `Round ${String(runOrder.roundNumber)} set the order they start in: ${oneLineClaim(runOrder.reason, ORDER_REASON_MAX)}${
+      waiting.length === 0
+        ? ""
+        : ` Listed too, and taking ${waiting.length === 1 ? "its" : "their"} place once approved: ${waiting.join(", ")}.`
+    }`,
+  ];
+};
 
 /**
  * How the goal ends, under its objective (round goaldef; UAT items 5 and 7): whether it
@@ -797,13 +860,18 @@ export const renderGoalBriefing = (
       ``,
       ...renderIntents(
         exploration,
+        briefing.runOrder,
         briefing.intents.filter((intent) => !listedAsSideQuest(intent)).length,
       ),
     );
     lines.push(
-      ...renderFindingIntents(briefing.intents, briefing.findings ?? []),
+      ...renderFindingIntents(
+        briefing.intents,
+        briefing.findings ?? [],
+        briefing.runOrder,
+      ),
     );
-    lines.push(...renderFactChecks(briefing.intents));
+    lines.push(...renderFactChecks(briefing.intents, briefing.runOrder));
     lines.push(...renderCompleted({ ...briefing, intents: exploration }));
     lines.push(...renderClosed(exploration));
   }
@@ -939,12 +1007,42 @@ const isExploration = (intent: GoalBriefingIntent): boolean =>
   (intent.kind ?? "exploration") === "exploration";
 
 /** A folded intent's line: `- <id> · <where it stands> — <its words>`. */
-const foldedLine = (intent: GoalBriefingIntent, words: string): string =>
-  `- ${intent.intentId} · ${
+const foldedLine = (
+  intent: GoalBriefingIntent,
+  words: string,
+  runOrder: GoalBriefing["runOrder"],
+): string =>
+  `- ${intent.intentId} · ${withPlace(
     intent.result === undefined || intent.kind === undefined
       ? intent.status
-      : intentResultPhrase(intent.kind, intent.result)
-  } — ${oneLineClaim(words, 300)}`;
+      : intentResultPhrase(intent.kind, intent.result),
+    runOrder,
+    intent.intentId,
+  )} — ${oneLineClaim(words, 300)}`;
+
+/** Which round closed an intent, and on what: a withdrawal may cite no attempt. */
+const closedWords = (
+  closure: NonNullable<GoalBriefingIntent["closure"]>,
+): string => {
+  const round =
+    closure.roundNumber === null
+      ? ""
+      : ` in round ${String(closure.roundNumber)}`;
+  const cited = closure.attemptIds.join(", ");
+  // A closed draft always names the conditions it was tested under; a withdrawn intent
+  // never does (round intentorder).
+  return closure.conditions === ""
+    ? `Withdrawn${round} before it started${cited === "" ? "" : `, citing attempts ${cited}`}`
+    : `Closed${round}, citing attempts ${cited}: ${oneLineClaim(closure.conditions)}`;
+};
+
+/** Under a folded intent a round withdrew: which round, and why. */
+const withdrawnLines = (intent: GoalBriefingIntent): readonly string[] =>
+  intent.closure === undefined
+    ? []
+    : [
+        `  ${closedWords(intent.closure)}. Reason: ${oneLineClaim(intent.closure.reason, CLOSURE_REASON_LINE_MAX)}`,
+      ];
 
 /**
  * The goal's finding intents, one line each (findings loop F5): the claim, where it stands
@@ -959,6 +1057,7 @@ const foldedLine = (intent: GoalBriefingIntent, words: string): string =>
 const renderFindingIntents = (
   intents: readonly GoalBriefingIntent[],
   stored: readonly FindingSummary[],
+  runOrder: GoalBriefing["runOrder"],
 ): readonly string[] => {
   const findings = intents.filter((intent) => intent.kind === "finding");
   if (findings.length === 0) return [];
@@ -988,12 +1087,13 @@ const renderFindingIntents = (
             )
             .join("; ")}`;
     lines.push(
-      `${foldedLine(intent, intent.question)}${backing}${named}${
+      `${foldedLine(intent, intent.question, runOrder)}${backing}${named}${
         intent.linkedIntentIds === undefined ||
         intent.linkedIntentIds.length === 0
           ? ""
           : ` · built on ${intent.linkedIntentIds.join(", ")}`
       }`,
+      ...withdrawnLines(intent),
     );
     if (intent.rejectionReason !== undefined)
       lines.push(
@@ -1055,6 +1155,7 @@ const renderFindings = (
  */
 const renderFactChecks = (
   intents: readonly GoalBriefingIntent[],
+  runOrder: GoalBriefing["runOrder"],
 ): readonly string[] => {
   const checks = intents.filter((intent) => intent.kind === "fact_check");
   if (checks.length === 0) return [];
@@ -1066,7 +1167,10 @@ const renderFactChecks = (
     ``,
   ];
   for (const intent of checks) {
-    lines.push(foldedLine(intent, intent.statement ?? intent.question));
+    lines.push(
+      foldedLine(intent, intent.statement ?? intent.question, runOrder),
+      ...withdrawnLines(intent),
+    );
     if (intent.rejectionReason !== undefined)
       lines.push(
         `  rejected by the operator: ${oneLineClaim(intent.rejectionReason, 300)}`,
@@ -1081,6 +1185,12 @@ const renderFactChecks = (
 
 /** The longest planner closure reason a later round reads before it is cut (D review M1). */
 export const CLOSURE_REASON_LINE_MAX = 1000;
+
+/**
+ * The longest reason a run order carries (round intentorder): one for the list, printed
+ * above the intents in every later brief and in the operator's Intents tab.
+ */
+export const ORDER_REASON_MAX = 500;
 
 /**
  * What an open question's raising observation found (thin briefing B2): the worker's result
@@ -1216,6 +1326,7 @@ const renderIntentLines = (
     })`,
     ``,
     `One line each, open and recent ones first: id · kind · status · node · question.`,
+    ...runOrderLines(briefing.runOrder),
     ``,
   ];
   if (total === 0) lines.push(`- none created yet`);
@@ -1224,9 +1335,10 @@ const renderIntentLines = (
       intentShortLine({
         id: intent.intentId,
         kind: intent.kind,
-        status: withInconclusiveReason(
-          intent.status,
-          intent.inconclusiveReason,
+        status: withPlace(
+          withInconclusiveReason(intent.status, intent.inconclusiveReason),
+          briefing.runOrder,
+          intent.intentId,
         ),
         nodes: intent.nodes,
         question: intent.question,
@@ -1914,7 +2026,7 @@ const INTENT_STATUS_NOTES: Readonly<
   completed_negative:
     "completed: its thesis was not supported under the conditions tested (which is not 'safe')",
   closed_by_planner:
-    "a planner round closed it citing attempts already in the graph; not a test result",
+    "a planner round closed it, or withdrew it before it started; not a test result",
   rejected: "the operator decided it must not be tested; not a test result",
 };
 
@@ -2188,7 +2300,8 @@ export const setBriefingClock = (now: () => number): void => {
 
 /**
  * The drafts a planner round closed instead of promoting (H5's "Closed by planner"): the
- * attempts they cite and the conditions those tested under. Absent when there are none.
+ * attempts they cite and the conditions those tested under; and the waiting intents one
+ * withdrew (round intentorder). Absent when there are none.
  */
 const renderClosed = (
   intents: readonly GoalBriefingIntent[],
@@ -2210,7 +2323,7 @@ const renderClosed = (
       `${String(index + 1)}. ${intent.question} (${intent.intentId})`,
       // Both are the main agent's own text: cut to one line each, so neither can open a
       // heading of its own in the briefing (slice A review 2, M1/L3).
-      `   Closed${closure.roundNumber === null ? "" : ` in round ${String(closure.roundNumber)}`}, citing attempts ${closure.attemptIds.join(", ")}: ${oneLineClaim(closure.conditions)}`,
+      `   ${closedWords(closure)}`,
       // The reason keeps its own, longer cap: it ends with what the closure does not
       // cover, which a claim-length cut would drop (thin briefing D review M1).
       `   Reason: ${oneLineClaim(closure.reason, CLOSURE_REASON_LINE_MAX)}`,
@@ -2233,6 +2346,8 @@ const renderClosed = (
  */
 const renderIntents = (
   intents: readonly GoalBriefingIntent[],
+  /** The order the waiting ones start in, of every kind. */
+  runOrder: GoalBriefing["runOrder"],
   /** Every intent of the goal, of any kind: "none created yet" is said only of none. */
   all = intents.length,
 ): readonly string[] => {
@@ -2241,6 +2356,7 @@ const renderIntents = (
       ? [`## Intents already under this goal`, ``, `- none created yet`]
       : [
           `## Intents already under this goal`,
+          ...runOrderLines(runOrder),
           ``,
           `- no exploration intent yet; the ones below are of other kinds`,
         ];
@@ -2262,11 +2378,12 @@ const renderIntents = (
         ? `${away === 1 ? "It is" : `All ${String(away)} are`} listed under Completed intents or Closed by planner below.`
         : `${String(away)} of them ${away === 1 ? "is" : "are"} listed under Completed intents or Closed by planner below; the other ${here.length === 1 ? "one is" : `${String(here.length)} are`} here.`,
     );
+  lines.push(...runOrderLines(runOrder));
   for (const intent of here) {
     lines.push(
       ``,
       // A completed-inconclusive intent with its worker's reason (findings loop F1).
-      `- [${withInconclusiveReason(intent.status, intent.inconclusiveReason)}] ${intent.intentId} — ${INTENT_STATUS_NOTES[intent.status]}`,
+      `- [${withPlace(withInconclusiveReason(intent.status, intent.inconclusiveReason), runOrder, intent.intentId)}] ${intent.intentId} — ${INTENT_STATUS_NOTES[intent.status]}`,
       `  ${intent.question}`,
       // Only what is there (thin briefing 2): a top-level direction says nothing here.
       ...(intent.anchoredTo.length === 0
