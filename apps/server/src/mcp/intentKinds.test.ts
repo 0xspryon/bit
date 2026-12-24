@@ -54,6 +54,7 @@ import {
   type AttemptCaller,
   type TriageSettled,
 } from "../persistence/store";
+import { TRIAGE_HOLD_KIND } from "../persistence/triageStore";
 import { TargetStores } from "../persistence/targetStores";
 import { Triage, TriageUnavailable } from "../run/triageApi";
 import { McpCredentials } from "./credentials";
@@ -1640,6 +1641,14 @@ for (const kind of ["fact_check", "verification"] as const)
       expect(held.map((each) => each.triageId)).toEqual([
         claim?.triageId ?? "",
       ]);
+      // As its chain then leaves it (the supervisor's endChain): it waits for no worker.
+      await withStore((store) =>
+        store.recordChainEvent({
+          intentId,
+          kind: TRIAGE_HOLD_KIND,
+          payload: { triages: held.map((each) => each.triageId) },
+        }),
+      );
 
       // The planner's brief names what holds it as the result (F5 review 1, L1): the
       // observation the result rests on was recorded valid, and is not what is unchecked.
