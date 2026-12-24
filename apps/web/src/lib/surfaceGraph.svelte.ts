@@ -86,11 +86,22 @@ export class SurfaceGraphState {
   /**
    * The target's assets, each naming its node and carrying its scope state and its
    * provenance (round estate). Like the scope, they only mark rows: a failed read leaves
-   * the tree readable, without chips.
+   * the tree readable, without chips. **Undefined until one read of them has answered**, so
+   * the page never shows "0 in scope" for a target whose assets it does not know.
    */
-  assets = $state<readonly AssetView[]>([]);
+  assets = $state<readonly AssetView[] | undefined>(undefined);
+  /**
+   * Why the assets could not be read while the tree could: set while {@link assets} is
+   * undefined for that reason, and gone with the first read of them that answers.
+   */
+  assetsFailure = $state<SurfaceFailure | undefined>(undefined);
   /** Bumped by each quiet re-read, so only the last one asked for lands. */
   #movedTicket = 0;
+  /**
+   * Bumped each time the page is emptied. Leaving a target and coming back makes its id the
+   * same again, so a read asks this too before it lands (round display, review 1 L4).
+   */
+  #visit = 0;
   /**
    * The assets moved while a first read or a Refresh was out: that read may have been
    * answered before the change, so one quiet re-read follows it ({@link #readMoved}).
@@ -112,7 +123,7 @@ export class SurfaceGraphState {
   readState = $state<SurfaceReadState>("idle");
   /** Why the first read failed; undefined when it did not. */
   failure = $state<SurfaceFailure | undefined>(undefined);
-  /** Why a Refresh failed while a tree was on screen. */
+  /** Why a Refresh, or the last live re-read, failed while a tree was on screen. */
   refreshFailure = $state<SurfaceFailure | undefined>(undefined);
   /**
    * Why the last goal switch failed: the goal it was for, and the read's failure. The page
@@ -160,8 +171,10 @@ export class SurfaceGraphState {
     }),
   );
 
-  /** How many assets each scope filter holds: what its chip shows. */
-  readonly tally: ScopeTally = $derived(scopeTally(this.assets));
+  /** How many assets each scope filter holds: what its chip shows. Undefined when unknown. */
+  readonly tally: ScopeTally | undefined = $derived(
+    this.assets === undefined ? undefined : scopeTally(this.assets),
+  );
 
   readonly wholeTarget: boolean = $derived(this.goal === WHOLE_TARGET);
 
@@ -190,8 +203,10 @@ export class SurfaceGraphState {
     this.targetId = "";
     this.tree = undefined;
     this.scope = undefined;
-    this.assets = [];
+    this.assets = undefined;
+    this.assetsFailure = undefined;
     this.#movedTicket += 1;
+    this.#visit += 1;
     this.#movedMeanwhile = false;
     this.constraints = undefined;
     this.goals = [];
@@ -288,6 +303,7 @@ export class SurfaceGraphState {
   async load(): Promise<void> {
     const targetId = this.targetId;
     if (targetId === "" || this.#host.viewTargetId !== targetId) return;
+    const visit = this.#visit;
     this.readState = "loading";
     this.#movedMeanwhile = false;
     this.failure = undefined;
@@ -300,8 +316,7 @@ export class SurfaceGraphState {
       client.constraints(url, targetId),
       client.assets(url, targetId),
     ]);
-    if (this.targetId !== targetId || this.#host.viewTargetId !== targetId)
-      return;
+    if (visit !== this.#visit || this.#host.viewTargetId !== targetId) return;
     const failed =
       this.#failureOf(tree, `GET /targets/${targetId}/surface`) ??
       this.#failureOf(goals, `GET /targets/${targetId}/goals`);
@@ -314,13 +329,17 @@ export class SurfaceGraphState {
     this.goals = goals.value.goals;
     // The scope and the constraints only mark rows: without them the tree still reads.
     this.scope = scope._tag === "Ok" ? scope.value : undefined;
-    this.assets = assets._tag === "Ok" ? assets.value.assets : [];
+    this.assets = assets._tag === "Ok" ? assets.value.assets : undefined;
+    this.assetsFailure = this.#failureOf(
+      assets,
+      `GET /targets/${targetId}/assets`,
+    );
     this.constraints =
       constraints._tag === "Ok" ? constraints.value : undefined;
     this.goal = this.#resolveGoal(this.#askedGoal);
     if (this.goal !== WHOLE_TARGET) {
       const read = await this.#readGoalTree(this.goal);
-      if (this.targetId !== targetId) return;
+      if (visit !== this.#visit) return;
       if (read !== undefined) {
         this.failure = read;
         this.readState = "failed";
@@ -461,6 +480,7 @@ export class SurfaceGraphState {
       await this.load();
       return;
     }
+    const visit = this.#visit;
     this.refreshing = true;
     try {
       const client = this.#host.client;
@@ -472,17 +492,28 @@ export class SurfaceGraphState {
         client.constraints(url, targetId),
         client.assets(url, targetId),
       ]);
-      if (this.targetId !== targetId) return;
+      if (visit !== this.#visit) return;
       const failed = this.#failureOf(tree, `GET /targets/${targetId}/surface`);
       if (failed !== undefined || tree._tag !== "Ok") {
         this.refreshFailure = failed;
+        return;
+      }
+      const assetsFailed = this.#failureOf(
+        assets,
+        `GET /targets/${targetId}/assets`,
+      );
+      // The tree is taken only together with the assets, as in assetsMoved: with figures
+      // on screen they stay, both, and the bar says so. With none yet, the tree still reads.
+      // Before the goal's tree is read: its counts belong to the new tree (review 1, L2).
+      if (assetsFailed !== undefined && this.assets !== undefined) {
+        this.refreshFailure = assetsFailed;
         return;
       }
       const goalFailed =
         this.goal === WHOLE_TARGET
           ? undefined
           : await this.#readGoalTree(this.goal);
-      if (this.targetId !== targetId) return;
+      if (visit !== this.#visit) return;
       if (goalFailed !== undefined) {
         this.refreshFailure = goalFailed;
         return;
@@ -491,6 +522,7 @@ export class SurfaceGraphState {
       if (goals._tag === "Ok") this.goals = goals.value.goals;
       if (scope._tag === "Ok") this.scope = scope.value;
       if (assets._tag === "Ok") this.assets = assets.value.assets;
+      this.assetsFailure = assetsFailed;
       // A quiet re-read that started before this one must not land over it.
       this.#movedTicket += 1;
       if (constraints._tag === "Ok") this.constraints = constraints.value;
@@ -498,8 +530,10 @@ export class SurfaceGraphState {
       this.switchFailure = undefined;
       if (this.selected !== "") await this.loadRecords();
     } finally {
-      this.refreshing = false;
-      this.#readMoved();
+      if (visit === this.#visit) {
+        this.refreshing = false;
+        this.#readMoved();
+      }
     }
   }
 
@@ -512,8 +546,8 @@ export class SurfaceGraphState {
 
   /**
    * The target's assets or its scope moved (round estate, UAT item 1): the tree, the
-   * assets and the scope are read again, quietly — no spinner, nothing on screen cleared,
-   * and a read that fails leaves what was there for the next one. The tree is taken only
+   * assets and the scope are read again, quietly — no spinner, nothing on screen cleared.
+   * A read that fails leaves what was there, and the bar says so until one succeeds. The tree is taken only
    * together with the assets, so a row never shows a count its chips disagree with.
    *
    * Called by the app while this page is open: behind its own debounce, when the live feed
@@ -541,10 +575,21 @@ export class SurfaceGraphState {
       this.#host.signOut("expired");
       return;
     }
-    if (tree._tag !== "Ok" || assets._tag !== "Ok") return;
+    if (tree._tag !== "Ok" || assets._tag !== "Ok") {
+      // The rail has its own read and may be ahead now, so the bar says these are the last
+      // figures (review 1, L1). With no assets yet, their own bar already says so.
+      if (this.assets !== undefined)
+        this.refreshFailure =
+          this.#failureOf(tree, `GET /targets/${targetId}/surface`) ??
+          this.#failureOf(assets, `GET /targets/${targetId}/assets`);
+      return;
+    }
     const wasEmpty = (this.tree?.nodes.length ?? 0) === 0;
     this.tree = tree.value;
     this.assets = assets.value.assets;
+    this.assetsFailure = undefined;
+    // The tree and the assets are new again: an older failure no longer holds (L3).
+    this.refreshFailure = undefined;
     if (scope._tag === "Ok") this.scope = scope.value;
     // The first nodes of a target that had none: arranged as an arrival would arrange
     // them. Any other time the operator's own open and closed branches stand.
