@@ -767,6 +767,44 @@ describe("a planner's stop and the loop's own starts (slice 6c, goal port B1)", 
     expect(text(row("i-plain"))).not.toContain("waiting:");
   });
 
+  test("a waiting intent says its place in line, from the server; the order's round and reason stand once above the table (round intentorder)", async () => {
+    const { app } = await openIntents([
+      intentView({ intentId: "i-last", status: "open", runsNext: 3 }),
+      intentView({ intentId: "i-next", status: "open", runsNext: 1 }),
+      intentView({
+        intentId: "i-second",
+        status: "open",
+        runsNext: 2,
+        waiting: "target_at_capacity",
+      }),
+      intentView({ intentId: "i-plain", status: "open" }),
+    ]);
+    const place = (id: string) =>
+      text(row(id)?.querySelector("[data-place]") ?? null);
+    expect(["i-next", "i-second", "i-last", "i-plain"].map(place)).toEqual([
+      "Next",
+      "2nd in line",
+      "3rd in line",
+      "",
+    ]);
+    // Beside why it waits, not instead of it.
+    expect(text(row("i-second"))).toContain("waiting: target at capacity");
+    // No order set: they start oldest first, and nothing is said above.
+    expect(document.querySelector("[data-run-order]")).toBeNull();
+
+    app.intentRunOrder = {
+      roundId: "rnd_4",
+      roundNumber: 4,
+      reason: "The export decides the other two.",
+    };
+    await settle();
+    expect(
+      [...document.querySelectorAll("[data-run-order]")].map((each) =>
+        text(each),
+      ),
+    ).toEqual(["Order set in round 4 · The export decides the other two."]);
+  });
+
   test("an Open intent Plan automatically leaves to the operator says it is paused and how to start it (goal port G1, D1 review L3)", async () => {
     await openIntents([
       intentView({ intentId: "i-paused", status: "open", pausedForYou: true }),

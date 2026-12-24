@@ -170,6 +170,7 @@ import {
   ResumeIntentDraft,
   StopWorkerDraft,
   SuggestWorkerDraft,
+  IntentRunOrder,
   IntentView,
   GoalGlanceView,
 } from "./intent";
@@ -3249,7 +3250,14 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
      */
     HttpApiEndpoint.get("intents", "/targets/:targetId/goals/:goalId/intents", {
       params: { targetId: Schema.String, goalId: Schema.String },
-      success: Schema.Struct({ intents: Schema.Array(IntentView) }),
+      success: Schema.Struct({
+        intents: Schema.Array(IntentView),
+        /**
+         * The order a planner round set, while at least one intent it lists waits to start
+         * ({@link IntentView.runsNext}); absent otherwise: they start oldest first.
+         */
+        runOrder: Schema.optionalKey(IntentRunOrder),
+      }),
       error: [GoalNotFound, TargetNotFound, TargetUnavailable],
     }),
     /**

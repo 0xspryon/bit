@@ -165,7 +165,12 @@ import {
 } from "./folders";
 import { BrowserSessions } from "./browserSessions";
 import { errorTunnelRoutes } from "./errorTunnel";
-import { capacityWaits, intentViewsOf, pausedForOperator } from "./intentViews";
+import {
+  capacityWaits,
+  intentPlaces,
+  intentViewsOf,
+  pausedForOperator,
+} from "./intentViews";
 import {
   pageAgentSessions,
   unionAgentSessions,
@@ -5245,15 +5250,25 @@ const fleetHandlers = HttpApiBuilder.group(
             );
             // An Open intent the loop leaves to the operator says so too (goal port G1, L3).
             const paused = yield* pausedForOperator(store, params.goalId);
-            return views.map((view) => {
-              const waiting =
-                view.status === "open" ? waits.get(view.intentId) : undefined;
-              const marked: IntentView =
-                waiting === undefined ? view : { ...view, waiting };
-              return view.status === "open" && paused.has(view.intentId)
-                ? { ...marked, pausedForYou: true as const }
-                : marked;
+            // Its place in the order the loop starts them (round intentorder).
+            const { places, order } = yield* intentPlaces(store, params.goalId);
+            const intents = views.map((view): IntentView => {
+              if (view.status !== "open") return view;
+              const waiting = waits.get(view.intentId);
+              const runsNext = places.get(view.intentId);
+              return {
+                ...view,
+                ...(waiting === undefined ? {} : { waiting }),
+                ...(runsNext === undefined ? {} : { runsNext }),
+                ...(paused.has(view.intentId)
+                  ? { pausedForYou: true as const }
+                  : {}),
+              };
             });
+            return {
+              intents,
+              ...(order === undefined ? {} : { runOrder: order }),
+            };
           }),
         ).pipe(Effect.orDie);
         if (found === undefined) {
@@ -5263,7 +5278,7 @@ const fleetHandlers = HttpApiBuilder.group(
             detail: `no goal '${params.goalId}' is recorded in this target`,
           });
         }
-        return { intents: found };
+        return found;
       }),
 
       /**

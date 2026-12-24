@@ -4,12 +4,14 @@
  * re-derived: `chain` is the workers in order, `chainNext` the next one while it runs, and
  * each attempt names the worker it ran as (`chainIndex`).
  */
-import type {
-  HarnessInstanceView,
-  IntentAttemptView,
-  IntentHistoryEntry,
-  IntentView,
-  ObservationTriage,
+import {
+  isWithdrawal,
+  type HarnessInstanceView,
+  type IntentAttemptView,
+  type IntentClosure,
+  type IntentHistoryEntry,
+  type IntentView,
+  type ObservationTriage,
 } from "@bit/contracts";
 
 import {
@@ -218,6 +220,27 @@ export const holderOf = (
         words: `held by ${worker}, parked ${durationText(intent.parked.since, now)} ago`,
         parked: true,
       };
+};
+
+/** An Open intent's place among those that start by themselves: "Next", "2nd in line". */
+export const placeWords = (place: number): string => {
+  if (place <= 1) return "Next";
+  const teen = place % 100 >= 11 && place % 100 <= 13;
+  const ending = teen
+    ? "th"
+    : ({ 1: "st", 2: "nd", 3: "rd" }[place % 10] ?? "th");
+  return `${String(place)}${ending} in line`;
+};
+
+/**
+ * What a planner's closure stands on, after "Closed by planner · ": the attempts it cites,
+ * and that it withdrew an open intent (round intentorder), which may cite none.
+ */
+export const closureWords = (closure: IntentClosure): string => {
+  const count = closure.attemptIds.length;
+  const cites = `cites ${count === 1 ? "1 attempt" : `${String(count)} attempts`}`;
+  if (!isWithdrawal(closure)) return cites;
+  return `withdrawn before it started${count === 0 ? "" : ` · ${cites}`}`;
 };
 
 /** The round that closed it, by number: ", round 4", or "". */

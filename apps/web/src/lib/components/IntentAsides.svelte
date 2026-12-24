@@ -13,6 +13,7 @@
     parkedRowWords,
     startedAutomatically,
   } from "../goalFormat";
+  import { placeWords } from "../intentText";
   import { reportRowWords, reviewFailedRowWords } from "../reportsText";
 
   let {
@@ -86,6 +87,12 @@
   {/if}
   {#if intent.status === "claimed" && startedAutomatically(intent)}
     <span class="aside">started automatically</span>
+  {/if}
+  {#if intent.status === "open" && intent.runsNext !== undefined}
+    <!-- Its place in the order the loop starts them (round intentorder), from the server. -->
+    <span class="aside" data-place={intent.runsNext}
+      >{placeWords(intent.runsNext)}</span
+    >
   {/if}
   {#if intent.status === "open" && intent.waiting !== undefined}
     <span class="aside">

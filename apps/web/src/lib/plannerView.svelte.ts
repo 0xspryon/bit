@@ -12,6 +12,7 @@ import {
   catalogueEntryOf,
   isDeclinedProposal,
   isSideQuest,
+  isWithdrawal,
   roundStoppedByServer,
   roundTriggerWords,
   stageNotNeeded,
@@ -23,6 +24,7 @@ import {
   type RoundStageView,
   type StageBriefingView,
 } from "@bit/contracts";
+import { closureWords } from "./intentText";
 import { pillText, resolvePill } from "./modelPill";
 
 import type { App } from "./app.svelte";
@@ -394,6 +396,12 @@ export const roundShape = (round: PlanRoundView): string => {
  * proposed, not promoted: it says so, waiting for you while it waits.
  */
 export const promotedChip = (intent: IntentView): string => {
+  if (
+    intent.status === "closed_by_planner" &&
+    intent.closure !== null &&
+    isWithdrawal(intent.closure)
+  )
+    return `Closed by planner · ${closureWords(intent.closure)}`;
   if (intent.status === "closed_by_planner")
     return `Closed by planner · cites attempt${intent.closure?.attemptIds.length === 1 ? "" : "s"} ${intent.closure?.attemptIds.join(", ") ?? ""}`;
   if (isSideQuest(intent))

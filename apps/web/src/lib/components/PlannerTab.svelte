@@ -29,6 +29,7 @@
     STAGE_BUTLER_STOPPED,
     goalNeverStarted,
     isSideQuest,
+    isWithdrawal,
     stageNotNeeded,
     steerNotDeliveredWords,
   } from "@bit/contracts";
@@ -50,6 +51,7 @@
   import { readOnlyChat, readOnlyGroups } from "../readOnlyConversation";
   import Markdown from "./Markdown.svelte";
   import { ageText, whenText, workersText } from "../goalFormat";
+  import { closedInRound } from "../intentText";
   import { turnModelNameIn } from "../modelNames";
   import { carriedLine, notesCarried } from "../plannerChannels";
   import {
@@ -997,7 +999,20 @@
                             )}.
                           {/if}
                         </dd>
-                        {#if intent.closure !== null}
+                        {#if intent.closure !== null && isWithdrawal(intent.closure)}
+                          <!-- Withdrawn, by this round or a later one (round intentorder);
+                               reopened since, it is an open intent like any other. -->
+                          {#if intent.status === "closed_by_planner"}
+                            <dt>Withdrawn</dt>
+                            <dd>
+                              Before it started{closedInRound(
+                                intent,
+                                app.planRounds,
+                              )}: {intent.closure.reason} Not a test result — you
+                              can reopen it on the Intents tab.
+                            </dd>
+                          {/if}
+                        {:else if intent.closure !== null}
                           <dt>Cites</dt>
                           <dd>
                             {intent.closure.attemptIds

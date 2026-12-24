@@ -159,8 +159,24 @@ export const chipsOf = (
       return words("to you");
     case "plan.round.steered":
       return words(text(payload, "urgency"));
+    case "plan.order.set": {
+      const listed = payload["intentIds"];
+      const count = Array.isArray(listed) ? listed.length : 0;
+      return words(
+        count === 0
+          ? "cleared"
+          : `${String(count)} intent${count === 1 ? "" : "s"}`,
+        text(payload, "reason"),
+      );
+    }
     case "intent.added":
       return words(text(payload, "kind"));
+    // A waiting intent withdrawn says so; a draft closed is the row's own words.
+    case "intent.closed_by_planner":
+      return words(
+        payload["withdrawn"] === true && "withdrawn before it started",
+        text(payload, "reason"),
+      );
     case "intent.goal_message": {
       const attemptId = text(payload, "attemptId");
       const to = attemptId === undefined ? undefined : definitionOf(attemptId);

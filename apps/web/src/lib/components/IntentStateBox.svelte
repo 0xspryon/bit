@@ -10,6 +10,7 @@
   import {
     SIDE_QUEST_WIDEN_HINT,
     isDeclinedProposal,
+    isWithdrawal,
     type IntentView,
   } from "@bit/contracts";
 
@@ -17,7 +18,7 @@
   import { outcomeSentence, sideQuestMark } from "../goalFormat";
   import { IconBan, IconUndo } from "../icons";
   import { intentActs } from "../intentActs.svelte";
-  import { closedInRound } from "../intentText";
+  import { closedInRound, closureWords } from "../intentText";
   import Button from "./Button.svelte";
 
   let {
@@ -86,19 +87,21 @@
   <!-- A9 H4d2: the main agent's call, credited to it, with Reopen in the box. -->
   <div class="box closed">
     <strong class="box-head"
-      ><IconBan width="11" height="11" /> Closed by planner · cites {closure
-        .attemptIds.length === 1
-        ? "1 attempt"
-        : `${String(closure.attemptIds.length)} attempts`}</strong
+      ><IconBan width="11" height="11" /> Closed by planner · {closureWords(
+        closure,
+      )}</strong
     >
     <p>
       “{closure.reason}” — Main agent{closedInRound(
         intent,
         app.planRounds,
-      )}.{closure.conditions === "" ? "" : ` Under: ${closure.conditions}.`} This
-      is the planner's call, not a test result of this intent.
-      {#if canReopen}<em>Reopen</em> makes it eligible, so a worker tests it — for
-        example under other conditions.{/if}
+      )}.{isWithdrawal(closure) ? "" : ` Under: ${closure.conditions}.`} This is the
+      planner's call, not a test result of this intent.
+      {#if canReopen}<em>Reopen</em> makes it eligible, so a worker tests it{isWithdrawal(
+          closure,
+        )
+          ? ""
+          : " — for example under other conditions"}.{/if}
     </p>
     {#if canReopen && !page}
       <div class="box-actions">

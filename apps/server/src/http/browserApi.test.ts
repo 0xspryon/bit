@@ -5955,6 +5955,118 @@ describe("a goal's intents", () => {
     expect(rendered).toContain(`- ${ids.sure} · negative · `);
   });
 
+  test("a waiting intent says its place and the list why, only while Plan automatically would start it (round intentorder)", async () => {
+    const targetId = await freshTarget();
+    const goalId = await newGoal(targetId);
+    const settingsRoute = `/targets/${targetId}/goals/${goalId}/settings`;
+    const automatically = async (planAutomatically: boolean) => {
+      const held = await read(await signedIn(settingsRoute));
+      const saved = await signedIn(settingsRoute, {
+        method: "PUT",
+        body: {
+          settings: {
+            ...(held.body["settings"] as object),
+            planAutomatically,
+          },
+          version: held.body["version"],
+        },
+      });
+      expect(saved.status).toBe(200);
+    };
+    await automatically(true);
+    const ids: string[] = [];
+    for (const n of [1, 2, 3]) {
+      const added = await read(
+        await addIntent(
+          targetId,
+          goalId,
+          draft({ question: `Place question ${String(n)}?` }),
+        ),
+      );
+      ids.push(String(added.body["intentId"]));
+    }
+    const [one, two, three] = ids as [string, string, string];
+    const places = async () => {
+      const listed = await read(
+        await signedIn(`/targets/${targetId}/goals/${goalId}/intents`),
+      );
+      return {
+        order: listed.body["runOrder"],
+        places: (listed.body["intents"] as IntentView[])
+          .filter((intent) => intent.runsNext !== undefined)
+          .sort((a, b) => (a.runsNext ?? 0) - (b.runsNext ?? 0))
+          .map((intent) => intent.intentId),
+      };
+    };
+    // No order set: oldest first, and no reason to show.
+    expect(await places()).toEqual({
+      order: undefined,
+      places: [one, two, three],
+    });
+
+    await withHunt(targetId, (store) =>
+      Effect.gen(function* () {
+        yield* store.openRound(
+          { callerScope: `${targetId}/host`, targetId },
+          {
+            goalId,
+            roundId: "rnd-places",
+            budget: 5,
+            harnessInstanceId: null,
+            providerId: null,
+            modelId: null,
+            harnessSessionId: null,
+          },
+        );
+        yield* store.setIntentOrder(
+          {
+            _tag: "round",
+            callerScope: `${targetId}/rnd-places`,
+            targetId,
+            goalId,
+            roundId: "rnd-places",
+            roundFence: 0,
+          },
+          {
+            operationId: "op-places",
+            intentIds: [three, one],
+            reason: "The third decides the first.",
+          },
+        );
+      }),
+    );
+    const ordered = {
+      order: {
+        roundId: "rnd-places",
+        roundNumber: 1,
+        reason: "The third decides the first.",
+      },
+      places: [three, one, two],
+    };
+    expect(await places()).toEqual(ordered);
+    // The order dispatch reads, id for id.
+    expect(
+      await withHunt(targetId, (store) => store.dispatchableIntents(goalId)),
+    ).toMatchObject(ordered.places.map((intentId) => ({ intentId })));
+
+    // Nothing starts by itself with Plan automatically off, or while the goal is paused:
+    // no intent has a place, and the reason goes with them.
+    const nothing = { order: undefined, places: [] };
+    await automatically(false);
+    expect(await places()).toEqual(nothing);
+    await automatically(true);
+    expect(await places()).toEqual(ordered);
+    const pause = (paused: boolean) =>
+      signedIn(`/targets/${targetId}/goals/${goalId}/pause`, {
+        method: "POST",
+        body: { paused },
+      });
+    expect((await pause(true)).status).toBe(200);
+    expect(await places()).toEqual(nothing);
+    expect((await pause(false)).status).toBe(200);
+    expect(await places()).toEqual(ordered);
+  });
+
   test("a dimension address that names nothing is refused with the store's sentence", async () => {
     const targetId = await freshTarget();
     const goalId = await newGoal(targetId);
