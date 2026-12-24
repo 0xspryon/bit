@@ -28,7 +28,7 @@ import {
   targetView,
 } from "../fakeServer";
 
-import { click, mountInto, settle, type Mounted } from "./dom";
+import { click, clickOn, mountInto, settle, type Mounted } from "./dom";
 
 const AT = 1_795_000_000_000;
 
@@ -561,12 +561,13 @@ describe("a Finding page (A14)", () => {
       fake.findingPages.set("F-6", page);
     });
 
-  test("the header: the way back, the id, the claim, where it came from on one line, the report behind the finding, confirmed from its attempt; Withdraw… and no Verify", async () => {
+  test("the header: the id, the claim, where it came from on one line, the report behind the finding, confirmed from its attempt; Withdraw… and no Verify", async () => {
     const { app } = await showPage("F-6");
     expect(pathOf(placeOf(app))).toBe("/t/acme-corp/findings/F-6");
-    expect(document.querySelector("header .back")?.getAttribute("href")).toBe(
-      "/t/acme-corp/findings",
-    );
+    // No way back of its own: the title bar's crumb is it.
+    expect(
+      document.querySelector('.page a[href="/t/acme-corp/findings"]'),
+    ).toBe(null);
     expect(text("header .id")).toBe("F-6");
     expect(text("[data-part='claim-title']")).toBe(
       "Any signed-in customer can read another account's invoice by its id.",
@@ -590,9 +591,6 @@ describe("a Finding page (A14)", () => {
     expect(hasButton("Withdraw…")).toBe(true);
     // Verification is v2: no button, no "Never verified", nothing disabled in its place.
     expect(text("body")).not.toMatch(/verif|invalid/i);
-    click(document.querySelector("header .back") as HTMLElement);
-    await settle();
-    expect(pathOf(placeOf(app))).toBe("/t/acme-corp/findings");
   });
 
   test("the title bar: Findings, the way back, then the finding's id; the list has neither", async () => {
@@ -606,13 +604,15 @@ describe("a Finding page (A14)", () => {
     app.openFinding("F-6");
     await settle();
     expect(all(".crumb-plain, .crumb-leaf")).toEqual(["Findings", "F-6"]);
-    // With the rail hidden the section crumb is the switcher; the id is still the leaf.
+    // The page's only way back: a real link, with the rail hidden too.
     app.drawerHidden = true;
     await settle();
-    expect(all(".crumb-plain, .crumb-leaf")).toEqual(["F-6"]);
-    app.drawerHidden = false;
-    await settle();
-    click(button("Findings"));
+    expect(all(".crumb-plain, .crumb-leaf")).toEqual(["Findings", "F-6"]);
+    const crumb = document.querySelector("a.crumb-plain")!;
+    expect(crumb.getAttribute("href")).toBe("/t/acme-corp/findings");
+    expect(clickOn(crumb, { ctrlKey: true }).defaultPrevented).toBe(false);
+    expect(pathOf(placeOf(app))).toBe("/t/acme-corp/findings/F-6");
+    click(crumb);
     await settle();
     expect(pathOf(placeOf(app))).toBe("/t/acme-corp/findings");
     expect(document.querySelector(".crumb-leaf")).toBeNull();

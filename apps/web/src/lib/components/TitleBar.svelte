@@ -243,12 +243,21 @@
   /** The section a plain crumb names, and the way back to it. */
   let plainSection = $derived(
     findingShown
-      ? { name: "Findings", go: () => app.closeFinding() }
+      ? {
+          name: "Findings",
+          go: () => app.closeFinding(),
+          // The page's only way back, so a real link; an observation's below too.
+          href: pathOf({
+            kind: "section",
+            targetId: app.viewTargetId,
+            section: "findings",
+          }),
+        }
       : observationShown
         ? {
             name: "Observations",
             go: () => app.observations.closePage(),
-            // The page's only way back, so a real link: the list with its filters and page.
+            // The list with its filters and page.
             href: pathOf(observationListPlace(app)),
           }
         : { name: "Goals", go: () => app.toSection("goals") },
@@ -256,13 +265,14 @@
 
   /**
    * The section crumb's form: a plain way back to Goals on a goal's page with the rail
-   * showing (A9 H1), or to the list on a finding's (A14); on an observation's (A19) the same
-   * whatever the rail does, as the page has no way back of its own; the section switcher
-   * wherever the rail cannot switch; or none.
+   * showing (A9 H1); to the list on a finding's (A14) or an observation's (A19) whatever the
+   * rail does, as those pages have no way back of their own; the section switcher wherever
+   * the rail cannot switch; or none.
    */
   let sectionCrumb = $derived<"plain" | "picker" | "none">(
-    observationShown ||
-      ((goalPageShown || attemptShown || findingShown) && !app.drawerHidden)
+    findingShown ||
+      observationShown ||
+      ((goalPageShown || attemptShown) && !app.drawerHidden)
       ? "plain"
       : app.drawerHidden || importerShown || goalPageShown || settingsShown
         ? "picker"
