@@ -143,6 +143,26 @@
     gap: 8px;
     flex: none;
   }
+  /*
+   * On a narrow page (a tablet with the rail open is 536px) a description beside the buttons
+   * would be a column of a few words, many lines tall. It takes a line of its own under
+   * them instead. The page's width, not the window's, as for the panel below.
+   */
+  @container (max-width: 800px) {
+    .page-head {
+      flex-wrap: wrap;
+      gap: 6px 32px;
+    }
+    .page-head:has(.actions) .titles {
+      display: contents;
+    }
+    .page-head:has(.actions) .titles p {
+      order: 1;
+      flex: 0 0 100%;
+      box-sizing: border-box;
+      padding-right: max(0px, 100% - 640px);
+    }
+  }
   .filters {
     display: flex;
     align-items: center;
