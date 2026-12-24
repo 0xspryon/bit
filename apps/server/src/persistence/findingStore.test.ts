@@ -767,11 +767,12 @@ describe("what a finding builds on (A14 P1, P8)", () => {
     const read = await onStore(path, (store) =>
       Effect.gen(function* () {
         // Three exploration intents: two linked (one in a goal that has ended), one not.
+        // Made in another order than they are linked in, so the order shown is the links'.
         const recorded: Record<string, string[]> = {};
         let caidoId = 7000;
         for (const [intentId, goalId, count] of [
-          ["intent-b", "goal-2", 1],
           ["intent-a", GOAL, 2],
+          ["intent-b", "goal-2", 1],
           ["intent-c", GOAL, 2],
         ] as const) {
           const attemptId = `att-${intentId}`;
@@ -1320,6 +1321,16 @@ describe("withdrawal and the report's state", () => {
           attemptId: "att-2",
           intentId: "intent-2",
         });
+        // Each marker's own requests; the report gave none for the absent one.
+        yield* raw(
+          path,
+          `UPDATE report_submissions SET marker_results = ? WHERE intent_id = 'intent-2'`,
+          JSON.stringify([
+            { marker: "N1", result: "observed", requestIds: ["5010", "5011"] },
+            { marker: "P1", result: "observed", requestIds: ["5012"] },
+            { marker: "A1", result: "not_observed" },
+          ]),
+        );
         yield* confirmRun(store, path, {
           attemptId: "att-3",
           intentId: "intent-3",
@@ -1350,13 +1361,21 @@ describe("withdrawal and the report's state", () => {
         text: "alice reads bob's invoice",
         result: "observed",
         note: "req 5012",
+        requestIds: ["5012"],
       },
-      { kind: "absent", text: "a 403", result: null, note: null },
+      {
+        kind: "absent",
+        text: "a 403",
+        result: null,
+        note: null,
+        requestIds: [],
+      },
       {
         kind: "negative_control",
         text: "alice reads her own",
         result: "observed",
         note: null,
+        requestIds: ["5010", "5011"],
       },
     ]);
     expect(read.detail?.attempts).toEqual([

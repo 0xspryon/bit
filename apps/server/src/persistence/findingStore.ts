@@ -178,6 +178,29 @@ const decodeMarkerResults = (value: string | null): readonly MarkerResult[] => {
   );
 };
 
+/** The requests an accepted report gave for each of its markers, by the marker's id. */
+const ReportMarkersJson = Schema.fromJsonString(
+  Schema.Array(
+    Schema.Struct({
+      marker: Schema.String,
+      requestIds: Schema.optional(Schema.Array(Schema.String)),
+    }),
+  ),
+);
+const decodeMarkerRequests = (
+  value: string | null,
+): ReadonlyMap<string, readonly string[]> => {
+  const decoded =
+    value === null
+      ? Option.none()
+      : Schema.decodeUnknownOption(ReportMarkersJson)(value);
+  return new Map(
+    Option.isNone(decoded)
+      ? []
+      : decoded.value.map((each) => [each.marker, each.requestIds ?? []]),
+  );
+};
+
 /** The same list, in the same order, without repeats. */
 const distinct = (ids: readonly string[]): string[] => [...new Set(ids)];
 
@@ -404,6 +427,7 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
     cited_requests: Schema.NullOr(Schema.String),
     decided_by: Schema.NullOr(Schema.String),
     identities: Schema.NullOr(Schema.String),
+    marker_results: Schema.NullOr(Schema.String),
   });
   const proofsRowOf = SqlSchema.findOneOption({
     Request: Schema.Struct({
@@ -415,7 +439,7 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
       sql`SELECT f.proofs_folder AS proofs_folder, f.proofs_copied_at AS proofs_copied_at,
                  f.source_report_id AS source_report_id, s.proof_files AS proof_files,
                  s.cited_requests AS cited_requests, s.decided_by AS decided_by,
-                 s.identities AS identities
+                 s.identities AS identities, s.marker_results AS marker_results
             FROM findings AS f
             LEFT JOIN report_submissions AS s ON s.id = f.source_report_id
            WHERE f.target_id = ${targetId} AND f.id = ${findingId}`,
@@ -451,6 +475,7 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
       cited: stringList(row.value.cited_requests),
       decidedBy: row.value.decided_by,
       identities: decodeIdentities(row.value.identities),
+      markerRequests: decodeMarkerRequests(row.value.marker_results),
     };
   });
 
@@ -672,6 +697,7 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
           text: marker.text,
           result: result?.result ?? null,
           note: result?.note ?? null,
+          requestIds: source?.markerRequests.get(marker.id) ?? [],
         };
       }),
       attempts: attempts.map((attempt, index): FindingAttemptView => ({

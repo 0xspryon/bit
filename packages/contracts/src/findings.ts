@@ -179,6 +179,8 @@ export const FindingMarkerView = Schema.Struct({
     Schema.Literals(["observed", "not_observed", "not_checked"]),
   ),
   note: Schema.NullOr(Schema.String),
+  /** The requests its accepted report says show the result; empty without a report. */
+  requestIds: Schema.Array(Schema.String),
 });
 export type FindingMarkerView = typeof FindingMarkerView.Type;
 
