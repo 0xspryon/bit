@@ -2692,7 +2692,12 @@ describe("one supervisor, two harnesses", () => {
         expect(second.failure.detail).toContain(first.attemptId);
         expect(second.failure.detail).toContain(input.intentId);
         expect(second.failure.detail).toContain(
-          "runs at most 1 attempt at once across its goals",
+          "Nothing was started: this target runs at most 1 attempt at once across all its goals, and 1 is running.",
+        );
+        // Which of the two limits it is (round runlimit): the goal's is a setting of the
+        // same name.
+        expect(second.failure.detail).toContain(
+          `raise the target's "Run at most (whole target)" in Target settings; a goal's own "Run at most" does not lift it`,
         );
       }
       // Nothing of the second run exists: no session created, nothing prompted, no folder.
