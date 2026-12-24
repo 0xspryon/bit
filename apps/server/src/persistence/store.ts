@@ -4919,6 +4919,13 @@ const makeStore = Effect.fnUntraced(function* () {
     const wanted = input.node.trim().replace(/\s+/gu, " ");
     if (accepted.paths.includes(wanted) || accepted.raw.includes(wanted))
       return;
+    // The path as the tree spells it now, for one from before a merge (round graphids).
+    if (
+      accepted.paths.includes(
+        yield* surfaceOperations.keptPath(worker.targetId, wanted),
+      )
+    )
+      return;
     return yield* new MutationError({
       reason: "invalid",
       detail: misplacedNodeRefusal({
@@ -16918,6 +16925,7 @@ export class ObservationStore extends Context.Service<
       | "writeIntentNodes"
       | "copyIntentNodes"
       | "placementCandidates"
+      | "keptPath"
       | "placeObservation"
       | "placementReceipt"
     > &

@@ -1721,12 +1721,12 @@ describe("resolving a node path", () => {
             TARGET,
             "GET http://shop.test:8080/api/orders/17",
           ),
-          // An id nothing was recorded under is no asset's path: refused, the template
+          // A word nothing was recorded under is no asset's path: refused, the template
           // among the nearest.
           unrecorded: yield* surfaceRefused(
             store.resolveSurfacePath(
               TARGET,
-              "GET shop.test:8080/api/orders/18",
+              "GET shop.test:8080/api/orders/latest",
             ),
           ),
           // No host: the words still find it.
@@ -1764,7 +1764,7 @@ describe("resolving a node path", () => {
     );
     expect(read.unrecorded.nearest).toHaveLength(3);
     expect(read.unrecorded.detail).toBe(
-      `No node has the path 'GET shop.test:8080/api/orders/18'. The nearest that exist: ${read.unrecorded.nearest.join("; ")}. Pass a path exactly as bit printed it.`,
+      `No node has the path 'GET shop.test:8080/api/orders/latest'. The nearest that exist: ${read.unrecorded.nearest.join("; ")}. Pass a path exactly as bit printed it.`,
     );
     expect(read.bare.nearest[0]).toBe(
       "POST shop.test:8080/graphql graphql:Mutation.refundOrder",
@@ -2355,6 +2355,186 @@ describe("the operator merges path segments into a template", () => {
   });
 });
 
+describe("a path is looked up the way it is saved (round graphids)", () => {
+  const resolved = (store: Store, path: string) =>
+    store.resolveSurfacePath(TARGET, path).pipe(
+      Effect.map((view) => view.path),
+      Effect.catchTag("SurfaceRefused", (refusal) =>
+        Effect.succeed(refusal.detail),
+      ),
+    );
+  /** Two exchanges with a parameter each, one shop with a template of its own name. */
+  const merged = (store: Store) =>
+    Effect.gen(function* () {
+      for (const id of ["ex_1", "ex_2"])
+        yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: `obs-${id}`,
+            assets: [
+              {
+                url: `${BASE}/api/exchanges/${id}/members/m_1?role=a`,
+                method: "GET",
+                relation: "tested",
+                members: ["query: role"],
+              },
+            ],
+          }),
+        );
+      yield* endpoint(store, "POST", "/api/exchanges/join");
+      yield* store.mergeSurfaceNodes(TARGET, {
+        paths: [`${HOST}/api/exchanges/ex_1`, `${HOST}/api/exchanges/ex_2`],
+      });
+      // A second merge one level down, under the template the first one made.
+      yield* store.mergeSurfaceNodes(TARGET, {
+        paths: [`${HOST}/api/exchanges/ex_1/members/m_1`],
+        name: "member",
+      });
+    });
+
+  test("a path from before a merge names what holds it now: the folder, the endpoint and the parameter, through a merge at each depth", async () => {
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        yield* merged(store);
+        return yield* Effect.forEach(
+          [
+            `${HOST}/api/exchanges/ex_2`,
+            `${HOST}/api/exchanges/ex_2/members/m_1`,
+            // No asset has this one as its raw path: the second exchange's, by hand.
+            `GET ${HOST}/api/exchanges/ex_1/members/m_1`,
+            `GET ${HOST}/api/exchanges/ex_2/members/m_1 query: role`,
+            // Half old, half new.
+            `GET ${HOST}/api/exchanges/{id}/members/m_1 query: role`,
+          ],
+          (path) => resolved(store, path),
+        );
+      }),
+    );
+    const folder = `${HOST}/api/exchanges/{id}`;
+    const operation = `GET ${folder}/members/{member}`;
+    expect(read).toEqual([
+      folder,
+      `${folder}/members/{member}`,
+      operation,
+      `${operation} query: role`,
+      `${operation} query: role`,
+    ]);
+  });
+
+  test("any {name} names the one template at its place; an exact name wins among several, and another is refused with them listed; with none the refusal is as before", async () => {
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        yield* merged(store);
+        const one = yield* resolved(
+          store,
+          `GET ${HOST}/api/exchanges/{shop_id}/members/{id} query: role`,
+        );
+        const none = yield* resolved(store, `${HOST}/api/{id}`);
+        yield* endpoint(store, "GET", "/api/exchanges/zed");
+        yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/api/exchanges/zed`],
+          name: "slug",
+        });
+        return {
+          one,
+          none,
+          exact: yield* resolved(store, `${HOST}/api/exchanges/{slug}`),
+          several: yield* resolved(store, `${HOST}/api/exchanges/{shop_id}`),
+        };
+      }),
+    );
+    expect(read.one).toBe(
+      `GET ${HOST}/api/exchanges/{id}/members/{member} query: role`,
+    );
+    expect(read.none).toStartWith(`No node has the path '${HOST}/api/{id}'`);
+    expect(read.exact).toBe(`${HOST}/api/exchanges/{slug}`);
+    expect(read.several).toContain(
+      `several are at that place: ${HOST}/api/exchanges/{id}; ${HOST}/api/exchanges/{slug}. Name one of them.`,
+    );
+  });
+
+  test("a word never falls into a template; an id nobody recorded does, by its shape alone", async () => {
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        yield* endpoint(store, "GET", "/users/42");
+        return yield* Effect.forEach(
+          ["me", "ex_9", "43", "01ARZ3NDEKTSV4RRFFQ69G5FAV"],
+          (segment) => resolved(store, `GET ${HOST}/users/${segment}`),
+        );
+      }),
+    );
+    expect(read[0]).toStartWith("No node has the path");
+    expect(read[1]).toStartWith("No node has the path");
+    expect(read.slice(2)).toEqual([
+      `GET ${HOST}/users/{id}`,
+      `GET ${HOST}/users/{id}`,
+    ]);
+  });
+
+  test("an observation's node, a question's about, an intent's nodes and a move all take the old path", async () => {
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        yield* merged(store);
+        const old = `GET ${HOST}/api/exchanges/ex_2/members/m_1`;
+        const observed = yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: "obs-old",
+            // Listed by another id: its raw path is not the one the call names.
+            assets: [
+              {
+                url: `${BASE}/api/exchanges/ex_1/members/m_1`,
+                method: "GET",
+                relation: "tested",
+              },
+            ],
+            node: `${HOST}/api/exchanges/ex_2`,
+            untestedDimensions: [{ question: "And a viewer?", about: old }],
+          }),
+        );
+        yield* addIntent(store, "intent-old", [old]);
+        const moved = yield* store.moveObservation(CALLER, {
+          observationId: observed.observationId,
+          node: `${HOST}/api/exchanges/{shop_id}/members`,
+        });
+        return {
+          placed: observed.placed,
+          about: (yield* store.dimensionsForGoal("goal-1")).map(
+            (each) => each.about,
+          ),
+          intent: yield* store.intentNodePaths("intent-old"),
+          moved: moved.placed,
+        };
+      }),
+    );
+    const folder = `${HOST}/api/exchanges/{id}`;
+    expect(read.placed).toStartWith(`placed on ${folder}: `);
+    expect(read.about).toContain(`GET ${folder}/members/{member}`);
+    expect(read.intent).toEqual([`GET ${folder}/members/{member}`]);
+    expect(read.moved).toStartWith(`placed on ${folder}/members: `);
+  });
+
+  test("a ULID saved as a word before it was read as an id keeps its node: what is recorded on it later goes there, and another ULID goes to {id}", async () => {
+    const old = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    const tree = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        yield* endpoint(store, "GET", "/api/shops/old");
+        yield* sql`UPDATE surface_nodes SET key = ${`/${old}`} WHERE key = '/old'`;
+        yield* endpoint(store, "PUT", `/api/shops/${old}`);
+        yield* endpoint(store, "GET", "/api/shops/01BX5ZZKBKACTAV9WEVGEMMVRZ");
+        return yield* treeLines(store);
+      }),
+    );
+    expect(tree.slice(3)).toEqual([
+      `${HOST}/api/shops/${old} [namespace] 0/0`,
+      `GET ${HOST}/api/shops/${old} [operation] 1/0`,
+      `PUT ${HOST}/api/shops/${old} [operation] 1/0`,
+      `${HOST}/api/shops/{id} [namespace] 0/0`,
+      `GET ${HOST}/api/shops/{id} [operation] 1/0`,
+    ]);
+  });
+});
+
 describe("the operator splits segments out of a template", () => {
   test("a raw segment becomes its own literal node with the assets and observation rows recorded under it, operations declared below its endpoint go with it, the rest stays, and it stays literal for what is recorded later", async () => {
     const read = await withSeeded((store, sql) =>
@@ -2637,7 +2817,7 @@ describe("the operator splits segments out of a template", () => {
           ),
           unknownPath: yield* surfaceRefused(
             store.splitSurfaceTemplate(TARGET, {
-              path: `${HOST}/users/{id}`,
+              path: `${HOST}/users/carol`,
               segments: ["alice"],
             }),
           ),

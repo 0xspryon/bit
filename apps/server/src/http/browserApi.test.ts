@@ -11417,23 +11417,23 @@ describe("a target's surface tree (surface tree ST1)", () => {
     expect(raw.status).toBe(200);
     expect(raw.body["path"]).toBe("GET shop.test:8080/orders/{id}");
 
-    // An order nothing was recorded under is no asset's path.
+    // A word nothing was recorded under is no asset's path.
     const missing = await read(
       await signedIn(
-        `/targets/${target}/surface/node?path=${encodeURIComponent("GET shop.test:8080/orders/18")}`,
+        `/targets/${target}/surface/node?path=${encodeURIComponent("GET shop.test:8080/orders/latest")}`,
       ),
     );
     expect(missing.status).toBe(404);
     expect(missing.body).toEqual({
       _tag: "SurfacePathUnknown",
-      path: "GET shop.test:8080/orders/18",
+      path: "GET shop.test:8080/orders/latest",
       nearest: [
         "GET shop.test:8080/orders/{id}",
         "shop.test:8080/orders",
         "shop.test:8080/orders/{id}",
       ],
       detail:
-        "No node has the path 'GET shop.test:8080/orders/18'. The nearest that exist: GET shop.test:8080/orders/{id}; shop.test:8080/orders; shop.test:8080/orders/{id}. Pass a path exactly as bit printed it.",
+        "No node has the path 'GET shop.test:8080/orders/latest'. The nearest that exist: GET shop.test:8080/orders/{id}; shop.test:8080/orders; shop.test:8080/orders/{id}. Pass a path exactly as bit printed it.",
     });
 
     // No path at all is the request's fault, not an unknown node.

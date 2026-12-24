@@ -269,6 +269,8 @@ interface LoadedTree {
   readonly children: ReadonlyMap<string, readonly LoadedNode[]>;
   readonly hosts: readonly LoadedNode[];
   readonly assets: readonly LoadedAsset[];
+  /** The segment rules: by parent, the node each raw path segment falls to there. */
+  readonly rules: ReadonlyMap<string, ReadonlyMap<string, string>>;
   /** From the host down to the node, the node included. */
   readonly chainOf: (nodeId: string) => readonly LoadedNode[];
   readonly pathOf: (nodeId: string) => string;
@@ -324,6 +326,80 @@ export const nearestPaths = (
     )
     .slice(0, limit)
     .map((entry) => entry.path);
+};
+
+/** The REST namespaces under a parent. */
+const namespacesUnder = (
+  tree: LoadedTree,
+  parentId: string,
+): readonly LoadedNode[] =>
+  (tree.children.get(parentId) ?? []).filter(
+    (child) => child.level === "namespace" && child.protocol === "rest",
+  );
+
+/**
+ * The child one raw path segment falls to under a parent, or undefined when none holds it:
+ * what `ensureRestNamespaces` writes by, read from a loaded tree — the child of exactly that
+ * segment, its rule, else the parent's id template for an id-like one. Saving and every
+ * lookup of a path read a segment by this one order (round graphids).
+ */
+const segmentChild = (
+  tree: LoadedTree,
+  parentId: string,
+  segment: string,
+): LoadedNode | undefined => {
+  const { key, inferred } = segmentKeyOf(segment);
+  const children = namespacesUnder(tree, parentId);
+  return (
+    children.find((child) => child.key === `/${segment}`) ??
+    tree.nodes.get(tree.rules.get(parentId)?.get(segment) ?? "") ??
+    (inferred ? children.find((child) => child.inferred) : undefined) ??
+    children.find((child) => child.key === key)
+  );
+};
+
+/** `METHOD host:port/path …`, cut into its method, host, REST path and what follows. */
+const PATH_PARTS = /^([A-Z][A-Z-]* )?([^\s/]+)(\/\S*)?( .*)?$/u;
+
+/**
+ * A path as the tree spells it now (round graphids): its REST segments walked from the host
+ * as {@link segmentChild} saves them, so an id as a request sent it, and a path from before
+ * a merge, name the node that holds them today. A `{name}` no child has names the one
+ * template at its place; with several there, `several` lists them, since the name does not
+ * say which. From the first segment nothing holds, the rest is spelled as it would be saved.
+ */
+const pathAsKept = (
+  tree: LoadedTree,
+  wanted: string,
+): { readonly path: string; readonly several?: readonly string[] } => {
+  const parts = PATH_PARTS.exec(wanted);
+  const [, method = "", hostKey = "", path, after = ""] = parts ?? [];
+  const host = tree.hosts.find((each) => each.key === hostKey);
+  if (host === undefined || path === undefined) return { path: wanted };
+  const keys: string[] = [];
+  let at: string | undefined = host.id;
+  for (const segment of pathSegments(path)) {
+    let child: LoadedNode | undefined =
+      at === undefined ? undefined : segmentChild(tree, at, segment);
+    if (
+      at !== undefined &&
+      child === undefined &&
+      isTemplateKey(`/${segment}`)
+    ) {
+      const templates: readonly LoadedNode[] = namespacesUnder(tree, at).filter(
+        (each) => isTemplateKey(each.key),
+      );
+      if (templates.length > 1)
+        return {
+          path: wanted,
+          several: templates.map((each) => tree.pathOf(each.id)).sort(),
+        };
+      child = templates[0];
+    }
+    at = child?.id;
+    keys.push(child?.key ?? segmentKeyOf(segment).key);
+  }
+  return { path: `${method}${hostKey}${keys.join("")}${after}` };
 };
 
 /** A path as it is matched: trimmed, runs of whitespace as one space. */
@@ -519,6 +595,20 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
             JOIN assets a ON a.id = p.asset_id
            WHERE a.target_id = ${targetId}
            ORDER BY p.asset_id`,
+  });
+
+  const selectTargetRules = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: Schema.Struct({
+      parent_id: Schema.String,
+      segment: Schema.String,
+      node_id: Schema.String,
+    }),
+    execute: (targetId) =>
+      sql`SELECT r.parent_id AS parent_id, r.segment AS segment, r.node_id AS node_id
+            FROM surface_segment_rules r
+            JOIN surface_nodes n ON n.id = r.parent_id
+           WHERE n.target_id = ${targetId}`,
   });
 
   const readableGoalIds = deps.readableGoals;
@@ -787,6 +877,17 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
   }) {
     let parentId = input.hostNodeId;
     for (const segment of pathSegments(input.path)) {
+      const exact = yield* inTx(
+        selectChild({
+          targetId: input.targetId,
+          parentId,
+          key: `/${segment}`,
+        }),
+      );
+      if (Option.isSome(exact)) {
+        parentId = exact.value.id;
+        continue;
+      }
       const rule = yield* inTx(selectRule({ parentId, segment }));
       if (Option.isSome(rule)) {
         parentId = rule.value.node_id;
@@ -1611,38 +1712,25 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
    * (an operator's rule, the parent's inferred template for an id-like segment, a child by
    * key), with a new literal or template from the first segment nothing holds yet.
    */
-  const namespaceStepsOf = Effect.fnUntraced(function* (
+  const namespaceStepsOf = (
     tree: LoadedTree,
     hostId: string | undefined,
     path: string,
-  ) {
-    const steps: SurfaceNodeStep[] = [];
+  ): readonly SurfaceNodeStep[] => {
     let at = hostId;
-    for (const segment of pathSegments(path)) {
-      const { key, inferred } = segmentKeyOf(segment);
-      if (at !== undefined) {
-        const rule = yield* inTx(selectRule({ parentId: at, segment }));
-        const ruled = Option.isSome(rule)
-          ? tree.nodes.get(rule.value.node_id)
-          : undefined;
-        const template = inferred
-          ? (tree.children.get(at) ?? []).find((child) => child.inferred)
-          : undefined;
-        const existing =
-          ruled ??
-          template ??
-          (tree.children.get(at) ?? []).find((child) => child.key === key);
-        if (existing !== undefined) {
-          steps.push(stepOf(existing));
-          at = existing.id;
-          continue;
-        }
-        at = undefined;
-      }
-      steps.push({ level: "namespace", protocol: "rest", key });
-    }
-    return steps;
-  });
+    return pathSegments(path).map((segment) => {
+      const existing =
+        at === undefined ? undefined : segmentChild(tree, at, segment);
+      at = existing?.id;
+      return existing === undefined
+        ? {
+            level: "namespace",
+            protocol: "rest",
+            key: segmentKeyOf(segment).key,
+          }
+        : stepOf(existing);
+    });
+  };
 
   /**
    * The paths of every node on the way to what one observation's asset links are recorded
@@ -1691,7 +1779,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
           hostStep,
           ...(operation.prefix === ""
             ? []
-            : yield* namespaceStepsOf(tree, hostId, operation.prefix)),
+            : namespaceStepsOf(tree, hostId, operation.prefix)),
           ...operation.steps.map((step): SurfaceNodeStep => ({
             level: step.level,
             protocol: operation.protocol,
@@ -1722,11 +1810,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
               ? [hostStep]
               : [
                   hostStep,
-                  ...(yield* namespaceStepsOf(
-                    tree,
-                    hostId,
-                    link.identity.path,
-                  )),
+                  ...namespaceStepsOf(tree, hostId, link.identity.path),
                   {
                     level: "operation",
                     protocol: "rest",
@@ -1773,6 +1857,14 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
         if (!paths.includes(path)) paths.push(path);
       }
     return paths as readonly string[];
+  });
+
+  /** A path as the target's tree spells it now ({@link pathAsKept}), whether it exists or not. */
+  const keptPath = Effect.fnUntraced(function* (
+    targetId: string,
+    path: string,
+  ) {
+    return pathAsKept(yield* loadTree(targetId), normalisedPath(path)).path;
   });
 
   const selectObservationPlacement = SqlSchema.findOneOption({
@@ -1836,13 +1928,12 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
         a.path.localeCompare(b.path),
     );
     const wanted = normalisedPath(input.path);
-    // An asset's own raw path names the node it hangs on, as in every read (`nodeAt`).
-    const holder = tree.assets.find((asset) => asset.raw.includes(wanted));
-    const hit =
-      accepted.find((each) => each.path === wanted) ??
-      (holder === undefined
-        ? undefined
-        : accepted.find((each) => each.nodeId === holder.nodeId));
+    // Any spelling every read takes (`nodeAt`): an asset's raw path, a path from before a
+    // merge, a `{name}` of the one template there.
+    const named = yield* Effect.option(nodeAt(tree, wanted));
+    const hit = Option.isNone(named)
+      ? undefined
+      : accepted.find((each) => each.nodeId === named.value.id);
     if (hit === undefined) {
       const refusal: {
         readonly refused: string;
@@ -1927,6 +2018,12 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
   const loadTree = Effect.fnUntraced(function* (targetId: string) {
     const rows = yield* query(selectTargetNodes(targetId));
     const placements = yield* query(selectTargetPlacements(targetId));
+    const rules = new Map<string, Map<string, string>>();
+    for (const rule of yield* query(selectTargetRules(targetId))) {
+      const under = rules.get(rule.parent_id) ?? new Map<string, string>();
+      under.set(rule.segment, rule.node_id);
+      rules.set(rule.parent_id, under);
+    }
     const nodes = new Map<string, LoadedNode>();
     const children = new Map<string, LoadedNode[]>();
     const hosts: LoadedNode[] = [];
@@ -1962,6 +2059,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
       nodes,
       children,
       hosts,
+      rules,
       assets: placements.map((row) => ({
         assetId: row.asset_id,
         nodeId: row.node_id,
@@ -2108,19 +2206,20 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
   });
 
   /**
-   * The node a path names in a loaded tree — by its own path, or by the raw path of an asset
-   * that hangs on it — or the refusal that names the nearest paths.
+   * The node a path names in a loaded tree — by its own path, by the raw path of an asset
+   * that hangs on it, or by a spelling the tree keeps under another one now
+   * ({@link pathAsKept}) — or the refusal that names the nearest paths.
    */
   const nodeAt = (
     tree: LoadedTree,
     path: string,
   ): Effect.Effect<LoadedNode, SurfaceRefused> => {
     const wanted = normalisedPath(path);
-    const paths: string[] = [];
+    const paths = new Map<string, LoadedNode>();
     for (const node of tree.nodes.values()) {
       const own = tree.pathOf(node.id);
       if (own === wanted) return Effect.succeed(node);
-      paths.push(own);
+      if (!paths.has(own)) paths.set(own, node);
     }
     // An asset's own raw path names the node the asset hangs on (ST1 review 1, N4): an
     // agent that has only seen `GET …/api/orders/101` means the node that holds it.
@@ -2128,7 +2227,19 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     const held =
       holder === undefined ? undefined : tree.nodes.get(holder.nodeId);
     if (held !== undefined) return Effect.succeed(held);
-    const nearest = nearestPaths(wanted, paths);
+    const kept = pathAsKept(tree, wanted);
+    if (kept.several !== undefined)
+      return Effect.fail(
+        new SurfaceRefused({
+          reason: "unknown_path",
+          path,
+          nearest: kept.several,
+          detail: `'${wanted}' does not say which template it means: several are at that place: ${kept.several.join("; ")}. Name one of them.`,
+        }),
+      );
+    const now = paths.get(kept.path);
+    if (now !== undefined) return Effect.succeed(now);
+    const nearest = nearestPaths(kept.path, [...paths.keys()]);
     return Effect.fail(
       new SurfaceRefused({
         reason: "unknown_path",
@@ -2143,7 +2254,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
   };
 
   /**
-   * The node one path names, by exact match, or a refusal naming the nearest paths that
+   * The node one path names ({@link nodeAt}), or a refusal naming the nearest paths that
    * exist.
    */
   const resolveSurfacePath = Effect.fn("SurfaceStore.resolveSurfacePath")(
@@ -3135,6 +3246,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     dimensionNode,
     /** The nodes an observation's links name, read before its write; inside the caller's. */
     placementCandidates,
+    keptPath,
     /** Places one observation on a node; inside the caller's transaction. */
     placeObservation,
     /** What one observation's placement covers; inside the caller's transaction. */
