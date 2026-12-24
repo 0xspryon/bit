@@ -244,7 +244,8 @@
       "concluded facts" auto "tested facts" 1fr / minmax(0, 1fr)
       340px;
     gap: 32px 48px;
-    max-width: 1180px;
+    /* The header's 1180 px of content, whose padding is outside it. */
+    max-width: calc(1180px + 2 * var(--side));
     padding: 24px var(--side) 48px;
   }
   .concluded {

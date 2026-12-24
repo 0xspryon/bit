@@ -356,6 +356,7 @@
   }
   .page .case-head .strong {
     flex: 0 1 auto;
+    max-width: 40%;
     font-size: 13px;
   }
   .page .purpose {
@@ -365,6 +366,22 @@
   .page .case-head .faint {
     flex: none;
     font-weight: 400;
+  }
+  /* 768 px with the rail open: what the case is for goes under its id. */
+  @container (max-width: 599px) {
+    .page button.case-head {
+      flex-wrap: wrap;
+      row-gap: 4px;
+    }
+    .page .case-head .strong {
+      flex: 1;
+      max-width: none;
+    }
+    .page .purpose {
+      flex: 1 0 100%;
+      order: 1;
+      padding-left: 22px;
+    }
   }
   .page .case-body > dl,
   .page .case-limits {

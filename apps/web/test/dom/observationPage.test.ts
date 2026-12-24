@@ -26,12 +26,13 @@ import {
   triageView,
   unreachable,
 } from "../fakeServer";
-import { ROWS, detailOf, page } from "../observationFixtures";
+import { ROWS, caseBased, detailOf, page } from "../observationFixtures";
 
 import { click, clickOn, mountInto, settle, type Mounted } from "./dom";
 
 const NEGATIVE = ROWS[0]!;
 const VALID = ROWS[1]!;
+const INCONCLUSIVE = ROWS[2]!;
 const PENDING = ROWS[3]!;
 const DISMISSED = ROWS[4]!;
 
@@ -142,7 +143,7 @@ const press = async (selector: string, words?: string): Promise<void> => {
 };
 const here = (app: App): string => pathOf(placeOf(app));
 const CARD = ".page .triage-card";
-const CRUMB = ".crumbs > a.crumb-plain";
+const CRUMB = ".crumbs a.crumb-way";
 
 describe("the way there and back", () => {
   test("Open as page in the panel is a real link between Copy link and Close; it opens the page, crumb and all", async () => {
@@ -180,6 +181,8 @@ describe("the way there and back", () => {
       "/t/acme-corp/observations?q=refund&outcome=positive&page=2&o=obs_145",
       (fake) => {
         fake.observationDetails.set("obs_145", pendingDetail());
+        // The server says which page it read.
+        fake.observationsPage = page(ROWS, { page: 2, total: 31 });
       },
     );
     await press(".panel [aria-label='Open as page']");
@@ -203,6 +206,26 @@ describe("the way there and back", () => {
     expect(document.activeElement?.getAttribute("data-observation")).toBe(
       "obs_145",
     );
+  });
+
+  test("a slow read of one observation never lands on another's page", async () => {
+    let answerSlow = (): void => {};
+    const { app } = await showAt(
+      "/t/acme-corp/observations/obs_148",
+      (server) => {
+        server.observationDetails.set("obs_148", detailOf(NEGATIVE));
+        server.observationDetails.set("obs_147", detailOf(VALID));
+        answerSlow = server.holdOne("observation");
+      },
+    );
+    expect(has("[data-part='loading']")).toBe(true);
+    app.observations.openPage("obs_147");
+    await settle();
+    expect(text("h1")).toBe("Claim 147.");
+    answerSlow();
+    await settle();
+    expect(text("h1")).toBe("Claim 147.");
+    expect(text(".crumb-leaf")).toBe("#147");
   });
 
   test("Back is the list with its panel, Forward the page again; the rail's Observations is the list", async () => {
@@ -282,6 +305,44 @@ describe("the record", () => {
     ]);
   });
 
+  test("an inconclusive summary: why, no result line said so, and its conditions", async () => {
+    const detail = detailOf(INCONCLUSIVE);
+    const { setup: _, cases: __, ...common } = caseBased(INCONCLUSIVE);
+    await showPage({
+      ...detail,
+      observation: {
+        ...common,
+        _tag: "summary",
+        inconclusiveReason: "rate_limited",
+        observedBehavior: "Every request after the tenth came back 429.",
+        evidenceRefs: ["#351"],
+        conditions: {
+          endpoint: "/api/login",
+          account: "customer.b@shop.test",
+          clientIdentity: "browser profile B",
+          method: "POST",
+          configuration: "ten tries a minute",
+          windowStart: INCONCLUSIVE.recordedAt - 120_000,
+          windowEnd: INCONCLUSIVE.recordedAt - 60_000,
+          requestCount: 12,
+        },
+      },
+    });
+    expect(text("p.reason")).toStartWith("Inconclusive · ");
+    expect(text("p.result")).toBe("No result line");
+    expect(all(".tested dd").filter((_, index) => index !== 5)).toEqual([
+      "/api/login",
+      "customer.b@shop.test",
+      "browser profile B",
+      "POST",
+      "ten tries a minute",
+      "12",
+    ]);
+    expect(text(".tested .prose")).toBe(
+      "Every request after the tenth came back 429.",
+    );
+  });
+
   test("every case starts open and folds from its header", async () => {
     await showPage(detailOf(NEGATIVE));
     const body = () =>
@@ -328,6 +389,34 @@ describe("the cited requests", () => {
     expect(all(".group .all")).toEqual(["Show fewer"]);
     await press(".group .all");
     expect(shownIds("sent")).toBe(16);
+  });
+
+  test("the cut is measured again when the page's width changes", async () => {
+    const real = globalThis.ResizeObserver;
+    const checks: (() => void)[] = [];
+    globalThis.ResizeObserver = class {
+      readonly #check: () => void;
+      constructor(check: () => void) {
+        this.#check = check;
+      }
+      observe(): void {
+        checks.push(this.#check);
+      }
+      unobserve(): void {}
+      disconnect(): void {}
+    } as unknown as typeof ResizeObserver;
+    try {
+      idsPerLine(10);
+      await showPage(withRequests(NEGATIVE, bare(100, 20, "sent")));
+      expect(all(".group .all")).toEqual([]);
+      idsPerLine(6);
+      for (const check of checks) check();
+      await settle();
+      expect(all(".group .all")).toEqual(["Show all 20"]);
+      expect(shownIds("sent")).toBe(12);
+    } finally {
+      globalThis.ResizeObserver = real;
+    }
   });
 
   test("a click on an id copies it and says so; one button copies them all", async () => {

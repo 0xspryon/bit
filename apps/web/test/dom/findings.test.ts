@@ -603,12 +603,12 @@ describe("a Finding page (A14)", () => {
     expect(document.querySelector(".crumb-leaf")).toBeNull();
     app.openFinding("F-6");
     await settle();
-    expect(all(".crumb-plain, .crumb-leaf")).toEqual(["Findings", "F-6"]);
+    expect(all(".crumb-way, .crumb-leaf")).toEqual(["Findings", "F-6"]);
     // The page's only way back: a real link, with the rail hidden too.
     app.drawerHidden = true;
     await settle();
-    expect(all(".crumb-plain, .crumb-leaf")).toEqual(["Findings", "F-6"]);
-    const crumb = document.querySelector("a.crumb-plain")!;
+    expect(all(".crumb-way, .crumb-leaf")).toEqual(["Findings", "F-6"]);
+    const crumb = document.querySelector("a.crumb-way")!;
     expect(crumb.getAttribute("href")).toBe("/t/acme-corp/findings");
     expect(clickOn(crumb, { ctrlKey: true }).defaultPrevented).toBe(false);
     expect(pathOf(placeOf(app))).toBe("/t/acme-corp/findings/F-6");

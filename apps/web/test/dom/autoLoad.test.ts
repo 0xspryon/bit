@@ -338,19 +338,11 @@ describe("the Auto-load page", () => {
     await settle();
 
     // The crumb, not the rail's item of the same name (the rail says "Scope" with no count while every asset is covered).
-    const crumb = [
-      ...document.querySelectorAll<HTMLButtonElement>(".titlebar button"),
-    ].find((each) => each.textContent?.trim() === "Scope");
+    const crumb = [...document.querySelectorAll(".titlebar a.crumb-way")].find(
+      (each) => each.textContent?.trim() === "Scope",
+    );
     if (crumb === undefined) throw new Error("no Scope crumb in the title bar");
     click(crumb);
-    await settle();
-    const option = [
-      ...document.querySelectorAll<HTMLButtonElement>(
-        '[aria-label="Switch section"] button.option',
-      ),
-    ].find((each) => each.textContent?.includes("Scope"));
-    if (option === undefined) throw new Error("no Scope in the section list");
-    click(option);
     await settle();
     bar.destroy();
 

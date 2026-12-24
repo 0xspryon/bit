@@ -575,7 +575,7 @@
   }
   h1 {
     display: -webkit-box;
-    margin: 0 0 0 38px;
+    margin: 0;
     overflow: hidden;
     color: var(--text-base);
     font: 530 20px/28px var(--font-sans);
@@ -591,7 +591,7 @@
   .from {
     display: flex;
     gap: 6px;
-    margin: 0 0 0 38px;
+    margin: 0;
     color: var(--text-faint);
     font: 400 12px/18px var(--font-sans);
     white-space: nowrap;
@@ -664,7 +664,7 @@
     display: flex;
     flex-wrap: wrap;
     gap: 8px 32px;
-    margin: 0 0 0 38px;
+    margin: 0;
   }
   dl > div {
     display: flex;

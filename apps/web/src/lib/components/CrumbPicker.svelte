@@ -14,10 +14,14 @@
    * Rows are the caller's, rendered inside `.options`; a row that is a `button.option`
    * gets this picker's row style, and `.option-main`, `.option-sub` and `.option-end`
    * lay out its parts. The footer is the caller's too, inside `.foot`, with `button.foot-item`.
+   *
+   * A crumb for a level above the page can be **split** (`way`): its name is a link back to
+   * that level, and the caret beside it is a button of its own that opens the list.
    */
   import type { Snippet } from "svelte";
   import { IconAngleDown, IconSearch } from "../icons";
   import { composing } from "../composing";
+  import { routedInApp } from "../placeLink";
 
   let {
     label,
@@ -31,6 +35,7 @@
     long = false,
     searchable = true,
     onenter,
+    way,
     trigger,
     rows,
     footer,
@@ -68,7 +73,12 @@
     searchable?: boolean;
     /** Enter in the search field: usually, take the first match. */
     onenter?: () => void;
-    trigger: Snippet;
+    /** Splits the crumb: its name goes here, and only the caret opens the list. */
+    way?:
+      | { readonly name: string; readonly href: string; go: () => void }
+      | undefined;
+    /** The crumb's face. A split crumb's is the way's name. */
+    trigger?: Snippet;
     rows: Snippet;
     footer?: Snippet;
   } = $props();
@@ -153,16 +163,36 @@
   }}
 />
 
-<div class="crumb-picker" bind:this={root}>
+<div class={["crumb-picker", way !== undefined && "split"]} bind:this={root}>
+  {#if way !== undefined}
+    <a
+      class="crumb-way"
+      href={way.href}
+      title={way.name}
+      onclick={(event) => {
+        if (!routedInApp(event)) return;
+        event.preventDefault();
+        close(false);
+        way.go();
+      }}>{way.name}</a
+    >
+  {/if}
   <button
     bind:this={button}
-    class={["crumb", open && "open", chip && "chip", long && "long"]}
-    title={title === "" ? undefined : title}
+    class={[
+      "crumb",
+      way !== undefined && "arrow",
+      open && "open",
+      chip && "chip",
+      long && "long",
+    ]}
+    title={way !== undefined ? label : title === "" ? undefined : title}
+    aria-label={way !== undefined ? label : undefined}
     aria-haspopup="dialog"
     aria-expanded={open}
     onclick={() => (open ? close(false) : (open = true))}
   >
-    {@render trigger()}
+    {#if way === undefined}{@render trigger?.()}{/if}
     <IconAngleDown class="caret" width="12" height="12" />
   </button>
 
@@ -253,6 +283,34 @@
   .crumb.open {
     border-color: var(--border-strong);
     background: var(--bg-layer-02);
+  }
+  /* A split crumb: two buttons side by side, each with its own hover. */
+  .crumb-picker.split {
+    display: flex;
+    align-items: center;
+    gap: 1px;
+  }
+  .crumb-way {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    height: 26px;
+    padding: 0 6px;
+    border-radius: 5px 0 0 5px;
+    color: var(--text-muted);
+    font: 400 12px/16px var(--font-sans);
+    text-decoration: none;
+  }
+  .crumb-way:hover {
+    background: var(--overlay-hover);
+    color: var(--text-base);
+  }
+  .crumb.arrow {
+    flex: none;
+    justify-content: center;
+    width: 24px;
+    padding: 0;
+    border-radius: 0 5px 5px 0;
   }
   .crumb :global(.caret) {
     flex: none;
