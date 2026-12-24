@@ -76,6 +76,8 @@ import {
   TRIAGE_CAUSE_LABELS,
   TRIAGE_CAUSE_SENTENCES,
   TriageCause,
+  SURFACE_MERGED_HEADLINE,
+  SURFACE_SPLIT_HEADLINE,
   ScopeKind,
   SteerNotDeliveredReason,
   bareToolName,
@@ -1233,7 +1235,7 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
       return {
         ...base,
         kind: "record.other",
-        headline: "Surface nodes merged",
+        headline: SURFACE_MERGED_HEADLINE,
         body:
           merged.length === 1
             ? `${who} made ${merged[0] ?? ""} the template ${into}. What is recorded under it from now on lands in that template.`
@@ -1248,7 +1250,7 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
       return {
         ...base,
         kind: "record.other",
-        headline: "Surface template split",
+        headline: SURFACE_SPLIT_HEADLINE,
         body: `The operator took ${segments.map((segment) => `'${segment}'`).join(", ")} out of the template ${text(event.payload, "template")}: ${into.join(", ")} ${one ? "is its own node" : "are their own nodes"} now, and what is recorded under ${one ? "that segment" : "those segments"} from now on stays there.`,
         outcome: null,
       };

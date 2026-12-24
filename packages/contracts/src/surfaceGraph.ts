@@ -1,7 +1,9 @@
 /**
  * The Surface graph page's two reads (SGP): what the browser had no route for before.
  *
- * Both expose reads bit already makes for its agents, and compute nothing of their own:
+ * Both expose reads bit already makes for its agents, and beside them what only this page
+ * counts (`SurfaceNodeCounts`, round graphids): positives at their main place, open questions
+ * and unfinished intents, on each node and below it:
  *
  * - **One goal's tree** ({@link GoalSurfaceView}): `surfaceStructure(goalId)` as it is — the
  *   rows `read_surface` and a planner's API structure are made of. Its counts take the goals
@@ -21,12 +23,13 @@ import { Schema } from "effect";
 import { InconclusiveReason } from "./inconclusiveReason";
 import { IntentKind } from "./intentKind";
 import { ObservationOutcome } from "./observation";
-import { SurfaceStructureNode } from "./surface";
+import { SurfaceCounts, SurfaceStructureNode } from "./surface";
 
 /** One goal's surface tree, every node with that goal's counts, in tree order. */
 export const GoalSurfaceView = Schema.Struct({
   goalId: Schema.String,
   nodes: Schema.Array(SurfaceStructureNode),
+  ...SurfaceCounts,
 });
 export type GoalSurfaceView = typeof GoalSurfaceView.Type;
 

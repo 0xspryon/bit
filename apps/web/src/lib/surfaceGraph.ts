@@ -3,12 +3,16 @@
  * row shows for the chosen goal (or the whole target), and the filter.
  *
  * **Nothing here counts anything bit does not.** A row's numbers are read straight off the
- * server's two trees — the whole target's (`SurfaceNodeView`: assets and observations, on
- * the node and below it) and one goal's (`SurfaceStructureNode`: its observations on the
- * node and strictly under it, open questions, unfinished intents). The one roll-up shown
- * is on a collapsed row, for observations (and, for the whole target, assets), and it is a
- * field the tree carries, never worked out here: one goal's "below" is `observationsUnder`,
- * the whole target's "in all" is `observationsBelow` / `assetsBelow`; see {@link countCell}.
+ * server's (`SurfaceNodeCounts`, round graphids): positives at their main place, open
+ * questions, unfinished intents, each on the node and on it or below it. One goal and the
+ * whole target are counted by the same rules; the whole target has its assets as well. An
+ * open row shows the node's own number; a closed one adds how many more are inside it, so
+ * nothing is hidden by closing a row; see {@link countCell}.
+ *
+ * **Parameters are tucked away (round graphids).** A member (a cookie, a query or body
+ * field) with no positive, open question or unfinished intent is behind its parent's
+ * "+N more" row ({@link MoreRow}), which opens them. A filter that matches one shows it, and
+ * so does a link to it.
  *
  * **REST namespaces are folded.** The tree has one node per path segment (`/api`,
  * `/api/orders`, `/api/orders/{id}`), and the design draws an operation under its host
@@ -41,6 +45,7 @@ import {
   type ScopeState,
   type ScopeView,
   type SurfaceLevel,
+  type SurfaceNodeCounts,
   type SurfaceNodeView,
   type SurfaceStructureNode,
 } from "@bit/contracts";
@@ -202,6 +207,14 @@ export const assetLabel = (asset: AssetView): string =>
     ? `${asset.method ?? ""} ${asset.path ?? "/"}`.trim()
     : asset.identity;
 
+/** One template and the raw path segments in it, with how many assets each has. */
+export interface NodeTemplate {
+  readonly path: string;
+  /** The template with the path to it, from the host: `/api/orders/{id}`. */
+  readonly name: string;
+  readonly members: SurfaceNodeView["members"];
+}
+
 /** One node as the page draws it. */
 export interface GraphNode {
   readonly nodeId: string;
@@ -254,6 +267,14 @@ export interface GraphNode {
    * marked only while nothing under it was seen either.
    */
   readonly notSeen: boolean;
+  /** A member with nothing counted on it: behind its parent's "+N more". */
+  readonly tucked: boolean;
+  /**
+   * The templates this row stands for: its own, and those of the folded namespaces between
+   * it and its drawn parent. `GET /api/orders/{id}` is where `/api/orders/{id}`'s raw
+   * segments are listed when that namespace has no row.
+   */
+  readonly templates: readonly NodeTemplate[];
   readonly childIds: readonly string[];
   /** The whole target's counts. */
   readonly whole: {
@@ -278,6 +299,20 @@ export type GoalCounts = ReadonlyMap<string, SurfaceStructureNode>;
 export const goalCountsOf = (
   nodes: readonly SurfaceStructureNode[],
 ): GoalCounts => new Map(nodes.map((node) => [node.path, node]));
+
+/** What the page counts on each node, by path (round graphids). */
+export type NodeCounts = ReadonlyMap<string, SurfaceNodeCounts>;
+
+export const nodeCountsOf = (
+  counts: readonly SurfaceNodeCounts[],
+): NodeCounts => new Map(counts.map((line) => [line.path, line]));
+
+/** Nothing is counted on a node or below it. */
+const nothingCounted = (line: SurfaceNodeCounts | undefined): boolean =>
+  line === undefined ||
+  (line.positivesBelow === 0 &&
+    line.openQuestionsBelow === 0 &&
+    line.intentsBelow === 0);
 
 const declaredBadge = (
   level: SurfaceLevel,
@@ -323,9 +358,17 @@ const restPathOf = (path: string, host: string): string => {
 const holdsSomething = (
   node: SurfaceNodeView,
   goal: GoalCounts | undefined,
+  counts: NodeCounts | undefined,
   constrained: ReadonlySet<string>,
 ): boolean => {
   if (node.assets > 0 || constrained.has(node.path)) return true;
+  // A row stands for every number shown: one folded away would hold a count nobody finds.
+  const counted = counts?.get(node.path);
+  if (
+    counted !== undefined &&
+    (counted.positives > 0 || counted.openQuestions > 0 || counted.intents > 0)
+  )
+    return true;
   if (goal === undefined) return node.observations > 0;
   const line = goal.get(node.path);
   return (
@@ -343,6 +386,8 @@ export const buildGraph = (
   tree: readonly SurfaceNodeView[],
   options: {
     readonly goal?: GoalCounts | undefined;
+    /** What the page counts, for the chosen view: decides which members are tucked away. */
+    readonly counts?: NodeCounts | undefined;
     readonly scope?: ScopeView | undefined;
     readonly constraintPaths?: ReadonlySet<string> | undefined;
     /** The target's assets, each naming its node (round estate). */
@@ -363,6 +408,7 @@ export const buildGraph = (
   const drawnParent = new Map<string, string | null>();
   const hostOf = new Map<string, string>();
   const folded = new Set<string>();
+  const templatesOf = new Map<string, NodeTemplate[]>();
   for (const node of tree) {
     const parent =
       node.parentId === null ? null : (raw.get(node.parentId) ?? null);
@@ -373,12 +419,27 @@ export const buildGraph = (
     if (
       node.level === "namespace" &&
       node.protocol === "rest" &&
-      !holdsSomething(node, options.goal, constrained)
+      !holdsSomething(node, options.goal, options.counts, constrained)
     )
       folded.add(node.nodeId);
     let up = node.parentId;
     while (up !== null && folded.has(up)) up = raw.get(up)?.parentId ?? null;
     drawnParent.set(node.nodeId, up);
+    // Parents come first, so a folded parent's templates are known here.
+    templatesOf.set(node.nodeId, [
+      ...(node.parentId !== null && folded.has(node.parentId)
+        ? (templatesOf.get(node.parentId) ?? [])
+        : []),
+      ...(node.template
+        ? [
+            {
+              path: node.path,
+              name: restPathOf(node.path, hostOf.get(node.nodeId) ?? ""),
+              members: node.members,
+            },
+          ]
+        : []),
+    ]);
   }
   // The hosts something was seen on, or under: a worker has been there.
   const seenHosts = new Set(
@@ -472,6 +533,10 @@ export const buildGraph = (
         held.length > 0 &&
         held.every(notYetSeen) &&
         (node.level !== "host" || !seenHosts.has(host)),
+      tucked:
+        node.level === "member" &&
+        nothingCounted(options.counts?.get(node.path)),
+      templates: templatesOf.get(node.nodeId) ?? [],
       childIds: [],
       whole: {
         assets: node.assets,
@@ -531,71 +596,47 @@ export const initialExpanded = (graph: Graph): Set<string> =>
 
 /* ── Counts ─────────────────────────────────────────────────────────────── */
 
-/**
- * One count cell: the node's own number and, on a collapsed row, one roll-up the tree
- * carries — never both roll-ups, and never one the page works out.
- */
+/** One count cell: the node's own number and, on a closed row, how many more are inside. */
 export interface CountCell {
   readonly own: number;
   /**
-   * One goal, on a collapsed row with something strictly below: the store's
-   * `observationsUnder`, as read ("N below").
+   * What closing the row hides: the on-or-below total less the node's own, so the two add up
+   * to everything on the row and in it. 0 on an open row, whose children show theirs.
    */
-  readonly below?: number | undefined;
-  /**
-   * The whole target, on a collapsed row with anything on or below it: the tree's
-   * on-or-below total (`assetsBelow`, `observationsBelow`), as read ("N in all").
-   */
-  readonly inAll?: number | undefined;
+  readonly inside: number;
 }
 
-export type Column = "q" | "obs" | "int" | "assets";
+export type Column = "assets" | "q" | "pos" | "int";
 
-/** The columns a view shows: one goal's three, or the whole target's two. */
+/** The columns a view shows: the same three, and the whole target's assets before them. */
 export const columnsOf = (goal: string): readonly Column[] =>
-  goal === WHOLE_TARGET ? ["assets", "obs"] : ["q", "obs", "int"];
+  goal === WHOLE_TARGET ? ["assets", "q", "pos", "int"] : ["q", "pos", "int"];
 
 /**
- * The number a cell shows. Every count is the node's own; only a collapsed row adds a
- * roll-up, and only for observations (and the whole target's assets). Questions and
- * intents are never rolled up.
- *
- * **Each roll-up is a field the server's tree carries, shown as it is.**
- * - One goal: "below" is `observationsUnder`, each observation strictly below the node
- *   counted once.
- * - The whole target: that tree carries only on-or-below totals, so the cell shows the
- *   total itself, labelled "in all": `observationsBelow`, `assetsBelow`. It is not turned
- *   into a "below" by subtracting the node's own: an observation recorded on the node
- *   *and* on one of its members counts once in the total, so `total − own` would drop it.
+ * The number a cell shows. Both parts come from the server's counts: each record is in the
+ * total once, also an intent that names a node and one below it.
  */
 export const countCell = (
   node: GraphNode,
   column: Column,
-  goal: GoalCounts | undefined,
+  counts: NodeCounts | undefined,
   collapsed: boolean,
 ): CountCell => {
-  if (goal === undefined) {
-    const inAll = (own: number, total: number): CountCell =>
-      collapsed && total > 0 ? { own, inAll: total } : { own };
-    if (column === "assets")
-      return inAll(node.whole.assets, node.whole.assetsBelow);
-    if (column === "obs")
-      return inAll(node.whole.observations, node.whole.observationsBelow);
-    return { own: 0 };
-  }
-  const line = goal.get(node.path);
-  if (line === undefined) return { own: 0 };
+  const cell = (own: number, total: number): CountCell => ({
+    own,
+    inside: collapsed ? total - own : 0,
+  });
+  if (column === "assets")
+    return cell(node.whole.assets, node.whole.assetsBelow);
+  const line = counts?.get(node.path);
+  if (line === undefined) return cell(0, 0);
   switch (column) {
     case "q":
-      return { own: line.openQuestions };
+      return cell(line.openQuestions, line.openQuestionsBelow);
+    case "pos":
+      return cell(line.positives, line.positivesBelow);
     case "int":
-      return { own: line.intents };
-    case "obs":
-      return collapsed && line.observationsUnder > 0
-        ? { own: line.observations, below: line.observationsUnder }
-        : { own: line.observations };
-    case "assets":
-      return { own: 0 };
+      return cell(line.intents, line.intentsBelow);
   }
 };
 
@@ -659,12 +700,11 @@ export const parseQuery = (query: string): QueryToken[] => {
 export const CHIPS: readonly {
   readonly has: HasValue;
   readonly label: string;
-  readonly goalOnly: boolean;
 }[] = [
-  { has: "question", label: "Open question", goalOnly: true },
-  { has: "intent", label: "Unfinished intent", goalOnly: true },
-  { has: "observation", label: "Has observations", goalOnly: false },
-  { has: "nothing", label: "Untouched", goalOnly: false },
+  { has: "question", label: "Open question" },
+  { has: "intent", label: "Unfinished intent" },
+  { has: "observation", label: "Has observations" },
+  { has: "nothing", label: "Untouched" },
 ];
 
 /** Whether the query holds `has:<value>`. */
@@ -719,6 +759,7 @@ const tokenHolds = (
   node: GraphNode,
   token: QueryToken,
   goal: GoalCounts | undefined,
+  counts: NodeCounts | undefined,
 ): boolean => {
   const value = token.value.toLowerCase();
   switch (token.key) {
@@ -749,26 +790,23 @@ const tokenHolds = (
       );
     }
     case "has": {
+      const counted = counts?.get(node.path);
+      if (value === "question") return (counted?.openQuestions ?? 0) > 0;
+      if (value === "intent") return (counted?.intents ?? 0) > 0;
+      const line = goal?.get(node.path);
+      if (value === "observation")
+        return goal === undefined
+          ? node.whole.observations > 0
+          : (line?.observations ?? 0) > 0;
       // …except Untouched, which is "nothing on it or below it".
-      if (goal === undefined) {
-        if (value === "observation") return node.whole.observations > 0;
-        if (value === "nothing")
-          return (
-            node.whole.assetsBelow === 0 && node.whole.observationsBelow === 0
-          );
-        // The whole target counts no questions or intents.
-        return false;
-      }
-      const line = goal.get(node.path);
-      if (value === "question") return (line?.openQuestions ?? 0) > 0;
-      if (value === "intent") return (line?.intents ?? 0) > 0;
-      if (value === "observation") return (line?.observations ?? 0) > 0;
       if (value === "nothing")
-        return (
-          (line?.observationsBelow ?? 0) === 0 &&
-          (line?.intentsBelow ?? 0) === 0 &&
-          (line?.questions ?? 0) === 0
-        );
+        return goal === undefined
+          ? node.whole.assetsBelow === 0 &&
+              node.whole.observationsBelow === 0 &&
+              nothingCounted(counted)
+          : (line?.observationsBelow ?? 0) === 0 &&
+              (line?.intentsBelow ?? 0) === 0 &&
+              (line?.questions ?? 0) === 0;
       return false;
     }
   }
@@ -779,29 +817,31 @@ export const matchesOf = (
   graph: Graph,
   query: string,
   goal: GoalCounts | undefined,
+  counts: NodeCounts | undefined,
 ): ReadonlySet<string> | undefined => {
   const tokens = parseQuery(query);
   if (tokens.length === 0) return undefined;
   return new Set(
     graph.nodes
-      .filter((node) => tokens.every((token) => tokenHolds(node, token, goal)))
+      .filter((node) =>
+        tokens.every((token) => tokenHolds(node, token, goal, counts)),
+      )
       .map((node) => node.nodeId),
   );
 };
 
-/** Whether a whole-target query asks for what only a goal counts. */
-export const asksPerGoal = (query: string): boolean =>
-  parseQuery(query).some(
-    (token) =>
-      token.key === "has" &&
-      (token.value.toLowerCase() === "question" ||
-        token.value.toLowerCase() === "intent"),
-  );
-
 /* ── Rows ───────────────────────────────────────────────────────────────── */
 
-/** One drawn row. */
-export interface Row {
+interface RowPlace {
+  /** What names the row: its node's id, or {@link moreIdOf} its parent's. */
+  readonly id: string;
+  readonly parentId: string | null;
+  readonly depth: number;
+}
+
+/** One node's row. */
+export interface NodeRow extends RowPlace {
+  readonly kind: "node";
   readonly node: GraphNode;
   /** Open (its children drawn), closed, or a leaf. */
   readonly open: boolean | undefined;
@@ -809,9 +849,22 @@ export interface Row {
   readonly role: "match" | "context" | "plain";
 }
 
+/** The "+N more" row: a node's members that hold nothing, drawn under it once open. */
+export interface MoreRow extends RowPlace {
+  readonly kind: "more";
+  readonly count: number;
+  readonly open: boolean;
+}
+
+export type Row = NodeRow | MoreRow;
+
+/** The id of a node's "+N more" row, in the rows and among the open ids. */
+export const moreIdOf = (parentId: string): string => `${parentId}+more`;
+
 /**
- * The rows on screen, in tree order. Without a filter: what the open nodes show. With one:
- * the matches and their ancestors, every branch on the way open.
+ * The rows on screen, in tree order. Without a filter: what the open nodes show, the members
+ * that hold nothing behind one "+N more" row after the other members. With one: the matches
+ * and their ancestors, every branch on the way open and nothing tucked away.
  */
 export const rowsOf = (
   graph: Graph,
@@ -819,6 +872,19 @@ export const rowsOf = (
   matches: ReadonlySet<string> | undefined,
 ): Row[] => {
   const rows: Row[] = [];
+  const nodeRow = (
+    node: GraphNode,
+    open: boolean | undefined,
+    role: NodeRow["role"],
+  ): NodeRow => ({
+    kind: "node",
+    id: node.nodeId,
+    parentId: node.parentId,
+    depth: node.depth,
+    node,
+    open,
+    role,
+  });
   if (matches !== undefined) {
     const shown = new Set<string>();
     for (const id of matches) {
@@ -830,22 +896,44 @@ export const rowsOf = (
     }
     for (const node of graph.nodes)
       if (shown.has(node.nodeId))
-        rows.push({
-          node,
-          open:
+        rows.push(
+          nodeRow(
+            node,
             node.childIds.length === 0
               ? undefined
               : node.childIds.some((id) => shown.has(id)),
-          role: matches.has(node.nodeId) ? "match" : "context",
-        });
+            matches.has(node.nodeId) ? "match" : "context",
+          ),
+        );
     return rows;
   }
   const visit = (id: string): void => {
     const node = graph.byId.get(id);
     if (node === undefined) return;
     const open = node.childIds.length === 0 ? undefined : expanded.has(id);
-    rows.push({ node, open, role: "plain" });
-    if (open === true) for (const child of node.childIds) visit(child);
+    rows.push(nodeRow(node, open, "plain"));
+    if (open !== true) return;
+    const isMember = (child: string): boolean =>
+      graph.byId.get(child)?.level === "member";
+    const tucked = node.childIds.filter(
+      (child) => graph.byId.get(child)?.tucked === true,
+    );
+    const lastMember = node.childIds.findLastIndex(isMember);
+    for (const [index, child] of node.childIds.entries()) {
+      if (!tucked.includes(child)) visit(child);
+      if (index !== lastMember || tucked.length === 0) continue;
+      const moreId = moreIdOf(id);
+      const moreOpen = expanded.has(moreId);
+      rows.push({
+        kind: "more",
+        id: moreId,
+        parentId: id,
+        depth: node.depth + 1,
+        count: tucked.length,
+        open: moreOpen,
+      });
+      if (moreOpen) for (const each of tucked) visit(each);
+    }
   };
   for (const id of graph.hostIds) visit(id);
   return rows;

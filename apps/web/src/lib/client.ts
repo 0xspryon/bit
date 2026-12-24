@@ -73,6 +73,7 @@ import {
   type ScopeLabelDraft,
   type SteerUrgency,
   type TargetDraft,
+  type SurfaceSplitDraft,
 } from "@bit/contracts";
 import { Effect, Fiber, Layer, Result, Schema, Stream } from "effect";
 import { FetchHttpClient, HttpClientRequest } from "effect/http";
@@ -288,8 +289,8 @@ export const REFUSAL_TAGS = new Set([
   "TriageActionRefused",
   "TriageRunNotFound",
   // The surface tree's two answers (surface tree ST1): a node path that names no node,
-  // with the nearest that exist, and a merge or split the tree cannot do as asked. No
-  // screen calls those routes yet; when one does, both are sentences it shows.
+  // with the nearest that exist, and a merge or split the tree cannot do as asked. The
+  // graph's sheet shows both beside the segment it was taking out.
   "SurfacePathUnknown",
   "SurfaceChangeRefused",
   // A goal briefing over the configured ceiling. **It has to be here or the panel lies.**
@@ -1096,6 +1097,17 @@ export const server = {
     run(
       Effect.flatMap(client(baseUrl), (api) =>
         api.fleet.surface({ params: { targetId } }),
+      ),
+    ),
+  /** Takes raw path segments out of a template, each into a node of its own (round graphids). */
+  splitSurfaceTemplate: (
+    baseUrl: string,
+    targetId: string,
+    payload: SurfaceSplitDraft,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.splitSurfaceTemplate({ params: { targetId }, payload }),
       ),
     ),
   /** One goal's surface tree (SGP): that goal's counts per node. */

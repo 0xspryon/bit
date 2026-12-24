@@ -10,10 +10,14 @@
    * the Questions list holds the open questions only, so its count is the row's Q. Only
    * the observation list scrolls (S4); the sections around it stay put.
    *
-   * **The whole target:** bit keeps questions, intents and observations per goal, so this
-   * view shows only the row's two numbers as tiles — the node's own and the tree's
-   * on-or-below total, "N in all", as the row reads them — the node's constraints (which
-   * belong to the target), and a line pointing at the goal picker.
+   * **The whole target:** the page lists questions, intents and observations one goal at a
+   * time, so this view shows the row's numbers as tiles — the node's own, and how many more
+   * are inside it — the node's constraints (which belong to the target), and a line pointing
+   * at the goal picker.
+   *
+   * **Path segments (round graphids).** A template (`{id}`) stands for the raw segments merged
+   * into it, by its shape, by a round's butler or by the operator. The sheet lists them and
+   * offers to take one out; the page asks first. A segment taken out stays out.
    *
    * **Scope and Assets, in both views (round estate).** What the Assets page's Estate tab
    * said of an asset is here, on the node the asset hangs on: the node's scope chip with
@@ -21,8 +25,8 @@
    * found it, or the page it was imported from, its sightings, "not yet seen"), the
    * observations linked to it — the ones that tested it and the ones that used it, each a
    * link — and the two controls a label has — the host's (every asset on that host, now
-   * and later) and one asset's (that one asset). These are the sheet's only actions; a
-   * refusal shows beside them. The asset list scrolls inside itself, as the observation
+   * and later) and one asset's (that one asset). With taking a segment out these are the
+   * sheet's only actions; a refusal shows beside them. The asset list scrolls inside itself, as the observation
    * list does.
    *
    * An asset's observations are not the Observations section's: that one holds what tested
@@ -46,6 +50,7 @@
     type InconclusiveReason,
     type ObservationOutcome,
     type ScopeLabelDraft,
+    type SurfaceNodeCounts,
     type SurfaceNodeObservation,
     type SurfaceNodeQuestion,
     type SurfaceNodeRecordsView,
@@ -60,6 +65,7 @@
     SCOPE_CHIP_LABELS,
     assetAction,
     assetLabel,
+    assetsText,
     chipOf,
     foundBy,
     hostAction,
@@ -69,6 +75,7 @@
     sightingsText,
     unlistedText,
     type GraphNode,
+    type NodeTemplate,
   } from "../surfaceGraph";
   import type { SurfaceReadState } from "../surfaceGraph.svelte";
 
@@ -77,6 +84,10 @@
     assetsKnown,
     ancestors,
     wholeTarget,
+    counts,
+    splitting,
+    splitRefusal,
+    ontakeout,
     records,
     recordsState,
     recordsDetail,
@@ -98,6 +109,14 @@
     /** The node's drawn ancestors, host first. */
     ancestors: readonly GraphNode[];
     wholeTarget: boolean;
+    /** What the page counts on the node; undefined while it is being read. */
+    counts: SurfaceNodeCounts | undefined;
+    /** A segment is being taken out: the buttons wait. */
+    splitting: boolean;
+    /** Why the last one was not taken out, or "". */
+    splitRefusal: string;
+    /** Asks to take one raw segment out of a template. */
+    ontakeout: (template: NodeTemplate, segment: string) => void;
     records: SurfaceNodeRecordsView | undefined;
     recordsState: SurfaceReadState;
     recordsDetail: string;
@@ -180,6 +199,24 @@
         hostButton?.focus();
     });
   });
+
+  /** The whole target's tiles: the row's four numbers, own and inside. */
+  let tiles = $derived(
+    [
+      ["Assets", node.whole.assets, node.whole.assetsBelow],
+      [
+        "Open questions",
+        counts?.openQuestions ?? 0,
+        counts?.openQuestionsBelow ?? 0,
+      ],
+      ["Positives", counts?.positives ?? 0, counts?.positivesBelow ?? 0],
+      ["Unfinished intents", counts?.intents ?? 0, counts?.intentsBelow ?? 0],
+    ].map(([label, own, total]) => ({
+      label: String(label),
+      own: Number(own),
+      inside: Number(total) - Number(own),
+    })),
+  );
 
   /** An observation linked as tested and as used is two lines. */
   const linkKey = (ref: AssetObservationView): string =>
@@ -320,6 +357,38 @@
       {/if}
     </section>
 
+    {#each node.templates as template (template.path)}
+      <section
+        class="segments"
+        aria-label={`Path segments of ${template.name}`}
+      >
+        {@render sectionHead("Path segments", template.members.length)}
+        <p class="empty"><code>{template.name}</code> stands for these.</p>
+        <ul class="segment-list scroll-list">
+          {#each template.members as member (member.segment)}
+            <li>
+              <span class="segment" title={member.segment}
+                >{member.segment}</span
+              >
+              <span class="reach">{assetsText(member.assets)}</span>
+              <button
+                type="button"
+                class="act"
+                aria-disabled={splitting}
+                aria-label={`Take ${member.segment} out of ${template.name}`}
+                onclick={() => {
+                  if (!splitting) ontakeout(template, member.segment);
+                }}>Take out</button
+              >
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/each}
+    {#if splitRefusal !== ""}
+      <p class="refusal" role="alert">{splitRefusal}</p>
+    {/if}
+
     <section class="assets" aria-label="Assets">
       {@render sectionHead(
         "Assets",
@@ -422,28 +491,18 @@
     </section>
 
     {#if wholeTarget}
-      <!-- The row's two figures as the tree carries them: the node's own, and the
-           on-or-below total ("in all"), never a difference of the two. -->
+      <!-- The row's figures: the node's own, and how many more are inside it. -->
       <div class="tiles">
-        <div class="tile">
-          <span class="tile-label">Assets</span>
-          <span class="tile-figures"
-            ><span class="tile-number">{node.whole.assets}</span>{" "}<span
-              class="sep"
-              aria-hidden="true">·</span
-            >{" "}<span class="tile-below">{node.whole.assetsBelow} in all</span
-            ></span
-          >
-        </div>
-        <div class="tile">
-          <span class="tile-label">Obs</span>
-          <span class="tile-figures"
-            ><span class="tile-number">{node.whole.observations}</span
-            >{" "}<span class="sep" aria-hidden="true">·</span>{" "}<span
-              class="tile-below">{node.whole.observationsBelow} in all</span
-            ></span
-          >
-        </div>
+        {#each tiles as tile (tile.label)}
+          <div class="tile">
+            <span class="tile-label">{tile.label}</span>
+            <span class="tile-figures"
+              ><span class="tile-number">{tile.own}</span>{" "}<span
+                class="tile-below">+{tile.inside} inside</span
+              ></span
+            >
+          </div>
+        {/each}
       </div>
     {:else}
       <section aria-label="Questions">
@@ -577,8 +636,8 @@
     {#if wholeTarget}
       <div class="per-goal">
         <p>
-          Questions, intents and observations are kept per goal. Pick a goal to
-          see them here.
+          Questions, intents and observations are listed one goal at a time.
+          Pick a goal to see them here.
         </p>
         <button type="button" class="pick" onclick={onpickgoal}>
           <IconGoal width="12" height="12" aria-hidden="true" />Pick a goal
@@ -648,6 +707,38 @@
      card shows with some of its own, the rest scroll. */
   .asset-list {
     max-height: 280px;
+  }
+  .segment-list {
+    display: flex;
+    flex-direction: column;
+    max-height: 200px;
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--border-base);
+    border-radius: 8px;
+    list-style: none;
+  }
+  .segment-list li {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 8px 6px 12px;
+  }
+  .segment-list li + li {
+    border-top: 1px solid var(--border-muted);
+  }
+  .segment {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-base);
+    font: 400 13px/18px var(--font-mono);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .segments code {
+    font: 400 12px/18px var(--font-mono);
   }
   .scope-line,
   .scope-actions {
@@ -1054,9 +1145,6 @@
     display: flex;
     align-items: baseline;
     gap: 6px;
-  }
-  .tile-figures .sep {
-    color: var(--text-faint);
   }
   .tile-number {
     color: var(--text-base);

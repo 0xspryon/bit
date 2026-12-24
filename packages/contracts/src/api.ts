@@ -2382,8 +2382,9 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
     /**
      * The operator merges path segments into one template.
      *
-     * A correction to the tree's one inference, and the operator's alone: no agent tool
-     * reaches it. The merged segments stay merged for whatever is recorded later.
+     * A correction to the tree's one inference, made here by the operator; a round's butler
+     * has a tool of its own over the same merge (round graphids). The merged segments stay
+     * merged for whatever is recorded later.
      */
     HttpApiEndpoint.post(
       "mergeSurfaceNodes",

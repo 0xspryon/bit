@@ -474,10 +474,48 @@ export const SurfaceStructureNode = Schema.Struct({
 export type SurfaceStructureNode = typeof SurfaceStructureNode.Type;
 
 /**
- * A target's surface tree: every node, parents before their children, siblings by path.
+ * What the Surface graph page counts on one node (round graphids): the same three numbers for
+ * one goal and for the whole target. The page's alone — no agent reads it.
+ *
+ * Each comes twice: on the node itself, and on it or anything below it (`…Below`), each
+ * record once.
+ */
+export const SurfaceNodeCounts = Schema.Struct({
+  path: Schema.String,
+  /**
+   * The positives whose main place is this node: where the worker placed the claim. One with
+   * no placement counts on the lowest node above everything it tested. A dismissed one does
+   * not count; one whose check has not decided yet does.
+   */
+  positives: Schema.Int,
+  positivesBelow: Schema.Int,
+  /** The questions about this node that no observation has answered with evidence. */
+  openQuestions: Schema.Int,
+  openQuestionsBelow: Schema.Int,
+  /** The unfinished intents that name this node. */
+  intents: Schema.Int,
+  intentsBelow: Schema.Int,
+});
+export type SurfaceNodeCounts = typeof SurfaceNodeCounts.Type;
+
+/** The counts of a whole tree, and the positives that no one node holds. */
+export const SurfaceCounts = {
+  /** Every node, in tree order. */
+  counts: Schema.Array(SurfaceNodeCounts),
+  /**
+   * The positives on no row: they have no placement, and tested nothing or things with no
+   * node in common. The page says how many there are.
+   */
+  unplacedPositives: Schema.Int,
+};
+
+/**
+ * A target's surface tree: every node, parents before their children, siblings by path, and
+ * what the page counts on each over all goals.
  */
 export const SurfaceTreeView = Schema.Struct({
   nodes: Schema.Array(SurfaceNodeView),
+  ...SurfaceCounts,
 });
 export type SurfaceTreeView = typeof SurfaceTreeView.Type;
 
@@ -520,6 +558,13 @@ export const SurfaceSplitDraft = Schema.Struct({
   segments: Schema.Array(Schema.String),
 });
 export type SurfaceSplitDraft = typeof SurfaceSplitDraft.Type;
+
+/**
+ * The live feed's headlines for a merge and a split. The browser reads the tree again when it
+ * sees one: either changes paths all over it.
+ */
+export const SURFACE_MERGED_HEADLINE = "Surface nodes merged";
+export const SURFACE_SPLIT_HEADLINE = "Surface template split";
 
 /** No node of the target has this path. `nearest` names the closest ones that exist. */
 export class SurfacePathUnknown extends Schema.TaggedError<SurfacePathUnknown>()(

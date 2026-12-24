@@ -70,6 +70,7 @@ import {
   type ObservationAssetRelation,
   type OperationIdentity,
   type SurfaceNodeStep,
+  type SurfaceNodeCounts,
   type SurfaceNodeView,
   type SurfaceStructureNode,
 } from "@bit/contracts";
@@ -697,6 +698,46 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
             JOIN intents i ON i.id = o.intent_id
            WHERE i.goal_id IN ${sql.in(goalIds)} AND d.node_id IS NOT NULL
            GROUP BY d.node_id`,
+  });
+
+  /** The positives of some goals that still count, each with the node it was placed on. */
+  const selectPositives = SqlSchema.findAll({
+    Request: Schema.Array(Schema.String),
+    Result: Schema.Struct({
+      observation_id: Schema.String,
+      node_id: Schema.NullOr(Schema.String),
+    }),
+    execute: (goalIds) =>
+      sql`SELECT o.id AS observation_id, p.node_id AS node_id
+            FROM counted_observations o
+            JOIN intents i ON i.id = o.intent_id
+            LEFT JOIN observation_placements p ON p.observation_id = o.id
+           WHERE i.goal_id IN ${sql.in(goalIds)} AND o.outcome = 'positive'`,
+  });
+
+  /** What each unplaced positive of some goals tested: one row per (observation, node). */
+  const selectUnplacedPositiveNodes = SqlSchema.findAll({
+    Request: Schema.Array(Schema.String),
+    Result: Schema.Struct({
+      observation_id: Schema.String,
+      node_id: Schema.String,
+    }),
+    execute: (goalIds) =>
+      sql`SELECT DISTINCT n.observation_id AS observation_id, n.node_id AS node_id
+            FROM observation_nodes n
+            JOIN counted_observations o ON o.id = n.observation_id
+            JOIN intents i ON i.id = o.intent_id
+           WHERE i.goal_id IN ${sql.in(goalIds)} AND o.outcome = 'positive'
+             AND n.relation = 'tested'
+             AND NOT EXISTS (SELECT 1 FROM observation_placements p
+                              WHERE p.observation_id = o.id)`,
+  });
+
+  const selectTargetGoalIds = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: Schema.Struct({ id: Schema.String }),
+    execute: (targetId) =>
+      sql`SELECT id FROM goals WHERE target_id = ${targetId}`,
   });
 
   /** The nodes a goal's intents name, with each intent's status, in each intent's order. */
@@ -2570,6 +2611,116 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
   });
 
   /**
+   * What the Surface graph page counts (round graphids, {@link SurfaceNodeCounts}): for one
+   * goal, its positives and questions with those of the goals it reads and its own intents, as
+   * {@link structureOf} takes them; without one, every goal's of the target.
+   *
+   * A positive counts once, at its main place: its placement, else the lowest node above
+   * everything it tested. One with neither is in `unplacedPositives`.
+   */
+  const surfaceCounts = Effect.fn("SurfaceStore.surfaceCounts")(function* (
+    targetId: string,
+    goalId?: string,
+  ) {
+    const tree = yield* loadTree(targetId);
+    const own =
+      goalId === undefined
+        ? (yield* query(selectTargetGoalIds(targetId))).map((row) => row.id)
+        : [goalId];
+    const readable =
+      goalId === undefined ? own : yield* readableGoalIds(goalId);
+
+    const tested = new Map<string, string[]>();
+    for (const row of yield* query(selectUnplacedPositiveNodes(readable)))
+      tested.set(row.observation_id, [
+        ...(tested.get(row.observation_id) ?? []),
+        row.node_id,
+      ]);
+    /** The lowest node on every chain: the last step the chains still agree on. */
+    const above = (nodeIds: readonly string[]): string | undefined => {
+      const chains = nodeIds.map((id) =>
+        tree.chainOf(id).map((node) => node.id),
+      );
+      return chains[0]
+        ?.filter((id, index) => chains.every((chain) => chain[index] === id))
+        .at(-1);
+    };
+    const positivesOn = new Map<string, number>();
+    /** Each positive's main place, as a path: what the sheet of that node lists. */
+    const places = new Map<string, string>();
+    let unplacedPositives = 0;
+    for (const row of yield* query(selectPositives(readable))) {
+      const place = row.node_id ?? above(tested.get(row.observation_id) ?? []);
+      if (place === undefined) unplacedPositives += 1;
+      else {
+        positivesOn.set(place, (positivesOn.get(place) ?? 0) + 1);
+        places.set(row.observation_id, tree.pathOf(place));
+      }
+    }
+    const questionsOn = new Map(
+      (yield* query(selectGoalNodeQuestions(readable))).map((row) => [
+        row.node_id,
+        row.open_questions,
+      ]),
+    );
+    const intentsOn = new Map<string, Set<string>>();
+    for (const goal of own)
+      for (const row of yield* query(selectGoalIntentNodes(goal))) {
+        if (!LIVE_INTENT_STATUSES.has(row.status)) continue;
+        const set = intentsOn.get(row.node_id) ?? new Set<string>();
+        set.add(row.intent_id);
+        intentsOn.set(row.node_id, set);
+      }
+
+    const byPath = (a: LoadedNode, b: LoadedNode): number => {
+      const left = tree.pathOf(a.id);
+      const right = tree.pathOf(b.id);
+      return left < right ? -1 : left > right ? 1 : 0;
+    };
+    const counts: SurfaceNodeCounts[] = [];
+    // A positive and a question are on one node each, so they add up; an intent can name a
+    // node and one below it, so its ids are gathered.
+    const visit = (
+      node: LoadedNode,
+    ): { positives: number; questions: number; intents: Set<string> } => {
+      const index = counts.length;
+      const naming = intentsOn.get(node.id) ?? new Set<string>();
+      const line: SurfaceNodeCounts = {
+        path: tree.pathOf(node.id),
+        positives: positivesOn.get(node.id) ?? 0,
+        positivesBelow: 0,
+        openQuestions: questionsOn.get(node.id) ?? 0,
+        openQuestionsBelow: 0,
+        intents: naming.size,
+        intentsBelow: 0,
+      };
+      counts.push(line);
+      const below = {
+        positives: line.positives,
+        questions: line.openQuestions,
+        intents: new Set(naming),
+      };
+      for (const child of [...(tree.children.get(node.id) ?? [])].sort(
+        byPath,
+      )) {
+        const under = visit(child);
+        below.positives += under.positives;
+        below.questions += under.questions;
+        for (const id of under.intents) below.intents.add(id);
+      }
+      counts[index] = {
+        ...line,
+        positivesBelow: below.positives,
+        openQuestionsBelow: below.questions,
+        intentsBelow: below.intents.size,
+      };
+      return below;
+    };
+    for (const host of [...tree.hosts].sort(byPath)) visit(host);
+    return { counts, unplacedPositives, places };
+  });
+
+  /**
    * Every node of a target in tree order — parents before their children, siblings by path —
    * with its path as the tree stands: what the constraints are grouped and resolved by.
    */
@@ -3378,6 +3529,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     intentNodePaths,
     intentNodesForGoal,
     surfaceStructure,
+    surfaceCounts,
     surfaceNodeOrder,
     nodeObservations,
     mergePlaces,

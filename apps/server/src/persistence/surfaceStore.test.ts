@@ -3825,6 +3825,85 @@ describe("what is recorded on a node, and the structure (surface tree ST2)", () 
     expect(read.unknown.reason).toBe("unknown_path");
     expect(read.noGoal).toEqual([]);
   });
+
+  test("what the page counts: a positive once, at its main place — its placement, else the lowest node above everything it tested; one with neither on no row; a pending one counts, a dismissed or a negative one does not; one goal's own, the whole target's together (round graphids)", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        const made = yield* recorded(store);
+        const at = (path: string) => ({
+          url: `${BASE}${path}`,
+          method: "GET",
+          relation: "tested" as const,
+        });
+        const record = (input: Parameters<typeof multiCaseInput>[0]) =>
+          Effect.map(
+            store.recordObservation(
+              CALLER,
+              multiCaseInput({ operationId: nextOperation(), ...input }),
+            ),
+            (each) => each.observationId,
+          );
+        const placed = yield* record({
+          assets: [at("/api/orders/3")],
+          node: `${HOST}/api`,
+          untestedDimensions: [
+            { question: "And a guest?", about: `GET ${HOST}/api/orders/3` },
+          ],
+        });
+        yield* record({ assets: [at("/api/orders/3")], outcome: "negative" });
+        const used = yield* record({
+          assets: [{ ...at("/api/orders/3"), relation: "used" }],
+        });
+        const checked = (observationId: string, status: string) => sql`
+          INSERT INTO observation_triage (id, target_id, intent_id, attempt_id,
+            operation_key, operation_id, caller_scope, harness_session_id,
+            worker_id, request_hash, claim_key, tested_claim, result_line, input,
+            requests, observation_id, status, cause, created_at, updated_at)
+          VALUES (${`tri-${observationId}`}, ${TARGET}, 'intent-1', 'attempt-1',
+            ${observationId}, 'op', 's', 'h', 'w', 'r', 'c', 'claim', 'line',
+            '{}', '[]', ${observationId}, ${status},
+            ${status === "pending" ? "timed_out" : null}, 1, 1)`;
+        const pending = yield* record({ assets: [at("/api/orders/3")] });
+        yield* checked(pending, "pending");
+        yield* checked(
+          yield* record({ assets: [at("/api/orders/3")] }),
+          "dismissed",
+        );
+        yield* addIntent(store, "i-both", [ORDERS, HOST]);
+        return {
+          ids: { ...made, placed, used, pending },
+          goal: yield* store.surfaceCounts(TARGET, "goal-1"),
+          whole: yield* store.surfaceCounts(TARGET),
+        };
+      }),
+    );
+    const { ids: made } = read;
+    expect(Object.fromEntries(read.goal.places)).toEqual({
+      [made.host]: HOST,
+      [made.first]: ORDERS,
+      // It tested an order and the cart: the lowest node above both.
+      [made.second]: `${HOST}/api`,
+      [made.placed]: `${HOST}/api`,
+      [made.pending]: ORDERS,
+    });
+    // The one that only used an order, and nothing else.
+    expect(read.goal.unplacedPositives).toBe(1);
+    const line = (from: typeof read.goal, path: string) => {
+      const found = from.counts.find((each) => each.path === path);
+      return found === undefined
+        ? undefined
+        : `${String(found.positives)}/${String(found.positivesBelow)} ${String(found.openQuestions)}/${String(found.openQuestionsBelow)} ${String(found.intents)}/${String(found.intentsBelow)}`;
+    };
+    // The new intent names both and is one in the host's total, beside the seeded one, which
+    // was given the first host.
+    expect(line(read.goal, HOST)).toBe("1/5 0/1 2/2");
+    expect(line(read.goal, `${HOST}/api`)).toBe("2/4 0/1 0/1");
+    expect(line(read.goal, ORDERS)).toBe("2/2 1/1 1/1");
+    expect(line(read.goal, `POST ${HOST}/api/cart`)).toBe("0/0 0/0 0/0");
+    // The other goal's positive on the order is in the whole target's.
+    expect(line(read.whole, ORDERS)).toBe("3/3 1/1 1/1");
+    expect(line(read.whole, HOST)).toBe("1/6 0/1 3/3");
+  });
 });
 
 describe("twin templates and the sentence of a merge refusal (ST1 review 2, R2-2 and R2-5)", () => {

@@ -13,6 +13,8 @@ import {
   INCONCLUSIVE_REASON_LABELS,
   INCONCLUSIVE_REASON_MEANINGS,
   ScopeRefused,
+  SURFACE_MERGED_HEADLINE,
+  SurfaceChangeRefused,
   TargetUnavailable,
   type AssetObservationView,
   type AssetView,
@@ -20,6 +22,7 @@ import {
   type ScopeLabelDraft,
   type ScopeState,
   type ScopeView,
+  type SurfaceNodeCounts,
   type SurfaceNodeView,
   type SurfaceStructureNode,
   type TargetCounts,
@@ -214,6 +217,51 @@ const GOAL_1: SurfaceStructureNode[] = [
   line(ADMIN, "host"),
 ];
 
+/** One node's counts: own and on-or-below, for positives, questions and intents. */
+const counted = (
+  path: string,
+  pos: readonly [number, number] = [0, 0],
+  q: readonly [number, number] = [0, 0],
+  int: readonly [number, number] = [0, 0],
+): SurfaceNodeCounts => ({
+  path,
+  positives: pos[0],
+  positivesBelow: pos[1],
+  openQuestions: q[0],
+  openQuestionsBelow: q[1],
+  intents: int[0],
+  intentsBelow: int[1],
+});
+
+/** Every goal's together: other figures than either goal's, so a wrong read shows. */
+const WHOLE_COUNTS = [
+  counted(HOST, [0, 5], [0, 3], [0, 2]),
+  counted(API, [0, 4], [0, 2], [0, 2]),
+  counted(ORDER, [3, 4], [2, 2], [2, 2]),
+  counted(COOKIE, [1, 1]),
+  counted(GQL, [0, 1], [0, 1]),
+  counted(GQL_TYPE, [0, 1], [0, 1]),
+  counted(GQL_FIELD, [1, 1], [1, 1]),
+  counted(ADMIN),
+];
+/** One goal's: `positives` on the order, one more on its cookie. */
+const goalCounts = (positives: number, questions: number, intents: number) => [
+  counted(HOST, [0, positives + 1], [0, questions], [0, intents]),
+  counted(API, [0, positives + 1], [0, questions], [0, intents]),
+  counted(
+    ORDER,
+    [positives, positives + 1],
+    [questions, questions],
+    [intents, intents],
+  ),
+  counted(COOKIE, [1, 1]),
+  counted(GQL),
+  counted(GQL_TYPE),
+  counted(GQL_FIELD),
+  counted(ADMIN),
+];
+const NOTHING_COUNTED = { counts: [], unplacedPositives: 0 };
+
 const constraint = (
   id: string,
   nodePath: string,
@@ -298,7 +346,11 @@ const pickGoal = async (label: string) => {
 
 const fakeWith = (setup: (fake: FakeServer) => void = () => {}) => {
   const fake = new FakeServer();
-  fake.surfaceTree = { nodes: TREE };
+  fake.surfaceTree = {
+    nodes: TREE,
+    counts: WHOLE_COUNTS,
+    unplacedPositives: 0,
+  };
   fake.onGoals = () =>
     ok({
       goals: [
@@ -316,9 +368,16 @@ const fakeWith = (setup: (fake: FakeServer) => void = () => {}) => {
         }),
       ],
     });
-  fake.goalSurfaces.set("goal_1", { goalId: "goal_1", nodes: GOAL_1 });
+  fake.goalSurfaces.set("goal_1", {
+    goalId: "goal_1",
+    nodes: GOAL_1,
+    counts: goalCounts(2, 1, 1),
+    unplacedPositives: 0,
+  });
   fake.goalSurfaces.set("goal_old", {
     goalId: "goal_old",
+    counts: goalCounts(7, 0, 1),
+    unplacedPositives: 0,
     nodes: GOAL_1.map((each) =>
       each.path === ORDER
         ? { ...each, observations: 7, openQuestions: 0 }
@@ -464,23 +523,23 @@ describe("the Surface graph rail item", () => {
 });
 
 describe("one goal's view", () => {
-  test("it opens on the most recent running goal, with Q, Obs and Int", async () => {
+  test("it opens on the most recent running goal, with Q, Positives and Int", async () => {
     await show();
     expect(text(".picker .trigger-goal")).toBe("IDOR across customers");
     expect(all(".head [role='columnheader']")).toEqual([
       "Node IDOR across customers",
       "Q",
-      "Obs",
+      "Positives",
       "Int",
     ]);
     expect(text(".size")).toBe("2 hosts · 7 nodes · 7 assets");
   });
 
-  test("every count is the node's own; a collapsed row adds what is below, for Obs only", async () => {
+  test("every count is the node's own; a closed row adds how many more are inside", async () => {
     await show();
     // Hosts start open (two hosts); the order starts closed, over its cookie.
     expect(cells("n_host")).toEqual(["·", "·", "·"]);
-    expect(cells("n_order")).toEqual(["1", "2 · 1 below", "1"]);
+    expect(cells("n_order")).toEqual(["1", "2 +1", "1"]);
     expect(rowOf("n_order").querySelector(".own.warn")?.textContent).toBe("1");
     // Opened, the order's own number stands alone and the cookie shows its own.
     click(rowOf("n_order").querySelector(".chevron button")!);
@@ -489,11 +548,14 @@ describe("one goal's view", () => {
     expect(cells("n_cookie")).toEqual(["·", "1", "·"]);
   });
 
-  test("a collapsed host rolls up observations but never questions or intents", async () => {
+  test("a closed host counts what is inside it: questions, positives and intents alike", async () => {
     await show();
     click(rowOf("n_host").querySelector(".chevron button")!);
     await settle();
-    expect(cells("n_host")).toEqual(["·", "3 below", "·"]);
+    expect(cells("n_host")).toEqual(["+1", "+3", "+1"]);
+    expect(
+      rowOf("n_host").querySelector(".inside")?.getAttribute("aria-label"),
+    ).toBe("1 more inside");
   });
 
   test("REST namespaces that hold nothing fold away; GraphQL nests under its transport", async () => {
@@ -522,65 +584,367 @@ describe("one goal's view", () => {
   test("another goal reads its own numbers", async () => {
     await show();
     await pickGoal("Session handling");
-    expect(cells("n_order")).toEqual(["·", "7 · 1 below", "1"]);
+    expect(cells("n_order")).toEqual(["·", "7 +1", "1"]);
   });
 });
 
 describe("the whole target", () => {
-  test("its columns are Assets and Obs, read from the target's tree", async () => {
+  test("its columns are the goal's three with Assets before them, over every goal, by the same rules", async () => {
     await show();
     await pickGoal("Whole target");
     expect(all(".head [role='columnheader']")).toEqual([
       "Node whole target",
       "Assets",
-      "Obs",
+      "Q",
+      "Positives",
+      "Int",
     ]);
-    // A collapsed row shows the tree's on-or-below totals as they are: "in all".
-    expect(cells("n_order")).toEqual(["1 · 2 in all", "4 · 5 in all"]);
-    expect(cells("n_host")).toEqual(["1", "·"]);
+    expect(cells("n_order")).toEqual(["1 +1", "2", "3 +1", "2"]);
+    expect(cells("n_host")).toEqual(["1", "·", "·", "·"]);
     click(rowOf("n_host").querySelector(".chevron button")!);
     await settle();
-    expect(cells("n_host")).toEqual(["1 · 6 in all", "6 in all"]);
+    expect(cells("n_host")).toEqual(["1 +5", "+3", "+5", "+2"]);
   });
 
-  test("the legend says what each view's roll-up is: below for one goal, in all for the whole target", async () => {
+  test("the legend and the columns' titles say what the numbers are", async () => {
     await show();
-    expect(text(".legend .legend-text")).toBe(
-      "Scope on each host, and on a row that differs from it Q open questions Obs observations on the node · below, on collapsed rows Int unfinished intents",
+    const legend =
+      "Q open questions Positives each at its main place Int unfinished intents +N more inside a closed row";
+    const scope = "Scope on each host, and on a row that differs from it";
+    expect(text(".legend .legend-text")).toBe(`${scope} ${legend}`);
+    expect(
+      document
+        .querySelector(".head [role='columnheader'].pos")
+        ?.getAttribute("title"),
+    ).toBe(
+      "Positives, each counted once, where its worker placed the claim. One still being checked counts; a dismissed one does not. +N on a closed row: that many more inside it.",
     );
     await pickGoal("Whole target");
     expect(text(".legend .legend-text")).toBe(
-      "Scope on each host, and on a row that differs from it Assets hosts and endpoints recorded on the node · in all, on or below it, on collapsed rows Obs observations on the node · in all, on or below it, on collapsed rows",
+      `${scope} Assets hosts and endpoints ${legend}`,
     );
-    expect(text(".legend")).not.toContain("below,");
   });
 
-  test("only the Has observations and Untouched chips show, beside the scope filters", async () => {
+  test("every quick filter works in both views, questions and intents included", async () => {
     await show();
-    const SCOPE_FILTERS = ["In scope 0", "Excluded 0", "Not covered 0"];
-    expect(all(".chip")).toEqual([
+    const CHIPS = [
       "?Open question",
       "Unfinished intent",
       "Has observations",
       "Untouched",
-      ...SCOPE_FILTERS,
-    ]);
+      "In scope 0",
+      "Excluded 0",
+      "Not covered 0",
+    ];
+    expect(all(".chip")).toEqual(CHIPS);
     await pickGoal("Whole target");
-    // Scope is the target's, not a goal's: its filters stay in both views.
-    expect(all(".chip")).toEqual([
-      "Has observations",
-      "Untouched",
-      ...SCOPE_FILTERS,
+    expect(all(".chip")).toEqual(CHIPS);
+    await type("has:question");
+    expect(rowNames()).toEqual([
+      HOST,
+      "/api/orders/{id}",
+      "/graphql",
+      "Query",
+      "Query.order",
     ]);
   });
+});
 
-  test("a per-goal filter matches nothing and says why", async () => {
-    await show();
+/** The order with four parameters: the cookie has a positive, one field a question, two nothing. */
+const EMAIL = `${ORDER} query: email`;
+const PAGE = `${ORDER} query: page`;
+const SORT = `${ORDER} query: sort`;
+const withParameters = (fake: FakeServer) => {
+  const member = (id: string, path: string, key: string) =>
+    node(id, "n_order", { path, key, level: "member", depth: 3 });
+  const at = TREE.findIndex((each) => each.nodeId === "n_cookie") + 1;
+  fake.surfaceTree = {
+    ...fake.surfaceTree,
+    nodes: [
+      ...TREE.slice(0, at),
+      member("n_email", EMAIL, "query: email"),
+      member("n_page", PAGE, "query: page"),
+      member("n_sort", SORT, "query: sort"),
+      ...TREE.slice(at),
+    ],
+  };
+  const one = fake.goalSurfaces.get("goal_1");
+  if (one !== undefined)
+    fake.goalSurfaces.set("goal_1", {
+      ...one,
+      counts: [...one.counts, counted(EMAIL, [0, 0], [1, 1])],
+    });
+};
+const MORE = "n_order+more";
+const orderNames = () =>
+  [...document.querySelectorAll(".row")]
+    .filter((each) => each.getAttribute("aria-level") === "3")
+    .map((each) => clean(each.querySelector(".name, .more-text")?.textContent));
+const key = async (name: string) => {
+  press(name);
+  await settle();
+  await settle();
+};
+
+describe("parameters with nothing on them are tucked away (round graphids)", () => {
+  test("one with a positive, a question or an intent of its own stays; the rest are behind +N more, which a press opens and closes", async () => {
+    await show(withParameters);
+    click(rowOf("n_order").querySelector(".chevron button")!);
+    await settle();
+    expect(orderNames()).toEqual(["session", "email", "+2 more parameters"]);
+    expect(rowOf(MORE).getAttribute("aria-expanded")).toBe("false");
+    click(rowOf(MORE));
+    await settle();
+    expect(orderNames()).toEqual([
+      "session",
+      "email",
+      "+2 more parameters",
+      "page",
+      "sort",
+    ]);
+    expect(rowOf(MORE).getAttribute("aria-expanded")).toBe("true");
+    // It is no node: no sheet opened for it.
+    expect(document.querySelector("aside.sheet")).toBeNull();
+    click(rowOf(MORE));
+    await settle();
+    expect(orderNames()).toEqual(["session", "email", "+2 more parameters"]);
+  });
+
+  test("the whole target tucks by its own counts: the question is one goal's, and here every goal's say", async () => {
+    await show(withParameters);
     await pickGoal("Whole target");
-    await type("has:question");
-    expect(text(".no-match")).toBe(
-      "No node matches this filter. Questions and intents are kept per goal. Pick a goal to filter on them. Clear filters Esc",
+    click(rowOf("n_order").querySelector(".chevron button")!);
+    await settle();
+    expect(orderNames()).toEqual(["session", "+3 more parameters"]);
+  });
+
+  test("a filter shows a tucked parameter itself", async () => {
+    await show(withParameters);
+    await type("sort");
+    expect(rowNames()).toEqual([HOST, "/api/orders/{id}", "sort"]);
+    expect(document.querySelector(".row.more")).toBeNull();
+  });
+
+  test("a link to a tucked parameter opens what it is behind", async () => {
+    const { app } = await open(withParameters);
+    await applyPlace(app, {
+      kind: "surface",
+      targetId: "acme-corp",
+      node: SORT,
+    });
+    await settle();
+    mounted = mountInto(SurfaceGraph, { app });
+    await settle();
+    await settle();
+    expect(rowOf("n_sort").getAttribute("aria-selected")).toBe("true");
+    expect(text("aside h2")).toBe("sort");
+  });
+
+  test("the keyboard reaches them: ↓ onto the row, → opens it, ↓ onto the first, ← closes it again", async () => {
+    await show(withParameters);
+    click(rowOf("n_order").querySelector(".chevron button")!);
+    await settle();
+    rowOf("n_email").focus();
+    await key("ArrowDown");
+    expect(focusedRow()).toBe(MORE);
+    await key("ArrowRight");
+    expect(orderNames()).toHaveLength(5);
+    await key("ArrowDown");
+    expect(focusedRow()).toBe("n_page");
+    await key("ArrowUp");
+    await key("ArrowLeft");
+    expect(orderNames()).toHaveLength(3);
+    expect(focusedRow()).toBe(MORE);
+  });
+
+  test("with the sheet open, moving onto the row leaves the sheet on its node", async () => {
+    await show(withParameters);
+    click(rowOf("n_order").querySelector(".chevron button")!);
+    await settle();
+    click(rowOf("n_email"));
+    await settle();
+    await settle();
+    await key("ArrowDown");
+    expect(focusedRow()).toBe(MORE);
+    expect(text("aside h2")).toBe("email");
+  });
+
+  test("the open node keeps its row when a goal it holds nothing for is chosen", async () => {
+    await show(withParameters);
+    click(rowOf("n_order").querySelector(".chevron button")!);
+    await settle();
+    click(rowOf("n_email"));
+    await settle();
+    await pickGoal("Session handling");
+    await settle();
+    expect(orderNames()).toContain("email");
+    expect(text("aside h2")).toBe("email");
+  });
+});
+
+describe("a positive on no row (round graphids)", () => {
+  test("it is said under the rows, with a way to it; with none, nothing is said", async () => {
+    await show((fake) => {
+      const one = fake.goalSurfaces.get("goal_1");
+      if (one !== undefined)
+        fake.goalSurfaces.set("goal_1", { ...one, unplacedPositives: 2 });
+    });
+    expect(text(".unplaced")).toBe(
+      "2 positives are on no row: they have no main place on the graph. Open Observations",
     );
+    expect(document.querySelector(".unplaced a")?.getAttribute("href")).toBe(
+      "/t/acme-corp/observations",
+    );
+    await pickGoal("Whole target");
+    expect(document.querySelector(".unplaced")).toBeNull();
+  });
+});
+
+describe("taking a segment out of a template (round graphids)", () => {
+  const TEMPLATE = `${API}/orders/{id}`;
+  const LITERAL = `${API}/orders/ord_9`;
+  /** `/api/orders/{id}` as a folded namespace over the order, holding two raw segments. */
+  const withTemplate = (fake: FakeServer) => {
+    fake.surfaceTree = {
+      ...fake.surfaceTree,
+      nodes: TREE.flatMap((each) =>
+        each.nodeId === "n_order"
+          ? [
+              node("n_tpl", "n_api", {
+                path: TEMPLATE,
+                key: "/{id}",
+                level: "namespace",
+                protocol: "rest",
+                template: true,
+                members: [
+                  { segment: "ord_7", assets: 1 },
+                  { segment: "ord_9", assets: 2 },
+                ],
+              }),
+              { ...each, parentId: "n_tpl" },
+            ]
+          : [each],
+      ),
+    };
+  };
+  const openOrder = async () => {
+    click(rowOf("n_order"));
+    await settle();
+    await settle();
+  };
+
+  test("the sheet of the endpoint under it lists its raw segments; any other node has no such list", async () => {
+    await show(withTemplate);
+    await openOrder();
+    expect(all(".segment-list li")).toEqual([
+      "ord_7 1 asset Take out",
+      "ord_9 2 assets Take out",
+    ]);
+    expect(text(".segments .empty")).toBe("/api/orders/{id} stands for these.");
+    click(rowOf("n_host"));
+    await settle();
+    expect(document.querySelector(".segments")).toBeNull();
+  });
+
+  test("it asks first, saying what moves and what stays; Cancel sends nothing; Take out sends the one segment and reads the tree again", async () => {
+    const { fake } = await show(withTemplate);
+    await openOrder();
+    const reads = fake.countOf("surface");
+    const take = () =>
+      click(
+        document.querySelector(
+          'button[aria-label="Take ord_9 out of /api/orders/{id}"]',
+        )!,
+      );
+    take();
+    await settle();
+    const asked = text("[role='dialog']");
+    expect(asked).toContain("Take ord_9 out?");
+    expect(asked).toContain(
+      "/api/orders/ord_9 becomes a node of its own beside /api/orders/{id}, with the 2 assets recorded under it and what was observed there.",
+    );
+    expect(asked).toContain("the butler will not merge it again");
+    expect(asked).toContain(
+      "Questions, intents, constraints and facts stay on /api/orders/{id}. Only where nothing else is left on a node do its questions and intents move along.",
+    );
+    click(button("Cancel", "[role='dialog']"));
+    await settle();
+    const sent = () =>
+      fake.calls.filter((call) => call.method === "splitSurfaceTemplate");
+    expect(sent()).toHaveLength(0);
+    take();
+    await settle();
+    fake.onSplitSurfaceTemplate = () => ok({ paths: [LITERAL], nodes: [] });
+    click(button("Take out", "[role='dialog']"));
+    await settle();
+    await settle();
+    expect(sent().map((call) => call.args[2])).toEqual([
+      { path: TEMPLATE, segments: ["ord_9"] },
+    ]);
+    expect(document.querySelector("[role='dialog']")).toBeNull();
+    expect(fake.countOf("surface")).toBe(reads + 1);
+  });
+
+  test("a refusal is said in the sheet, and nothing is read again", async () => {
+    const { fake } = await show(withTemplate);
+    await openOrder();
+    const reads = fake.countOf("surface");
+    fake.onSplitSurfaceTemplate = () =>
+      refused(new SurfaceChangeRefused({ detail: "No asset has it." }));
+    click(document.querySelector('button[aria-label^="Take ord_7 out"]')!);
+    await settle();
+    click(button("Take out", "[role='dialog']"));
+    await settle();
+    await settle();
+    expect(text("aside .refusal")).toBe("No asset has it.");
+    expect(fake.countOf("surface")).toBe(reads);
+  });
+});
+
+describe("a merge while the page is open (round graphids)", () => {
+  test("the butler's merge in the live record re-reads the tree and the goal's counts, once", async () => {
+    const { fake, clock } = await show();
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    const before = [fake.countOf("surface"), fake.countOf("goalSurface")];
+    fake.watch.send(
+      liveItem({
+        id: "record:m1",
+        sequence: 1,
+        kind: "record.other",
+        headline: SURFACE_MERGED_HEADLINE,
+      }),
+    );
+    await settle();
+    for (const each of clock.live.filter((one) => one.ms === ASSETS_REFRESH_MS))
+      each.fire();
+    await settle();
+    await settle();
+    expect([fake.countOf("surface"), fake.countOf("goalSurface")]).toEqual(
+      before.map((count) => count + 1),
+    );
+  });
+
+  test("a link from before a merge opens the node that holds the path now", async () => {
+    const OLD = `GET ${API}/orders/ord_9`;
+    const { app } = await open((fake) => {
+      const read = fake.onGoalSurfaceNode;
+      fake.onGoalSurfaceNode = (...args) =>
+        args[3] === OLD
+          ? read(args[0], args[1], args[2], ORDER)
+          : read(...args);
+    });
+    await applyPlace(app, {
+      kind: "surface",
+      targetId: "acme-corp",
+      node: OLD,
+    });
+    await settle();
+    mounted = mountInto(SurfaceGraph, { app });
+    await settle();
+    await settle();
+    expect(app.surfaceGraph.selected).toBe(ORDER);
+    expect(rowOf("n_order").getAttribute("aria-selected")).toBe("true");
   });
 });
 
@@ -590,7 +954,7 @@ describe("switching goal (SGP fix 1, M1)", () => {
 
   test("while the new goal's tree loads, its name is up and its cells show loading, not the last view's figures", async () => {
     const { fake } = await show();
-    expect(orderCells()).toBe("1 | 2 · 1 below | 1");
+    expect(orderCells()).toBe("1 | 2 +1 | 1");
     const release = fake.hold("goalSurface");
     await pickGoal("Session handling");
     expect(text(".picker .trigger-goal")).toBe("Session handling");
@@ -600,13 +964,13 @@ describe("switching goal (SGP fix 1, M1)", () => {
       3,
     );
     expect(cells("n_order")).toEqual(["", "", ""]);
-    expect(rowOf("n_order").querySelector(".own, .below, .zero")).toBeNull();
-    expect(rowOf("n_admin").querySelector(".own, .below, .zero")).toBeNull();
+    expect(rowOf("n_order").querySelector(".own, .inside, .zero")).toBeNull();
+    expect(rowOf("n_admin").querySelector(".own, .inside, .zero")).toBeNull();
     release();
     await settle();
     await settle();
     expect(rowOf("n_order").querySelector(".cell.pending")).toBeNull();
-    expect(orderCells()).toBe("· | 7 · 1 below | 1");
+    expect(orderCells()).toBe("· | 7 +1 | 1");
   });
 
   test("a switch that fails keeps the last view under its own name and says the switch failed", async () => {
@@ -632,7 +996,7 @@ describe("switching goal (SGP fix 1, M1)", () => {
     expect(app.surfaceGraph.goal).toBe("goal_1");
     expect(text(".picker .trigger-goal")).toBe("IDOR across customers");
     expect(text(".head .goal-chip")).toBe("IDOR across customers");
-    expect(orderCells()).toBe("1 | 2 · 1 below | 1");
+    expect(orderCells()).toBe("1 | 2 +1 | 1");
     expect(text(".switch-bar")).toBe(
       "Switching to Session handling didn't work: bit's server answered 404. The goal is gone. The numbers below are still for IDOR across customers. Copy error details",
     );
@@ -710,9 +1074,9 @@ describe("switching goal (SGP fix 1, M1)", () => {
 
 describe("a goal switch's edges (fuq, L1, L2)", () => {
   const orderCells = () => cells("n_order").join(" | ");
-  const IDOR = "1 | 2 · 1 below | 1";
-  const SESSION = "· | 7 · 1 below | 1";
-  const RATE = "· | 3 · 1 below | ·";
+  const IDOR = "1 | 2 +1 | 1";
+  const SESSION = "· | 7 +1 | 1";
+  const RATE = "· | 3 +1 | ·";
 
   /** A third goal, "Rate limits", whose order holds three observations and nothing else. */
   const rateLimits = (each: FakeServer) => {
@@ -741,6 +1105,8 @@ describe("a goal switch's edges (fuq, L1, L2)", () => {
       });
     each.goalSurfaces.set("goal_c", {
       goalId: "goal_c",
+      counts: goalCounts(3, 0, 0),
+      unplacedPositives: 0,
       nodes: GOAL_1.map((line) =>
         line.path === ORDER
           ? {
@@ -960,8 +1326,12 @@ describe("the treegrid with only the rows on screen drawn (SGP fix 1, L2)", () =
 
   test("the focused row stays drawn when it scrolls out of the window, and ↑ ↓ go on from it; every drawn row keeps its place among all its siblings", async () => {
     const { app } = await show((fake) => {
-      fake.surfaceTree = { nodes: many(120) };
-      fake.goalSurfaces.set("goal_1", { goalId: "goal_1", nodes: [] });
+      fake.surfaceTree = { nodes: many(120), ...NOTHING_COUNTED };
+      fake.goalSurfaces.set("goal_1", {
+        goalId: "goal_1",
+        nodes: [],
+        ...NOTHING_COUNTED,
+      });
     });
     rowOf("h0").focus();
     expect(document.activeElement?.getAttribute("data-node")).toBe("h0");
@@ -1171,8 +1541,10 @@ describe("the sheet", () => {
     click(rowOf("n_order"));
     await settle();
     expect(all("aside .tile")).toEqual([
-      "Assets 1 · 2 in all",
-      "Obs 4 · 5 in all",
+      "Assets 1 +1 inside",
+      "Open questions 2 +0 inside",
+      "Positives 3 +1 inside",
+      "Unfinished intents 2 +0 inside",
     ]);
     expect(all("aside .section-head")).toEqual([
       "Scope",
@@ -1180,7 +1552,7 @@ describe("the sheet", () => {
       "Constraints 2",
     ]);
     expect(text("aside .per-goal")).toBe(
-      "Questions, intents and observations are kept per goal. Pick a goal to see them here. Pick a goal",
+      "Questions, intents and observations are listed one goal at a time. Pick a goal to see them here. Pick a goal",
     );
     expect(
       document.querySelector("aside section[aria-label='Observations']"),
@@ -1271,14 +1643,14 @@ describe("the page's place", () => {
     expect(app.surfaceGraph.goal).toBe("whole");
     expect(app.surfaceGraph.query).toBe("has:observation");
     expect(text("aside h2")).toBe("/api/orders/{id}");
-    expect(all("aside .tile")[1]).toBe("Obs 4 · 5 in all");
+    expect(all("aside .tile")[2]).toBe("Positives 3 +1 inside");
   });
 });
 
 describe("states", () => {
   test("an empty target says how nodes arrive and offers Go to Goals", async () => {
     const { app } = await show((fake) => {
-      fake.surfaceTree = { nodes: [] };
+      fake.surfaceTree = { nodes: [], ...NOTHING_COUNTED };
     });
     expect(text(".empty h2")).toBe("Nothing on acme-corp yet");
     expect(all(".ghost")).toEqual([
@@ -1318,7 +1690,7 @@ describe("states", () => {
                 detail: "The target's database could not be opened.",
               }),
             )
-          : ok({ nodes: TREE });
+          : ok({ nodes: TREE, ...NOTHING_COUNTED });
     });
     expect(text(".failed h2")).toBe("The surface graph didn't load");
     expect(text(".failed p")).toBe(
@@ -1331,9 +1703,7 @@ describe("states", () => {
     await settle();
     expect(document.querySelector(".failed")).toBeNull();
     expect(rowNames()[0]).toBe(HOST);
-    expect(fake.calls.filter((call) => call.method === "surface").length).toBe(
-      2,
-    );
+    expect(fake.countOf("surface")).toBe(2);
   });
 
   test("a failed Refresh keeps the tree and says so above it", async () => {
@@ -1348,7 +1718,7 @@ describe("states", () => {
                 detail: "Busy.",
               }),
             )
-          : ok({ nodes: TREE });
+          : ok({ nodes: TREE, ...NOTHING_COUNTED });
     });
     fail = true;
     click(button("Refresh"));
@@ -1500,7 +1870,7 @@ class Estate {
 
   /** Wires a fake server to answer from this, as it stands when asked. */
   on = (fake: FakeServer): void => {
-    fake.onSurface = () => ok({ nodes: this.tree });
+    fake.onSurface = () => ok({ nodes: this.tree, ...NOTHING_COUNTED });
     fake.onAssets = () => ok({ assets: this.assets });
     fake.onScope = () => ok(this.scope);
     fake.onTarget = (_baseUrl, targetId) =>

@@ -123,10 +123,10 @@ describe("the detail chips", () => {
     };
     expect(
       chipsOf("surface.merged", { ...merged, by: "butler" }, none),
-    ).toEqual(["by the butler", "ex_1, ex_2", "→ shop.test:443/x/{id}"]);
+    ).toEqual(["by the butler", "ex_1, ex_2", "→ /x/{id}"]);
     expect(chipsOf("surface.merged", merged, none)).toEqual([
       "ex_1, ex_2",
-      "→ shop.test:443/x/{id}",
+      "→ /x/{id}",
     ]);
     expect(
       chipsOf(
@@ -134,7 +134,7 @@ describe("the detail chips", () => {
         { template: "shop.test:443/x/{id}", into: ["shop.test:443/x/me"] },
         none,
       ),
-    ).toEqual(["me", "out of shop.test:443/x/{id}"]);
+    ).toEqual(["me", "out of /x/{id}"]);
     expect(
       chipsOf(
         "intent.goal_message",

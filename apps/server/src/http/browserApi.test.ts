@@ -11389,7 +11389,11 @@ describe("a target's surface tree (surface tree ST1)", () => {
   test("a target with nothing recorded answers with an empty tree, not a failure", async () => {
     const response = await tree(bare);
     expect(response.status).toBe(200);
-    expect(response.body).toEqual({ nodes: [] });
+    expect(response.body).toEqual({
+      nodes: [],
+      counts: [],
+      unplacedPositives: 0,
+    });
   });
 
   test("a path resolves to its one node, an asset's raw path to the node it hangs on; an unknown path is a 404 naming the nearest that exist", async () => {
@@ -12826,7 +12830,22 @@ describe("the surface graph page's reads (SGP)", () => {
     const answer = await surface(idor);
     expect(answer.status).toBe(200);
     const stored = await withHunt((store) => store.surfaceStructure(idor));
-    expect(answer.body).toEqual({ goalId: idor, nodes: stored });
+    // The nodes are the agents' read unchanged; the page's own counts stand beside them.
+    const { counts, unplacedPositives, ...asRead } = answer.body as {
+      counts: { path: string }[];
+      unplacedPositives: number;
+    };
+    expect(asRead as unknown).toEqual({ goalId: idor, nodes: stored });
+    expect(unplacedPositives).toBe(0);
+    expect(counts.find((each) => each.path === ORDER)).toEqual({
+      path: ORDER,
+      positives: 0,
+      positivesBelow: 0,
+      openQuestions: 1,
+      openQuestionsBelow: 1,
+      intents: 1,
+      intentsBelow: 1,
+    } as { path: string });
     // The order's own counts are IDOR's: Session handling's observation is not in them.
     expect(lineOf(answer.body, ORDER)).toMatchObject({
       observations: 2,

@@ -112,19 +112,21 @@ export const chipsOf = (
       ? value.map((each) => String(each).split("/").at(-1) ?? "").join(", ")
       : "";
   };
+  /** A node's path without its host, which would push the rest out of a chip. */
+  const underHost = (key: string): string => {
+    const path = text(payload, key) ?? "";
+    return path.slice(Math.max(0, path.indexOf("/")));
+  };
   switch (kind) {
     // Who, what, and what it became (round graphids); the whole paths are in the pairs.
     case "surface.merged":
       return words(
         payload["by"] === "butler" && "by the butler",
         segments("merged"),
-        `→ ${text(payload, "into") ?? ""}`,
+        `→ ${underHost("into")}`,
       );
     case "surface.split":
-      return words(
-        segments("into"),
-        `out of ${text(payload, "template") ?? ""}`,
-      );
+      return words(segments("into"), `out of ${underHost("template")}`);
     case "goal.added":
       return words(text(payload, "title"));
     case "goal.paused":

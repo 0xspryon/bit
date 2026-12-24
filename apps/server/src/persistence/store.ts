@@ -16575,6 +16575,7 @@ const makeStore = Effect.fnUntraced(function* () {
     intentNodePaths: surfaceOperations.intentNodePaths,
     intentNodesForGoal: surfaceOperations.intentNodesForGoal,
     surfaceStructure: surfaceOperations.surfaceStructure,
+    surfaceCounts: surfaceOperations.surfaceCounts,
     nodeObservations: surfaceOperations.nodeObservations,
     observationPlacement: surfaceOperations.observationPlacement,
     observationNodeCandidates,
