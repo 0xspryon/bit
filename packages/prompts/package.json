@@ -14,6 +14,6 @@
     "@bit/contracts": "workspace:*"
   },
   "devDependencies": {
-    "@types/bun": "1.4.3"
+    "@types/bun": "1.5.0"
   }
 }

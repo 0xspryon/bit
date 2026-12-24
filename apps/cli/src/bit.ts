@@ -578,7 +578,8 @@ const logs = (configDir: string, follow: boolean): number => {
     ],
     { env: process.env, stdio: ["inherit", "inherit", "inherit"] },
   );
-  return shown.exitCode;
+  // `null` when a signal ended it: Ctrl-C is how `-f` is meant to end.
+  return shown.exitCode ?? 0;
 };
 
 const open = async (

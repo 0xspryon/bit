@@ -16,7 +16,7 @@ time; see `DECISIONS.md` for what is deliberately absent.
 
 ## Run
 
-Install **Bun 1.4.3** (also pinned in `.bun-version` and `packageManager`), then:
+Install **Bun 1.5.0** (also pinned in `.bun-version` and `packageManager`), then:
 
 ```sh
 bun install --frozen-lockfile

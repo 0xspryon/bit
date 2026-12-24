@@ -9,7 +9,7 @@
 - The app is intended for tablet-sized screens and larger, not mobile phones.
   Verify responsive UI from tablet widths upward; do not spend roadmap or
   implementation effort fixing phone-width layout solely for mobile support.
-- Use Bun 1.4.3 and the committed `bun.lock`. Install with
+- Use Bun 1.5.0 and the committed `bun.lock`. Install with
   `bun install --frozen-lockfile`; do not add another package manager's lockfile.
 - Commands from this root: `bun run dev`, `bun run build`, `bun run typecheck`,
   `bun run test`, `bun run test:persistence`, `bun run lint`, `bun run format:check`,

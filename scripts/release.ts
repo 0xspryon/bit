@@ -219,7 +219,7 @@ writeFileSync(
       bin: { bit: "dist/bit.js" },
       files: ["dist"],
       dependencies,
-      engines: { bun: ">=1.4.3" },
+      engines: { bun: ">=1.5.0" },
     },
     null,
     2,

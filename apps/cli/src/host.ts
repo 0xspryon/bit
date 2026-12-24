@@ -29,7 +29,8 @@ export interface HealthAnswer {
 }
 
 export interface CommandResult {
-  readonly status: number;
+  /** `null` when a signal ended the command, which is not success either. */
+  readonly status: number | null;
   readonly stderr: string;
 }
 
