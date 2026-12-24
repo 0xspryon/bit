@@ -10,6 +10,8 @@
    * The way back is the title bar's Intents crumb, to the tab as it was left. The goal's
    * screen keys it by intent: what is folded or typed for one is never another's.
    */
+  import { tick, untrack } from "svelte";
+
   import type { App } from "../app.svelte";
   import Button from "../components/Button.svelte";
   import IntentActionIcon from "../components/IntentActionIcon.svelte";
@@ -45,6 +47,19 @@
   import { ticking } from "../ticking.svelte";
 
   let { app }: { app: App } = $props();
+
+  /** How this page was left for something it links to: Back finds it so. */
+  const left = untrack(() => {
+    const kept = app.intentPagesLeft.get(app.intentPageId) ?? {
+      scroll: 0,
+      folds: {},
+      whole: false,
+      focus: "",
+    };
+    app.intentPagesLeft.set(app.intentPageId, kept);
+    return kept;
+  });
+  let folds = $state<Record<string, boolean>>({ ...left.folds });
 
   let intent = $derived(
     app.intents.find((each) => each.intentId === app.intentPageId),
@@ -82,6 +97,7 @@
       0,
     ),
   );
+  let observationsFailed = $derived(app.goalObservationsState === "failed");
   /** Closed or rejected without a run to come, its workers are not said (A9 H4c, H4d2). */
   let workersShown = $derived(
     intent !== undefined &&
@@ -100,7 +116,7 @@
    */
   const LONG_QUESTION = 300;
   let long = $derived((intent?.question.length ?? 0) > LONG_QUESTION);
-  let whole = $state(false);
+  let whole = $state(left.whole);
   /** Whether the cut leaves anything out at this width. */
   let past = $state(false);
   const measured = (node: HTMLElement) => {
@@ -116,12 +132,67 @@
 
   let root = $state<HTMLElement | undefined>(undefined);
   /** The first thing that can be done now, else the question: never the page. */
-  const focusTop = (): void =>
+  const focusTop = (preventScroll = false): void =>
     (
       root?.querySelector<HTMLElement>(
         ".actions button:not(:disabled):not([aria-disabled])",
       ) ?? root?.querySelector<HTMLElement>("h1")
-    )?.focus();
+    )?.focus({ preventScroll });
+  let scroller = $state<HTMLElement | undefined>(undefined);
+  /** What last had focus on the page, to know when it is gone. */
+  let last: Element | null = null;
+  $effect(() => {
+    left.folds = { ...folds };
+    left.whole = whole;
+  });
+  const focusIn = (event: FocusEvent): void => {
+    if (!(event.target instanceof Element)) return;
+    last = event.target;
+    const href = last.closest("a[href]")?.getAttribute("href");
+    const attempt = last
+      .closest("[data-attempt]")
+      ?.getAttribute("data-attempt");
+    left.focus =
+      href !== undefined && href !== null
+        ? `a[href="${CSS.escape(href)}"]`
+        : attempt !== undefined && attempt !== null
+          ? `li[data-attempt="${CSS.escape(attempt)}"]`
+          : "";
+  };
+  const focusNowhere = (): boolean =>
+    document.activeElement === null || document.activeElement === document.body;
+
+  /**
+   * The browser's Back: the scroll and focus the page was left with, once what it shows is
+   * read. An attempt whose transcript was left by the page's own way takes focus instead.
+   */
+  const back = { scroll: left.scroll, focus: left.focus };
+  let settled = false;
+  $effect(() => {
+    if (settled || intent === undefined) return;
+    if (recorded > 0 && observations.length === 0 && !observationsFailed)
+      return;
+    settled = true;
+    void tick().then(() => {
+      if (scroller !== undefined && back.scroll > 0 && scroller.scrollTop === 0)
+        scroller.scrollTop = back.scroll;
+      if (back.focus !== "" && app.attemptFocus === null && focusNowhere())
+        root
+          ?.querySelector<HTMLElement>(back.focus)
+          ?.focus({ preventScroll: true });
+    });
+  });
+
+  /** A control that went with what it did (Reject, Dismiss) hands focus on, not to the page. */
+  $effect(() => {
+    void intent;
+    if (app.intentDialog !== null) return;
+    void tick().then(() => {
+      if (last === null || last.isConnected || !focusNowhere()) return;
+      last = null;
+      focusTop(true);
+    });
+  });
   focusAfterStop(
     () => app,
     () => ({
@@ -137,8 +208,12 @@
   <div class="bone" style:width style:height="{height}px"></div>
 {/snippet}
 
-<div class="page" bind:this={root}>
-  <div class="scroll">
+<div class="page" bind:this={root} onfocusin={focusIn}>
+  <div
+    class="scroll"
+    bind:this={scroller}
+    onscroll={() => (left.scroll = scroller?.scrollTop ?? 0)}
+  >
     {#if intent !== undefined}
       {@const kind = intentKindOf(intent)}
       {@const chip = intentKindChip(intent)}
@@ -204,7 +279,7 @@
                   title={act.title}
                   unavailable={act.disabled === true ? act.hint : undefined}
                   onclick={() =>
-                    void actOnIntent(app, intent, act.id, focusTop)}
+                    void actOnIntent(app, intent, act.id, () => focusTop())}
                 >
                   {#if act.id === "reopen" || act.id === "approve"}
                     <IntentActionIcon action={act.id} />
@@ -258,7 +333,7 @@
             {#if intent.attemptList.length === 0}
               <p class="none">No attempts yet.</p>
             {:else}
-              <IntentAttempts {app} {intent} now={clock.now} page />
+              <IntentAttempts {app} {intent} now={clock.now} page bind:folds />
             {/if}
           </RecordSection>
           {#if (intent.markers ?? []).length > 0}
@@ -279,7 +354,7 @@
             >
               {#if observations.length > 0}
                 <IntentObservationRows {app} {intent} rows={observations} />
-              {:else if app.goalObservationsState === "failed"}
+              {:else if observationsFailed}
                 <div class="retry">
                   <p role="alert">Its observations could not be read.</p>
                   <Button

@@ -997,8 +997,10 @@ const kindOutcomeSentence = (intent: IntentView): string | undefined => {
   const aside = intentKindAside(intent);
   const lead = aside === undefined ? head : `${head} · ${aside}`;
   if (kind === "finding") {
+    // Its report, once accepted, is the finding.
+    const found = intent.reports?.find((report) => report.findingId !== null);
     if (result.state === "confirmed")
-      return `${lead} — a worker saw a present marker and ended Positive${result.observationIds.length === 0 ? "" : ` (${result.observationIds.join(", ")})`}. This is the claim confirmed, not yet a finding with a report.`;
+      return `${lead} — a worker saw a present marker and ended Positive${result.observationIds.length === 0 ? "" : ` (${result.observationIds.join(", ")})`}. ${found === undefined ? "This is the claim confirmed, not yet a finding with a report." : `Its report was accepted as ${String(found.findingId)}.`}`;
     if (result.state === "not_confirmed")
       return `${lead} — ${result.workers === 1 ? "one worker" : `${String(result.workers)} workers`} checked the markers over a negative control that held and did not see the claim. ${result.workers === 1 ? "One worker's no is a weak no." : ""} That is not "safe": other conditions are untested.`.replace(
         "  ",

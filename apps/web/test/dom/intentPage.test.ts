@@ -7,6 +7,7 @@
  * never on nodes.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { compile } from "svelte/compiler";
 
 import type {
   GoalObservationView,
@@ -622,7 +623,10 @@ describe("the record", () => {
     });
     expect(text(".status-line")).toStartWith("Completed · Confirmed Finding");
     expect(text(".page .label")).toBe("Claim to confirm");
-    expect(has("[data-outcome]")).toBe(true);
+    // Said once, in the header, and as the finding its accepted report became.
+    expect(all("[data-outcome]")).toHaveLength(1);
+    expect(text("[data-outcome]")).toEndWith("Its report was accepted as F-9.");
+    expect(has(".needs .box")).toBe(false);
     expect(part("markers")).toContain(
       "declared before testing · results from attempt 1",
     );
@@ -1065,5 +1069,202 @@ describe("the live record", () => {
     await slow;
     await settle();
     expect(part("observations")).toContain("New.");
+  });
+});
+
+describe("left and come back to (review 1)", () => {
+  const LINKED = {
+    attemptList: [
+      attempt(1, { observationCount: 1 }),
+      attempt(2, { conditions: "signed in" }),
+    ],
+  };
+  const scroller = () => document.querySelector<HTMLElement>(".page .scroll")!;
+  const unfolded = (id: string) =>
+    document
+      .querySelector(`[data-attempt=${id}] .fold`)
+      ?.getAttribute("aria-expanded");
+
+  test("browser Back from a transcript and from an observation finds the scroll, the folds and the focus; from the table it opens at its top", async () => {
+    const { app } = await show(LINKED, { observations: [observation(5)] });
+    await press("[data-attempt=att_1] .fold");
+    await press("[data-attempt=att_2] .fold");
+    const leaveBy = async (selector: string) => {
+      scroller().scrollTop = 420;
+      scroller().dispatchEvent(new Event("scroll"));
+      document.querySelector<HTMLElement>(selector)!.focus();
+      await press(selector);
+      expect(here(app)).not.toBe(PAGE);
+      await applyPlace(app, parsePath(PAGE));
+      await settle();
+      await settle();
+      expect(scroller().scrollTop).toBe(420);
+      expect([unfolded("att_1"), unfolded("att_2")]).toEqual(["true", "false"]);
+    };
+    await leaveBy("[data-attempt=att_1] .transcript-link");
+    expect(focused()).toStartWith("Transcript");
+    await leaveBy("[data-part=observations] a");
+    expect(document.activeElement?.getAttribute("href")).toContain(
+      "/observations/obs_000005_att_1",
+    );
+    await press(".crumbs a", "Intents");
+    await settle();
+    await press("tr[data-intent=int_a] [aria-label='Open as page']");
+    expect(scroller().scrollTop).toBe(0);
+    expect([unfolded("att_1"), unfolded("att_2")]).toEqual(["false", "true"]);
+  });
+
+  test("after Reject the focus is on the page, not nowhere; leaving with the dialog open closes it", async () => {
+    const { app } = await show({});
+    const open = async () => {
+      const button = [
+        ...document.querySelectorAll<HTMLElement>(".page .actions button"),
+      ].find((each) => flat(each) === "Reject…")!;
+      button.focus();
+      click(button);
+      await settle();
+    };
+    await open();
+    await applyPlace(app, parsePath(TAB));
+    await settle();
+    expect(app.intentDialog).toBeNull();
+    expect(has("[role=dialog]")).toBe(false);
+    await applyPlace(app, parsePath(PAGE));
+    await settle();
+    await open();
+    app.intentDialogText = "Not ours to test";
+    await app.submitIntentDialog();
+    await settle();
+    await settle();
+    expect(text(".status-line")).toStartWith("Rejected");
+    expect(focused()).not.toBe("");
+    expect(document.activeElement?.closest(".page")).not.toBeNull();
+  });
+
+  test("Back to Intents from an intent that is not there focuses the tab's heading", async () => {
+    await showAt(`${TAB}/int_zz`);
+    await press("[data-part=missing] button");
+    await settle();
+    expect(focused()).toBe("Intents");
+  });
+
+  test("a slow read of the intents never puts an older status over a newer one", async () => {
+    const { app, fake, records } = await show({});
+    const old = [A(), B];
+    const rejected = [
+      A({ status: "rejected", rejection: { reason: "No.", at: AT } }),
+      B,
+    ];
+    const release = fake.holdOne("intents");
+    const slow = app.loadIntents("goal_1");
+    records.intents = rejected;
+    await app.loadIntents("goal_1");
+    await settle();
+    expect(text(".status-line")).toStartWith("Rejected");
+    records.intents = old;
+    release();
+    await slow;
+    await settle();
+    expect(text(".status-line")).toStartWith("Rejected");
+  });
+});
+
+describe("what only the page draws (review 1)", () => {
+  test("a fact check's statement", async () => {
+    await show({ kind: "fact_check", statement: "Refunds need a manager." });
+    expect(text("[data-statement]")).toBe("Refunds need a manager.");
+  });
+
+  test("a side-quest's chip in the header", async () => {
+    await show({
+      promotion: {
+        approvalBy: "side_quest",
+        approvalReason: "The admin host is outside the goal.",
+      } as never,
+    });
+    expect(text(".status-line [data-side-quest]")).toBe("side-quest");
+  });
+
+  test("Reopen once, in the header, not in the closure's box too", async () => {
+    await show({
+      status: "closed_by_planner",
+      closure: {
+        reason: "Covered.",
+        attemptIds: ["att_1"],
+        conditions: "",
+      } as never,
+      attemptList: [attempt(1)],
+    });
+    expect(text(".needs .box")).toContain("Closed by planner");
+    expect(all(".page button").filter((each) => each === "Reopen")).toEqual([
+      "Reopen",
+    ]);
+  });
+
+  test("an attempt's compactions, and why it is inconclusive in its chip", async () => {
+    await show({
+      attemptList: [
+        attempt(1, {
+          result: "inconclusive",
+          end: {
+            verdict: "inconclusive",
+            inconclusiveReason: "rate_limited",
+          } as never,
+          compaction: { count: 2, resendState: true, handOffAfter: 3 } as never,
+        }),
+      ],
+    });
+    expect(text("[data-compaction]")).toStartWith("Compactions: 2");
+    expect(text("[data-attempt=att_1] .line")).toContain(
+      "Inconclusive · Rate-limited",
+    );
+  });
+
+  test("a report whose review failed, with its ways forward", async () => {
+    await show({
+      attemptList: [attempt(1)],
+      reportsWaiting: [
+        {
+          reportId: "rpt_7",
+          goalId: "goal_1",
+          intentId: "int_a",
+          attemptId: "att_1",
+          claim: "Alice reads Bob's invoice by its id.",
+          stage: "review",
+          failure: "The reviewer's session ended without a verdict.",
+          failureKind: "no_verdict",
+          failedRuns: [],
+          failedAt: AT,
+          submittedAt: AT,
+        },
+      ],
+    });
+    expect(text(".needs .report-card .claim")).toBe(
+      "Alice reads Bob's invoice by its id.",
+    );
+    expect(all(".needs .report-card button")).toContain("Accept");
+  });
+
+  test("the page's one-line style does not reach the table's unfolded row", async () => {
+    const path = new URL(
+      "../../src/lib/components/IntentAttempts.svelte",
+      import.meta.url,
+    ).pathname;
+    const css =
+      compile(await Bun.file(path).text(), { filename: path }).css?.code ?? "";
+    const sheet = document.head.appendChild(document.createElement("style"));
+    sheet.textContent = css;
+    try {
+      const { app } = await showAt(TAB, {
+        intents: [A({ attemptList: [attempt(1)] }), B],
+      });
+      app.intentExpanded = "int_a";
+      await settle();
+      const line = document.querySelector("#intent-details-int_a .line")!;
+      expect(getComputedStyle(line).flexWrap).not.toBe("wrap");
+      expect(getComputedStyle(line).minHeight).not.toBe("24px");
+    } finally {
+      sheet.remove();
+    }
   });
 });

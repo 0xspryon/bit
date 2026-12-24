@@ -1730,6 +1730,20 @@ export class App {
    * attempts' transcripts is read over it. The table keeps what it had unfolded.
    */
   intentPageId = $state("");
+  /**
+   * How each intent's page was left for something it links to, for the browser's Back: its
+   * scroll, what was folded, and the control that had focus, as a selector. Emptied when the
+   * table is shown. Read once, by the page that opens.
+   */
+  readonly intentPagesLeft = new Map<
+    string,
+    {
+      scroll: number;
+      folds: Record<string, boolean>;
+      whole: boolean;
+      focus: string;
+    }
+  >();
   /** The table's page (0-based) and page size: the tab comes back as it was left. */
   intentListPage = $state(0);
   intentListPageSize = $state(25);
@@ -4142,6 +4156,7 @@ export class App {
     if (this.openGoalId === "") return;
     // A tab of the goal leaves its attempt page (bug-forge C3, A12): the Intents tab too.
     this.#closeTranscript();
+    this.closeIntentDialog();
     // And an intent's own page (A20): the table comes back on the row it was opened from.
     if (tab === "intents" && this.intentPageId !== "")
       this.intentShown = {
@@ -4171,6 +4186,7 @@ export class App {
   openIntentPage(intentId: string, attemptId?: string) {
     if (this.openGoalId === "") return;
     this.#closeTranscript();
+    this.closeIntentDialog();
     this.openGoalTab = "intents";
     this.intentPageId = intentId;
     this.intentShown = null;
@@ -5712,6 +5728,8 @@ export class App {
 
   /* ── Intents ─────────────────────────────────────────────────────────────── */
 
+  #intentsAsked = 0;
+
   /**
    * Reads the open goal's intents into {@link intents}.
    *
@@ -5730,9 +5748,12 @@ export class App {
     this.intentsState = "loading";
     this.intentsDetail = "";
     const asked = ++this.#glanceAsked;
+    const read = ++this.#intentsAsked;
 
     const call = await this.client.intents(this.serverUrl, targetId, goalId);
     if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
+    // An older answer never puts a status back that a later read moved on.
+    if (read !== this.#intentsAsked) return;
 
     if (call._tag === "Unreachable") {
       this.intentsState = "failed";

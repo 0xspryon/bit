@@ -69,6 +69,9 @@
 
   let { app }: { app: App } = $props();
 
+  // Back on the table, an intent's page opens from its top again.
+  untrack(() => app.intentPagesLeft.clear());
+
   /** The page sizes the footer offers (H4). */
   const PAGE_SIZES = [25, 50, 100] as const;
 
@@ -117,7 +120,15 @@
       });
       return;
     }
-    if (!app.intents.some((each) => each.intentId === want.intentId)) return;
+    if (!app.intents.some((each) => each.intentId === want.intentId)) {
+      // Left from the page of one this goal does not have: there is no row to go to.
+      if (want.left === true && app.intentsRead)
+        void tick().then(() => {
+          document.getElementById("intents-heading")?.focus();
+          if (app.intentShown === want) app.intentShown = null;
+        });
+      return;
+    }
     // Its row must be on the page: a filter that hides it is lifted, and the page moves. Not
     // for one whose own page was just left (A20): the tab comes back as it was.
     if (
@@ -1064,6 +1075,15 @@
    * the expanded Nodes line has every path in full.
    */
   @container (max-width: 260px) {
+    /* The question wraps too: on one line it would be a word and a half. */
+    .question {
+      display: -webkit-box;
+      overflow-wrap: anywhere;
+      white-space: normal;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 3;
+      line-clamp: 3;
+    }
     .anchor {
       flex-wrap: wrap;
     }
@@ -1121,10 +1141,13 @@
   .actions-cell {
     padding: 0 8px 0 12px;
   }
-  /* A tablet with the rail open: the question gets back what the page link took. */
+  /* A tablet with the rail open: the status wraps, so that the question can be told. */
   @media (max-width: 900px) {
     .col-status {
-      width: 160px;
+      width: 136px;
+    }
+    .status-cell :global(.status) {
+      white-space: normal;
     }
     .col-actions {
       width: 80px;

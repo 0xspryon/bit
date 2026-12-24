@@ -55,11 +55,17 @@
     intent,
     now,
     page = false,
-  }: { app: App; intent: IntentView; now: number; page?: boolean } = $props();
+    folds = $bindable({}),
+  }: {
+    app: App;
+    intent: IntentView;
+    now: number;
+    page?: boolean;
+    /** The attempts folded or unfolded by hand, or kept as they were; else the newest is open. */
+    folds?: Record<string, boolean>;
+  } = $props();
 
   let list = $state<HTMLOListElement | undefined>(undefined);
-  /** The attempts folded or unfolded by hand, or kept as they were; else the newest is open. */
-  let folds = $state<Record<string, boolean>>({});
   let newest = $derived(intent.attemptList.at(-1)?.attemptId ?? "");
   const isOpen = (attemptId: string): boolean =>
     folds[attemptId] ?? attemptId === newest;
@@ -543,7 +549,7 @@
   .fold[aria-expanded="true"] .chevron {
     transform: rotate(90deg);
   }
-  .line {
+  .head > .line {
     display: flex;
     flex: 1;
     flex-wrap: wrap;
