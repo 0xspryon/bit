@@ -50,6 +50,9 @@ import {
   piScopePrefix,
   probeUserScopes,
   reapUserScopes,
+  scopedCommand,
+  scopeHandle,
+  scopeUnitFor,
   type ScopeAvailability,
 } from "./userScopes";
 
@@ -407,6 +410,58 @@ describe.skipIf(!hasPi || skipScopes)(
         child.kill("SIGKILL");
       }
     }, 40_000);
+
+    test("a watcher that has fired is not stopped by the other's SIGTERM: a job that ignores SIGTERM is still killed", async () => {
+      // Both watchers fire when a killed server's agent goes with it, and each sends every
+      // other process in the scope SIGTERM. Here the test sends the other one's, inside the
+      // fired watcher's grace, so the order that lost the jobs happens every time.
+      if (containment._tag !== "available") throw new Error("no scope to test");
+      const { scopes } = containment;
+      const unit = scopeUnitFor(scopes, "watchers");
+      const jobPid = join(root, "watchers-job.pid");
+      const command = scopedCommand(unit, {
+        description: "bit: two watchers",
+        memoryMax: undefined,
+        watchedPid: process.pid,
+        file: "bash",
+        args: [
+          "-c",
+          `setsid bash -c 'trap "" TERM; echo $$ > ${jobPid}; exec sleep 7776' & exec sleep 7777`,
+        ],
+      });
+      const agent = spawn(command.file, command.args, { stdio: "ignore" });
+      await until(
+        () => existsSync(jobPid) && readFileSync(jobPid, "utf8").trim() !== "",
+        "the job's pid",
+      );
+      const job = Number(readFileSync(jobPid, "utf8").trim());
+      const scope = scopeHandle(scopes, unit);
+      const members = () =>
+        readFileSync(join(scope.directory, "cgroup.procs"), "utf8")
+          .split("\n")
+          .filter((line) => line !== "")
+          .map(Number);
+      const commandOf = (pid: number) => {
+        try {
+          return readFileSync(`/proc/${String(pid)}/cmdline`, "utf8")
+            .replaceAll("\0", " ")
+            .trim();
+        } catch {
+          return "";
+        }
+      };
+      await until(() => commandOf(job) === "sleep 7776", "the job to settle");
+      agent.kill("SIGKILL");
+      // The fired watcher's grace: its own `sleep 1`.
+      await until(
+        () => members().some((pid) => commandOf(pid) === "sleep 1"),
+        "a watcher to fire",
+      );
+      scope.signal("SIGTERM");
+      expect(running(job)).toBe(true);
+      await until(() => !running(job), "the job to be killed", 5_000);
+      await until(() => gone(unit), "the scope to go", 5_000);
+    }, 30_000);
 
     test("a short-lived Pi of the server's — the default-level probe — runs in a scope too", async () => {
       const f = await fixture();

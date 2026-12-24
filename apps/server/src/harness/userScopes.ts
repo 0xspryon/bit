@@ -358,8 +358,14 @@ const WATCH_GRACE_SECONDS = 1;
  * credential pipe, Pi's stdout and its stderr close when Pi's own copies do.
  *
  * The cgroup is read from `/proc/self/cgroup` before anything is forked, so the watcher
- * kills the scope it was started in and nothing else. Whichever watcher fires first kills
- * the other with the rest. A server alive when the agent dies
+ * kills the scope it was started in and nothing else. Whichever watcher fires first ends
+ * the other with the rest. **A watcher that has fired ignores `SIGTERM`** (`trap`, first
+ * thing in `end`): a killed server and its agent go within the same half second, so both
+ * watchers often fire together, and each one's `SIGTERM` reached the other. Now and then
+ * both died of it before either had signalled the agent's jobs, which then ran on with
+ * nothing left to end them (round slowtests: 1 kill in 30 under load). A watcher that has
+ * not fired yet still dies of the other's `SIGTERM`, and the one that sent it is past its
+ * `trap`, so one of them always reaches `cgroup.kill`. A server alive when the agent dies
  * still stops the scope itself (`stopOwnedChild` over {@link scopeHandle}), as before; the
  * two converge, and whichever comes second finds less to do. A watcher killed by hand
  * leaves the scope to the startup reaper ({@link reapUserScopes}), as before.
@@ -372,6 +378,7 @@ export const SCOPE_SCRIPT = [
   "watched=$1",
   "shift",
   "end() {",
+  "  trap '' TERM",
   "  self=$(exec sh -c 'echo $PPID')",
   '  for pid in $(cat "$cg/cgroup.procs" 2>/dev/null); do',
   '    [ "$pid" = "$self" ] || kill -TERM "$pid" 2>/dev/null',
