@@ -46,6 +46,7 @@
    *
    * A worker row opens on its goal's Intents tab, the intent open and the attempt in view
    * (bug-forge 7) — or, its goal gone, the attempt's transcript — see `placeOfSession`.
+   * A check row opens its own session on this page, at `/t/<targetId>/agent-sessions/<kind>/<runId>`.
    *
    * A session whose harness this server no longer runs is **marked, not hidden**. A surface
    * that is gone is struck through and the row still opens. V2(chat): nothing in this build
@@ -532,10 +533,10 @@
     >
       {#if openCheck !== ""}
         <!-- One check session, to read and not to message, with its way back (A7 E9). -->
-        <TriageSessionPanel {app} />
+        {#key openCheck}<TriageSessionPanel {app} />{/key}
       {:else if openReportCheck !== ""}
         <!-- One check session on a report, the same way (F6b-2, A7 E10). -->
-        <ReportSessionPanel {app} />
+        {#key openReportCheck}<ReportSessionPanel {app} />{/key}
       {:else if app.agentSessionsState === "failed" && rows.length === 0}
         <div class="notice">
           <Banner tone="danger">{app.agentSessionsDetail}</Banner>
@@ -602,30 +603,7 @@
                           session.waiting !== null && "waiting",
                         ]}
                         href={pathOf(place)}
-                        onclick={(event) => {
-                          // A check session opens on this page with no box (A7 E9); its
-                          // address is the attempt it checked, for a middle-click.
-                          if (
-                            session.check !== undefined &&
-                            routedInApp(event)
-                          ) {
-                            event.preventDefault();
-                            void app.triage.openSession(session.check.runId);
-                            return;
-                          }
-                          if (
-                            session.reportCheck !== undefined &&
-                            routedInApp(event)
-                          ) {
-                            event.preventDefault();
-                            void app.reports.openSession(
-                              session.reportCheck.runId,
-                              session.reportCheck.stage,
-                            );
-                            return;
-                          }
-                          follow(place, event);
-                        }}
+                        onclick={(event) => follow(place, event)}
                       >
                         {@render content(session)}
                       </a>

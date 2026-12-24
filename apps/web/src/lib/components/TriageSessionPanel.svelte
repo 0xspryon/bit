@@ -80,7 +80,6 @@
   const follow = (place: Place, event: MouseEvent) => {
     if (!routedInApp(event)) return;
     event.preventDefault();
-    app.triage.closeSession();
     void applyPlace(app, place);
   };
 
@@ -148,7 +147,7 @@
 
 <div class="check" data-run={runId}>
   <header class="check-head">
-    <button class="back" onclick={() => app.triage.closeSession()}>
+    <button class="back" onclick={() => app.toSection("agent-sessions")}>
       <IconAngleLeft width="11" height="11" />
       Agent sessions
     </button>
