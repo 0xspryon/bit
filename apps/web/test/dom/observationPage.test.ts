@@ -36,7 +36,7 @@ const PENDING = ROWS[3]!;
 const DISMISSED = ROWS[4]!;
 
 const pendingDetail = (
-  over: Parameters<typeof triageView>[0] = {},
+  over: Partial<Parameters<typeof triageView>[0]> = {},
 ): TargetObservationDetail =>
   detailOf(PENDING, {
     triage: triageView({
