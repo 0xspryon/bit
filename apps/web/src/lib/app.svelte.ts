@@ -758,6 +758,8 @@ export class App {
     requested: string;
     reason: string;
     ranOn: string;
+    /** Whose run it was: the intent's own page (A20) says it of that intent only. */
+    intentId: string;
   } | null>(null);
   /** True from submitting until the server has answered, which is not the run's length. */
   starting = $state(false);
@@ -864,6 +866,7 @@ export class App {
       // The card is on the Observations page too, in the panel and on the record's own page.
       if (this.navItem === "observations") void this.observations.refresh();
       if (this.openGoalId === "") return;
+      this.#readIntentRecordsAgain();
       void this.loadIntents(this.openGoalId);
       void this.refreshGoal(this.openGoalId);
     },
@@ -1644,6 +1647,11 @@ export class App {
   intents = $state<IntentView[]>([]);
   intentsGoalId = $state("");
   intentsState = $state<GoalsState>("idle");
+  /**
+   * Whether the open goal's intents were read at least once. An intent's own page (A20) then
+   * knows a missing one from one on its way, also while the list is read again.
+   */
+  intentsRead = $state(false);
   /** The server's own words when the intents could not be read. */
   intentsDetail = $state("");
 
@@ -1718,6 +1726,16 @@ export class App {
   /** Which intent's details are open in the table (H4), or `""`. */
   intentExpanded = $state("");
   /**
+   * The intent whose own page is open (A20, round intentpage), or `""`. Kept while one of its
+   * attempts' transcripts is read over it. The table keeps what it had unfolded.
+   */
+  intentPageId = $state("");
+  /** The table's page (0-based) and page size: the tab comes back as it was left. */
+  intentListPage = $state(0);
+  intentListPageSize = $state(25);
+  /** The goal {@link intentListPage} is a page of. */
+  #intentListGoal = "";
+  /**
    * Overview's At a glance and Recent intent changes for the open goal (goal-loop slice 5b,
    * A9 H1): the server's read on opening, then `goalGlance` over the Intents tab's own list
    * each time that list is read again — the live feed's re-reads included — so the two never
@@ -1734,6 +1752,11 @@ export class App {
     readonly observationId?: string | undefined;
     /** One attempt in its details to bring into view (bug-forge 7: Agent sessions' worker row). */
     readonly attemptId?: string | undefined;
+    /**
+     * Its page, or an attempt's, was just left (A20): its row takes focus where the table was
+     * left. A filter that hides it stays.
+     */
+    readonly left?: true;
     readonly at: number;
   } | null>(null);
   /**
@@ -3163,6 +3186,8 @@ export class App {
     this.intentShown = null;
     this.intentsState = "idle";
     this.intentsDetail = "";
+    this.intentsRead = false;
+    this.intentPageId = "";
     this.intentFormOpen = false;
     this.intentQuestion = "";
     this.intentAnchors = [];
@@ -3651,6 +3676,8 @@ export class App {
     if (this.openGoalId !== goalId) this.#closeTranscript();
     this.openGoalId = goalId;
     this.openGoalTab = tab;
+    if (this.#intentListGoal !== goalId) this.intentListPage = 0;
+    this.#intentListGoal = goalId;
     this.goalEndOpen = false;
     this.goalEndStatus = "completed_met";
     this.goalEndReason = "";
@@ -4115,7 +4142,51 @@ export class App {
     if (this.openGoalId === "") return;
     // A tab of the goal leaves its attempt page (bug-forge C3, A12): the Intents tab too.
     this.#closeTranscript();
+    // And an intent's own page (A20): the table comes back on the row it was opened from.
+    if (tab === "intents" && this.intentPageId !== "")
+      this.intentShown = {
+        intentId: this.intentPageId,
+        left: true,
+        at: Date.now(),
+      };
+    this.intentPageId = "";
     this.openGoalTab = tab;
+  }
+
+  /** Whether an intent's own page is on screen (A20), under its goal on the Intents tab. */
+  get intentPageOpen(): boolean {
+    return (
+      this.navItem === "goals" &&
+      this.openGoalId !== "" &&
+      this.openGoalTab === "intents" &&
+      this.transcriptAttemptId === "" &&
+      this.intentPageId !== ""
+    );
+  }
+
+  /**
+   * Opens one of the open goal's intents on its own page (A20); from one of its attempts'
+   * transcripts, with that attempt unfolded and in view.
+   */
+  openIntentPage(intentId: string, attemptId?: string) {
+    if (this.openGoalId === "") return;
+    this.#closeTranscript();
+    this.openGoalTab = "intents";
+    this.intentPageId = intentId;
+    this.intentShown = null;
+    if (attemptId !== undefined)
+      this.attemptFocus = { intentId, attemptId, at: Date.now() };
+  }
+
+  /**
+   * The title bar's Intents crumb, from an intent's page or an attempt's: the tab as it was
+   * left — filter, search, page, the row unfolded — with focus on the intent's row.
+   */
+  backToIntents() {
+    const intentId = this.transcriptIntentId || this.intentPageId;
+    this.showGoalTab("intents");
+    if (intentId !== "")
+      this.intentShown = { intentId, left: true, at: Date.now() };
   }
 
   /**
@@ -5682,6 +5753,7 @@ export class App {
     }
     this.intents = call.value.intents.map((intent) => ({ ...intent }));
     this.intentsState = "ready";
+    this.intentsRead = true;
     // At a glance follows the list it summarises (slice 5b): the same derivation over it.
     this.#showGlance(asked, goalGlance(goalId, this.intents));
   }
@@ -5722,6 +5794,7 @@ export class App {
   showAllIntents() {
     if (this.openGoalId === "") return;
     this.#closeTranscript();
+    this.intentPageId = "";
     this.openGoalTab = "intents";
     this.intentShown = { intentId: "", at: Date.now() };
   }
@@ -5730,6 +5803,7 @@ export class App {
     if (this.openGoalId === "") return;
     // Back to the open intent from its attempt's page (A12): the page is put away.
     this.#closeTranscript();
+    this.intentPageId = "";
     this.openGoalTab = "intents";
     this.intentStatusFilter = "all";
     this.intentExpanded = intentId;
@@ -5797,25 +5871,29 @@ export class App {
     this.goalBriefingState = "ready";
   }
 
+  #goalObservationsRead = 0;
   /** Reads what the add-intent form can anchor to: the open goal's observations. */
   async loadGoalObservations(goalId: string) {
     const targetId = this.viewTargetId;
     if (targetId === "" || this.openGoalId !== goalId) return;
     this.goalObservationsState = "loading";
+    const read = ++this.#goalObservationsRead;
     const call = await this.client.goalObservations(
       this.serverUrl,
       targetId,
       goalId,
     );
     if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
+    // An older answer never puts a triage state back that a later read moved on.
+    if (read !== this.#goalObservationsRead) return;
     if (call._tag === "Refused" && call.error._tag === "Unauthenticated") {
       this.signOut("expired");
       return;
     }
     if (call._tag !== "Ok") {
       // Anchors are optional, so a failed read costs the picker and not the form: an
-      // intent can still be added as a new top-level direction.
-      this.goalObservations = [];
+      // intent can still be added as a new top-level direction. What was read of this goal
+      // before stays: leaving the goal is what clears it.
       this.goalObservationsState = "failed";
       return;
     }
@@ -6106,7 +6184,7 @@ export class App {
         }
         if (dialog.kind === "resume") {
           const started = call.value as { readonly attemptId: string };
-          this.intentExpanded = dialog.intentId;
+          if (!this.intentPageOpen) this.intentExpanded = dialog.intentId;
           this.attemptFocus = {
             intentId: dialog.intentId,
             attemptId: started.attemptId,
@@ -7102,7 +7180,7 @@ export class App {
       this.runIntentId = "";
       // The Start run button is gone with the run box's intent: the new attempt in its
       // intent's details takes focus once listed (fix 1, L5).
-      this.intentExpanded = call.value.intentId;
+      if (!this.intentPageOpen) this.intentExpanded = call.value.intentId;
       this.attemptFocus = {
         intentId: call.value.intentId,
         attemptId: call.value.attemptId,
@@ -7111,7 +7189,11 @@ export class App {
       this.runFallback =
         call.value.instanceFallback === null
           ? null
-          : { ...call.value.instanceFallback, ranOn: call.value.instanceId };
+          : {
+              ...call.value.instanceFallback,
+              ranOn: call.value.instanceId,
+              intentId: call.value.intentId,
+            };
       // The counts moved: a run writes an attempt and an event before it is answered, so
       // the header would otherwise be stale until the next open. A refresh and not a
       // navigation — if the operator opened something else while the start was in flight,
@@ -7310,6 +7392,8 @@ export class App {
             if (this.openGoalId !== "") {
               void this.refreshGoal(this.openGoalId);
               void this.loadIntents(this.openGoalId);
+              this.#readIntentRecordsAgain();
+              void this.loadPlanRounds(this.openGoalId);
             }
             // The findings too (round findpage, R1-M1): the rail counts the list once it
             // was read, on every screen.
@@ -7730,7 +7814,15 @@ export class App {
     if (this.openGoalId !== "") {
       void this.loadIntents(this.openGoalId);
       void this.refreshGoal(this.openGoalId);
+      // Where an observation's triage stands is on the observation's own row.
+      if (frame.kind.startsWith("triage.")) this.#readIntentRecordsAgain();
     }
+  }
+
+  /** The open goal's observations again, if an intent on screen has had them read. */
+  #readIntentRecordsAgain() {
+    if (this.openGoalId !== "" && this.goalObservationsState !== "idle")
+      void this.loadGoalObservations(this.openGoalId);
   }
 
   /**
@@ -8159,7 +8251,8 @@ export class App {
           this.openGoalId = goalId;
           this.openGoal(goalId, "intents");
         } else this.openGoalTab = "intents";
-        this.intentExpanded = call.value.intentId;
+        // Read over its intent's own page (A20), the table behind keeps its rows as left.
+        if (this.intentPageId === "") this.intentExpanded = call.value.intentId;
       }
     } finally {
       if (this.transcriptAttemptId === attemptId)

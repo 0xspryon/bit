@@ -117,6 +117,11 @@ const INVENTORY: readonly (readonly [string, Place])[] = [
       intentId: "intent-1",
     },
   ],
+  // The intent's own page (A20, round intentpage), one level above its attempts'.
+  [
+    "/t/acme-corp/goals/goal-1/intents/intent-1",
+    { kind: "intent", targetId: T, goalId: "goal-1", intentId: "intent-1" },
+  ],
   // The Observations page and the Event log (round obev), bare and with every filter.
   ["/t/acme-corp/observations", { kind: "observations", targetId: T }],
   [

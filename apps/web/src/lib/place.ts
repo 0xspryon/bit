@@ -202,6 +202,17 @@ export type Place =
       readonly session?: string | undefined;
     }
   /**
+   * One intent on its own page (A20, round intentpage): `/t/<id>/goals/<g>/intents/<i>`. Its
+   * attempts' transcripts are under it. The tab with one row unfolded is the goal's
+   * `…/intents?intent=<i>`.
+   */
+  | {
+      readonly kind: "intent";
+      readonly targetId: string;
+      readonly goalId: string;
+      readonly intentId: string;
+    }
+  /**
    * One finding's page (A14, findings loop F6a): `/t/<id>/findings/<F-n>`, and an old
    * revision open read-only as `?revision=<n>`. The Findings list is the plain section.
    */
@@ -439,6 +450,15 @@ export const placeOf = (app: App): Place => {
         };
   }
 
+  // An intent's own page (A20). Its attempt's transcript, above, is one level below it.
+  if (app.intentPageOpen)
+    return {
+      kind: "intent",
+      targetId,
+      goalId: app.openGoalId,
+      intentId: app.intentPageId,
+    };
+
   if (app.navItem === "goals") {
     return app.openGoalId === ""
       ? { kind: "target", targetId }
@@ -530,6 +550,15 @@ export const placeOf = (app: App): Place => {
     : { kind: "section", targetId, section };
 };
 
+/** The open goal's Intents tab as it stands behind an intent's or an attempt's page. */
+export const intentListPlace = (app: App): Place => ({
+  kind: "goal",
+  targetId: app.viewTargetId,
+  goalId: app.openGoalId,
+  tab: "intents",
+  ...(app.intentExpanded === "" ? {} : { intent: app.intentExpanded }),
+});
+
 /** The Observations list as it stands, its filters and page, with nothing open. */
 export const observationListPlace = (app: App): ObservationsPlace => {
   const page = app.observations;
@@ -606,6 +635,8 @@ export const pathOf = (place: Place): string => {
                 ? `?${SESSION_PARAM}=${encodeURIComponent(place.session)}`
                 : ""
           }`;
+    case "intent":
+      return `${target}/goals/${segment(place.goalId)}/intents/${segment(place.intentId)}`;
     case "targetSettings":
       return place.page === "agents" &&
         place.agent !== undefined &&
@@ -717,6 +748,15 @@ export const parsePath = (path: string): Place => {
         kind: "attempt",
         targetId,
         attemptId: parts[7] ?? "",
+        goalId: third,
+        intentId: parts[5] ?? "",
+      };
+    }
+    // The intent's own page (A20); anything else after its id is one level out, too.
+    if (parts[4] === "intents" && (parts[5] ?? "") !== "") {
+      return {
+        kind: "intent",
+        targetId,
         goalId: third,
         intentId: parts[5] ?? "",
       };
@@ -1053,6 +1093,17 @@ export const applyPlace = (app: App, place: Place): Promise<void> => {
        * place the operator never reached. The promise is what the route waits out.
        */
       return app.confirmOpenGoal(place.goalId);
+    case "intent":
+      // The goal already open is a page change and nothing more, as a tab of it is above.
+      if (app.navItem === "goals" && app.openGoalId === place.goalId) {
+        if (!app.intentPageOpen || app.intentPageId !== place.intentId)
+          app.openIntentPage(place.intentId);
+        return SETTLED;
+      }
+      app.toSection("goals");
+      app.openGoal(place.goalId, "intents");
+      app.openIntentPage(place.intentId);
+      return app.confirmOpenGoal(place.goalId);
     case "surface":
       if (app.navItem !== SURFACE) app.toSection(SURFACE);
       app.surfaceGraph.arrive(targetId, {
@@ -1150,6 +1201,12 @@ export const applyPlace = (app: App, place: Place): Promise<void> => {
         (place.goalId === undefined || place.goalId === app.openGoalId)
       )
         return SETTLED;
+      // Of the goal already open: read over what is on its Intents tab — the table, or the
+      // intent's own page (A20) — which is there again when the transcript is left.
+      if (app.navItem === "goals" && place.goalId === app.openGoalId) {
+        app.openGoalTab = "intents";
+        return app.loadTranscript(targetId, place.attemptId);
+      }
       app.toSection("goals");
       if (place.goalId !== undefined && place.goalId !== "")
         app.openGoal(place.goalId, "intents");

@@ -1307,6 +1307,7 @@ describe("intents", () => {
       ok(
         runStarted({
           attemptId: "attempt-7",
+          intentId: "intent-a",
           instanceId: "pi",
           instanceFallback: {
             requested: "claude-code",
@@ -1320,6 +1321,7 @@ describe("intents", () => {
       requested: "claude-code",
       reason: "claude-code is configured but would not start",
       ranOn: "pi",
+      intentId: "intent-a",
     });
     // And a run that needed no fallback says nothing.
     app.chooseRun("intent-a");
