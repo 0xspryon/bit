@@ -1207,21 +1207,29 @@
     min-height: 0;
     padding: 0 32px 16px;
   }
-  /* The bubble, as the shell's own (D3), with the sender's line under it. */
+  /*
+    The bubble, with the shell's own measures (`ChatShell`, D3), and the sender's line under
+    it. Across the whole row: a box as narrow as its words would leave the bubble in the
+    middle of the column, and wrap a message that fits on one line.
+  */
   .you {
     display: flex;
+    flex: 1 1 100%;
+    min-width: 0;
     flex-direction: column;
     align-items: flex-end;
-    gap: 4px;
-    margin: 4px 0 12px;
+    gap: 7px;
+    padding-bottom: 8px;
   }
   .bubble {
-    max-width: min(560px, 85%);
-    padding: 10px 14px;
-    border-radius: 12px;
-    background: var(--surface-raised, var(--overlay-hover));
+    max-width: 560px;
+    padding: 11px 14px;
+    box-sizing: border-box;
+    border-radius: 10px;
+    background: var(--bg-layer-02);
     color: var(--text-base);
     font: 400 13px/20px var(--font-sans);
+    text-wrap: pretty;
     /* Its line breaks are the text's (ST3c fix 1, RV-N1): a constraint notice is a list. */
     white-space: pre-wrap;
     overflow-wrap: anywhere;
@@ -1229,8 +1237,8 @@
   .said {
     display: flex;
     align-items: center;
-    gap: 6px;
-    color: var(--text-faint);
+    gap: 9px;
+    color: var(--text-muted);
     font: 400 11px/16px var(--font-mono);
   }
   .streaming {
