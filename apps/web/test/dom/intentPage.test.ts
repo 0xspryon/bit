@@ -9,12 +9,12 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { compile } from "svelte/compiler";
 
-import {
-  RunRefused,
-  type GoalObservationView,
-  type IntentAttemptView,
-  type IntentView,
+import type {
+  GoalObservationView,
+  IntentAttemptView,
+  IntentView,
 } from "@bit/contracts";
+import { RunRefused } from "@bit/contracts";
 
 import { App } from "../../src/lib/app.svelte";
 import TitleBar from "../../src/lib/components/TitleBar.svelte";
