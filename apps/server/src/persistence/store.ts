@@ -5579,7 +5579,7 @@ const makeStore = Effect.fnUntraced(function* () {
   /**
    * Settles a claim a stopped server left `running` after its **valid** verdict, when the
    * worker has meanwhile sent the same claim again and that copy is recorded (round
-   * graphids): the same attempt, the same claim, begun later. Nothing is stored — a second
+   * graphids): the same attempt, the same claim over the same requests, begun later. Nothing is stored — a second
    * copy of one observation would count one positive twice — and the row is closed as one
    * that came to nothing (`dismissed`, by nobody, with no dismissal number, as a voided
    * result's is), its reason naming the observation that stands. Answers that observation's
@@ -5601,6 +5601,12 @@ const makeStore = Effect.fnUntraced(function* () {
                 JOIN observation_triage AS own ON own.id = ${row.id}
                WHERE other.attempt_id = own.attempt_id
                  AND other.claim_key = own.claim_key
+                 AND (SELECT json_group_array(id) FROM
+                       (SELECT json_extract(value, '$.caidoId') AS id
+                          FROM json_each(other.requests) ORDER BY id))
+                   = (SELECT json_group_array(id) FROM
+                       (SELECT json_extract(value, '$.caidoId') AS id
+                          FROM json_each(own.requests) ORDER BY id))
                  AND other.subject = 'observation' AND other.id <> own.id
                  AND other.created_at >= own.created_at
                  AND other.status IN ('valid', 'pending')

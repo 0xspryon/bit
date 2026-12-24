@@ -1912,6 +1912,47 @@ describe("a claim that cannot be stored as it was sent (round graphids)", () => 
     await each.runtime.dispose();
   });
 
+  test("a claim in the same words over other requests is no copy: at start it is recorded beside the other (R1-L2)", async () => {
+    const each = world({ script: [VALID] });
+    await each.ready;
+    const stuck = await stuckWith(each, "op-1", "valid");
+    inDatabase(
+      each.root,
+      `UPDATE observation_triage SET requests = '[{"caidoId":"6001","kind":"sent","whyNotReplayed":null}]' WHERE id = '${stuck}'`,
+    );
+    await each.check(await each.begin("op-2"), "att-1");
+    await each.runtime.runPromise(
+      Effect.flatMap(Triage, (triage) => triage.begin),
+    );
+    expect((await each.inStore((store) => store.triage(stuck)))?.status).toBe(
+      "valid",
+    );
+    expect(
+      await each.inStore((store) => store.observationsForIntent(INTENT)),
+    ).toHaveLength(2);
+    await each.runtime.dispose();
+  });
+
+  test("a claim and its resent copy, both left running with a valid verdict, are one observation (R1-L2)", async () => {
+    const each = world({ script: [] });
+    await each.ready;
+    const first = await stuckWith(each, "op-1", "valid");
+    const copy = await stuckWith(each, "op-2", "valid");
+    await each.runtime.runPromise(
+      Effect.flatMap(Triage, (triage) => triage.begin),
+    );
+    const status = async (id: string) =>
+      (await each.inStore((store) => store.triage(id)))?.status;
+    expect([await status(first), await status(copy)]).toEqual([
+      "dismissed",
+      "valid",
+    ]);
+    expect(
+      await each.inStore((store) => store.observationsForIntent(INTENT)),
+    ).toHaveLength(1);
+    await each.runtime.dispose();
+  });
+
   test("a call that sends one claim twice on purpose still records both", async () => {
     const each = world({ script: [VALID, VALID] });
     await each.ready;

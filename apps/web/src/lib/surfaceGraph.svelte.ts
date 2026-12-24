@@ -10,7 +10,8 @@
  * which reads the tree, the assets and the scope again — so the scope filters' counts, each
  * host's asset count and the header's follow a worker as it records (round estate, UAT
  * item 1). One goal's numbers and the open node's records still wait for Refresh. A merge or a
- * split changes paths all over the tree, so it reads all of it again ({@link treeMoved}).
+ * split changes paths all over the tree, so it reads all of it again ({@link treeMoved}), and
+ * so does the feed coming back after a gap, which may have missed one.
  *
  * The goal, the query and the open node are the page's place (`place.ts`): a link and a
  * reload restore them. Which branches are open is not — it is how the operator arranged
@@ -473,6 +474,30 @@ export class SurfaceGraphState {
     };
   }
 
+  /**
+   * The whole target reads no records, so an open path its tree does not hold — a merge
+   * renamed it, or a link is from before one — is asked for by itself. One the server does
+   * not know either stays as it is: nothing is open.
+   */
+  async #followRenamed(path: string): Promise<void> {
+    if (this.graph.byPath.has(path)) return;
+    const targetId = this.targetId;
+    const call = await this.#host.client.surfaceNode(
+      this.#host.serverUrl,
+      targetId,
+      path,
+    );
+    if (
+      call._tag !== "Ok" ||
+      this.targetId !== targetId ||
+      this.selected !== path ||
+      !this.graph.byPath.has(call.value.path)
+    )
+      return;
+    this.selected = call.value.path;
+    this.#openTo(call.value.path);
+  }
+
   /** Reads the open node's records for the chosen goal. */
   async loadRecords(): Promise<void> {
     const path = this.selected;
@@ -481,6 +506,7 @@ export class SurfaceGraphState {
     if (path === "" || goal === "" || goal === WHOLE_TARGET) {
       this.records = undefined;
       this.recordsState = "idle";
+      if (path !== "" && goal === WHOLE_TARGET) await this.#followRenamed(path);
       return;
     }
     if (this.records?.path !== path || this.records.goalId !== goal)

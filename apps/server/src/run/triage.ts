@@ -1015,7 +1015,9 @@ export const triageLayer = (options?: {
             // (round graphids): one that cannot be settled never keeps the others waiting.
             const interrupted: string[] = [];
             const told = new Set<string>();
-            for (const triageId of left.running)
+            // The newest first: of a claim and its resent copy, both left running, the copy
+            // is recorded and the claim is then closed beside it (round graphids, R1-L2).
+            for (const triageId of left.running.toReversed())
               yield* Effect.gen(function* () {
                 const row = yield* withStore(targetId, (store) =>
                   store.triage(triageId),

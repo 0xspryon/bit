@@ -1099,6 +1099,13 @@ export const server = {
         api.fleet.surface({ params: { targetId } }),
       ),
     ),
+  /** The one node a path names now, a path from before a merge included. */
+  surfaceNode: (baseUrl: string, targetId: string, path: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.surfaceNode({ params: { targetId }, query: { path } }),
+      ),
+    ),
   /** Takes raw path segments out of a template, each into a node of its own (round graphids). */
   splitSurfaceTemplate: (
     baseUrl: string,

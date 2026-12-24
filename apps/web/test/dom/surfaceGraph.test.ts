@@ -32,6 +32,7 @@ import { App, ASSETS_REFRESH_MS } from "../../src/lib/app.svelte";
 import Sidebar from "../../src/lib/components/Sidebar.svelte";
 import { navItems } from "../../src/lib/mock";
 import { applyPlace, parsePath, pathOf, placeOf } from "../../src/lib/place";
+import { WHOLE_TARGET } from "../../src/lib/surfaceGraph";
 import SurfaceGraph from "../../src/lib/screens/SurfaceGraph.svelte";
 import { FakeCountdown } from "../fakeCountdown";
 import {
@@ -945,6 +946,109 @@ describe("a merge while the page is open (round graphids)", () => {
     await settle();
     expect(app.surfaceGraph.selected).toBe(ORDER);
     expect(rowOf("n_order").getAttribute("aria-selected")).toBe("true");
+  });
+
+  /** The order's node under another path, in every read that names it. */
+  const renameOrder = (fake: FakeServer, to: string) => {
+    const moved = <N extends { readonly path: string }>(node: N): N =>
+      node.path === ORDER ? { ...node, path: to } : node;
+    fake.surfaceTree = {
+      ...fake.surfaceTree,
+      nodes: fake.surfaceTree.nodes.map(moved),
+      counts: fake.surfaceTree.counts.map(moved),
+    };
+    const goal = fake.onGoalSurface;
+    fake.onGoalSurface = (...args) => {
+      const answer = goal(...args);
+      return answer._tag === "Ok"
+        ? ok({
+            ...answer.value,
+            nodes: answer.value.nodes.map(moved),
+            counts: answer.value.counts.map(moved),
+          })
+        : answer;
+    };
+    const records = fake.onGoalSurfaceNode;
+    fake.onGoalSurfaceNode = (...args) => {
+      const answer = records(args[0], args[1], args[2], ORDER);
+      return answer._tag === "Ok" ? ok({ ...answer.value, path: to }) : answer;
+    };
+    const node = fake.onSurfaceNode;
+    fake.onSurfaceNode = (...args) =>
+      node(args[0], args[1], args[2] === ORDER ? to : args[2]);
+  };
+  const RENAMED = ORDER.replace("{id}", "{order}");
+
+  test("a merge while the feed was down: back again, the goal keeps its counts and the sheet stays open (R1-M1)", async () => {
+    const { app, fake, clock } = await show();
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    click(rowOf("n_order"));
+    await settle();
+    const before = cells("n_order");
+    expect(before).toEqual(["1", "2 +1", "1"]);
+    fake.watch.close({ _tag: "ended" });
+    await settle();
+    renameOrder(fake, RENAMED);
+    clock.latest.fire();
+    await settle();
+    fake.watch.send(
+      liveItem({
+        id: "record:m1",
+        sequence: 1,
+        kind: "record.other",
+        headline: SURFACE_MERGED_HEADLINE,
+      }),
+    );
+    fake.watch.send(liveCursor({ sequence: 1, caughtUp: true }));
+    await settle();
+    await settle();
+    expect(cells("n_order")).toEqual(before);
+    expect(app.surfaceGraph.selected).toBe(RENAMED);
+    expect(rowOf("n_order").getAttribute("aria-selected")).toBe("true");
+  });
+
+  test("in the whole target too, the open sheet follows a merge, and a link from before one opens (R1-L1)", async () => {
+    const { app, fake, clock } = await show();
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    await pickGoal("Whole target");
+    click(rowOf("n_order"));
+    await settle();
+    renameOrder(fake, RENAMED);
+    fake.watch.send(
+      liveItem({
+        id: "record:m1",
+        sequence: 1,
+        kind: "record.other",
+        headline: SURFACE_MERGED_HEADLINE,
+      }),
+    );
+    await settle();
+    for (const each of clock.live.filter((one) => one.ms === ASSETS_REFRESH_MS))
+      each.fire();
+    await settle();
+    await settle();
+    expect(app.surfaceGraph.selected).toBe(RENAMED);
+    expect(document.querySelector("aside")).not.toBeNull();
+    app.surfaceGraph.selected = "";
+    await settle();
+    await applyPlace(app, {
+      kind: "surface",
+      targetId: "acme-corp",
+      goal: WHOLE_TARGET,
+      node: ORDER,
+    });
+    await settle();
+    await settle();
+    expect(app.surfaceGraph.selected).toBe(RENAMED);
+    // A path nothing holds opens nothing, and is asked for once.
+    const asked = fake.countOf("surfaceNode");
+    app.surfaceGraph.arrive("acme-corp", { goal: WHOLE_TARGET, node: "gone" });
+    await settle();
+    await settle();
+    expect(fake.countOf("surfaceNode")).toBe(asked + 1);
+    expect(document.querySelector("aside")).toBeNull();
   });
 });
 

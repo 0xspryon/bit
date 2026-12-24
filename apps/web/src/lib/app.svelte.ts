@@ -7280,11 +7280,15 @@ export class App {
             // The open Surface graph with it (round estate fix 1, M1): an asset recorded
             // while the feed was down, or while this page first read, arrived as history,
             // which refreshes nothing — and the rail beside the graph would say otherwise.
+            // After a gap all of the graph: a round's butler may have merged segments in
+            // it, and the goal's counts would keep the old paths (round graphids, R1-M1).
             if (
               this.navItem === "surface" &&
               this.surfaceGraph.targetId === targetId
             )
-              void this.surfaceGraph.assetsMoved();
+              void (afterGap
+                ? this.surfaceGraph.treeMoved()
+                : this.surfaceGraph.assetsMoved());
           }
           /*
            * Back after a gap (bug-forge C1 fix 1, M1): what changed meanwhile arrived as

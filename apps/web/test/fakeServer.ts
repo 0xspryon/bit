@@ -43,6 +43,7 @@ import {
   FindingNotFound,
   FindingProofRefused,
   ObservationNotFound,
+  SurfacePathUnknown,
   type EventsView,
   type TargetObservationDetail,
   type TargetObservationsView,
@@ -2116,6 +2117,21 @@ export class FakeServer implements ServerClient {
     ...args: Parameters<ServerClient["splitSurfaceTemplate"]>
   ) => Answer<"splitSurfaceTemplate"> = () =>
     ok({ paths: [], nodes: this.surfaceTree.nodes });
+  /** The node a path names now: by default the tree's own, else refused as unknown. */
+  onSurfaceNode: (
+    ...args: Parameters<ServerClient["surfaceNode"]>
+  ) => Answer<"surfaceNode"> = (_baseUrl, _targetId, path) => {
+    const node = this.surfaceTree.nodes.find((each) => each.path === path);
+    return node === undefined
+      ? refused(
+          new SurfacePathUnknown({
+            path,
+            nearest: [],
+            detail: "No such node.",
+          }),
+        )
+      : ok(node);
+  };
   onGoalSurfaceNode: (
     ...args: Parameters<ServerClient["goalSurfaceNode"]>
   ) => Answer<"goalSurfaceNode"> = (_baseUrl, _targetId, goalId, path) =>
@@ -2842,6 +2858,8 @@ export class FakeServer implements ServerClient {
     this.record("surface", args, () => this.onSurface(...args));
   goalSurface = (...args: Parameters<ServerClient["goalSurface"]>) =>
     this.record("goalSurface", args, () => this.onGoalSurface(...args));
+  surfaceNode = (...args: Parameters<ServerClient["surfaceNode"]>) =>
+    this.record("surfaceNode", args, () => this.onSurfaceNode(...args));
   goalSurfaceNode = (...args: Parameters<ServerClient["goalSurfaceNode"]>) =>
     this.record("goalSurfaceNode", args, () => this.onGoalSurfaceNode(...args));
   constraints = (...args: Parameters<ServerClient["constraints"]>) =>
