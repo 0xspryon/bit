@@ -32,6 +32,9 @@
  * Test support only. Nothing in the server imports it.
  */
 
+import { existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
 export type FakeStep =
   | {
       readonly text: string;
@@ -67,6 +70,41 @@ export interface FakeModelRequest {
   /** The request's `reasoning_effort`, where Pi sent one (a thinking level, mapped). */
   readonly reasoningEffort: string | undefined;
 }
+
+/**
+ * A shell command for a step's `bash` call that runs until {@link releaseCall} is called for
+ * the same folder: a call in flight for exactly as long as the test needs it, where a
+ * `sleep` has to be long enough for the slowest machine. It prints `slept`. Once released,
+ * the folder's later held calls return at once.
+ */
+export const heldCall = (folder: string): string =>
+  `while [ ! -e '${join(folder, HELD_CALL_FILE)}' ]; do sleep 0.02; done; echo slept`;
+
+/** Lets every {@link heldCall} of the folder end. */
+export const releaseCall = (folder: string): void =>
+  writeFileSync(join(folder, HELD_CALL_FILE), "");
+
+const HELD_CALL_FILE = "held-call-released";
+
+/**
+ * Whether no Pi process a harness recorded is running any more, given up to 2 s: for a file
+ * whose tests share one harness and end their sessions after each. The record of a process
+ * that is gone is removed, as the next server's reaper would: one stays behind when a
+ * world was disposed of while its supervisor was ending the session, which cuts that end
+ * short once it has closed Pi's stdin, and Pi then exits by itself.
+ */
+export const noPiLeft = async (records: string): Promise<boolean> => {
+  const deadline = Date.now() + 2_000;
+  for (;;) {
+    const left = existsSync(records) ? readdirSync(records) : [];
+    for (const name of left)
+      if (!existsSync(`/proc/${name.replace(/\.json$/, "")}`))
+        rmSync(join(records, name), { force: true });
+    if (left.length === 0) return true;
+    if (Date.now() > deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+};
 
 /** What the fake answers Pi's summarisation call with: a compaction's summary. */
 export const FAKE_COMPACTION_SUMMARY =

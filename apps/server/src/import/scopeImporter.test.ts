@@ -48,6 +48,7 @@ import { join } from "node:path";
 import {
   Context,
   Deferred,
+  type Duration,
   Effect,
   Fiber,
   Layer,
@@ -822,7 +823,11 @@ const scriptedHarness = (script: Script) => {
  * Built per test rather than shared, because each case needs a different script and
  * because an import's progress lives in a per-runtime registry.
  */
-const world = (readable: readonly string[]) => {
+const world = (
+  readable: readonly string[],
+  /** How long a refused dismissal is asked after, in all ({@link QuestionRecheck}). */
+  recheckWindow: Duration.Input = "3 seconds",
+) => {
   const script = newScript(readable);
   const root = join(fleetRoot, `w${String(nextRpcId)}-${String(Date.now())}`);
 
@@ -867,7 +872,7 @@ const world = (readable: readonly string[]) => {
       Layer.succeed(QuestionRecheck, {
         first: "5 millis",
         most: "20 millis",
-        window: "3 seconds",
+        window: recheckWindow,
       }),
     ),
     Layer.provide(
@@ -966,9 +971,11 @@ const importWith = async (
     ) => Promise<void>;
     /** The loggers the import runs under, as `main.ts` installs them (er). */
     readonly loggers?: readonly Logger.Logger<unknown, unknown>[];
+    /** How long a refused dismissal is asked after, in all. */
+    readonly recheckWindow?: Duration.Input;
   } = {},
 ) => {
-  const built = world(readable);
+  const built = world(readable, options.recheckWindow);
   built.script.failCreate = options.failCreate === true;
   built.script.failPrompt = options.failPrompt === true;
   built.script.failEvents = options.failEvents === true;
@@ -4437,8 +4444,13 @@ const stopOf = (
   );
 
 /** A live, settled import of one link, its session still held. */
-const liveOne = async () => {
-  const opened = await importWith([PAGE_GOOD], { links: [PAGE_GOOD] });
+const liveOne = async (
+  options: { readonly recheckWindow?: Duration.Input } = {},
+) => {
+  const opened = await importWith([PAGE_GOOD], {
+    links: [PAGE_GOOD],
+    ...options,
+  });
   if (opened.started._tag !== "started") {
     throw new Error("the import did not start");
   }
@@ -5221,6 +5233,48 @@ describe("a question the importer's agent waits on (A7-Q)", () => {
     return taken;
   };
 
+  /**
+   * Every question frame this target's importer publishes from now on, for a test that says
+   * there is none: it listens until the test asks, rather than for a fixed time after it
+   * started. {@link SILENCE_MS} after the last thing that could have brought one back is
+   * ten times the longest gap between two asks here.
+   */
+  const SILENCE_MS = 200;
+  const listenForQuestions = async (
+    runtime: ManagedRuntime.ManagedRuntime<ScopeImporter, unknown>,
+  ) => {
+    const asRuntime = runtime as unknown as ManagedRuntime.ManagedRuntime<
+      RunNarrations,
+      unknown
+    >;
+    const heard: string[] = [];
+    const count = () =>
+      asRuntime.runPromise(
+        Effect.flatMap(RunNarrations, (bus) => bus.subscriberCount),
+      );
+    const before = await count();
+    asRuntime.runFork(
+      Effect.flatMap(RunNarrations, (bus) =>
+        Stream.runForEach(bus.subscribe({ targetId: TARGET }), (item) =>
+          Effect.sync(() => {
+            const said = item.entry.detail._tag;
+            if (said === "question" || said === "questionSettled")
+              heard.push(said);
+          }),
+        ),
+      ),
+    );
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      if ((await count()) > before) break;
+      await new Promise((resolve) => setTimeout(resolve, 2));
+    }
+    expect(await count()).toBeGreaterThan(before);
+    return async () => {
+      await new Promise((resolve) => setTimeout(resolve, SILENCE_MS));
+      return heard;
+    };
+  };
+
   const readsReach = async (
     built: { readonly script: Script },
     count: number,
@@ -5295,7 +5349,7 @@ describe("a question the importer's agent waits on (A7-Q)", () => {
     built.script.questions.ask("ses_import", QUESTION);
     built.script.questions.fail = unreachable;
     built.script.questions.listFail = unreachable;
-    const said = nextQuestionEntry(runtime);
+    const said = await listenForQuestions(runtime);
     await questionCall(runtime, importId, "toolu_q1");
     await readsReach(built, built.script.questions.listReads() + 2);
     await runtime.runPromise(
@@ -5306,7 +5360,7 @@ describe("a question the importer's agent waits on (A7-Q)", () => {
     built.script.questions.listFail = undefined;
     await new Promise((resolve) => setTimeout(resolve, 150));
     expect(built.script.questions.listReads()).toBe(stopped);
-    expect(await said).toBeUndefined();
+    expect(await said()).toEqual([]);
     await runtime.dispose();
   });
 
@@ -5320,7 +5374,7 @@ describe("a question the importer's agent waits on (A7-Q)", () => {
     built.script.questions.ask("ses_import", QUESTION);
     built.script.questions.fail = unreachable;
     built.script.questions.listFail = unreachable;
-    const said = nextQuestionEntry(runtime);
+    const said = await listenForQuestions(runtime);
     await questionCall(runtime, importId, "toolu_q1");
     await readsReach(built, built.script.questions.listReads() + 2);
     let release: () => void = () => undefined;
@@ -5345,22 +5399,25 @@ describe("a question the importer's agent waits on (A7-Q)", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     release();
     await stopping;
-    expect(await said).toBeUndefined();
+    expect(await said()).toEqual([]);
     await runtime.dispose();
   });
 
   test("a harness that stays unreachable is asked for a bounded time only", async () => {
-    const { built, runtime, importId } = await liveOne();
+    const { built, runtime, importId } = await liveOne({
+      recheckWindow: "300 millis",
+    });
     built.script.questions.ask("ses_import", QUESTION);
     built.script.questions.fail = unreachable;
     built.script.questions.listFail = unreachable;
     await questionCall(runtime, importId, "toolu_q1");
     // A second refusal while the first is asking adds no second asker.
     await questionCall(runtime, importId, "toolu_q1");
-    // `window` is 3 s at 20 ms at most between asks: about 150 asks, then none.
-    await new Promise((resolve) => setTimeout(resolve, 3_300));
+    // `window` is 300 ms at 20 ms at most between asks: about 16 asks, then none.
+    await new Promise((resolve) => setTimeout(resolve, 600));
     const after = built.script.questions.listReads();
-    expect(after).toBeLessThan(200);
+    expect(after).toBeGreaterThan(2);
+    expect(after).toBeLessThan(20);
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(built.script.questions.listReads()).toBe(after);
     await runtime.dispose();

@@ -36,13 +36,21 @@ import {
   SESSION_NOT_FOUND_TAG,
   SESSION_PROCESS_GONE_TAG,
   type HarnessNarration,
+  type SessionRef,
   type NarrationDetail,
 } from "./agentHarness";
 import type { BitSkill } from "../skills/catalogue";
 import { renderSkill, type InstalledSkill } from "../skills/skillStore";
 import { InstanceId } from "./identity";
 import { QUESTION_DISMISSED_MESSAGE } from "./questions";
-import { fakeModelsJson, startFakeModel, type FakeModel } from "./piFakeModel";
+import {
+  fakeModelsJson,
+  heldCall,
+  noPiLeft,
+  releaseCall,
+  startFakeModel,
+  type FakeModel,
+} from "./piFakeModel";
 import {
   piConfinementArgs,
   piConfinementOf,
@@ -75,6 +83,7 @@ beforeAll(() => {
 });
 
 afterAll(async () => {
+  await closeCommon();
   await model.stop();
   rmSync(root, { recursive: true, force: true });
 });
@@ -133,7 +142,66 @@ const fixture = async (
   };
 };
 
+/** Folders for a test that builds its own harnesses on them, one after the other. */
+const newFolders = (): { records: string; work: string } => {
+  counter += 1;
+  const base = join(root, `f${String(counter)}`);
+  return { records: join(base, "records"), work: join(base, "work") };
+};
+
+/** The harness of the tests that need nothing of their own from one: see {@link shared}. */
+let common: Fixture | undefined;
+const ownClose = new WeakMap<Scope.Closeable, () => Promise<void>>();
+
+/**
+ * One harness for every test that takes it as it comes, as one server's is for all its
+ * sessions: building one starts Pi twice (its version, its list) before a test begins.
+ *
+ * What a test does stays its own: a folder of its own to work in, sessions of its own, and
+ * a scope of its own for what it listens to. {@link close} ends every session it opened, so
+ * the records folder is empty again for the next test; were anything left in it — an end
+ * that failed — the harness is closed and the next test builds a new one.
+ *
+ * Not for a test of the harness's own start, close, options or list, nor of a restart.
+ */
+const shared = async (): Promise<Fixture> => {
+  common ??= await fixture();
+  const { harness, records } = common;
+  counter += 1;
+  const work = join(root, `f${String(counter)}`, "work");
+  mkdirSync(work, { recursive: true });
+  const scope = await Effect.runPromise(Scope.make());
+  /** The sessions as handed out: `endSession` knows one by its object, not its id. */
+  const opened: SessionRef[] = [];
+  ownClose.set(scope, async () => {
+    for (const ref of opened) await Effect.runPromise(harness.endSession(ref));
+    await Effect.runPromise(Scope.close(scope, Exit.void));
+    if (!(await noPiLeft(records))) await closeCommon();
+  });
+  return {
+    harness: {
+      ...harness,
+      createSession: (input) =>
+        Effect.tap(harness.createSession(input), (ref) =>
+          Effect.sync(() => opened.push(ref)),
+        ),
+    },
+    scope,
+    sessionDir: piSessionFolder(piSessionsRoot(agentDir), work),
+    records,
+    work,
+  };
+};
+
+const closeCommon = async () => {
+  const last = common;
+  common = undefined;
+  if (last !== undefined)
+    await Effect.runPromise(Scope.close(last.scope, Exit.void));
+};
+
 const close = (fixtureValue: Fixture) =>
+  ownClose.get(fixtureValue.scope)?.() ??
   Effect.runPromise(Scope.close(fixtureValue.scope, Exit.void));
 
 /** Collects one session's narration in the background. */
@@ -315,7 +383,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
   });
 
   test("a model that reasons offers exactly the thinking levels Pi says it has, and one that does not offers none", async () => {
-    const f = await fixture();
+    const f = await shared();
     try {
       const think = f.harness.instance.models.find(
         (entry) => entry.id === "fake/fake-think",
@@ -535,9 +603,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
   });
 
   test("a resume at Pi's default while Pi will not list its models still asks Pi's default for the model the session ran (fuq, R1-L3)", async () => {
-    const folders = await fixture();
-    await close(folders);
-    const work = folders.work;
+    const { work } = newFolders();
     const records = join(work, "..", "records");
     const sessionId = crypto.randomUUID();
     const own = join(root, "agent-resume-unread");
@@ -626,7 +692,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
   });
 
   test("a turn is narrated — streamed reply, thinking, a tool call and its result — and replays the same from the file", async () => {
-    const f = await fixture();
+    const f = await shared();
     try {
       const ref = await open(f.harness, f.work, "");
       const seen = listen(f.harness, ref.id, f.scope);
@@ -747,7 +813,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
         });
       },
     });
-    const f = await fixture();
+    const f = await shared();
     try {
       const ref = await open(f.harness, f.work, "");
       await Effect.runPromise(
@@ -791,7 +857,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
   });
 
   test("bit's own next-step message is a steer on Pi: taken mid-run, ahead of a queued one sent before it (findings loop PC)", async () => {
-    const f = await fixture();
+    const f = await shared();
     try {
       const ref = await open(f.harness, f.work, "");
       const seen = listen(f.harness, ref.id, f.scope);
@@ -799,7 +865,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
         f.harness.prompt(
           ref.id,
           S([
-            { tool: "bash", args: { command: "sleep 1.5; echo slept" } },
+            { tool: "bash", args: { command: heldCall(f.work) } },
             { text: "after" },
           ]),
         ),
@@ -820,6 +886,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
         }),
       );
       expect(queued.delivered && next.delivered).toBe(true);
+      releaseCall(f.work);
       await Effect.runPromise(f.harness.waitForIdle(ref.id));
       await until(() => outcomes(seen).length > 0, "the run's outcome");
       expect(details(seen, "taken").map((taken) => taken.messageIds)).toEqual([
@@ -905,7 +972,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
       // compaction says no turn is running, at the next step otherwise.
       const sent = (async () => {
         await until(() => compacted() !== undefined, "the compaction");
-        return Effect.runPromise(
+        const taken = await Effect.runPromise(
           second.harness.prompt(sessionId, "STATE after the compaction", {
             _tag: "steer",
             urgency:
@@ -913,13 +980,15 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
             messageId: "m-state",
           }),
         );
+        releaseCall(folders.work);
+        return taken;
       })();
       await Effect.runPromise(
         second.harness.prompt(
           sessionId,
           `two ${S([
-            { tool: "bash", args: { command: "sleep 1" } },
-            { tool: "bash", args: { command: "sleep 1" } },
+            { tool: "bash", args: { command: heldCall(folders.work) } },
+            { tool: "bash", args: { command: "true" } },
             { text: "two done" },
           ])}`,
         ),
@@ -956,7 +1025,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
   });
 
   test("a message with a slot takes the place of an untaken one of that slot: Pi's one steer per step never makes bit's own messages wait behind each other, and the others keep their place (PC fix 1, PC-2)", async () => {
-    const f = await fixture();
+    const f = await shared();
     try {
       const ref = await open(f.harness, f.work, "");
       const seen = listen(f.harness, ref.id, f.scope);
@@ -964,7 +1033,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
         f.harness.prompt(
           ref.id,
           S([
-            { tool: "bash", args: { command: "sleep 1.5; echo slept" } },
+            { tool: "bash", args: { command: heldCall(f.work) } },
             { text: "after" },
           ]),
         ),
@@ -1003,6 +1072,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
         true,
         true,
       ]);
+      releaseCall(f.work);
       await Effect.runPromise(f.harness.waitForIdle(ref.id));
       await until(() => outcomes(seen).length > 0, "the run's outcome");
       // The operator's steer first, as sent; the newest of the slot where the first of
@@ -1052,7 +1122,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
     );
 
   test("a message with a slot stands where the one it replaces stood, ahead of what was queued behind that one (PC review 2, mutant R1)", async () => {
-    const f = await fixture();
+    const f = await shared();
     try {
       const ref = await open(f.harness, f.work, "");
       const seen = listen(f.harness, ref.id, f.scope);
@@ -1060,7 +1130,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
         f.harness.prompt(
           ref.id,
           S([
-            { tool: "bash", args: { command: "sleep 1.5; echo slept" } },
+            { tool: "bash", args: { command: heldCall(f.work) } },
             { text: "after" },
           ]),
         ),
@@ -1070,6 +1140,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
       await steerInto(f, ref.id, "m-first", "next_step", "after-compaction");
       await steerInto(f, ref.id, "m-operator", "next_step");
       await steerInto(f, ref.id, "m-second", "next_step", "after-compaction");
+      releaseCall(f.work);
       await Effect.runPromise(f.harness.waitForIdle(ref.id));
       await until(() => outcomes(seen).length > 0, "the run's outcome");
       // The newer one keeps bit's place in the queue: it does not go to the back.
@@ -1089,7 +1160,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
   });
 
   test("a Stop wins over bit's own message: one still in Pi's queue is withdrawn and never reaches the agent, none is taken in until the operator has spoken, and the operator's own held message runs as ever (PC fix 2, R2-3)", async () => {
-    const f = await fixture();
+    const f = await shared();
     try {
       const ref = await open(f.harness, f.work, "");
       const seen = listen(f.harness, ref.id, f.scope);
@@ -1182,7 +1253,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
   });
 
   test("a Stop that leaves only bit's own message in Pi's queue: nothing is held for the operator, and their next message clears it out before it goes in (PC fix 2, R2-3)", async () => {
-    const f = await fixture();
+    const f = await shared();
     try {
       const ref = await open(f.harness, f.work, "");
       const seen = listen(f.harness, ref.id, f.scope);
@@ -1240,7 +1311,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
   });
 
   test("a Stop with bit's own message next in Pi's queue: Pi writes it into the stopped turn itself, under its own id, and it begins no turn; nothing is held for the operator (PC fix 2, R2-3)", async () => {
-    const f = await fixture();
+    const f = await shared();
     try {
       const ref = await open(f.harness, f.work, "");
       const seen = listen(f.harness, ref.id, f.scope);
@@ -1299,7 +1370,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
   });
 
   test("a Send now and a queued message mid-turn are each taken, in Pi's order, and named in the replay", async () => {
-    const f = await fixture();
+    const f = await shared();
     try {
       const ref = await open(f.harness, f.work, "");
       const seen = listen(f.harness, ref.id, f.scope);
@@ -1307,7 +1378,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
         f.harness.prompt(
           ref.id,
           S([
-            { tool: "bash", args: { command: "sleep 1.5; echo slept" } },
+            { tool: "bash", args: { command: heldCall(f.work) } },
             { text: "after" },
           ]),
         ),
@@ -1338,6 +1409,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
       expect(again.delivered).toBe(false);
       const running = await Effect.runPromise(f.harness.sessionStatus(ref.id));
       expect(running.activity).toBe("running");
+      releaseCall(f.work);
       await Effect.runPromise(f.harness.waitForIdle(ref.id));
       await until(() => outcomes(seen).length > 0, "the run's outcome");
       expect(details(seen, "taken").map((taken) => taken.messageIds)).toEqual([
@@ -1363,7 +1435,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
   });
 
   test("a message into an idle session starts a turn, and waitForIdle waits for it", async () => {
-    const f = await fixture();
+    const f = await shared();
     try {
       const ref = await open(f.harness, f.work, "");
       const seen = listen(f.harness, ref.id, f.scope);
@@ -1393,7 +1465,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
   });
 
   test("Stop mid-turn ends the turn interrupted, holds a queued message, and runs it ahead of the next one", async () => {
-    const f = await fixture();
+    const f = await shared();
     try {
       const ref = await open(f.harness, f.work, "");
       const seen = listen(f.harness, ref.id, f.scope);
@@ -1467,7 +1539,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
   });
 
   test("a Pi process killed mid-turn leaves the turn uncertain and the session closed", async () => {
-    const f = await fixture();
+    const f = await shared();
     try {
       const ref = await open(f.harness, f.work, "");
       const seen = listen(f.harness, ref.id, f.scope);
@@ -1658,7 +1730,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
   });
 
   test("a model switch moves the live session, and the meter's window with it", async () => {
-    const f = await fixture();
+    const f = await shared();
     try {
       const ref = await open(f.harness, f.work, "");
       await Effect.runPromise(f.harness.prompt(ref.id, S([{ text: "one" }])));
@@ -1802,9 +1874,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
   });
 
   test("a resume at Pi's default runs at Pi's default, not at the level the file was left at — chosen at the resume or by a switch recorded before it", async () => {
-    const folders = await fixture();
-    await close(folders);
-    const work = folders.work;
+    const { work } = newFolders();
     const sessionId = crypto.randomUUID();
     /** One server's life: a session resumed (or created) and given one message. */
     const life = async (input: {
@@ -1868,7 +1938,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
   }, 60_000);
 
   test("a session is stored where Pi keeps it, so Pi itself opens it by id from its own folder", async () => {
-    const f = await fixture();
+    const f = await shared();
     try {
       const ref = await open(f.harness, f.work, "");
       await Effect.runPromise(
@@ -2125,7 +2195,7 @@ const askThen = (after: string) =>
 
 describe.skipIf(!hasPi)("bit's question tool on a real pi --mode rpc", () => {
   test("a question set reaches the dock with its structure, and the answer returns as the tool's result", async () => {
-    const f = await fixture();
+    const f = await shared();
     try {
       const ref = await openAsking(f.harness, f.work);
       const seen = listen(f.harness, ref.id, f.scope);
@@ -2245,7 +2315,7 @@ describe.skipIf(!hasPi)("bit's question tool on a real pi --mode rpc", () => {
   });
 
   test("a dismissal reaches the model as the call's error, and the turn goes on", async () => {
-    const f = await fixture();
+    const f = await shared();
     try {
       const ref = await openAsking(f.harness, f.work);
       const seen = listen(f.harness, ref.id, f.scope);
@@ -2272,7 +2342,7 @@ describe.skipIf(!hasPi)("bit's question tool on a real pi --mode rpc", () => {
   });
 
   test("Stop while a question waits withdraws it and ends the turn interrupted", async () => {
-    const f = await fixture();
+    const f = await shared();
     try {
       const ref = await openAsking(f.harness, f.work);
       const seen = listen(f.harness, ref.id, f.scope);
@@ -2333,7 +2403,7 @@ describe.skipIf(!hasPi)("bit's question tool on a real pi --mode rpc", () => {
   });
 
   test("a Pi process that dies while a question waits withdraws it, and the turn does not hang", async () => {
-    const f = await fixture();
+    const f = await shared();
     try {
       const ref = await openAsking(f.harness, f.work);
       const seen = listen(f.harness, ref.id, f.scope);
@@ -2371,7 +2441,7 @@ describe.skipIf(!hasPi)("bit's question tool on a real pi --mode rpc", () => {
   });
 
   test("ending a session while a question waits withdraws it", async () => {
-    const f = await fixture();
+    const f = await shared();
     try {
       const ref = await openAsking(f.harness, f.work);
       const seen = listen(f.harness, ref.id, f.scope);
@@ -2392,7 +2462,7 @@ describe.skipIf(!hasPi)("bit's question tool on a real pi --mode rpc", () => {
   });
 
   test("two question calls in one message are docked one after the other, each answered, and the turn completes (slice 3 fix, M1)", async () => {
-    const f = await fixture();
+    const f = await shared();
     try {
       const ref = await openAsking(f.harness, f.work);
       const seen = listen(f.harness, ref.id, f.scope);
@@ -2468,7 +2538,7 @@ describe.skipIf(!hasPi)("bit's question tool on a real pi --mode rpc", () => {
   });
 
   test("an answer racing a Stop is refused as not pending, never reported answered and dropped (slice 3 fix, L1)", async () => {
-    const f = await fixture();
+    const f = await shared();
     try {
       const ref = await openAsking(f.harness, f.work);
       const seen = listen(f.harness, ref.id, f.scope);
@@ -2502,7 +2572,7 @@ describe.skipIf(!hasPi)("bit's question tool on a real pi --mode rpc", () => {
   });
 
   test("forceEnd kills a stopped Pi at once and says it is gone; a session with no process is none (goal port slice F, P8 review F2)", async () => {
-    const f = await fixture();
+    const f = await shared();
     try {
       const ref = await open(f.harness, f.work, "");
       await Effect.runPromise(f.harness.prompt(ref.id, S([{ hang: true }])));
@@ -2533,7 +2603,7 @@ describe.skipIf(!hasPi)("bit's question tool on a real pi --mode rpc", () => {
   }, 30_000);
 
   test("ending a session whose Pi never answers the abort still withdraws its question (review L4)", async () => {
-    const f = await fixture();
+    const f = await fixture({ endAbortBound: "300 millis" });
     try {
       const ref = await openAsking(f.harness, f.work);
       const seen = listen(f.harness, ref.id, f.scope);
@@ -2678,7 +2748,7 @@ describe.skipIf(!hasPi)("bit's question tool on a real pi --mode rpc", () => {
 
 describe("the system prompt bit appends (goal port slice F)", () => {
   test("Pi's model reads the persona as its system prompt, on the first start and on a resume given the same text", async () => {
-    const f = await fixture();
+    const f = await shared();
     const persona =
       "PERSONA-F: you are a careful tester.\n\nYour assignment is held by bit.";
     try {
@@ -2745,7 +2815,7 @@ describe("the system prompt bit appends (goal port slice F)", () => {
 
 describe.skipIf(!hasPi)("bit's skills (thin briefing 9)", () => {
   test("each skill is offered in Pi's system prompt by name and location, on the first start and on a resume; its body is not", async () => {
-    const f = await fixture();
+    const f = await shared();
     const skill: BitSkill = {
       name: "bit-test-skill",
       description: "Use when a test asks: it holds the test's marker.",

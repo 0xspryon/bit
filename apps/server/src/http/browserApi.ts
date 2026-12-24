@@ -301,6 +301,11 @@ export interface BrowserApiConfig {
   /** How long a caught-up reader waits before reading again. Defaults to `LIVE_SWEEP`. */
   readonly liveSweep?: Duration.Input | undefined;
   /**
+   * How long a read waits for one harness's list of models before it goes on without it.
+   * Defaults to `HARNESS_ANSWER_WAIT`. For tests, as {@link liveHeartbeat} is.
+   */
+  readonly harnessAnswerWait?: Duration.Input | undefined;
+  /**
    * The ceiling on a rendered goal briefing, in characters. Defaults to
    * {@link DEFAULT_GOAL_BRIEFING_MAX_CHARS}.
    *
@@ -1851,7 +1856,11 @@ const fleetHandlers = HttpApiBuilder.group(
         // instances the records' pills run on (fuq, R1-L7). No record: definitions only.
         Effect.flatMap((definitions) =>
           Effect.map(
-            askHarnessModels(harnesses, records.flatMap(pillInstances)),
+            askHarnessModels(
+              harnesses,
+              records.flatMap(pillInstances),
+              config.harnessAnswerWait,
+            ),
             (unanswered) => ({
               definitions,
               instances: harnessViews(unanswered),
@@ -3201,6 +3210,7 @@ const fleetHandlers = HttpApiBuilder.group(
           askHarnessModels(
             harnesses,
             query.instance === undefined ? "all" : [query.instance],
+            config.harnessAnswerWait,
           ),
           harnessViews,
         ),

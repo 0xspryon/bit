@@ -62,10 +62,11 @@ import {
   ManagedRuntime,
   PubSub,
   Scope,
+  type Duration,
 } from "effect";
 import { ROLE_TOOLS } from "@bit/prompts";
 
-import { AgentHarness } from "../harness/agentHarness";
+import { AgentHarness, type SessionRef } from "../harness/agentHarness";
 import {
   claudeCodeHarness,
   liveClaudeCodeSdk,
@@ -76,6 +77,9 @@ import { InstanceId } from "../harness/identity";
 import { piHarness } from "../harness/piClient";
 import {
   fakeModelsJson,
+  heldCall,
+  noPiLeft,
+  releaseCall,
   startFakeModel,
   type FakeModel,
 } from "../harness/piFakeModel";
@@ -288,6 +292,7 @@ afterEach(() => {
 
 afterAll(async () => {
   if (!hasPi) return;
+  await closeSharedPi();
   if (hasUserManager) sweep();
   await model.stop();
   await endpoint?.stop(true);
@@ -535,6 +540,58 @@ const recordingSdk = (hang: (content: string) => boolean, act?: CliAct) => {
 
 /* ── The world ───────────────────────────────────────────────────────────────── */
 
+/** One Pi harness for every world of the file: see {@link sharedPi}. */
+let commonPi:
+  | {
+      readonly harness: AgentHarness["Service"];
+      readonly records: string;
+      readonly scope: Scope.Closeable;
+    }
+  | undefined;
+
+/**
+ * The file's Pi harness, as one server's is for all its runs: building one starts Pi twice
+ * (its version, its list), which every world would wait for. A world's sessions are its
+ * own; {@link endPiSessions} ends what it left, so the records are empty again for the next
+ * one — or the harness is closed, and the next world builds a new one.
+ */
+const sharedPi = async () => {
+  if (commonPi !== undefined) return commonPi;
+  const records = join(mkdtempSync(join(root, "pi-")), "records");
+  const scope = await Effect.runPromise(Scope.make());
+  const context = await Effect.runPromise(
+    Layer.buildWithScope(
+      piHarness({
+        instanceId: InstanceId.make(PI),
+        displayName: "Pi test",
+        agentDir,
+        defaultModel: "fake/fake-1",
+        recordDirectory: records,
+        stopBounds: { terminateGrace: 1_000, killGrace: 1_000, poll: 25 },
+        ...(containment === undefined ? {} : { containment }),
+      }),
+      scope,
+    ),
+  );
+  commonPi = { harness: Context.get(context, AgentHarness), records, scope };
+  return commonPi;
+};
+
+const closeSharedPi = async () => {
+  const last = commonPi;
+  commonPi = undefined;
+  if (last !== undefined)
+    await Effect.runPromise(Scope.close(last.scope, Exit.void));
+};
+
+const endPiSessions = async (sessions: readonly SessionRef[]) => {
+  const pi = commonPi;
+  if (pi === undefined) return;
+  for (const ref of sessions)
+    await Effect.runPromise(pi.harness.endSession(ref));
+  if (!(await noPiLeft(pi.records))) await closeSharedPi();
+};
+
 /**
  * The run supervisor over two configured instances, Pi first — so a worker on "the
  * server's default" runs on Pi (D4) — and Claude Code second.
@@ -582,6 +639,8 @@ const newWorld = async (options: {
    * review F2): the supervisor's bounded end runs out, and only its force stop is left.
    */
   readonly hangOnEnd?: "pi" | "cc";
+  /** How long this world's supervisor waits for a harness's answer; 5 s unless said. */
+  readonly askTimeout?: Duration.Input;
   /** The harness whose `forceEnd` answers `survived` without stopping anything (slice F). */
   readonly forceSurvives?: "pi" | "cc";
   /**
@@ -591,23 +650,10 @@ const newWorld = async (options: {
   readonly loop?: boolean;
 }) => {
   const base = mkdtempSync(join(root, "world-"));
-  const records = join(base, "pi-records");
   const harnessScope = await Effect.runPromise(Scope.make());
-  const piContext = await Effect.runPromise(
-    Layer.buildWithScope(
-      piHarness({
-        instanceId: InstanceId.make(PI),
-        displayName: "Pi test",
-        agentDir,
-        defaultModel: "fake/fake-1",
-        recordDirectory: records,
-        stopBounds: { terminateGrace: 1_000, killGrace: 1_000, poll: 25 },
-        ...(containment === undefined ? {} : { containment }),
-      }),
-      harnessScope,
-    ),
-  );
-  const realPi = Context.get(piContext, AgentHarness);
+  const { harness: realPi, records } = await sharedPi();
+  /** The Pi sessions this world opened, as handed out, for its {@link endPiSessions}. */
+  const piSessions: SessionRef[] = [];
   /**
    * What each harness was asked, in order (goal port B1): `steer:<text>`, `interrupt`,
    * `end`, `ended`, `create` — and, at each `create`, whether any earlier Pi process of the
@@ -631,7 +677,11 @@ const newWorld = async (options: {
               `create:${which}${living.length > 0 ? ":pi-alive" : ""}`,
             );
           }),
-          real.createSession(input),
+          Effect.tap(real.createSession(input), (ref) =>
+            Effect.sync(() => {
+              if (which === "pi") piSessions.push(ref);
+            }),
+          ),
         ),
       prompt: (sessionId, text, delivery, attachments) =>
         Effect.andThen(
@@ -761,7 +811,7 @@ const newWorld = async (options: {
     McpCredentials.layer,
     RunNarrations.layer,
     RunSupervisor.layerWith({
-      askTimeout: "5 seconds",
+      askTimeout: options.askTimeout ?? "5 seconds",
       summaryTimeout: "20 seconds",
     }).pipe(Layer.provide(Layer.succeed(HarnessResolver, resolver))),
   );
@@ -873,6 +923,7 @@ const newWorld = async (options: {
   ) => runtime.runPromise(effect);
   const dispose = async () => {
     await runtime.dispose();
+    await endPiSessions(piSessions);
     await Effect.runPromise(Scope.close(harnessScope, Exit.void));
   };
   return {
@@ -1057,10 +1108,10 @@ describe.skipIf(!hasPi)(
     test("worker 1 on the server's default runs on Pi (D4), writes its summary in its own Pi session, worker 2 on Claude Code starts from it, the outcome is derived and every session, scope and credential is gone", async () => {
       const world = await newWorld({});
       try {
-        // Worker 1's script: a short bash call (the window the test records an observation
-        // in), its reply, and — at the next request, the summary request — the summary.
+        // Worker 1's script: a bash call held open while the test records an observation, its
+        // reply, and — at the next request, the summary request — the summary.
         const question = `Can SAVE10 be redeemed twice? ${S([
-          { tool: "bash", args: { command: "sleep 1" } },
+          { tool: "bash", args: { command: heldCall(world.workspace) } },
           { text: "I tried GET /cart twice." },
           // Its answer to bit's one end_attempt reminder (bug-forge C3): it does not call it,
           // so the summary is asked of it as before — bit's fallback.
@@ -1081,6 +1132,7 @@ describe.skipIf(!hasPi)(
         expect(started.instanceId).toBe(PI);
         const first = started.attemptId;
         await observe(world, first, "negative");
+        releaseCall(world.workspace);
 
         const settled = await until(
           () => attemptsOf(world, intentId),
@@ -1217,7 +1269,7 @@ describe.skipIf(!hasPi)(
         const intentId = await seed(
           world,
           `Is the export capped? ${S([
-            { tool: "bash", args: { command: "sleep 1" } },
+            { tool: "bash", args: { command: heldCall(world.workspace) } },
             { text: "Looked." },
             { text: "summary" },
           ])}`,
@@ -1232,6 +1284,7 @@ describe.skipIf(!hasPi)(
           ),
         );
         await observe(world, started.attemptId, "inconclusive");
+        releaseCall(world.workspace);
         const intent = await until(
           () => intentOf(world, intentId),
           (row) => row?.status === "completed_inconclusive",
@@ -1336,11 +1389,11 @@ describe.skipIf(!hasPi)(
     test("on Pi: a Pi steer the model reads at its next step, recorded once the harness took it", async () => {
       const world = await newWorld({});
       try {
-        // A bash call long enough to steer into, then a reply; the steer lands after the call.
+        // A bash call held open to steer into, then a reply; the steer lands after the call.
         const intentId = await seed(
           world,
           `Can a refund be issued twice? ${S([
-            { tool: "bash", args: { command: "sleep 2" } },
+            { tool: "bash", args: { command: heldCall(world.workspace) } },
             { text: "Done after the steer." },
             { text: "summary" },
           ])}`,
@@ -1385,6 +1438,7 @@ describe.skipIf(!hasPi)(
         expect(again._tag).toBe("Failure");
         if (again._tag === "Failure")
           expect(again.failure.reason).toBe("already_steered");
+        releaseCall(world.workspace);
         // The model saw it as bit's words, at the step after the running call.
         await until(
           async () => requestsWith("STEER-PI").length,
@@ -1754,7 +1808,7 @@ describe.skipIf(!hasPi)(
         const intentId = await seed(
           world,
           `Can a refund be issued twice? ${S([
-            { tool: "bash", args: { command: "sleep 2" } },
+            { tool: "bash", args: { command: heldCall(world.workspace) } },
             { text: "Done after the message." },
             { text: "summary" },
           ])}`,
@@ -1791,6 +1845,7 @@ describe.skipIf(!hasPi)(
             each.critical,
           ]),
         ).toEqual([["GOALMSG-PI: read only, please.", SESSION_ID, false]]);
+        releaseCall(world.workspace);
         await until(
           async () => requestsWith("GOALMSG-PI").length,
           (count) => count > 0,
@@ -2247,7 +2302,11 @@ describe.skipIf(!hasPi)(
     const stopWhileRunning = async (options: {
       readonly forceSurvives?: "pi";
     }) => {
-      const world = await newWorld({ hangOnEnd: "pi", ...options });
+      const world = await newWorld({
+        hangOnEnd: "pi",
+        askTimeout: "2 seconds",
+        ...options,
+      });
       try {
         const intentId = await seed(
           world,
@@ -2303,7 +2362,7 @@ describe.skipIf(!hasPi)(
           (result) =>
             result._tag === "Success" ||
             result.failure.reason !== "target_at_capacity",
-          // The supervisor's bounded end (5 s here), then its force stop.
+          // The supervisor's bounded end (2 s here), then its force stop.
           options.forceSurvives === undefined ? 20_000 : 9_000,
         ).catch(() => undefined);
         return { next, goneAtAccept, pid: pid ?? 0 };
@@ -2461,7 +2520,7 @@ describe.skipIf(!hasPi)(
           world,
           `Is the cart bound? ${S([
             { tool: "bit_read_task", args: {} },
-            { tool: "bash", args: { command: "sleep 4" } },
+            { tool: "bash", args: { command: heldCall(world.workspace) } },
             { text: FINAL },
           ])}`,
           [],
@@ -2476,7 +2535,7 @@ describe.skipIf(!hasPi)(
           async () => callsOf(from, started.attemptId),
           (calls) => calls.includes("read_task"),
         );
-        // In its sleep: the bash call has been narrated after read_task.
+        // In its held call: the bash call has been narrated after read_task.
         const actions = await until(
           async () =>
             (
@@ -2500,6 +2559,7 @@ describe.skipIf(!hasPi)(
         );
         expect(summary?.lastTool).toBe("bash");
         expect(summary?.calls).toBeGreaterThanOrEqual(2);
+        releaseCall(world.workspace);
         await until(
           () => attemptsOf(world, intentId),
           (rows) => rows[0]?.status !== "running",
@@ -2884,7 +2944,7 @@ describe.skipIf(!hasPi)(
         const intentId = await seed(
           world,
           `Can a refund be issued twice? ${S([
-            { tool: "bash", args: { command: "sleep 4" } },
+            { tool: "bash", args: { command: heldCall(world.workspace) } },
             { text: "Done." },
             { text: "summary" },
           ])}`,
@@ -2932,6 +2992,8 @@ describe.skipIf(!hasPi)(
           () => attemptsOf(world, intentId),
           (each) => each.length === 2,
         );
+        // Worker 2 runs the same script, and need not wait in it.
+        releaseCall(world.workspace);
         const stoppedRow = rows[0];
         expect(stoppedRow?.status).toBe("interrupted");
         expect(stoppedRow?.stopped_by).toBe("planner");
@@ -3080,7 +3142,7 @@ describe.skipIf(!hasPi)("the wind-down on each harness (slice 6d)", () => {
       const intentId = await seed(
         world,
         `Can a voucher be applied twice? ${S([
-          { tool: "bash", args: { command: "sleep 3" } },
+          { tool: "bash", args: { command: heldCall(world.workspace) } },
           { text: "WOUND-PI: tried POST /voucher twice; next, two sessions." },
         ])}`,
         [
@@ -3107,6 +3169,7 @@ describe.skipIf(!hasPi)("the wind-down on each harness (slice 6d)", () => {
             call.startsWith("steer:pi:") && call.includes("wind-down-request"),
         ),
       ).toBe(true);
+      releaseCall(world.workspace);
       // Pi takes it after the running bash returns, in the same session.
       await until(
         async () => requestsWith("The operator paused this goal").length,
