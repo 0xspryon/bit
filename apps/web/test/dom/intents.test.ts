@@ -1008,6 +1008,47 @@ describe("fix round 1", () => {
     );
   });
 
+  test("a refused Resume or Reject is said beside the buttons, not in what scrolls; only the target's limit leads to its setting (round runlimit)", async () => {
+    const { app, fake } = await openIntents([
+      intentView({
+        intentId: "i-1",
+        status: "open",
+        chain: [worker("default", "a")],
+        attemptList: [attempt({ chainIndex: 0 })],
+      }),
+    ]);
+    fake.onResumeIntent = () =>
+      refused(
+        new RunRefused({ reason: "target_at_capacity", detail: "Full." }),
+      );
+    const alert = (): Element | null =>
+      document.querySelector('[role="dialog"] [role="alert"]');
+    const submit = async (): Promise<void> => {
+      document
+        .querySelector<HTMLFormElement>("#intent-dialog-form")
+        ?.requestSubmit();
+      for (let index = 0; index < 4; index += 1) await settle();
+    };
+    const from = app.intents[0]?.attemptList[0]?.attemptId ?? "";
+    app.openIntentDialog({ kind: "resume", intentId: "i-1", attemptId: from });
+    await settle();
+    await submit();
+    expect(text(alert() ?? undefined)).toBe(
+      "Full. Raise it in Target settings › Goal defaults",
+    );
+    expect(alert()?.closest(".body") ?? null).toBeNull();
+    app.closeIntentDialog();
+    // The browser's own refusal, with nothing sent.
+    app.openIntentDialog({ kind: "reject", intentId: "i-1" });
+    await settle();
+    app.intentDialogText = "no";
+    await settle();
+    await submit();
+    expect(text(alert() ?? undefined)).toContain("Say what exactly");
+    expect(alert()?.querySelector("a") ?? null).toBeNull();
+    expect(alert()?.closest(".body") ?? null).toBeNull();
+  });
+
   test("the Resume dialog marks the stopped worker 'again' when it was the last, and defaults to it", async () => {
     const { app } = await openIntents([
       intentView({

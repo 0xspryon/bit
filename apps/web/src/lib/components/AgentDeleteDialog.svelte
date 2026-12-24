@@ -53,6 +53,7 @@
     onclose={close}
     width={600}
     maxHeight={720}
+    refusal={plan === undefined ? "" : folderState.planDetail}
   >
     {#snippet heading()}
       <h2 class="title">
@@ -147,9 +148,6 @@
               to load it again.
             </li>
           </ul>
-          {#if folderState.planDetail !== ""}
-            <p class="text error" role="alert">{folderState.planDetail}</p>
-          {/if}
         {/if}
       {/if}
     {/snippet}
@@ -212,9 +210,6 @@
     margin: 0 0 14px;
     color: var(--text-muted);
     font: 400 13px/21px var(--font-sans);
-  }
-  .text.error {
-    color: var(--state-fg-danger);
   }
   .mono {
     font-family: var(--font-mono);
