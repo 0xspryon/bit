@@ -494,9 +494,7 @@
   {:else}
     {#if app.intentRunOrder !== undefined && paged.rows.some((intent) => intent.runsNext !== undefined)}
       <!-- Once, above the rows that say their places (round intentorder). -->
-      <div class="run-order">
-        <IntentRunOrder order={app.intentRunOrder} />
-      </div>
+      <IntentRunOrder order={app.intentRunOrder} />
     {/if}
     <div class="scroller">
       <table class="table">
@@ -934,9 +932,6 @@
 
   /* H4's table: grid columns 1fr · 200 · 72 (84 here) · 56 (92 with A20's page link), rows at least 58px. */
   /* The table scrolls under its header row; the footer stays at the tab's foot (H4). */
-  .run-order {
-    margin-block: 10px;
-  }
   .scroller {
     flex: 1;
     min-height: 0;
