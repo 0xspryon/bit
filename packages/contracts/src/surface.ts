@@ -275,10 +275,19 @@ export interface SurfaceNodeStep {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const LONG_HEX = /^[0-9a-f]{16,}$/iu;
 const NUMBER = /^\d+$/u;
+/** 26 Crockford base-32 characters — no I, L, O or U — whose first is 0–7, in any case. */
+const ULID = /^[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$/u;
 
-/** A path segment that reads as an id: a number, a UUID, or a long hex string. */
+/**
+ * A path segment that reads as an id: a number, a UUID, a ULID, or a long hex string. An id
+ * with a prefix (`ex_2625c5ee236e`) is not one here: it reads like any other word, and the
+ * butler merges those (round graphids). Migration 0038 keeps its own frozen copy.
+ */
 export const isIdSegment = (segment: string): boolean =>
-  NUMBER.test(segment) || UUID.test(segment) || LONG_HEX.test(segment);
+  NUMBER.test(segment) ||
+  UUID.test(segment) ||
+  ULID.test(segment) ||
+  LONG_HEX.test(segment);
 
 /** What stands for an id-like part wherever the inference finds one. */
 const INFERRED_TEMPLATE = "{id}";
@@ -394,7 +403,7 @@ export const SurfaceNodeView = Schema.Struct({
   /** Whether it stands for several path segments (`{id}`, `{name}`). */
   template: Schema.Boolean,
   /**
-   * Whether this is the template id-like segments (a number, a UUID, long hex) recorded
+   * Whether this is the template id-like segments (a number, a UUID, a ULID, long hex) recorded
    * under its parent land in. It means that and nothing else, and at most one node under a
    * parent has it.
    *

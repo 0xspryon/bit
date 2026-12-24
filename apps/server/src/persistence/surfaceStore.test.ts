@@ -514,6 +514,14 @@ describe("the one inference: id-like path segments", () => {
     expect(isIdSegment("0b8f2d3c-1e2a-4b5c-9d8e-7f6a5b4c3d2e")).toBe(true);
     expect(isIdSegment("5f2b9c0e1d3a4f6b")).toBe(true);
     expect(isIdSegment("v1")).toBe(false);
+    // A ULID, in either case (round graphids); not one letter it has none of, one that
+    // starts past 7, or one a character short — and never a prefixed id.
+    expect(isIdSegment("01ARZ3NDEKTSV4RRFFQ69G5FAV")).toBe(true);
+    expect(isIdSegment("01arz3ndektsv4rrffq69g5fav")).toBe(true);
+    expect(isIdSegment("01ARZ3NDEKTSV4RRFFQ69G5FAU")).toBe(false);
+    expect(isIdSegment("81ARZ3NDEKTSV4RRFFQ69G5FAV")).toBe(false);
+    expect(isIdSegment("01ARZ3NDEKTSV4RRFFQ69G5FA")).toBe(false);
+    expect(isIdSegment("ex_2625c5ee236e")).toBe(false);
     expect(isIdSegment("orders")).toBe(false);
     expect(isIdSegment("beef")).toBe(false);
     expect(
