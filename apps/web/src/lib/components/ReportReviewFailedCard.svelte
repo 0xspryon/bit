@@ -24,11 +24,14 @@
     app,
     report,
     worker = "the worker",
+    page = false,
   }: {
     app: App;
     report: ReportReviewFailedView;
     /** "Worker 1": who the report goes back to on Return. */
     worker?: string;
+    /** On the intent's own page (A20): the page's width. */
+    page?: boolean;
   } = $props();
 
   let returning = $state(false);
@@ -39,7 +42,7 @@
 </script>
 
 <section
-  class="report-card"
+  class={["report-card", { page }]}
   data-report={report.reportId}
   data-failure={report.failureKind}
   aria-label="Report review failed"
@@ -164,6 +167,9 @@
     border: 1px solid var(--state-border-warning);
     border-radius: 6px;
     background: var(--bg-base);
+  }
+  .page {
+    max-width: none;
   }
   .head {
     display: flex;

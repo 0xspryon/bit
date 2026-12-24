@@ -10,12 +10,15 @@
   let {
     title,
     count,
+    note,
     end,
     children,
     ...rest
   }: {
     title: string;
     count?: number | undefined;
+    /** A few words beside the heading: how the block is ordered, where it came from. */
+    note?: string | undefined;
     end?: Snippet | undefined;
     children: Snippet;
   } & Omit<HTMLAttributes<HTMLElement>, "title" | "children"> &
@@ -26,7 +29,7 @@
   <div class="head">
     <h3>
       {title}{#if count !== undefined}{" "}<span class="count">{count}</span
-        >{/if}
+        >{/if}{#if note !== undefined}{" "}<span class="note">{note}</span>{/if}
     </h3>
     {@render end?.()}
   </div>
@@ -60,5 +63,11 @@
     color: var(--text-faint);
     font: 400 12px/16px var(--font-mono);
     letter-spacing: 0;
+  }
+  .note {
+    color: var(--text-muted);
+    font: 400 12px/16px var(--font-sans);
+    letter-spacing: 0;
+    text-transform: none;
   }
 </style>

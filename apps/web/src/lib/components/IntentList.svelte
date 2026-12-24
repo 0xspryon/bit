@@ -29,29 +29,24 @@
   } from "@bit/contracts";
 
   import Button from "./Button.svelte";
+  import IntentActionIcon from "./IntentActionIcon.svelte";
+  import IntentAsides from "./IntentAsides.svelte";
   import IntentDetails from "./IntentDetails.svelte";
   import IntentDialogs from "./IntentDialogs.svelte";
   import IntentStatusMark from "./IntentStatusMark.svelte";
   import MenuButton, { type MenuItem } from "./MenuButton.svelte";
+  import OpenAsPage from "./OpenAsPage.svelte";
   import {
     INTENT_STATUS_FILTER,
     anchorShort,
     dimensionShort,
-    intentActionLabel,
     intentFilterLabel,
     intentActions,
     pageOf,
-    resumableAttempt,
-    resumeWorkerIndex,
-    startedAutomatically,
-    hasUnknownOutcome,
     withReason,
-    intentKindAside,
     intentKindChip,
     sideQuestMark,
     intentKindStatusLabel,
-    parkedRowWords,
-    PARKED_NO_START,
     intentNotConfirmed,
     type IntentAction,
   } from "../goalFormat";
@@ -59,36 +54,26 @@
     IconAngleDown,
     IconAngleLeft,
     IconAngleRight,
-    IconCheck,
-    IconClose,
     IconEllipsisH,
-    IconExternal,
     IconFilter,
-    IconPlay,
     IconPlus,
-    IconRobot,
     IconSearch,
-    IconStop,
-    IconUndo,
   } from "../icons";
-  import { applyPlace } from "../place";
-  import { reportRowWords, reviewFailedRowWords } from "../reportsText";
+  import {
+    actOnIntent,
+    focusAfterStop,
+    intentActs,
+    intentPlace,
+  } from "../intentActs.svelte";
   import { ATTEMPT_FOCUS_MS, type App } from "../app.svelte";
 
   let { app }: { app: App } = $props();
 
   /** The page sizes the footer offers (H4). */
   const PAGE_SIZES = [25, 50, 100] as const;
-  let pageSize = $state<number>(25);
-  let page = $state(0);
 
-  /** Approve or Reopen, then focus back on the row's menu (M1). */
-  const move = async (
-    intentId: string,
-    kind: "approve" | "reopen",
-  ): Promise<void> => {
-    await app.moveIntent(intentId, kind);
-    await tick();
+  /** After Approve or Reopen, focus is back on the row's menu (M1). */
+  const focusRow = (intentId: string): void => {
     const row = document.querySelector<HTMLElement>(
       `tr[data-intent="${CSS.escape(intentId)}"]`,
     );
@@ -98,36 +83,15 @@
     )?.focus();
   };
 
-  /**
-   * After Stop worker… (fix 2, L-1): the control that was pressed is gone with the stop, so
-   * once the list shows the intent no longer claimed, focus goes to the stopped attempt's
-   * ⋯ menu when its details are open — the menu that now offers Resume in another worker…
-   * (H4g) — else to its row's menu; never the page.
-   */
-  $effect(() => {
-    const want = app.stopFocus;
-    if (want === null) return;
-    if (Date.now() - want.at > ATTEMPT_FOCUS_MS) {
-      app.stopFocus = null;
-      return;
-    }
-    const intent = app.intents.find((each) => each.intentId === want.intentId);
-    if (intent === undefined || intent.status === "claimed") return;
-    void tick().then(() => {
-      const details = document.getElementById(
-        `intent-details-${want.intentId}`,
-      );
-      const row = document.querySelector<HTMLElement>(
-        `tr[data-intent="${CSS.escape(want.intentId)}"]`,
-      );
-      const target =
-        details?.querySelector<HTMLElement>("li.attempt .attempt-menu") ??
-        row?.querySelector<HTMLElement>(".row-menu");
-      if (target === null || target === undefined) return;
-      target.focus();
-      if (app.stopFocus === want) app.stopFocus = null;
-    });
-  });
+  focusAfterStop(
+    () => app,
+    (intentId) => ({
+      attempts: document.getElementById(`intent-details-${intentId}`),
+      fallback: document.querySelector<HTMLElement>(
+        `tr[data-intent="${CSS.escape(intentId)}"] .row-menu`,
+      ),
+    }),
+  );
 
   /**
    * An intent opened from elsewhere — Overview's Recent intent changes (slice 5b), an asset's
@@ -154,24 +118,34 @@
       return;
     }
     if (!app.intents.some((each) => each.intentId === want.intentId)) return;
-    untrack(() => {
-      // Its row must be on the page: a filter that hides it is lifted, and the page moves.
-      if (!filtered.some((each) => each.intentId === want.intentId)) {
-        app.intentStatusFilter = "all";
-        app.intentSearch = "";
+    // Its row must be on the page: a filter that hides it is lifted, and the page moves. Not
+    // for one whose own page was just left (A20): the tab comes back as it was.
+    if (
+      untrack(() => !filtered.some((each) => each.intentId === want.intentId))
+    ) {
+      if (want.left === true) {
+        void tick().then(() => {
+          document.getElementById("intents-heading")?.focus();
+          if (app.intentShown === want) app.intentShown = null;
+        });
+        return;
       }
-    });
+      app.intentStatusFilter = "all";
+      app.intentSearch = "";
+    }
     const at = untrack(() =>
       filtered.findIndex((each) => each.intentId === want.intentId),
     );
-    if (at >= 0) page = Math.floor(at / pageSize);
+    if (at >= 0) app.intentListPage = Math.floor(at / app.intentListPageSize);
     void tick().then(() => {
       const row = document.querySelector<HTMLElement>(
         `tr[data-intent="${CSS.escape(want.intentId)}"]`,
       );
       const button = row?.querySelector<HTMLElement>("button.expand");
       if (button === null || button === undefined) return;
-      row?.scrollIntoView?.({ block: "start" });
+      row?.scrollIntoView?.({
+        block: want.left === true ? "center" : "start",
+      });
       button.focus();
       if (want.observationId !== undefined) {
         showObservation(want, want.observationId);
@@ -237,54 +211,6 @@
     app.intentShown = null;
   };
 
-  /** What a row action does (H4e): approve and reopen move it; the rest open a dialog. */
-  const act = async (intent: IntentView, action: IntentAction) => {
-    switch (action) {
-      case "approve":
-        return move(intent.intentId, "approve");
-      case "reopen":
-        return move(intent.intentId, "reopen");
-      case "run":
-        app.chooseRun(intent.intentId);
-        return;
-      case "resume": {
-        const from = resumableAttempt(intent);
-        if (from !== undefined)
-          app.openIntentDialog({
-            kind: "resume",
-            intentId: intent.intentId,
-            attemptId: from.attemptId,
-          });
-        return;
-      }
-      case "reject":
-        app.openIntentDialog({ kind: "reject", intentId: intent.intentId });
-        return;
-      case "suggest":
-        app.openIntentDialog({ kind: "suggest", intentId: intent.intentId });
-        return;
-      case "open_worker":
-        // Its running attempt's transcript page: the worker's conversation, read-only.
-        if (intent.claimedByAttemptId !== null)
-          void applyPlace(app, {
-            kind: "attempt",
-            targetId: app.viewTargetId,
-            attemptId: intent.claimedByAttemptId,
-            goalId: app.openGoalId,
-            intentId: intent.intentId,
-          });
-        return;
-      case "stop":
-        if (intent.claimedByAttemptId !== null)
-          app.openIntentDialog({
-            kind: "stop",
-            intentId: intent.intentId,
-            attemptId: intent.claimedByAttemptId,
-          });
-        return;
-    }
-  };
-
   let goal = $derived(app.openGoalView);
   /** The rows the filter and the search leave, in the server's order. */
   let filtered = $derived(
@@ -308,7 +234,9 @@
       );
     }),
   );
-  let paged = $derived(pageOf(filtered, page, pageSize));
+  let paged = $derived(
+    pageOf(filtered, app.intentListPage, app.intentListPageSize),
+  );
   // Open, running or paused: a paused goal takes new intents too (bug-forge 5).
   let goalActive = $derived(goal !== undefined && goalIsOpen(goal.status));
   /** The dimensions the open goal's observations left untested, flattened for a `<select>`. */
@@ -322,15 +250,6 @@
       })),
     ),
   );
-
-  /** Whether startup recovery reconciled this intent's newest attempt (M1). */
-  const reconciled = (intent: IntentView): boolean => {
-    const newest = intent.attemptList.at(-1)?.attemptId;
-    return (
-      newest !== undefined &&
-      app.liveRecoveries.some((recovery) => recovery.attemptId === newest)
-    );
-  };
 
   /**
    * A dimension an intent addresses, in the worker's words (bug-forge C1 fix 1, L5): the
@@ -384,7 +303,7 @@
         type="search"
         placeholder="Search intents"
         bind:value={app.intentSearch}
-        oninput={() => (page = 0)}
+        oninput={() => (app.intentListPage = 0)}
       />
     </label>
     <MenuButton
@@ -395,7 +314,7 @@
       items={filterItems}
       onpick={(id) => {
         app.intentStatusFilter = id === "all" ? "all" : (id as IntentStatus);
-        page = 0;
+        app.intentListPage = 0;
       }}
     >
       {#snippet trigger()}
@@ -580,14 +499,7 @@
         <tbody>
           {#each paged.rows as intent (intent.intentId)}
             {@const open = app.intentExpanded === intent.intentId}
-            {@const resumable = resumableAttempt(intent)}
-            {@const actions = intentActions(
-              intent.status,
-              goal?.status === "running",
-              goal !== undefined &&
-                (goal.status === "running" || goal.status === "paused"),
-              resumable !== undefined,
-            )}
+            {@const actions = intentActs(app, intent)}
             <tr
               class={[
                 "row",
@@ -685,139 +597,34 @@
                   notConfirmed={intentNotConfirmed(intent)}
                   parked={intent.parked !== undefined}
                 />
-                {#if intent.parked !== undefined}
-                  <!-- Its worker is parked on a report (findings loop F6c): what it
-                       waits for. It wraps, as the kind's result does. -->
-                  <span class="aside wraps" data-parked={intent.parked.with}
-                    >{parkedRowWords(intent.parked, goal?.status)}</span
-                  >
-                {/if}
-                {#if intentKindAside(intent) !== undefined}
-                  <!-- How strong the result is: "markers absent · 2 workers". It wraps
-                       rather than being cut (F5 review 1, N1): at 1280 px "precondition
-                       unreachable · 1 worker" lost its worker count to the ellipsis. -->
-                  <span
-                    class="aside wraps"
-                    data-kind-result
-                    title={intentKindAside(intent)}
-                    >{intentKindAside(intent)}</span
-                  >
-                {/if}
-                {#if hasUnknownOutcome(intent)}
-                  <!-- Its newest attempt's outcome is unknown (bug-forge C1 fix 1, M1):
-                       an open intent that is not simply open. -->
-                  <span class="aside warn">outcome unknown · last attempt</span>
-                {:else if reconciled(intent)}
-                  <span class="aside">reconciled after a restart</span>
-                {/if}
-                {#if (intent.triagePending ?? []).some((claim) => claim.status === "pending")}
-                  <!-- A positive of it could not be checked (findings loop F4, A9b K1b):
-                       it waits for you, and nothing else moves it. -->
-                  <span class="aside warn" data-triage-pending
-                    >triage pending · waiting for you</span
-                  >
-                {:else if (intent.triagePending ?? []).length > 0}
-                  <span class="aside">waiting for the triager</span>
-                {/if}
-                {#if (intent.reportsWaiting ?? []).length > 0}
-                  <!-- A report of it whose review failed (findings loop F6b-1, A9b K3c): it
-                       waits for your Re-run, Accept or Return. -->
-                  {@const failed = (intent.reportsWaiting ?? [])[0]}
-                  <span class="aside warn" data-report-waiting
-                    >{failed?.stage === "triage"
-                      ? "triage failed"
-                      : "review failed"}{failed === undefined
-                      ? ""
-                      : ` · ${reviewFailedRowWords(failed)}`} · waiting for you</span
-                  >
-                {:else if reportRowWords( intent.reports, intent.attemptList.some((attempt) => attempt.status === "running") ) !== undefined}
-                  <!-- Where its newest report stands (findings loop F6b-2, A9b K3, K3b): a
-                       quiet state, nothing asked of anyone. -->
-                  <span class="aside" data-report-state
-                    >{reportRowWords(
-                      intent.reports,
-                      intent.attemptList.some(
-                        (attempt) => attempt.status === "running",
-                      ),
-                    )}</span
-                  >
-                {/if}
-                {#if intent.status === "claimed" && startedAutomatically(intent)}
-                  <span class="aside">started automatically</span>
-                {/if}
-                {#if intent.status === "open" && intent.waiting !== undefined}
-                  <span class="aside">
-                    waiting: {intent.waiting === "target_at_capacity"
-                      ? "target at capacity"
-                      : "goal at capacity"}
-                  </span>
-                {/if}
-                {#if intent.status === "open" && intent.pausedForYou === true}
-                  <span class="aside">paused — Run this intent to start it</span
-                  >
-                {/if}
+                <IntentAsides {app} {intent} />
               </td>
               <td class="num">{intent.attempts}</td>
               <td class="actions-cell">
-                {#if actions.length > 0}
-                  <MenuButton
-                    label="Intent actions"
-                    title={`Intent actions: ${intent.question}`}
-                    triggerClass="row-menu"
-                    align="end"
-                    width={240}
-                    items={[
-                      ...actions.map((action) => ({
-                        id: action,
-                        label: intentActionLabel(
-                          action,
-                          resumeWorkerIndex(intent, resumable),
-                          intent.status,
-                        ),
-                      })),
-                      // Parked (findings loop F6c §8): Run is shown, off, with why — a
-                      // second worker would work the same claim twice.
-                      ...(intent.parked !== undefined &&
-                      goal?.status === "running"
-                        ? [
-                            {
-                              id: "run",
-                              label: intentActionLabel("run"),
-                              disabled: true,
-                              hint: PARKED_NO_START,
-                              title: PARKED_NO_START,
-                            },
-                          ]
-                        : []),
-                    ]}
-                    onpick={(id) => void act(intent, id as IntentAction)}
-                  >
-                    {#snippet trigger()}
-                      <IconEllipsisH width="15" height="15" />
-                    {/snippet}
-                    {#snippet icon(item)}
-                      {#if item.id === "approve"}<IconCheck
-                          width="12"
-                          height="12"
-                        />{:else if item.id === "reject"}<IconClose
-                          width="11"
-                          height="11"
-                        />{:else if item.id === "suggest"}<IconRobot
-                          width="12"
-                          height="12"
-                        />{:else if item.id === "run" || item.id === "resume"}<IconPlay
-                          width="10"
-                          height="10"
-                        />{:else if item.id === "open_worker"}<IconExternal
-                          width="11"
-                          height="11"
-                        />{:else if item.id === "stop"}<IconStop
-                          width="10"
-                          height="10"
-                        />{:else}<IconUndo width="11" height="11" />{/if}
-                    {/snippet}
-                  </MenuButton>
-                {/if}
+                <div class="cell-actions">
+                  <OpenAsPage {app} place={intentPlace(app, intent.intentId)} />
+                  {#if actions.length > 0}
+                    <MenuButton
+                      label="Intent actions"
+                      title={`Intent actions: ${intent.question}`}
+                      triggerClass="row-menu"
+                      align="end"
+                      width={240}
+                      items={actions}
+                      onpick={(id) =>
+                        void actOnIntent(app, intent, id as IntentAction, () =>
+                          focusRow(intent.intentId),
+                        )}
+                    >
+                      {#snippet trigger()}
+                        <IconEllipsisH width="15" height="15" />
+                      {/snippet}
+                      {#snippet icon(item)}
+                        <IntentActionIcon action={item.id as IntentAction} />
+                      {/snippet}
+                    </MenuButton>
+                  {/if}
+                </div>
               </td>
             </tr>
             {#if open}
@@ -858,15 +665,15 @@
         items={PAGE_SIZES.map((size) => ({
           id: String(size),
           label: String(size),
-          current: size === pageSize,
+          current: size === app.intentListPageSize,
         }))}
         onpick={(id) => {
-          pageSize = Number(id);
-          page = 0;
+          app.intentListPageSize = Number(id);
+          app.intentListPage = 0;
         }}
       >
         {#snippet trigger()}
-          <span>{pageSize}</span>
+          <span>{app.intentListPageSize}</span>
           <IconAngleDown width="10" height="10" aria-hidden="true" />
         {/snippet}
       </MenuButton>
@@ -876,7 +683,7 @@
           class="page-step"
           aria-label="Previous page"
           disabled={paged.page === 0}
-          onclick={() => (page = paged.page - 1)}
+          onclick={() => (app.intentListPage = paged.page - 1)}
           ><IconAngleLeft width="12" height="12" /></button
         >
         {#each Array.from({ length: paged.pages }, (_, index) => index) as index (index)}
@@ -885,7 +692,7 @@
             class={["page-number", index === paged.page && "current"]}
             aria-current={index === paged.page ? "page" : undefined}
             aria-label="Page {index + 1}"
-            onclick={() => (page = index)}>{index + 1}</button
+            onclick={() => (app.intentListPage = index)}>{index + 1}</button
           >
         {/each}
         <button
@@ -893,7 +700,7 @@
           class="page-step"
           aria-label="Next page"
           disabled={paged.page >= paged.pages - 1}
-          onclick={() => (page = paged.page + 1)}
+          onclick={() => (app.intentListPage = paged.page + 1)}
           ><IconAngleRight width="12" height="12" /></button
         >
       </nav>
@@ -961,8 +768,9 @@
     display: flex;
     align-items: center;
     gap: 8px;
+    flex: 0 1 300px;
     box-sizing: border-box;
-    width: 300px;
+    min-width: 0;
     height: 32px;
     padding: 0 10px;
     border: 1px solid var(--border-base);
@@ -984,6 +792,10 @@
   }
   .search input::placeholder {
     color: var(--text-faint);
+  }
+  .toolbar :global(button) {
+    flex: none;
+    white-space: nowrap;
   }
   .toolbar :global(.status-filter) {
     display: inline-flex;
@@ -1102,7 +914,7 @@
     gap: 8px;
   }
 
-  /* H4's table: grid columns 1fr · 200 · 72 (84 here) · 56, rows at least 58px. */
+  /* H4's table: grid columns 1fr · 200 · 72 (84 here) · 56 (92 with A20's page link), rows at least 58px. */
   /* The table scrolls under its header row; the footer stays at the tab's foot (H4). */
   .scroller {
     flex: 1;
@@ -1132,7 +944,7 @@
     width: 84px;
   }
   .col-actions {
-    width: 56px;
+    width: 92px;
   }
   thead th {
     height: 32px;
@@ -1301,24 +1113,6 @@
   .status-cell {
     padding: 0 12px;
   }
-  .aside {
-    display: block;
-    margin-top: 2px;
-    overflow: hidden;
-    color: var(--text-faint);
-    font: 400 11px/15px var(--font-sans);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .aside.warn {
-    color: var(--state-fg-warning);
-  }
-  /* A result's strength is read whole: two lines fit the row's height. */
-  .aside.wraps {
-    overflow: visible;
-    text-overflow: clip;
-    white-space: normal;
-  }
   .num {
     padding: 0 12px;
     color: var(--text-muted);
@@ -1326,7 +1120,26 @@
   }
   .actions-cell {
     padding: 0 8px 0 12px;
-    text-align: right;
+  }
+  /* A tablet with the rail open: the question gets back what the page link took. */
+  @media (max-width: 900px) {
+    .col-status {
+      width: 160px;
+    }
+    .col-actions {
+      width: 80px;
+    }
+    .actions-cell {
+      padding-left: 8px;
+    }
+  }
+  /* Open as page, then the menu, whose place is kept where a row has none. */
+  .cell-actions {
+    display: grid;
+    grid-template-columns: 26px 30px;
+    gap: 6px;
+    align-items: center;
+    justify-content: end;
   }
   .details-row > td {
     padding: 0;
