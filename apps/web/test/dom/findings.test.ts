@@ -14,6 +14,7 @@ import type {
 
 import { App, GOALS_REFRESH_MS } from "../../src/lib/app.svelte";
 import Sidebar from "../../src/lib/components/Sidebar.svelte";
+import TitleBar from "../../src/lib/components/TitleBar.svelte";
 import Finding from "../../src/lib/screens/Finding.svelte";
 import Findings from "../../src/lib/screens/Findings.svelte";
 import { pathOf, placeOf } from "../../src/lib/place";
@@ -132,8 +133,15 @@ const detail = (over: Partial<FindingDetailView> = {}): FindingDetailView => {
         text: "alice's token gets back account B's invoice",
         result: "observed",
         note: "req 5012",
+        requestIds: ["5012"],
       },
-      { kind: "absent", text: "a 403", result: null, note: null },
+      {
+        kind: "absent",
+        text: "a 403",
+        result: null,
+        note: null,
+        requestIds: [],
+      },
     ],
     attempts: [
       {
@@ -458,111 +466,360 @@ describe("the rail's Findings count (round findpage)", () => {
 });
 
 describe("a Finding page (A14)", () => {
-  test("the header: the claim, where it came from, the report behind the finding, confirmed from its attempt; Withdraw… and no Verify", async () => {
+  const hrefs = (selector: string): string[] =>
+    [...document.querySelectorAll<HTMLAnchorElement>(`${selector} a`)].map(
+      (each) =>
+        `${squash(each.textContent)} → ${each.getAttribute("href") ?? ""}`,
+    );
+  /** Mounts F-6 as `page` has it. */
+  const showing = (page: FindingDetailView, revisionAsked?: number) =>
+    showPage("F-6", revisionAsked, (fake) => {
+      fake.findingPages.set("F-6", page);
+    });
+
+  test("the header: the way back, the id, the claim, where it came from on one line, the report behind the finding, confirmed from its attempt; Withdraw… and no Verify", async () => {
     const { app } = await showPage("F-6");
     expect(pathOf(placeOf(app))).toBe("/t/acme-corp/findings/F-6");
+    expect(document.querySelector("header .back")?.getAttribute("href")).toBe(
+      "/t/acme-corp/findings",
+    );
+    expect(text("header .id")).toBe("F-6");
     expect(text("[data-part='claim-title']")).toBe(
       "Any signed-in customer can read another account's invoice by its id.",
     );
     expect(text(".from")).toBe(
       "Account isolation › Does GET /api/v2/invoices/{id} check the caller's account? · Revision 2 · history",
     );
-    expect(text("[data-part='report-state']")).toBe(
-      "Report is behind the finding · Written from revision 1, finding is at 2",
-    );
-    expect(text(".meta")).toContain("from Attempt 2");
-    expect(hasButton("Withdraw…")).toBe(true);
-    // Verification is v2; proofs arrived with F6b-2, in their own block.
-    expect(text("body")).not.toMatch(/verif|invalid/i);
-  });
-
-  test("claim, impact and limitations at the revision shown; markers with the confirming attempt's results", async () => {
-    await showPage("F-6");
-    expect(text("[aria-label='Claim']")).toBe(
-      "Claim at revision 2 Claim Any signed-in customer can read another account's invoice by its id. Impact Not written yet. Limitations Only issued invoices; drafts answer 404.",
-    );
-    expect(all(".marker")).toEqual([
-      "Present Declared: alice's token gets back account B's invoice Observed: req 5012",
-      "Absent Declared: a 403 No result reported",
+    // Cut with an ellipsis, so each says itself whole on hover.
+    expect(
+      [...document.querySelectorAll<HTMLElement>(".from [title]")].map(
+        (each) => each.title,
+      ),
+    ).toEqual([
+      "Account isolation",
+      "Does GET /api/v2/invoices/{id} check the caller's account?",
     ]);
-    expect(text("[aria-label='Markers'] .note")).toBe(
-      "Declared before testing · results from Attempt 2",
+    expect(text("[data-part='report-state']")).toBe(
+      "Report is behind the finding (written from revision 1, finding is at 2)",
+    );
+    expect(text("[data-part='confirmed']")).toMatch(/, from Attempt 2$/);
+    expect(hasButton("Withdraw…")).toBe(true);
+    // Verification is v2: no button, no "Never verified", nothing disabled in its place.
+    expect(text("body")).not.toMatch(/verif|invalid/i);
+    click(document.querySelector("header .back") as HTMLElement);
+    await settle();
+    expect(pathOf(placeOf(app))).toBe("/t/acme-corp/findings");
+  });
+
+  test("the title bar: Findings, the way back, then the finding's id; the list has neither", async () => {
+    const { app } = await open((fake) => {
+      fake.findingPages.set("F-6", detail());
+    });
+    mounted = mountInto(TitleBar, { app });
+    app.toSection("findings");
+    await settle();
+    expect(document.querySelector(".crumb-leaf")).toBeNull();
+    app.openFinding("F-6");
+    await settle();
+    expect(all(".crumb-plain, .crumb-leaf")).toEqual(["Findings", "F-6"]);
+    // With the rail hidden the section crumb is the switcher; the id is still the leaf.
+    app.drawerHidden = true;
+    await settle();
+    expect(all(".crumb-plain, .crumb-leaf")).toEqual(["F-6"]);
+    app.drawerHidden = false;
+    await settle();
+    click(button("Findings"));
+    await settle();
+    expect(pathOf(placeOf(app))).toBe("/t/acme-corp/findings");
+    expect(document.querySelector(".crumb-leaf")).toBeNull();
+  });
+
+  test("claim, impact and limitations at the revision shown; a text written since the report says so", async () => {
+    await showPage("F-6");
+    expect(text("[aria-label='Claim'] .count")).toBe("at revision 2");
+    expect(text("[data-part='field-claim']")).toBe(
+      "Claim Any signed-in customer can read another account's invoice by its id.",
+    );
+    expect(text("[data-part='field-impact']")).toBe("Impact Not written yet.");
+    expect(text("[data-part='field-limitations']")).toBe(
+      "Limitations Only issued invoices; drafts answer 404. Planner · revision 2 Added in revision 2 · not in the report",
     );
   });
 
-  test("the stored report, behind the finding; trace-back links to the goal, the intent, its attempts and observations of another, ended goal", async () => {
-    await showPage("F-6");
-    expect(text("[data-part='report'] .note")).toContain(
-      "Written from revision 1",
+  test("code in the claim is only what it marks as code, and the title drops the marks", async () => {
+    const page = detail();
+    const claim = "`GET /api/{id}` returns inv_8790 to `alice`.";
+    await showing({ ...page, shown: { ...page.shown, claim } });
+    expect(all("[data-part='field-claim'] code")).toEqual([
+      "GET /api/{id}",
+      "alice",
+    ]);
+    expect(text("[data-part='field-claim'] .prose")).toBe(
+      "GET /api/{id} returns inv_8790 to alice.",
     );
-    // With a space either side of the dot: live, a Svelte whitespace trim had glued the
-    // time to it ("09:10· behind").
-    expect(text("[data-part='report'] .note")).toMatch(
-      /\S · behind the finding, which is at revision 2$/,
+    expect(text("[data-part='claim-title']")).toBe(
+      "GET /api/{id} returns inv_8790 to alice.",
+    );
+  });
+
+  test("markers with the confirming attempt's results: ticked when it came out as the claim needs, the absent one when it was not seen", async () => {
+    const page = detail();
+    const marker = (
+      kind: "present" | "absent" | "negative_control",
+      result: "observed" | "not_observed" | "not_checked" | null,
+    ) => ({
+      kind,
+      text: "a 403",
+      result,
+      note: result === null ? null : "in 5012",
+      requestIds: ["5012", "5010"],
+    });
+    await showing({
+      ...page,
+      markers: [
+        marker("present", "observed"),
+        marker("present", "not_observed"),
+        marker("absent", "not_observed"),
+        marker("absent", "observed"),
+        marker("negative_control", "observed"),
+        marker("negative_control", "not_checked"),
+        marker("absent", null),
+      ],
+    });
+    expect(
+      [...document.querySelectorAll<HTMLElement>(".marker")].map(
+        (each) =>
+          `${squash(each.querySelector(".kind")?.textContent)}: ${squash(each.querySelector(".result")?.textContent)} ${each.querySelector(".tick svg") === null ? "-" : "✓"}`,
+      ),
+    ).toEqual([
+      // 5012 is said in the line; 5010 also shows it, by the report's own record.
+      "Present: Observed: in 5012 5010 ✓",
+      "Present: Not observed: in 5012 5010 -",
+      "Absent: Not observed: in 5012 5010 ✓",
+      "Absent: Observed: in 5012 5010 -",
+      "Negative control: Observed: in 5012 5010 ✓",
+      "Negative control: Not checked: in 5012 5010 -",
+      "Absent: No result reported 5012 5010 -",
+    ]);
+    expect(text(".marker .declared")).toBe("Declared: a 403");
+    expect(text("[aria-label='Markers'] .declared-note")).toBe(
+      "declared before testing · results from Attempt 2",
+    );
+  });
+
+  test("the report behind the finding: what the finding says now that it does not, and what is as it has it", async () => {
+    await showPage("F-6");
+    expect(text("[data-part='report'] .aside")).toBe(
+      "written from revision 1 · plain markdown",
+    );
+    expect(text("[data-part='behind'] .behind-title")).toBe(
+      "Report is behind the finding (written from revision 1, finding is at 2)",
+    );
+    expect(all("[data-part='changed']")).toEqual([
+      "+ Limitations: Only issued invoices; drafts answer 404.",
+    ]);
+    expect(text("[data-part='behind-foot']")).toMatch(
+      /^Revision 2 · .+ · Planner\. Nothing else changed: claim, impact, observations and requests are as the report has them\.$/,
     );
     expect(text(".report-text")).toBe(
       "## Any signed-in customer can read another account's invoice",
     );
-    const hrefs = [
-      ...document.querySelectorAll<HTMLAnchorElement>(
-        "[aria-label='Where it came from'] a",
-      ),
-    ].map(
-      (each) =>
-        `${squash(each.textContent)} → ${each.getAttribute("href") ?? ""}`,
+    unmount();
+    // Current: nothing to say.
+    const page = detail();
+    await showing({
+      ...page,
+      finding: {
+        ...page.finding,
+        report: { state: "current", sourceRevision: 2, needsOperator: false },
+      },
+      report: {
+        ...(page.report as NonNullable<FindingDetailView["report"]>),
+        sourceRevision: 2,
+      },
+    });
+    expect(document.querySelector("[data-part='behind']")).toBeNull();
+    expect(text("[data-part='report-state']")).toBe(
+      "Current, written from revision 2",
     );
-    expect(hrefs).toEqual([
+    unmount();
+    await showing({
+      ...page,
+      finding: {
+        ...page.finding,
+        report: { state: "none", sourceRevision: null, needsOperator: false },
+      },
+      report: null,
+    });
+    expect(text("[data-part='report']")).toBe("Report draft No report yet.");
+    expect(text("[data-part='report-state']")).toBe("No report yet");
+  });
+
+  test("where it came from: the finding intent with its attempts, observations and requests, and the intents it builds on, another goal's ended one said so", async () => {
+    await showPage("F-6");
+    expect(hrefs("[data-part='finding-intent']")).toEqual([
       "Account isolation → /t/acme-corp/goals/goal_1",
-      "Does GET /api/v2/invoices/{id} check the caller's account? → /t/acme-corp/goals/goal_1/intents?intent=int_6",
-      "Attempt 1 → /t/acme-corp/goals/goal_1/intents/int_6/attempts/att_a",
-      "Attempt 2 → /t/acme-corp/goals/goal_1/intents/int_6/attempts/att_b",
+      "Open intent → /t/acme-corp/goals/goal_1/intents?intent=int_6",
+      "Transcript → /t/acme-corp/goals/goal_1/intents/int_6/attempts/att_a",
+      "Transcript → /t/acme-corp/goals/goal_1/intents/int_6/attempts/att_b",
       "obs_1 → /t/acme-corp/goals/goal_1/intents?intent=int_6&observation=obs_1",
+    ]);
+    expect(all("[data-attempt]")).toEqual([
+      "Attempt 1 ? Inconclusive pi-main · glm-5.3 0 s Transcript",
+      "Attempt 2 + Positive claude-code · claude-haiku-5-5 confirmed it 0 s Transcript",
+    ]);
+    expect(text("[data-part='requests']")).toBe("Requests 5010 · 5012");
+    expect(hrefs("[data-part='built-on']")).toEqual([
+      "Invoices, first pass → /t/acme-corp/goals/goal_old",
+      "Open intent → /t/acme-corp/goals/goal_old/intents?intent=int_old",
       "obs_9 → /t/acme-corp/goals/goal_old/intents?intent=int_old&observation=obs_9",
     ]);
-    expect(text("[data-observation='obs_9']")).toContain(
-      "goal Invoices, first pass (ended)",
+    expect(text("[data-built-on='int_old'] .meta")).toMatch(
+      /^Invoices, first pass Goal ended .+ · completed · positive · linked by the finding intent · Open intent$/,
     );
-    expect(text("[aria-label='Where it came from']")).toContain("5010 · 5012");
+    expect(text("[data-observation='obs_9']")).toBe(
+      "obs_9 Drafts answer 404. · positive · the finding rests on it",
+    );
+    expect(text("[data-part='ended-goal-note']")).toMatch(
+      /^This goal ended on .+ \(completed · met\)\. .+ the finding does not depend on the goal still running\.$/,
+    );
+  });
+
+  test("a card says an update brought it in; a long list folds, never what the revision names or what is contested", async () => {
+    const page = detail();
+    const [card] = page.builtOn;
+    if (card === undefined) throw new Error("no card");
+    const [one] = card.observations;
+    if (one === undefined) throw new Error("no observation");
+    const named = { ...page.shown, observationIds: ["obs_1", "obs_9"] };
+    await showing({
+      ...page,
+      shown: named,
+      history: [named, revision(1)],
+      builtOn: [
+        { ...card, intentId: "int_c", linked: false, observations: [one] },
+        {
+          ...card,
+          observations: [
+            ...Array.from({ length: 7 }, (_, index) => ({
+              ...one,
+              observationId: `obs_2${String(index)}`,
+            })),
+            {
+              ...one,
+              observationId: "obs_30",
+              contested: {
+                reason: "No.",
+                decidedBy: "triager" as const,
+                requestIds: [],
+              },
+            },
+            one,
+          ],
+        },
+      ],
+    });
+    expect(text("[data-part='built-on'] > .label")).toBe(
+      "Intents it builds on",
+    );
+    expect(text("[data-built-on='int_c'] .meta")).toContain(
+      "linked at revision 2",
+    );
+    const ids = () => all("[data-built-on='int_old'] .obs");
+    expect(ids()).toEqual([
+      "obs_20",
+      "obs_21",
+      "obs_22",
+      "obs_23",
+      "obs_24",
+      "obs_30",
+      "obs_9",
+    ]);
+    // Said once for the goal, on its last card.
+    expect(all("[data-part='ended-goal-note']")).toHaveLength(1);
+    click(button("Show 2 more observations"));
+    await settle();
+    expect(ids()).toHaveLength(9);
+    expect(hasButton("Show 2 more observations")).toBe(false);
   });
 
   test("history, newest first, at the bottom; an old revision opens read-only with the way back", async () => {
     const { app } = await showPage("F-6");
     expect(all("[data-part='history'] .rev-row .rwhat")).toEqual([
       "Limitation from the draft-invoice observation. · changed limitations",
-      "Confirmed: its finding intent completed positive. Report written from this",
+      "Confirmed: its finding intent completed positive.",
     ]);
-    // The chip marks the revision the stored report came from, and only that one (n3).
-    expect(all("[data-part='report-source']")).toEqual([
+    // Each chip on its own revision, and only there (n3).
+    expect(all("[data-part='history'] .rev-row .chips")).toEqual([
+      "Current",
       "Report written from this",
     ]);
     // A live finding has no withdrawal line.
     expect(document.querySelector("[data-part='withdrawal-line']")).toBeNull();
-    expect(text("[data-part='history'] .caps")).toBe("History 2");
+    expect(text("[data-part='history'] .count")).toBe("2 revisions");
     expect(all("[data-part='history'] .rev-row .rby")).toEqual([
       "Planner · round rnd_2",
       "bit · its finding intent was confirmed",
     ]);
-    expect(all("[data-part='history'] .ropen")).toEqual(["Current", "Open"]);
-    const openOld = [
-      ...document.querySelectorAll<HTMLAnchorElement>(
-        "[data-part='history'] a",
-      ),
-    ].find((each) => squash(each.textContent) === "Open");
-    expect(openOld?.getAttribute("href")).toBe(
-      "/t/acme-corp/findings/F-6?revision=1",
+    expect(hrefs("[data-part='history']")).toEqual([
+      "Open → /t/acme-corp/findings/F-6?revision=1",
+    ]);
+    click(
+      document.querySelector("[data-part='history'] a") as HTMLAnchorElement,
     );
-    click(openOld as HTMLAnchorElement);
     await settle();
     expect(pathOf(placeOf(app))).toBe("/t/acme-corp/findings/F-6?revision=1");
-    expect(text("[data-part='old-revision']")).toBe(
-      "Viewing revision 1 of 2, read-only · Back to current",
+    expect(text("[data-part='old-revision']")).toMatch(
+      /^Viewing revision 1 \(read-only\) · Back to current .+ · bit · its finding intent was confirmed · the finding is now at revision 2$/,
     );
-    expect(text("[aria-label='Claim'] .caps")).toBe("Claim at revision 1");
-    expect(text("[aria-label='Claim']")).toContain(
+    expect(text(".from .rev")).toBe("Revision 1 of 2 · read-only");
+    expect(text("[aria-label='Claim'] .count")).toBe("at revision 1");
+    expect(text("[data-part='field-limitations']")).toBe(
       "Limitations Not written yet.",
     );
-    // Nothing is editable on an old revision.
+    // The report's state is said of the revision on the page.
+    expect(text("[data-part='report-state']")).toBe(
+      "Written from this revision",
+    );
+    expect(document.querySelector("[data-part='behind']")).toBeNull();
+    expect(hrefs("[data-part='history']")).toEqual([
+      "Open → /t/acme-corp/findings/F-6",
+    ]);
+    // Nothing is editable on an old revision: the way back stands where Withdraw… did.
     expect(hasButton("Withdraw…")).toBe(false);
+    expect(text(".actions")).toBe("Back to current");
+    click(document.querySelector(".actions a") as HTMLAnchorElement);
+    await settle();
+    expect(pathOf(placeOf(app))).toBe("/t/acme-corp/findings/F-6");
+    expect(hasButton("Withdraw…")).toBe(true);
+  });
+
+  test("a long history folds past twelve lines; the fold opens on a click, and is open when it holds the revision shown", async () => {
+    const page = detail();
+    const history = Array.from({ length: 15 }, (_, index) =>
+      revision(15 - index),
+    );
+    const at = (n: number): FindingDetailView => ({
+      ...page,
+      finding: { ...page.finding, revision: 15 },
+      shown: history.find((each) => each.revision === n) ?? page.shown,
+      history,
+    });
+    const numbers = () =>
+      all("[data-part='history'] .rn").map((each) => Number(each));
+    await showing(at(15));
+    expect(numbers()).toEqual([15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4]);
+    expect(text("[data-part='history'] .count")).toBe("15 revisions");
+    click(button("Show 3 earlier revisions"));
+    await settle();
+    expect(numbers()).toHaveLength(15);
+    unmount();
+    await showing(at(2), 2);
+    expect(numbers()).toHaveLength(15);
+    unmount();
+    await showing({ ...at(15), history: history.slice(0, 12) });
+    expect(numbers()).toHaveLength(12);
+    expect(text("[data-part='history']")).not.toContain("earlier");
   });
 
   test("Withdraw… needs a reason, sends it, and the page shows the finding withdrawn with no way to undo it", async () => {
@@ -570,6 +827,12 @@ describe("a Finding page (A14)", () => {
     click(button("Withdraw…"));
     await settle();
     expect(text("[role='dialog'] h2")).toBe("Withdraw F-6?");
+    // A14 P9: a short question, with no × and no rules across it.
+    expect(document.querySelector("[role='dialog'] .x")).toBeNull();
+    expect(document.querySelector(".panel.plain")).not.toBeNull();
+    expect(text("[role='dialog']")).toContain(
+      "There is no un-withdraw in this version.",
+    );
     expect(button("Withdraw").disabled).toBe(true);
     // A normal primary action, not a red one: nothing is deleted (n1).
     expect(button("Withdraw").className).toContain("primary");
@@ -596,9 +859,12 @@ describe("a Finding page (A14)", () => {
       ]),
     ]);
     expect(document.querySelector("[role='dialog']")).toBeNull();
-    expect(text("[data-part='withdrawn']")).toContain(
-      ": Known issue, already reported as #4502.",
+    // A14 P5: the chip beside the id, the reason quoted above everything else.
+    expect(text("[data-part='withdrawn-chip']")).toBe("Withdrawn");
+    expect(text("[data-part='withdrawn'] .quote")).toBe(
+      "“Known issue, already reported as #4502.”",
     );
+    expect(text("[data-part='withdrawn']")).toContain("Withdrawn by you on ");
     expect(hasButton("Withdraw…")).toBe(false);
     // Its own history line, newest, by the operator, with the reason — not a revision (L2).
     expect(all("[data-part='history'] .rev-row .rby")).toEqual([
@@ -610,7 +876,8 @@ describe("a Finding page (A14)", () => {
       "Withdrawn: Known issue, already reported as #4502. · not a revision: revision 2 stays current",
     );
     expect(text("[data-part='withdrawal-line'] .rwhen")).not.toBe("");
-    expect(text("[data-part='history'] .caps")).toBe("History 3");
+    // The withdrawal is a line, and not counted as a revision.
+    expect(text("[data-part='history'] h2 + *")).toBe("2 revisions");
     expect(text("[data-part='claim-title']")).toBe(
       "Any signed-in customer can read another account's invoice by its id.",
     );
@@ -647,11 +914,11 @@ describe("a Finding page (A14)", () => {
         "[data-observation='obs_9'] [data-part='contested']",
       ),
     ).toBeNull();
-    expect(all("[data-request]")).toEqual([
+    expect(all("[data-contested-request]")).toEqual([
       "5010, cited by obs_1: contested — see the mark on obs_1",
     ]);
     // Every request is still listed: nothing is left out.
-    expect(text("[aria-label='Where it came from']")).toContain("5010 · 5012");
+    expect(text("[data-part='requests'] .requests")).toBe("5010 · 5012");
   });
 
   test("a finding the target does not hold says so, with the way back", async () => {
@@ -662,19 +929,22 @@ describe("a Finding page (A14)", () => {
   });
 });
 
-describe("a Finding page's proofs and who accepted its report (findings loop F6b-2, A14 P1/P2/P7)", () => {
+describe("a Finding page's report and proofs (A14 P1/P2/P7)", () => {
   const FOLDER = "/home/op/bit/targets/acme/findings/F-6/proofs";
+  const RAW =
+    "GET /api/v2/invoices/inv_8790 HTTP/1.1\nAuthorization: Bearer test-alice\n\nHTTP/1.1 200 OK\n\n{}";
   const withProofs = (
     over: Partial<FindingDetailView> = {},
     state: "copied" | "missing" | "not_copied" = "copied",
   ): FindingDetailView => {
     const base = detail();
+    const there = state !== "missing";
     return {
       ...base,
       report: {
         sourceRevision: 1,
         content:
-          "## Steps\n1. Read alice's own invoice (req-5010).\n2. Read account B's (req-5012), not req-50120.",
+          "## Steps\n1. Read alice's own invoice (req-5010).\n2. Read `account B's` (req-5012), not req-50120.",
         reviewNotes: null,
         needsOperator: false,
         createdAt: AT,
@@ -687,21 +957,36 @@ describe("a Finding page's proofs and who accepted its report (findings loop F6b
         files: [
           {
             name: "req-5010.http",
-            size: state === "missing" ? null : 482,
-            present: state !== "missing",
+            size: there ? 482 : null,
+            present: there,
             requestId: "req-5010",
+            exchange: there
+              ? {
+                  method: "GET",
+                  path: "/api/v2/invoices/inv_5531",
+                  status: 200,
+                }
+              : null,
           },
           {
             name: "req-5012.http",
-            size: state === "missing" ? null : 12_700,
-            present: state !== "missing",
+            size: there ? 12_700 : null,
+            present: there,
             requestId: "req-5012",
+            exchange: there
+              ? {
+                  method: "GET",
+                  path: "/api/v2/invoices/inv_8790",
+                  status: null,
+                }
+              : null,
           },
           {
             name: "notes/summary.md",
-            size: state === "missing" ? null : 90,
-            present: state !== "missing",
+            size: there ? 90 : null,
+            present: there,
             requestId: null,
+            exchange: null,
           },
         ],
       },
@@ -714,60 +999,78 @@ describe("a Finding page's proofs and who accepted its report (findings loop F6b
   ) =>
     showPage("F-6", undefined, (fake) => {
       fake.findingPages.set("F-6", withProofs(over, state));
-      fake.proofFiles.set(
-        "F-6/req-5012.http",
-        "GET /api/v2/invoices/inv_8790 HTTP/1.1\nAuthorization: Bearer test-alice",
-      );
+      fake.proofFiles.set("F-6/req-5012.http", RAW);
+      fake.proofFiles.set("F-6/notes/summary.md", "# What it shows\nbob's.");
     });
+  const report = (
+    over: Partial<NonNullable<FindingDetailView["report"]>>,
+  ): Partial<FindingDetailView> => ({
+    report: {
+      ...(withProofs().report as NonNullable<FindingDetailView["report"]>),
+      ...over,
+    },
+  });
+  const row = (name: string): HTMLButtonElement => {
+    const found = document.querySelector<HTMLButtonElement>(
+      `[data-proof='${name}'] .proof-row`,
+    );
+    if (found === null) throw new Error(`no proof row ${name}`);
+    return found;
+  };
+  const cite = (id: string): HTMLElement => {
+    const found = document.querySelector<HTMLElement>(
+      `[data-part='report-text'] [data-cite='${id}']`,
+    );
+    if (found === null) throw new Error(`no citation ${id}`);
+    return found;
+  };
 
-  test("the proofs: the folder, each file with the request it shows and its size; report and proofs side by side", async () => {
+  test("the proofs: the folder, and a row for each file with what the file says of itself, else its name; its path and size", async () => {
     await page();
-    expect(text("[data-part='proofs'] h2")).toBe("Proofs 3");
+    expect(text("[data-part='proofs'] .count")).toBe("3");
     expect(text("[data-part='proofs-folder']")).toBe(FOLDER);
     expect(all("[data-part='proofs'] .proof-row")).toEqual([
-      "req-5010 req-5010.http 482 B",
-      "req-5012 req-5012.http 12.4 KB",
-      "— notes/summary.md 90 B",
+      "req-5010 GET /api/v2/invoices/inv_5531 → 200 findings/F-6/proofs/req-5010.http · 482 B",
+      // No status in the file: none is said.
+      "req-5012 GET /api/v2/invoices/inv_8790 findings/F-6/proofs/req-5012.http · 12.4 KB",
+      "summary.md findings/F-6/proofs/notes/summary.md · 90 B",
     ]);
     expect(document.querySelector("[data-part='proofs-state']")).toBeNull();
     // A report that cites no identity request lists none (encv R1-n2).
     expect(document.querySelector("[data-part='identities']")).toBeNull();
-    // The two blocks share one pair of columns, as Claim and Markers do.
-    expect(
-      document.querySelector("[data-part='report']")?.parentElement?.className,
-    ).toContain("grid");
-    expect(
-      document.querySelector("[data-part='proofs']")?.parentElement?.className,
-    ).toContain("grid");
   });
 
   test("the accepted report lists the identity requests it cites, as its review session does (encv R1-n2)", async () => {
-    const base = withProofs();
-    await page({
-      report: {
-        ...(base.report as NonNullable<FindingDetailView["report"]>),
+    await page(
+      report({
         identities: [
           { caidoId: "180", actorId: "alice", account: "alice" },
           { caidoId: "174", actorId: "attacker", account: null },
         ],
-      },
-    });
+      }),
+    );
     expect(text("[data-part='identities']")).toBe(
       "Identity requests: 180 identifies alice (alice) · 174 identifies attacker",
     );
   });
 
-  test("a proof opens as captured on a click, and closes on another", async () => {
+  test("a proof opens on a click, request and response apart, and closes on another; one that is no exchange opens whole", async () => {
     const { fake } = await page();
-    const row = document.querySelector<HTMLButtonElement>(
-      "[data-proof='req-5012.http'] .proof-row",
-    );
-    click(row as HTMLButtonElement);
+    click(row("req-5012.http"));
     await settle();
-    expect(text("[data-proof='req-5012.http'] [data-part='proof-text']")).toBe(
-      "GET /api/v2/invoices/inv_8790 HTTP/1.1 Authorization: Bearer test-alice",
-    );
-    expect(row?.getAttribute("aria-expanded")).toBe("true");
+    const parts = () =>
+      [
+        ...document.querySelectorAll<HTMLElement>("[data-part='proof-text']"),
+      ].map((each) => `${each.dataset["kind"] ?? ""}: ${each.textContent}`);
+    expect(parts()).toEqual([
+      "request: GET /api/v2/invoices/inv_8790 HTTP/1.1\nAuthorization: Bearer test-alice",
+      "response: HTTP/1.1 200 OK\n\n{}",
+    ]);
+    expect(all("[data-proof='req-5012.http'] .open .label")).toEqual([
+      "Request",
+      "Response",
+    ]);
+    expect(row("req-5012.http").getAttribute("aria-expanded")).toBe("true");
     expect(
       JSON.stringify(
         fake.calls
@@ -775,19 +1078,45 @@ describe("a Finding page's proofs and who accepted its report (findings loop F6b
           ?.args.slice(1),
       ),
     ).toBe(JSON.stringify(["acme-corp", "F-6", "req-5012.http"]));
-    click(row as HTMLButtonElement);
+    click(row("req-5012.http"));
     await settle();
-    expect(document.querySelector("[data-part='proof-text']")).toBeNull();
+    expect(parts()).toEqual([]);
+    click(row("notes/summary.md"));
+    await settle();
+    expect(parts()).toEqual(["file: # What it shows\nbob's."]);
     // One the server will not read says why, in its words.
-    click(
-      document.querySelector<HTMLButtonElement>(
-        "[data-proof='req-5010.http'] .proof-row",
-      ) as HTMLButtonElement,
-    );
+    click(row("req-5010.http"));
     await settle();
-    expect(text("[data-proof='req-5010.http'] .note")).toBe(
+    expect(text("[data-part='proof-refused']")).toBe(
       "req-5010.http is not in F-6's proofs folder any more.",
     );
+  });
+
+  test("Copy copies the report's own markdown; Copy raw the file as captured, not the pieces it is shown in", async () => {
+    await page();
+    const copied: string[] = [];
+    const before = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: (value: string) => {
+          copied.push(value);
+          return Promise.resolve();
+        },
+      },
+    });
+    try {
+      click(button("Copy"));
+      await settle();
+      click(row("req-5012.http"));
+      await settle();
+      click(button("Copy raw"));
+      await settle();
+    } finally {
+      if (before === undefined) Reflect.deleteProperty(navigator, "clipboard");
+      else Object.defineProperty(navigator, "clipboard", before);
+    }
+    expect(copied).toEqual([withProofs().report?.content ?? "", RAW]);
   });
 
   test("a capture that was cut says where in bytes, not characters (F6b-2 review 1, n6)", async () => {
@@ -801,88 +1130,188 @@ describe("a Finding page's proofs and who accepted its report (findings loop F6b
         shownBytes: 1_200,
         truncated: true,
       });
-    click(
-      document.querySelector<HTMLButtonElement>(
-        "[data-proof='req-5012.http'] .proof-row",
-      ) as HTMLButtonElement,
-    );
+    click(row("req-5012.http"));
     await settle();
-    expect(text("[data-proof='req-5012.http'] .note")).toBe(
+    expect(text("[data-part='proof-cut']")).toBe(
       `Cut at 1.2 KB of 2.0 KB: the whole file is at ${FOLDER}/req-5012.http.`,
     );
   });
 
-  test("a cited request in the report lights its proof row on hover and opens it on a click; a longer id is not it", async () => {
+  test("a cited request lights its proof row on hover; a click opens it and goes to it, and never closes it; a longer id is not it", async () => {
     await page();
     expect(all("[data-part='report-text'] [data-cite]")).toEqual([
       "req-5010",
       "req-5012",
     ]);
-    // The report's text is unchanged by it.
-    expect(text("[data-part='report-text']")).toBe(
-      "## Steps 1. Read alice's own invoice (req-5010). 2. Read account B's (req-5012), not req-50120.",
+    // The report's text is unchanged by it: plain markdown, marks and all.
+    expect(
+      document.querySelector("[data-part='report-text']")?.textContent,
+    ).toBe(withProofs().report?.content ?? "");
+    const lit = () =>
+      [...document.querySelectorAll<HTMLElement>(".proof.lit")].map(
+        (each) => each.dataset["proof"],
+      );
+    cite("req-5012").dispatchEvent(new Event("mouseenter"));
+    await settle();
+    expect(lit()).toEqual(["req-5012.http"]);
+    cite("req-5012").dispatchEvent(new Event("mouseleave"));
+    await settle();
+    expect(lit()).toEqual([]);
+    const gone: string[] = [];
+    const before = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element) {
+      gone.push(this.id);
+    };
+    try {
+      for (let clicks = 0; clicks < 2; clicks += 1) {
+        click(cite("req-5012"));
+        await settle();
+        expect(
+          all("[data-proof='req-5012.http'] [data-part='proof-text']"),
+        ).toHaveLength(2);
+      }
+    } finally {
+      Element.prototype.scrollIntoView = before;
+    }
+    expect(gone).toEqual(["proof-req-5012.http", "proof-req-5012.http"]);
+    expect(lit()).toEqual(["req-5012.http"]);
+    expect(cite("req-5012").className).toContain("lit");
+    expect(cite("req-5010").className).not.toContain("lit");
+  });
+
+  test("a marker's requests and the revision's own link to their proofs, where there is one", async () => {
+    const base = withProofs();
+    await page({
+      shown: { ...base.shown, evidenceIds: ["req-5010", "req-77"] },
+      markers: [
+        {
+          kind: "present",
+          text: "bob's invoice",
+          result: "observed",
+          note: "seen in req-5012, a 200",
+          requestIds: ["req-5012", "req-5010", "req-77"],
+        },
+      ],
+    });
+    expect(text(".marker .result")).toBe(
+      "Observed: seen in req-5012, a 200 req-5010 req-77",
     );
-    const cite = document.querySelector<HTMLButtonElement>(
-      "[data-cite='req-5012']",
-    ) as HTMLButtonElement;
-    cite.dispatchEvent(new Event("mouseenter"));
-    await settle();
-    expect(
-      document
-        .querySelector("[data-proof='req-5012.http']")
-        ?.classList.contains("lit"),
-    ).toBe(true);
-    expect(
-      document
-        .querySelector("[data-proof='req-5010.http']")
-        ?.classList.contains("lit"),
-    ).toBe(false);
-    cite.dispatchEvent(new Event("mouseleave"));
-    await settle();
-    expect(document.querySelectorAll(".proof.lit").length).toBe(0);
-    click(cite);
+    expect(all(".marker [data-cite]")).toEqual(["req-5012", "req-5010"]);
+    expect(all("[data-part='requests'] [data-cite]")).toEqual(["req-5010"]);
+    expect(text("[data-part='requests'] .requests")).toBe("req-5010 · req-77");
+    click(document.querySelector(".marker [data-cite]") as HTMLElement);
     await settle();
     expect(
       text("[data-proof='req-5012.http'] [data-part='proof-text']"),
     ).toContain("GET /api/v2/invoices/inv_8790");
   });
 
-  test("who accepted the report: the reviewer; after three returns, flagged for you; you, without review", async () => {
+  test("a report longer than its box is cut, with a way to all of it; a short one has none", async () => {
     await page();
+    expect(hasButton("Show the whole report")).toBe(false);
+    unmount();
+    const height = (name: "scrollHeight" | "clientHeight", value: number) => {
+      const before = Object.getOwnPropertyDescriptor(
+        HTMLElement.prototype,
+        name,
+      );
+      Object.defineProperty(HTMLElement.prototype, name, {
+        configurable: true,
+        get: () => value,
+      });
+      return () => {
+        if (before === undefined)
+          Reflect.deleteProperty(HTMLElement.prototype, name);
+        else Object.defineProperty(HTMLElement.prototype, name, before);
+      };
+    };
+    const restore = [height("scrollHeight", 900), height("clientHeight", 555)];
+    try {
+      await page();
+      const box = () =>
+        document.querySelector("[data-part='report-text']")?.className ?? "";
+      expect(box()).toContain("cut");
+      click(button("Show the whole report"));
+      await settle();
+      expect(box()).not.toContain("cut");
+      click(button("Show less of the report"));
+      await settle();
+      expect(box()).toContain("cut");
+    } finally {
+      for (const undo of restore) undo();
+    }
+  });
+
+  test("the reviewer's notes are folded under the report, with who accepted it and its id beside them", async () => {
+    await page(report({ reviewNotes: "Took out one sentence: req-5010." }));
+    expect(text(".notes-row")).toBe(
+      "Reviewer's notes Accepted by the reviewer · report rpt_13",
+    );
+    expect(document.querySelector("[data-part='review-notes']")).toBeNull();
+    expect(document.querySelector("[data-part='flagged']")).toBeNull();
+    click(button("Reviewer's notes"));
+    await settle();
+    expect(text("[data-part='review-notes']")).toBe(
+      "Took out one sentence: req-5010.",
+    );
+    expect(all("[data-part='review-notes'] [data-cite]")).toEqual(["req-5010"]);
+    unmount();
+    // No notes: who accepted it is still said, and there is nothing to open.
+    await page();
+    expect(hasButton("Reviewer's notes")).toBe(false);
     expect(text("[data-part='accepted-by']")).toBe(
       "Accepted by the reviewer · report rpt_13",
     );
     unmount();
-    await page({
-      report: {
-        ...(withProofs().report as NonNullable<FindingDetailView["report"]>),
-        needsOperator: true,
-      },
-    });
-    expect(text("[data-part='accepted-by']")).toBe(
-      "Accepted by the reviewer after 3 returns · needs your attention · report rpt_13",
-    );
-    unmount();
-    await page({
-      report: {
-        ...(withProofs().report as NonNullable<FindingDetailView["report"]>),
-        acceptedBy: "operator",
-      },
-    });
+    await page(report({ acceptedBy: "operator" }));
     expect(text("[data-part='accepted-by']")).toBe(
       "Accepted by you without review · report rpt_13",
     );
   });
 
-  test("proofs missing: the note names the path; the rows stay, marked missing, and do not open", async () => {
-    await page({}, "missing");
+  test("flagged for the operator: the notes are open at the top and not folded below; gone once it is withdrawn", async () => {
+    const flagged = {
+      ...report({ needsOperator: true, reviewNotes: "Ids are not shown." }),
+      finding: {
+        ...withProofs().finding,
+        report: {
+          state: "current" as const,
+          sourceRevision: 2,
+          needsOperator: true,
+        },
+      },
+    };
+    await page(flagged);
+    expect(text("[data-part='flagged']")).toBe(
+      "The reviewer flagged this report: needs your attention returned to its worker 3 times without agreement Reviewer's notes Ids are not shown.",
+    );
+    expect(hasButton("Reviewer's notes")).toBe(false);
+    expect(text("[data-part='report-state']")).toBe(
+      "Needs your attention The reviewer returned it 3 times without agreement",
+    );
+    unmount();
+    await page({
+      ...flagged,
+      finding: {
+        ...flagged.finding,
+        withdrawnAt: AT,
+        withdrawReason: "Known.",
+      },
+    });
+    expect(document.querySelector("[data-part='flagged']")).toBeNull();
+    expect(hasButton("Reviewer's notes")).toBe(true);
+    expect(text("[data-part='report-state']")).not.toContain("attention");
+  });
+
+  test("proofs missing: the note names the path; the rows stay, marked missing, and do not open; a citation goes to its row", async () => {
+    const { fake } = await page({}, "missing");
     expect(text("[data-part='proofs-state']")).toBe(
       `The proofs folder is not on disk. ${FOLDER} was moved or deleted. The rows stay; the raw requests and responses show again once the folder is back at that path.`,
     );
     expect(all("[data-part='proofs'] .proof-row")).toEqual([
-      "req-5010 req-5010.http Missing on disk",
-      "req-5012 req-5012.http Missing on disk",
-      "— notes/summary.md Missing on disk",
+      "req-5010 Missing on disk findings/F-6/proofs/req-5010.http",
+      "req-5012 Missing on disk findings/F-6/proofs/req-5012.http",
+      "summary.md Missing on disk findings/F-6/proofs/notes/summary.md",
     ]);
     expect(
       [
@@ -891,11 +1320,9 @@ describe("a Finding page's proofs and who accepted its report (findings loop F6b
         ),
       ].map((each) => String(each.disabled)),
     ).toEqual(["true", "true", "true"]);
-    // The report still marks its citations.
-    expect(all("[data-part='report-text'] [data-cite]")).toEqual([
-      "req-5010",
-      "req-5012",
-    ]);
+    click(cite("req-5012"));
+    await settle();
+    expect(fake.countOf("findingProof")).toBe(0);
   });
 
   test("not copied says bit tries again at each start, and that a note that stays means the copy is failing (n9); a finding with no proofs says so", async () => {

@@ -27,6 +27,7 @@
     scrimCloses = false,
     closeButton = true,
     closeDisabled = false,
+    plain = false,
     width = 560,
     maxHeight = 640,
     opener = null,
@@ -65,6 +66,8 @@
      * ignored.
      */
     closeDisabled?: boolean;
+    /** No rules between the heading, the body and the footer: a short question (A14 P9). */
+    plain?: boolean;
     /** The panel's width in px, before the window narrows it. */
     width?: number;
     /** The panel's tallest, in px, before the window shortens it (slice 5b fix 1, L9). */
@@ -132,7 +135,7 @@
           ></button>
         {/if}
         <div
-          class="panel"
+          class={["panel", plain && "plain"]}
           {role}
           aria-modal="true"
           aria-label={title}
@@ -265,6 +268,17 @@
     gap: 8px;
     padding: 14px 18px;
     border-top: 1px solid var(--border-muted);
+  }
+  .plain header {
+    padding-bottom: 0;
+    border-bottom: 0;
+  }
+  .plain .body {
+    padding-top: 10px;
+  }
+  .plain footer {
+    padding-top: 0;
+    border-top: 0;
   }
   @keyframes fade {
     from {
