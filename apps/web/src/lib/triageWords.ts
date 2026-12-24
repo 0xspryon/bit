@@ -21,7 +21,9 @@ export const triageWord = (claim: TriageWordsInput): string =>
     : claim.status === "dismissed"
       ? claim.decidedBy === "operator"
         ? "dismissed by you"
-        : "dismissed"
+        : claim.decidedBy === null
+          ? "sent twice, kept once"
+          : "dismissed"
       : claim.status === "running" || claim.status === "checking"
         ? "being checked"
         : `pending${claim.cause === null ? "" : ` · ${TRIAGE_CAUSE_LABELS[claim.cause].toLowerCase()}`}`;

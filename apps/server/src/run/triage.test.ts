@@ -4,6 +4,7 @@
  * many calls wait on it, a triage cut short by a stop or a wind-down, the operator's
  * Re-triage, and what a stopped server left — one automatic re-triage, never two.
  */
+import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1590,6 +1591,337 @@ describe("a pending positive checked again", () => {
     const row = await each.inStore((store) => store.triage(triageId));
     expect(row).toMatchObject({ status: "valid", decidedBy: "operator" });
     expect(row?.runs[1]?.endedAt).not.toBeNull();
+    await each.runtime.dispose();
+  });
+});
+
+describe("a verdict the store refuses to record (triage-stuck, 2026-12-24)", () => {
+  const BASE = "https://shop.test";
+  /** A question about a path on a host the observation links, which names no node. */
+  const unplaceable = (operationId: string, claimed?: string) =>
+    multiCaseInput({
+      operationId,
+      outcome: "positive",
+      ...(claimed === undefined ? {} : { testedClaim: claimed }),
+      requests: [{ caidoId: "5010", kind: "sent" }],
+      assets: [
+        {
+          url: `${BASE}/api/exchanges/ex_ad33c06e7d6c/membership`,
+          method: "PATCH",
+          relation: "tested",
+        },
+      ],
+      untestedDimensions: [
+        {
+          question: "Does it accept memberRole?",
+          about: "PATCH shop.test:443/api/exchanges/{id}/membership",
+        },
+      ],
+    });
+  const VALID = {
+    _tag: "verdict",
+    verdict: "valid",
+    reason: "5010 shows it.",
+  } as const;
+
+  test("control: the same claim as a negative is refused in its call and leaves nothing", async () => {
+    const each = world();
+    await each.ready;
+    const refusal = await each.inStore((store) =>
+      Effect.flip(
+        store.recordObservation(each.caller, {
+          ...unplaceable("op-1"),
+          outcome: "negative",
+          requests: [],
+        }),
+      ),
+    );
+    expect(refusal.message).toContain("untested_dimensions[0].about");
+    await each.runtime.dispose();
+  });
+
+  test("the claim is refused before a triager is spent on it, or settles: it is never left running with no check", async () => {
+    const each = world({ script: [VALID] });
+    await each.ready;
+    const begun = await each.inStore((store) =>
+      Effect.result(store.beginTriage(each.caller, unplaceable("op-1"))),
+    );
+    // Either fix passes: refused here, or settled below.
+    if (begun._tag === "Failure") {
+      expect(each.recorder.created).toHaveLength(0);
+      await each.runtime.dispose();
+      return;
+    }
+    if (begun.success._tag !== "started") throw new Error(begun.success._tag);
+    const triageId = begun.success.triageId;
+    const answer = await each.check(triageId, "att-1");
+    const row = await each.inStore((store) => store.triage(triageId));
+    const checking = await each.runtime.runPromise(
+      Effect.map(Triage, (triage) => triage.checking(triageId)),
+    );
+    expect(row?.runs[0]?.verdict).toBe("valid");
+    expect(checking).toBe(false);
+    expect(row?.status).not.toBe("running");
+    await each.runtime.dispose();
+  });
+
+  test("the retry the refusal asks for (same call, same operation id) does not run a second triager", async () => {
+    const each = world({ script: [VALID, VALID] });
+    await each.ready;
+    const begin = () =>
+      each.inStore((store) =>
+        Effect.result(store.beginTriage(each.caller, unplaceable("op-1"))),
+      );
+    const first = await begin();
+    if (first._tag === "Failure" || first.success._tag !== "started") {
+      await each.runtime.dispose();
+      return;
+    }
+    const triageId = first.success.triageId;
+    await each.check(triageId, "att-1");
+    const again = await begin();
+    const second = await each.check(triageId, "att-1");
+    const row = await each.inStore((store) => store.triage(triageId));
+    expect(each.recorder.created).toHaveLength(1);
+    await each.runtime.dispose();
+  });
+
+  test("a restart clears it, and it does not keep the target's other interrupted claims from being picked up", async () => {
+    const each = world({ script: [VALID, VALID, VALID] });
+    await each.ready;
+    const first = await each.inStore((store) =>
+      Effect.result(store.beginTriage(each.caller, unplaceable("op-1"))),
+    );
+    if (first._tag === "Failure" || first.success._tag !== "started") {
+      await each.runtime.dispose();
+      return;
+    }
+    const stuck = first.success.triageId;
+    await each.check(stuck, "att-1");
+    // A sound claim the stop caught, begun after the stuck one.
+    const sound = await each.begin("op-2");
+    await each.runtime.runPromise(
+      Effect.flatMap(Triage, (triage) => triage.begin),
+    );
+    await eventually(async () => {
+      const row = await each.inStore((store) => store.triage(sound));
+      return row?.status === "valid";
+    }, 1_000);
+    const read = async (id: string) =>
+      (await each.inStore((store) => store.triage(id)))?.status;
+    // The operator's two ways out of a claim that waits.
+    const mark = await each.inStore((store) =>
+      Effect.result(
+        store.resolvePendingTriage(stuck, {
+          status: "valid",
+          decidedBy: "operator",
+          reason: null,
+        }),
+      ),
+    );
+    const again = await each.inStore((store) =>
+      Effect.result(store.recordRetriageRequested(stuck)),
+    );
+    expect({
+      stuck: (await read(stuck)) !== "running",
+      sound: (await read(sound)) !== "running",
+    }).toEqual({ stuck: true, sound: true });
+    await each.runtime.dispose();
+  });
+});
+
+describe("a claim that cannot be stored as it was sent (round graphids)", () => {
+  const VALID = {
+    _tag: "verdict",
+    verdict: "valid",
+    reason: "5010 shows it.",
+  } as const;
+  /** The target's own database, written past the store as no call of bit's would. */
+  const inDatabase = (root: string, statement: string) => {
+    const file = join(root, "targets", TARGET, "hunt.sqlite");
+    const database = new Database(file, { readwrite: true, create: false });
+    database.run(statement);
+    database.close();
+  };
+
+  test("a question whose about names no node: the receipt says which and why, and the question is kept without a node", async () => {
+    const each = world({ script: [VALID] });
+    await each.ready;
+    const begun = await each.inStore((store) =>
+      store.beginTriage(each.caller, {
+        ...each.claim("op-1"),
+        untestedDimensions: [
+          "Does a second tenant see it?",
+          // A host none of its links is on: refused before the triager for a negative.
+          { question: "And the export?", about: "GET other.test:443/export" },
+        ],
+      }),
+    );
+    if (begun._tag !== "started") throw new Error(begun._tag);
+    const answer = await each.check(begun.triageId, "att-1");
+    if (answer._tag === "Failure" || answer.success._tag !== "recorded")
+      throw new Error("not recorded");
+    const { result } = answer.success;
+    expect(result.triage?.status).toBe("valid");
+    expect(result.unplacedQuestions).toHaveLength(1);
+    expect(result.unplacedQuestions?.[0]).toContain(
+      "untested_dimensions[1] is recorded on no node: about",
+    );
+    const stored = await each.inStore((store) =>
+      store.observationsForIntent(INTENT),
+    );
+    expect(stored.map((row) => row.untestedDimensions)).toEqual([
+      ["Does a second tenant see it?", "And the export?"],
+    ]);
+    await each.runtime.dispose();
+  });
+
+  test("storing a valid claim fails: it is recorded pending without its links, says why, and Mark valid still works", async () => {
+    const each = world({ script: [VALID] });
+    await each.ready;
+    const triageId = await each.begin("op-1");
+    // A question it answers is gone by the time its verdict is in.
+    inDatabase(
+      each.root,
+      `UPDATE observation_triage SET input = json_set(input, '$.addressesDimensions', json('["obs_000099_att-9#u0"]')) WHERE id = '${triageId}'`,
+    );
+    const answer = await each.check(triageId, "att-1");
+    if (answer._tag === "Failure" || answer.success._tag !== "recorded")
+      throw new Error("not recorded");
+    expect(answer.success.result.triage?.status).toBe("pending");
+    expect(answer.success.result.triage?.detail).toContain(
+      "do not record it again",
+    );
+    const row = await each.inStore((store) => store.triage(triageId));
+    expect([row?.status, row?.cause]).toEqual(["pending", "triager_failed"]);
+    expect(row?.reason).toContain(
+      "The triager answered valid (5010 shows it.)",
+    );
+    expect(row?.reason).toContain("obs_000099_att-9#u0");
+    const marked = await each.inStore((store) =>
+      store.resolvePendingTriage(triageId, {
+        status: "valid",
+        decidedBy: "operator",
+        reason: null,
+      }),
+    );
+    expect(marked.status).toBe("valid");
+    await each.runtime.dispose();
+  });
+
+  test("a stored claim that no longer reads is recorded pending from its row", async () => {
+    const each = world({ script: [] });
+    await each.ready;
+    const triageId = await each.begin("op-1");
+    inDatabase(
+      each.root,
+      `UPDATE observation_triage SET input = '{}' WHERE id = '${triageId}'`,
+    );
+    await each.runtime.runPromise(
+      Effect.flatMap(Triage, (triage) => triage.begin),
+    );
+    const row = await each.inStore((store) => store.triage(triageId));
+    expect(row?.status).toBe("pending");
+    const stored = await each.inStore((store) =>
+      store.observationsForIntent(INTENT),
+    );
+    expect(stored.map((each) => each.testedClaim)).toEqual([
+      row?.testedClaim ?? "",
+    ]);
+    await each.runtime.dispose();
+  });
+
+  test("at start each claim is settled on its own: one the database refuses keeps none of the others waiting", async () => {
+    const each = world({ script: [VALID] });
+    await each.ready;
+    const refused = await each.begin("op-1");
+    const sound = await each.begin("op-2");
+    inDatabase(
+      each.root,
+      `CREATE TRIGGER refuse_one BEFORE UPDATE ON observation_triage
+         WHEN NEW.id = '${refused}' BEGIN SELECT RAISE(ABORT, 'refused'); END`,
+    );
+    await each.runtime.runPromise(
+      Effect.flatMap(Triage, (triage) => triage.begin),
+    );
+    const read = async (id: string) =>
+      (await each.inStore((store) => store.triage(id)))?.status;
+    expect(await eventually(async () => (await read(sound)) === "valid")).toBe(
+      true,
+    );
+    expect(await read(refused)).toBe("running");
+    await each.runtime.dispose();
+  });
+
+  /** A claim left as triage-stuck left one: its check gave a verdict, and nothing followed. */
+  const stuckWith = async (
+    each: ReturnType<typeof world>,
+    operationId: string,
+    verdict: "valid" | "dismissed",
+  ) => {
+    const triageId = await each.begin(operationId);
+    inDatabase(
+      each.root,
+      `INSERT INTO triage_runs (id, triage_id, target_id, number, trigger, verdict, reason, started_at, ended_at)
+       VALUES ('trr_${operationId}', '${triageId}', '${TARGET}', 1, 'call', '${verdict}', 'The row said so.', 1, 2)`,
+    );
+    return triageId;
+  };
+
+  test("at start a claim whose verdict was given is settled with it, and no second triager is spent", async () => {
+    const each = world({ script: [] });
+    await each.ready;
+    const valid = await stuckWith(each, "op-1", "valid");
+    await each.runtime.runPromise(
+      Effect.flatMap(Triage, (triage) => triage.begin),
+    );
+    const row = await each.inStore((store) => store.triage(valid));
+    expect([row?.status, row?.reason]).toEqual(["valid", "The row said so."]);
+    expect(each.recorder.created).toHaveLength(0);
+    // Its intent is looked at: a chain may have been held for it.
+    expect(
+      await eventually(() =>
+        each.signals.some((signal) => signal._tag === "triageSettled"),
+      ),
+    ).toBe(true);
+    await each.runtime.dispose();
+  });
+
+  test("at start a valid claim whose resent copy is recorded is closed beside it: one observation, no dismissal counted", async () => {
+    const each = world({ script: [VALID] });
+    await each.ready;
+    const stuck = await stuckWith(each, "op-1", "valid");
+    const resent = await each.begin("op-2");
+    await each.check(resent, "att-1");
+    await each.runtime.runPromise(
+      Effect.flatMap(Triage, (triage) => triage.begin),
+    );
+    const row = await each.inStore((store) => store.triage(stuck));
+    const stored = await each.inStore((store) =>
+      store.observationsForIntent(INTENT),
+    );
+    expect(stored).toHaveLength(1);
+    expect([
+      row?.status,
+      row?.decidedBy,
+      row?.dismissal,
+      row?.observationId,
+    ]).toEqual(["dismissed", null, null, null]);
+    expect(row?.reason).toContain(stored[0]?.observationId ?? "none");
+    // The next positive on the same requests is not refused as one more dismissal.
+    await each.begin("op-3");
+    await each.runtime.dispose();
+  });
+
+  test("a call that sends one claim twice on purpose still records both", async () => {
+    const each = world({ script: [VALID, VALID] });
+    await each.ready;
+    await each.check(await each.begin("op-1"), "att-1");
+    await each.check(await each.begin("op-2"), "att-1");
+    const stored = await each.inStore((store) =>
+      store.observationsForIntent(INTENT),
+    );
+    expect(stored).toHaveLength(2);
     await each.runtime.dispose();
   });
 });

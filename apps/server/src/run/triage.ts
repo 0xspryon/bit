@@ -118,7 +118,10 @@ import {
   type TriageSettled,
 } from "../persistence/store";
 import { TargetStores } from "../persistence/targetStores";
-import { RUN_STOPPED_BY_SERVER } from "../persistence/triageStore";
+import {
+  RUN_STOPPED_BY_SERVER,
+  type StoredTriage,
+} from "../persistence/triageStore";
 import { makeProxyLookups, whyNoVerdict } from "./proxyLookup";
 import {
   AttemptSettlements,
@@ -683,6 +686,66 @@ export const triageLayer = (options?: {
                   reason: outcome.reason,
                 } as const);
 
+      /** The verdict a claim's row already holds, as the outcome of the run that gave it. */
+      const givenOn = (
+        row: StoredTriage | undefined,
+      ): Extract<RunOutcome, { _tag: "verdict" }> | undefined => {
+        const run = row?.runs.filter((each) => each.verdict !== null).at(-1);
+        return run === undefined || run.verdict === null
+          ? undefined
+          : {
+              _tag: "verdict",
+              verdict: run.verdict,
+              cause: run.cause,
+              reason: run.reason ?? "",
+            };
+      };
+
+      /**
+       * Settles a claim, and never leaves it `running` with no check behind it (round
+       * graphids): when storing what the triager answered fails, whatever the reason, that
+       * is logged and the claim is recorded pending without its links, so its card offers
+       * Re-triage, Mark valid and Dismiss. Only a database that takes neither write leaves
+       * it for the next start.
+       */
+      const settle = (
+        targetId: string,
+        triageId: string,
+        outcome: RunOutcome,
+      ) =>
+        withStore(targetId, (store) =>
+          store.settleTriage(triageId, settlementOf(outcome)),
+        ).pipe(
+          Effect.catchCause((cause) => {
+            if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
+            const failure = Cause.squash(cause);
+            const why = (
+              failure instanceof Error ? failure.message : String(failure)
+            ).replace(/[\s.]+$/, "");
+            return Effect.andThen(
+              Effect.logError(
+                "a triage's outcome could not be stored; the claim is recorded pending without its links",
+                { targetId, triageId, cause },
+              ),
+              withStore(targetId, (store) =>
+                store.settleTriage(
+                  triageId,
+                  {
+                    status: "pending",
+                    cause: "triager_failed",
+                    reason: `${
+                      outcome._tag === "verdict"
+                        ? `The triager answered ${outcome.verdict === "couldnt_check" ? "that it could not check it" : outcome.verdict} (${outcome.reason}), and bit`
+                        : `The check gave no verdict (${outcome.reason}), and bit`
+                    } could not store the claim as it was sent: ${why}. It is kept without its asset links, node and addressed questions.`,
+                  },
+                  why,
+                ),
+              ),
+            );
+          }),
+        );
+
       /** The whole first triage of one claim: the run, then the one settlement. */
       const first = (targetId: string, triageId: string, flight: Flight) =>
         Effect.gen(function* () {
@@ -690,6 +753,11 @@ export const triageLayer = (options?: {
             store.triage(triageId),
           );
           flight.attemptId ??= row?.attemptId;
+          // A verdict it already has, from a check whose outcome could not be stored (round
+          // graphids), is stored now: no second triager is spent on it.
+          const before = givenOn(row);
+          if (before !== undefined)
+            return yield* settle(targetId, triageId, before);
           const run = yield* Effect.forkChild(
             runTriager(targetId, triageId, "call"),
           );
@@ -707,30 +775,19 @@ export const triageLayer = (options?: {
            */
           const given = Exit.isSuccess(exit)
             ? undefined
-            : (yield* withStore(targetId, (store) =>
-                store.triage(triageId),
-              ))?.runs
-                .filter((each) => each.verdict !== null)
-                .at(-1);
+            : givenOn(
+                yield* withStore(targetId, (store) => store.triage(triageId)),
+              );
           const outcome: RunOutcome = Exit.isSuccess(exit)
             ? exit.value
-            : given !== undefined && given.verdict !== null
-              ? {
-                  _tag: "verdict",
-                  verdict: given.verdict,
-                  cause: given.cause,
-                  reason: given.reason ?? "",
-                }
-              : {
-                  _tag: "none",
-                  cause: "triager_failed",
-                  reason:
-                    flight.cut ??
-                    "the check was stopped before it gave a verdict",
-                };
-          const result = yield* withStore(targetId, (store) =>
-            store.settleTriage(triageId, settlementOf(outcome)),
-          );
+            : (given ?? {
+                _tag: "none",
+                cause: "triager_failed",
+                reason:
+                  flight.cut ??
+                  "the check was stopped before it gave a verdict",
+              });
+          const result = yield* settle(targetId, triageId, outcome);
           yield* Effect.logInfo("a positive was triaged", {
             targetId,
             triageId,
@@ -953,19 +1010,53 @@ export const triageLayer = (options?: {
             const left = yield* withStore(targetId, (store) =>
               store.interruptedTriages(targetId),
             );
-            // A claim the stop caught mid-triage is recorded now, as awaiting a check.
-            for (const triageId of left.running) {
-              yield* withStore(targetId, (store) =>
-                store.settleTriage(triageId, {
-                  status: "pending",
-                  cause: "triager_failed",
-                  reason: RUN_STOPPED_BY_SERVER,
-                }),
+            // A claim the stop caught mid-triage is recorded now, as awaiting a check; one
+            // whose verdict was given and never stored, with that verdict. Each on its own
+            // (round graphids): one that cannot be settled never keeps the others waiting.
+            const interrupted: string[] = [];
+            const told = new Set<string>();
+            for (const triageId of left.running)
+              yield* Effect.gen(function* () {
+                const row = yield* withStore(targetId, (store) =>
+                  store.triage(triageId),
+                );
+                const given = givenOn(row);
+                if (given === undefined) interrupted.push(triageId);
+                if (row !== undefined) told.add(row.intentId);
+                // The worker sent it again meanwhile, and that copy is recorded: this one
+                // is closed beside it, never stored a second time.
+                if (given?.verdict === "valid") {
+                  const recorded = yield* withStore(targetId, (store) =>
+                    store.voidResentTriage(triageId),
+                  );
+                  if (recorded !== undefined) {
+                    yield* Effect.logInfo(
+                      "a claim a stopped server left running was closed: its resent copy is recorded",
+                      { targetId, triageId, observationId: recorded },
+                    );
+                    return;
+                  }
+                }
+                yield* settle(
+                  targetId,
+                  triageId,
+                  given ?? {
+                    _tag: "none",
+                    cause: "triager_failed",
+                    reason: RUN_STOPPED_BY_SERVER,
+                  },
+                );
+              }).pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logError(
+                    "a claim a stopped server left running could not be settled; the others are picked up",
+                    { targetId, triageId, cause },
+                  ),
+                ),
               );
-            }
             // One automatic re-triage each, and only for what the stop interrupted.
             const again = yield* withStore(targetId, (store) =>
-              store.autoRetriageable([...left.running, ...left.retriage]),
+              store.autoRetriageable([...interrupted, ...left.retriage]),
             );
             for (const triageId of again)
               yield* retriage(targetId, triageId, "restart").pipe(
@@ -981,7 +1072,7 @@ export const triageLayer = (options?: {
                 "triage left by a stopped server was picked up",
                 {
                   targetId,
-                  recordedPending: left.running.length,
+                  settled: left.running.length,
                   retriaged: again.length,
                 },
               );
@@ -990,7 +1081,8 @@ export const triageLayer = (options?: {
             const held = yield* withStore(targetId, (store) =>
               store.triageHeldIntents(targetId, LEAVE_KINDS),
             );
-            for (const intentId of held) yield* settled(targetId, intentId);
+            for (const intentId of new Set([...told, ...held]))
+              yield* settled(targetId, intentId);
           }).pipe(
             Effect.catchCause((cause) =>
               Effect.logError(

@@ -1135,8 +1135,17 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
     // review 2, N2): the observation it rested on was dismissed meanwhile. Not the
     // triager's dismissal of the result, and none of the worker's three. A row written
     // before the kind existed is a `…dismissed` with `voided: true`, and reads the same.
+    // Of an observation (round graphids): the same claim was recorded from a second call.
     case "observation.triage.voided":
-      return voidedResult();
+      return text(event.payload, "subject") === "observation"
+        ? {
+            ...base,
+            kind: "triage.voided",
+            headline: "Positive sent twice, kept once",
+            body: text(event.payload, "reason"),
+            outcome: null,
+          }
+        : voidedResult();
     case "observation.triage.dismissed":
     case "observation.triage.operator_dismissed": {
       if (field(event.payload, "voided") === true) return voidedResult();

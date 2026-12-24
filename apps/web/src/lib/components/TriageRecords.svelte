@@ -28,9 +28,13 @@
   } = $props();
 
   const word = (claim: TriageView): string => triageWord(claim);
+  /** A claim bit closed itself because its resent copy is recorded: nobody's dismissal. */
+  const resent = (claim: TriageView): boolean =>
+    claim.status === "dismissed" && claim.decidedBy === null;
 
   let dismissed = $derived(
-    claims.filter((claim) => claim.status === "dismissed").length,
+    claims.filter((claim) => claim.status === "dismissed" && !resent(claim))
+      .length,
   );
   let last = $derived(claims.at(-1));
   /**
@@ -134,7 +138,11 @@
         <p class="claim">{claim.testedClaim}</p>
         {#if claim.reason !== null}
           <p class="reason">
-            {claim.decidedBy === "operator" ? "You" : "Triager"}: {claim.reason}
+            {resent(claim)
+              ? "bit"
+              : claim.decidedBy === "operator"
+                ? "You"
+                : "Triager"}: {claim.reason}
           </p>
         {/if}
         <p class="cited">
