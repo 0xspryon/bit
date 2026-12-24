@@ -2,6 +2,18 @@
 
 Each release of bit, newest first. `bun run release` writes it.
 
+## 0.0.3 (2026-12-24)
+
+Since bit-v0.0.2:
+
+- Merge display (the graph says when only its assets, or a live re-read, failed; 768 px header, Goals date and Scope fixes; review 1 Pass, its four Lows fixed) onto develop (f1caf5ec)
+- Merge slowtests (the seven slowest test files 328 -> 207 s; a scope's two watchers can no longer stop each other before the agent's jobs are killed; review 1 Pass) onto develop cc85f103 (0eeba918)
+- Merge estate (UAT items 1, 6: Assets' Estate tab folds into the Surface graph with scope chips, filters and Exclude / Include; the page is now Scope; asset counts follow the record; review 2 Pass, its two Lows fixed) onto develop cac51bb7 (cc85f103)
+- Merge goaldef (UAT items 5, 7: a goal carries how it ends; the planner closes met, ruled out or out of ideas on a checked basis; the goal agent edits the goal on the operator's yes; checking roles on Claude Code may use the operator's read-only MCP tools; migration 0062; review 2 Pass, its two Lows fixed) onto develop e395a213 (cac51bb7)
+- Merge test-parallel (the server suite on three workers, the full suite under 1.5 GB; operator 2026-12-23) onto develop 9feaa196 (e395a213)
+- Merge dismissed-line (a dismissed planner question stays in the planner's briefing, not to be asked again; uata review 1, R1-L1) onto develop f3ff0316 (9feaa196)
+- Merge uata (UAT items 2, 4, 10: the goal agent reads the scope; a plain chat message answers a planner question, and Dismiss; a new goal session opens on the harness, model and thinking picked in its pill; review 1 Pass, one Low open for the operator) onto develop a2608163 (f3ff0316)
+
 ## 0.0.2 (2026-12-23)
 
 Since bit-v0.0.1:
