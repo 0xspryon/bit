@@ -37,6 +37,7 @@
   import Findings from "./Findings.svelte";
   import Constraints from "./Constraints.svelte";
   import EventLog from "./EventLog.svelte";
+  import Observation from "./Observation.svelte";
   import Observations from "./Observations.svelte";
   import SurfaceGraph from "./SurfaceGraph.svelte";
   import Goals from "./Goals.svelte";
@@ -113,7 +114,11 @@
     {:else if app.navItem === "agent-sessions"}
       <AgentSessions {app} />
     {:else if app.navItem === "observations"}
-      <Observations {app} />
+      {#if app.observations.ownPage}
+        <Observation {app} />
+      {:else}
+        <Observations {app} />
+      {/if}
     {:else if app.navItem === "events"}
       <EventLog {app} />
     {:else}

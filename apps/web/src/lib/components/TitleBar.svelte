@@ -224,20 +224,37 @@
       app.navItem === "findings" &&
       app.findings.openId !== "",
   );
+  /** An observation's own page is open (A19): its number is the last crumb. */
+  let observationShown = $derived(
+    app.screen === "target" &&
+      app.navItem === "observations" &&
+      app.observations.ownPage,
+  );
+  /** The record open on a page of its own, as the last crumb names it; "" for none. */
+  let recordLeaf = $derived.by(() => {
+    if (findingShown) return app.findings.openId;
+    if (!observationShown) return "";
+    const row = app.observations.record?.row;
+    // Its number is known once it is read; its id is too long for a crumb.
+    return row === undefined ? "Observation" : `#${String(row.sequence)}`;
+  });
   /** The section a plain crumb names, and the way back to it. */
   let plainSection = $derived(
     findingShown
       ? { name: "Findings", go: () => app.closeFinding() }
-      : { name: "Goals", go: () => app.toSection("goals") },
+      : observationShown
+        ? { name: "Observations", go: () => app.observations.closePage() }
+        : { name: "Goals", go: () => app.toSection("goals") },
   );
 
   /**
    * The section crumb's form: a plain way back to Goals on a goal's page with the rail
-   * showing (A9 H1), or to Findings on a finding's (A14); the section switcher wherever the
+   * showing (A9 H1), or to the list on a finding's (A14) or an observation's (A19); the section switcher wherever the
    * rail cannot switch; or none.
    */
   let sectionCrumb = $derived<"plain" | "picker" | "none">(
-    (goalPageShown || attemptShown || findingShown) && !app.drawerHidden
+    (goalPageShown || attemptShown || findingShown || observationShown) &&
+      !app.drawerHidden
       ? "plain"
       : app.drawerHidden || importerShown || goalPageShown || settingsShown
         ? "picker"
@@ -287,11 +304,11 @@
         go: () => (at === undefined ? app.toSettings() : app.toSection(at.id)),
       });
     }
-    if (findingShown) {
+    if (recordLeaf !== "") {
       out.push({
         key: "leaf",
         kind: "",
-        name: app.findings.openId,
+        name: recordLeaf,
         go: stay,
       });
     }
@@ -541,7 +558,7 @@
       carry a "back" button, so its way out is where the design puts it.
     -->
       {#if sectionCrumb === "plain"}
-        <!-- A goal's or a finding's page with the rail showing (A9 H1, A14): its section is a
+        <!-- A record's own page with the rail showing (A9 H1, A14, A19): its section is a
            plain crumb, the way back to the list; the rail is the section switcher. -->
         <IconAngleRight class="sep" width="12" height="12" />
         <button
@@ -604,10 +621,9 @@
         </CrumbPicker>
       {/if}
 
-      {#if findingShown}
+      {#if recordLeaf !== ""}
         <IconAngleRight class="sep" width="12" height="12" />
-        <span class="crumb-leaf" aria-current="page">{app.findings.openId}</span
-        >
+        <span class="crumb-leaf" aria-current="page">{recordLeaf}</span>
       {/if}
 
       {#if goal !== undefined}
