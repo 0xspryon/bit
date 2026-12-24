@@ -1118,8 +1118,10 @@
   thead th:nth-child(3) {
     width: 17%;
   }
+  /* Room for "21. Dez." and "yesterday" on one line; the longer forms ("yesterday 18:02",
+     a date with its year) take a second one. A share of the width would not hold them. */
   thead th:nth-child(4) {
-    width: 8%;
+    width: 92px;
   }
   thead th:nth-child(5) {
     width: 168px;
@@ -1208,8 +1210,7 @@
   }
   .updated {
     color: var(--text-faint);
-    font: 400 12px/1 var(--font-mono);
-    white-space: nowrap;
+    font: 400 12px/18px var(--font-mono);
   }
   .updated.warn {
     color: var(--state-fg-warning);
@@ -1218,6 +1219,16 @@
     padding-right: 4px !important;
     text-align: right;
     white-space: nowrap;
+  }
+  /* A narrow page (a tablet with the rail open): the five buttons take two lines, three and
+     two, and the goal's title gets the room. */
+  @container (max-width: 640px) {
+    thead th:nth-child(5) {
+      width: 112px;
+    }
+    .row-actions {
+      white-space: normal;
+    }
   }
   .icon {
     display: inline-flex;
