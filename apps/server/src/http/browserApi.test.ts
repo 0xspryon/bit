@@ -95,7 +95,7 @@ import {
 } from "../persistence/store";
 import { TargetStores } from "../persistence/targetStores";
 import { InstanceId } from "../harness/identity";
-import { HarnessResolver } from "../harness/resolver";
+import { HARNESS_ANSWER_WAIT, HarnessResolver } from "../harness/resolver";
 import { stubHarness, STUB_INSTANCE } from "../harness/stubHarness";
 import type { MessageEntry, NarrationDetail } from "../harness/agentHarness";
 import {
@@ -1529,6 +1529,8 @@ describe("only the instances a goal's pills name are asked, and a slow one holds
   const ownFleet = FleetStore.layer(fleetRootsAt(join(ownBase, "hunt")));
   const asked = { alpha: 0, beta: 0 };
   let betaTakes: Duration.Input = Duration.zero;
+  /** How long this listener's reads wait for a slow instance; the server's is 5 s. */
+  const ANSWER_WAIT = Duration.seconds(1);
   /** Whether beta's last ask was answered: `false` after one that failed. */
   let betaRead = true;
   const instance = (id: "alpha" | "beta") => ({
@@ -1556,6 +1558,7 @@ describe("only the instances a goal's pills name are asked, and a slow one holds
         ControlPlaneEndpoint.layer({
           extraRoutes: browserApiRoutes({
             workspaceRoot: ownWorkspaceRoot,
+            harnessAnswerWait: ANSWER_WAIT,
           }).pipe(
             Layer.provide(BrowserSessions.layerWithPassword(ownPassword)),
             Layer.provide(GoalWindDowns.none),
@@ -1691,8 +1694,10 @@ describe("only the instances a goal's pills name are asked, and a slow one holds
     const started = Date.now();
     const slow = await own("/harnesses");
     const took = Date.now() - started;
-    expect(took).toBeGreaterThanOrEqual(4_500);
-    expect(took).toBeLessThan(8_000);
+    // It waited the listener's second, and not the five the server ships with.
+    expect(took).toBeGreaterThanOrEqual(900);
+    expect(took).toBeLessThan(4_000);
+    expect(Duration.toMillis(HARNESS_ANSWER_WAIT)).toBe(5_000);
     const views = slow.body as unknown as readonly Record<string, unknown>[];
     const beta = views.find((each) => each["instanceId"] === "beta");
     const alpha = views.find((each) => each["instanceId"] === "alpha");
@@ -1720,7 +1725,7 @@ describe("only the instances a goal's pills name are asked, and a slow one holds
     // A picker asks the instance it shows (fuq, R1-L1): beta, still slow, holds nothing.
     const startedOne = Date.now();
     const one = await counted(() => own("/harnesses?instance=alpha"));
-    expect(Date.now() - startedOne).toBeLessThan(2_000);
+    expect(Date.now() - startedOne).toBeLessThan(800);
     expect(one.asked).toEqual({ alpha: 1, beta: 0 });
     expect(
       (one.answer.body as unknown as readonly Record<string, unknown>[]).map(
