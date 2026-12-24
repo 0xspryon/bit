@@ -95,7 +95,6 @@ describe("a link opened before there is a session", () => {
     expect(app.screen).toBe("target");
     expect(app.viewTargetId).toBe(T);
     expect(app.navItem).toBe("assets");
-    expect(app.assetsTab).toBe("scope");
     expect(reflected(app)).toBe("/t/acme-corp/assets/scope");
   });
 
@@ -114,13 +113,14 @@ describe("a link opened before there is a session", () => {
 
     expect(app.screen).toBe("target");
     expect(app.navItem).toBe("assets");
-    expect(app.assetsTab).toBe("scope");
     expect(reflected(app)).toBe("/t/acme-corp/assets/scope");
   });
 
   test("keeps a view the query asked for", async () => {
-    // `?filter=` is the one view modifier in the grammar (design decision 2), and it rides
-    // through the hold with the rest of the place rather than being dropped at Connect.
+    // The graph's `?q=` is a view modifier (design decision 2), and it rides through the
+    // hold with the rest of the place rather than being dropped at Connect. The address
+    // here is the Estate tab's old one (round estate): it lands on the graph, on the scope
+    // filter it named, and the address bar is corrected to the graph's own spelling.
     const app = new App(served(), new FakeCountdown());
     arriveAt(app, "/t/acme-corp/assets/estate?filter=uncovered");
 
@@ -129,9 +129,12 @@ describe("a link opened before there is a session", () => {
     replay(app);
     await settle();
 
-    expect(app.assetsTab).toBe("estate");
-    expect(app.estateFilter).toBe("uncovered");
-    expect(reflected(app)).toBe("/t/acme-corp/assets/estate?filter=uncovered");
+    expect(app.navItem).toBe("surface");
+    expect(app.surfaceGraph.query).toBe("scope:uncovered");
+    // No goal on this target, so the graph is on the whole target and says so.
+    expect(reflected(app)).toBe(
+      "/t/acme-corp/surface?goal=whole&q=scope%3Auncovered",
+    );
   });
 
   test("is replayed once, so a second pass moves nothing", async () => {

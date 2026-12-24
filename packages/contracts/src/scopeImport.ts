@@ -74,7 +74,7 @@ export type ScopeImportTool = typeof ScopeImportTool.Type;
  * operator reads, not a log a machine replays — and because the value that matters differs
  * per tool: an entry's is what it covers, an asset's is its identity. The renderers that
  * produce it are `describeScopeEntry` and the asset's own identity string, which are the
- * same ones the Scope and Estate tabs use, so the receipt and the list it links to cannot
+ * same ones the Scope page and the Surface graph use, so the receipt and the list it links to cannot
  * describe the same write two ways.
  */
 export const ScopeImportCall = Schema.Struct({

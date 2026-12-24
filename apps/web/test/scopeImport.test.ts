@@ -2,7 +2,7 @@
  * The Auto-load page and the "Loading the scope" panel.
  *
  * The importer used to start from the create-target page, as a side effect of creating a
- * target. A6 moved it to the Assets page, and A6 D2–D5 then replaced the Auto-load page's
+ * target. A6 moved it to the Assets page (now Scope), and A6 D2–D5 then replaced the Auto-load page's
  * link form and model picker with a chat (`importerChat.test.ts`, `dom/importer.test.ts`).
  * What is left here is the **state machine** behind that form and the **panel** — both
  * still in the app, neither on screen from the page — so the panel is rendered directly,
@@ -441,7 +441,7 @@ describe("the import is watched, and stopping keeps what landed", () => {
     expect(app.scopeImport?.importId).toBe("imp_1");
   });
 
-  test("an import that wrote nothing ends in a toast on the Assets screen", async () => {
+  test("an import that wrote nothing ends in a toast on the Scope page", async () => {
     const { app, fake } = await withImport();
     fake.onScopeImport = () =>
       ok(
@@ -456,7 +456,7 @@ describe("the import is watched, and stopping keeps what landed", () => {
 
     expect(app.toast).toContain("Nothing could be read from those pages");
     expect(app.navItem).toBe("assets");
-    // Off the importer page and onto the Assets page itself, where the toast is read.
+    // Off the importer page and onto the Scope page itself, where the toast is read.
     expect(app.importerOpen).toBe(false);
   });
 

@@ -1,14 +1,16 @@
 /**
- * What the Assets screen's state machine does, against a control plane that is not there.
+ * What the Scope page's state machine does, against a control plane that is not there.
  *
  * Tests of the *state*, not of the markup: nothing here renders a component or looks at
  * an element, and every assertion is about a field the screen reads. That is the division
  * `app.test.ts` records and the reason it holds — the screens reading these fields
  * correctly is a separate tier with a separate harness, and this harness has no DOM.
  *
- * Its own file rather than more of `app.test.ts`, which is already 3,000 lines: the estate
- * and its scope are one feature with one set of fixtures, and a reader looking for "what
- * happens when a promote is refused" should not have to scroll past the live transcript.
+ * Its own file rather than more of `app.test.ts`, which is already 3,000 lines: the scope
+ * is one feature with one set of fixtures, and a reader looking for "what happens when a
+ * promote is refused" should not have to scroll past the live transcript. The assets the
+ * scope labels are the Surface graph's (round estate): `surfaceGraph.test.ts` and
+ * `dom/surfaceGraph.test.ts` hold what the Estate tab's tests held.
  *
  * **Every test owns its own `App` and its own double.** A shared one would make the
  * stale-answer tests depend on the order they run in, which is the kind of result that is
@@ -16,15 +18,11 @@
  */
 import { describe, expect, test } from "bun:test";
 
-import {
-  ScopeRefused,
-  TargetUnavailable,
-  type ScopeEntry,
-} from "@bit/contracts";
+import { ScopeRefused } from "@bit/contracts";
 
 import { App } from "../src/lib/app.svelte";
 import { FakeCountdown } from "./fakeCountdown";
-import { FakeServer, assetView, emptyScope, ok, refused } from "./fakeServer";
+import { FakeServer, emptyScope, ok, refused } from "./fakeServer";
 
 /** Lets everything already in flight finish. `openTarget` is fire-and-forget. */
 const settle = (): Promise<void> =>
@@ -41,11 +39,11 @@ const signIn = async (app: App): Promise<void> => {
 };
 
 /**
- * Signed in, on a target, with the Assets section open.
+ * Signed in, on a target, with the Scope page open.
  *
- * `toSection("assets")` is what asks for the estate and the scope. `openTarget` does not,
- * and that is deliberate: the operator lands on Goals, so reading the estate of every
- * target they open would spend a request per open on a screen they may never visit.
+ * `toSection("assets")` is what asks for the scope. `openTarget` does not, and that is
+ * deliberate: the operator lands on Goals, so reading the scope of every target they open
+ * would spend a request per open on a screen they may never visit.
  */
 const onAssets = async (
   arrange: (fake: FakeServer) => void = () => {},
@@ -73,305 +71,21 @@ const argsOf = (
 ): readonly unknown[] | undefined =>
   fake.calls.filter((call) => call.method === method)[nth]?.args;
 
-/** One entry, for the scope states a fixture has to build by hand. */
-const entry = (
-  over: Partial<ScopeEntry> & Pick<ScopeEntry, "effect" | "kind" | "value">,
-): ScopeEntry => ({
-  entryId: "e1",
-  targetId: "acme-corp",
-  source: "operator",
-  note: null,
-  createdAt: 1,
-  ...over,
-});
-
-/* ── Reading the estate ──────────────────────────────────────────────────────── */
-
-describe("the estate", () => {
-  test("it is read when the operator goes to look at it, not on every target open", async () => {
-    const { app, fake } = open();
-    await signIn(app);
-    app.openTarget("acme-corp");
-    await settle();
-    expect(fake.countOf("assets")).toBe(0);
-    expect(fake.countOf("scope")).toBe(0);
-
-    app.toSection("assets");
-    await settle();
-    expect(fake.countOf("assets")).toBe(1);
-    expect(fake.countOf("scope")).toBe(1);
-    expect(app.assetsState).toBe("ready");
-  });
-
-  test("it is re-read on every visit, because a worker records while you are elsewhere", async () => {
-    const [app, fake] = await onAssets();
-    app.toSection("goals");
-    app.toSection("assets");
-    await settle();
-    // A cached list would show a stale estate and let the operator promote a host off a
-    // row that had already changed.
-    expect(fake.countOf("assets")).toBe(2);
-    expect(app.assetsState).toBe("ready");
-  });
-
-  test("nothing found yet is a fact, kept apart from not read yet", async () => {
-    const [app] = await onAssets();
-    expect(app.assetsState).toBe("ready");
-    expect(app.estateRows).toEqual([]);
-    // An empty-state sentence shown while the request was in flight would tell the
-    // operator, falsely and for a moment, that the hunt has found nothing.
-    expect(app.assetsDetail).toBe("");
-  });
-
-  test("a failed read says the server's words and keeps the list empty", async () => {
-    const [app] = await onAssets((fake) => {
-      fake.onAssets = () =>
-        refused(
-          new TargetUnavailable({
-            reason: "database_missing",
-            targetId: "acme-corp",
-            detail: "hunt.sqlite is not where the registry says it is",
-          }),
-        );
-    });
-    expect(app.assetsState).toBe("failed");
-    expect(app.assetsDetail).toContain("hunt.sqlite");
-    expect(app.estateRows).toEqual([]);
-  });
-
-  test("an answer about a target the operator has left is dropped", async () => {
-    /*
-     * The guard that matters most on this screen. Showing one client's estate under
-     * another client's name is misattribution at the UI layer, which is the one thing
-     * this product may not do — so the owner id is checked before the request and again
-     * after it.
-     */
-    const { app, fake } = open();
-    fake.onAssets = () =>
-      ok({ members: [], assets: [assetView({ host: "stale.acme.test" })] });
-    await signIn(app);
-    app.openTarget("acme-corp");
-    await settle();
-
-    const pending = app.loadAssets("acme-corp");
-    app.viewTargetId = "other-target";
-    await pending;
-
-    expect(app.assets).toEqual([]);
-    // And the derived view refuses it a second time: the owner id no longer agrees.
-    expect(app.estateRows).toEqual([]);
-  });
-
-  test("rows group by host, because that is the unit a label reaches", async () => {
-    const [app] = await onAssets((fake) => {
-      fake.onAssets = () =>
-        ok({
-          members: [],
-          assets: [
-            assetView({
-              assetId: "a1",
-              host: "app.acme.test",
-              identity: "app.acme.test:443",
-            }),
-            assetView({
-              assetId: "a2",
-              host: "app.acme.test",
-              kind: "endpoint",
-              identity: "GET https://app.acme.test:443/v1/orders",
-              method: "GET",
-              path: "/v1/orders",
-              scheme: "https:",
-            }),
-            assetView({
-              assetId: "a3",
-              host: "api.acme-cdn.test",
-              identity: "api.acme-cdn.test:443",
-            }),
-          ],
-        });
-    });
-
-    expect(app.estateGroups.map((group) => group.host)).toEqual([
-      "app.acme.test",
-      "api.acme-cdn.test",
-    ]);
-    expect(app.estateGroups[0]?.rows).toHaveLength(2);
-  });
-
-  test("a group's header takes the host's verdict, not one row's hand label", async () => {
-    // An endpoint excluded by hand inside an in-scope host must not relabel its whole
-    // group: the group header is about the host, and the row carries its own decision.
-    const [app] = await onAssets((fake) => {
-      fake.onAssets = () =>
-        ok({
-          members: [],
-          assets: [
-            assetView({
-              assetId: "a1",
-              host: "app.acme.test",
-              scope: {
-                state: "out",
-                by: {
-                  _tag: "assetLabel",
-                  label: {
-                    assetId: "a1",
-                    state: "out",
-                    reason: null,
-                    setBy: "acme-corp/operator",
-                    setAt: 2,
-                  },
-                },
-                overrode: null,
-              },
-            }),
-            assetView({
-              assetId: "a2",
-              host: "app.acme.test",
-              scope: {
-                state: "in",
-                by: {
-                  _tag: "entry",
-                  entry: entry({
-                    effect: "in",
-                    kind: "subtree",
-                    value: "acme.test",
-                  }),
-                },
-                overrode: null,
-              },
-            }),
-          ],
-        });
-    });
-
-    const group = app.estateGroups[0];
-    expect(group?.host).toBe("app.acme.test");
-    expect(group?.scope.by._tag).toBe("entry");
-    expect(group?.scope.state).toBe("in");
-  });
-
-  test("the four filters count the three states apart", async () => {
-    const [app] = await onAssets((fake) => {
-      fake.onAssets = () =>
-        ok({
-          members: [],
-          assets: [
-            assetView({
-              assetId: "in1",
-              host: "app.acme.test",
-              scope: {
-                state: "in",
-                by: {
-                  _tag: "entry",
-                  entry: entry({
-                    effect: "in",
-                    kind: "subtree",
-                    value: "acme.test",
-                  }),
-                },
-                overrode: null,
-              },
-            }),
-            assetView({
-              assetId: "out1",
-              host: "blog.acme.test",
-              scope: {
-                state: "out",
-                by: {
-                  _tag: "entry",
-                  entry: entry({
-                    entryId: "e2",
-                    effect: "out",
-                    kind: "host",
-                    value: "blog.acme.test",
-                  }),
-                },
-                overrode: null,
-              },
-            }),
-            // Covered by nothing: `out`, but by nobody's decision.
-            assetView({ assetId: "un1", host: "api.acme-cdn.test" }),
-          ],
-        });
-    });
-
-    expect(app.estateTally).toEqual({ all: 3, in: 1, out: 1, uncovered: 1 });
-
-    /*
-     * "Excluded" and "not covered" are both `out` and must not be one filter.
-     * Collapsing them is the collapse the three-sentence rule forbids: one was decided,
-     * and the other is the group waiting for a decision.
-     */
-    const shown = () =>
-      app.shownEstateGroups.flatMap((group) =>
-        group.rows.map((row) => row.assetId),
-      );
-
-    app.estateFilter = "out";
-    expect(shown()).toEqual(["out1"]);
-    app.estateFilter = "uncovered";
-    expect(shown()).toEqual(["un1"]);
-    app.estateFilter = "in";
-    expect(shown()).toEqual(["in1"]);
-    app.estateFilter = "all";
-    expect(shown()).toEqual(["in1", "out1", "un1"]);
-  });
-
-  test("filtering changes the view and never what was read", async () => {
-    const [app] = await onAssets((fake) => {
-      fake.onAssets = () =>
-        ok({
-          members: [],
-          assets: [
-            assetView({ assetId: "a1", host: "app.acme.test" }),
-            assetView({
-              assetId: "a2",
-              host: "blog.acme.test",
-              identity: "blog.acme.test:443",
-            }),
-          ],
-        });
-    });
-    app.estateQuery = "blog";
-    expect(app.shownEstateGroups.map((group) => group.host)).toEqual([
-      "blog.acme.test",
-    ]);
-    // The estate itself is untouched: a filter is a view, not a gate.
-    expect(app.estateRows).toHaveLength(2);
-    expect(app.estateTally.all).toBe(2);
-  });
-
-  test("the query matches a path as well as a host", async () => {
-    const [app] = await onAssets((fake) => {
-      fake.onAssets = () =>
-        ok({
-          members: [],
-          assets: [
-            assetView({
-              assetId: "a1",
-              host: "app.acme.test",
-              kind: "endpoint",
-              identity: "GET https://app.acme.test:443/internal/metrics",
-              method: "GET",
-              path: "/internal/metrics",
-              scheme: "https:",
-            }),
-            assetView({ assetId: "a2", host: "app.acme.test" }),
-          ],
-        });
-    });
-    app.estateQuery = "metrics";
-    expect(
-      app.shownEstateGroups.flatMap((group) =>
-        group.rows.map((row) => row.assetId),
-      ),
-    ).toEqual(["a1"]);
-  });
-});
-
 /* ── The scope ───────────────────────────────────────────────────────────────── */
 
 describe("the scope", () => {
+  test("it is read when the operator goes to look at it, and again on every visit", async () => {
+    const [app, fake] = await onAssets();
+    expect(fake.countOf("scope")).toBe(1);
+    app.toSection("goals");
+    app.toSection("assets");
+    await settle();
+    // The importer or another tab may have written to it since.
+    expect(fake.countOf("scope")).toBe(2);
+    // The page lists no asset (round estate): the Surface graph reads those.
+    expect(fake.countOf("assets")).toBe(0);
+  });
+
   test("nothing authored is reported as such, not as a failure", async () => {
     const [app] = await onAssets();
     expect(app.scopeState).toBe("ready");
@@ -454,28 +168,29 @@ describe("the scope", () => {
     expect(app.viewScope?.entries).toHaveLength(1);
   });
 
-  test("an added entry moves the verdict on assets already in the estate, so the estate is re-read", async () => {
+  test("an added entry moves the verdict on assets already recorded, so the rail's counts are re-read", async () => {
     const [app, fake] = await onAssets();
-    const before = fake.countOf("assets");
+    const before = fake.countOf("target");
     app.entryEffect = "out";
     app.entryKind = "host";
     app.entryValue = "app.acme.test";
     await app.addScopeEntry();
-    // Verdicts are derived by the server at read time. An exclusion is the entry whose whole
-    // purpose is to change them, so without this the Estate tab went on saying "in scope"
-    // about a host the server now excluded: stale in the permissive direction.
-    expect(fake.countOf("assets")).toBe(before + 1);
+    // Verdicts are derived by the server at read time, and Scope's "not covered" badge
+    // counts them: an entry that covers a host takes its assets out of that count.
+    expect(fake.countOf("target")).toBe(before + 1);
+    // The Surface graph is not the open page: its assets wait for the next visit.
+    expect(fake.countOf("assets")).toBe(0);
   });
 
-  test("a refused entry changed nothing, so the estate is not re-read", async () => {
+  test("a refused entry changed nothing, so nothing is re-read", async () => {
     const [app, fake] = await onAssets((fake) => {
       fake.onAddScopeEntry = () =>
         refused(new ScopeRefused({ reason: "invalid", detail: "not a host" }));
     });
-    const before = fake.countOf("assets");
+    const before = fake.countOf("target");
     app.entryValue = "localhost";
     await app.addScopeEntry();
-    expect(fake.countOf("assets")).toBe(before);
+    expect(fake.countOf("target")).toBe(before);
   });
 
   test("a contradiction is flagged as the one danger case in the flow", async () => {
@@ -604,14 +319,14 @@ describe("the scope", () => {
       expect(app.scopeRefusal).toContain("no scope entry 'scope_7'");
     });
 
-    test("a deleted entry moves the verdict on its assets, so the estate is re-read", async () => {
+    test("a deleted entry moves the verdict on its assets, so the rail's counts are re-read", async () => {
       const [app, fake] = await onAssets(withEntry);
-      const before = fake.countOf("assets");
+      const before = fake.countOf("target");
       app.askToRemoveScopeEntry("scope_7");
       await app.confirmRemoveScopeEntry();
-      // Verdicts are derived by the server at read time. Without this the Estate tab
-      // would go on calling a host "in scope" after the entry that said so was deleted.
-      expect(fake.countOf("assets")).toBe(before + 1);
+      // Verdicts are derived by the server at read time. Without this the rail would go
+      // on leaving a host out of "not covered" after the entry that covered it was deleted.
+      expect(fake.countOf("target")).toBe(before + 1);
     });
 
     test("leaving the target drops a question that was never answered, and the open panel", async () => {
@@ -626,7 +341,7 @@ describe("the scope", () => {
     });
   });
 
-  test("promoting a host re-reads the estate, because one click can move other rows", async () => {
+  test("promoting a host re-reads the rail's counts, and the scope on screen is the server's answer", async () => {
     const [app, fake] = await onAssets((fake) => {
       // The server's own answer, distinguishable from the draft sent below.
       fake.onLabelScope = () =>
@@ -644,7 +359,7 @@ describe("the scope", () => {
           }),
         );
     });
-    const before = fake.countOf("assets");
+    const before = fake.countOf("target");
 
     await app.labelScope({
       subject: { _tag: "host", host: "api.acme-cdn.test" },
@@ -657,10 +372,10 @@ describe("the scope", () => {
     });
     /*
      * A host label covers every asset on that host, present and future, so one click can
-     * change the state of rows the operator did not click. Guessing which from the
-     * browser would be a second implementation of the ladder.
+     * move several assets out of "not covered". Guessing which from the browser would be
+     * a second implementation of the ladder: the counts are read again.
      */
-    expect(fake.countOf("assets")).toBe(before + 1);
+    expect(fake.countOf("target")).toBe(before + 1);
     /*
      * And the scope on screen is the server's answer, not the draft this test sent.
      *
@@ -713,7 +428,7 @@ describe("the scope", () => {
     });
   });
 
-  test("a refused label does not re-read the estate", async () => {
+  test("a refused label re-reads nothing", async () => {
     const [app, fake] = await onAssets((fake) => {
       fake.onLabelScope = () =>
         refused(
@@ -723,7 +438,7 @@ describe("the scope", () => {
           }),
         );
     });
-    const before = fake.countOf("assets");
+    const before = fake.countOf("target");
 
     await app.labelScope({
       subject: { _tag: "asset", assetId: "asset_gone" },
@@ -733,10 +448,29 @@ describe("the scope", () => {
     expect(app.scopeRefusal).toContain("not an asset of");
     // Nothing changed, so there is nothing to re-read — and a list that reloaded here
     // would suggest to the operator that something had.
-    expect(fake.countOf("assets")).toBe(before);
+    expect(fake.countOf("target")).toBe(before);
   });
 
-  test("switching tab clears a refusal that belonged to the control left behind", async () => {
+  test("a label's refusal is the last change's: the next change clears it", async () => {
+    let refuse = true;
+    const [app] = await onAssets((fake) => {
+      fake.onLabelScope = () =>
+        refuse
+          ? refused(new ScopeRefused({ reason: "not_found", detail: "gone" }))
+          : ok(emptyScope());
+    });
+    const draft = {
+      subject: { _tag: "host", host: "app.acme.test" },
+      state: "out",
+    } as const;
+    await app.labelScope(draft);
+    expect(app.scopeRefusal).toContain("gone");
+    refuse = false;
+    await app.labelScope(draft);
+    expect(app.scopeRefusal).toBe("");
+  });
+
+  test("going to another page clears a refusal that belonged to the control left behind", async () => {
     const [app] = await onAssets((fake) => {
       fake.onAddScopeEntry = () =>
         refused(new ScopeRefused({ reason: "invalid", detail: "not a host" }));
@@ -745,40 +479,24 @@ describe("the scope", () => {
     await app.addScopeEntry();
     expect(app.scopeRefusal).not.toBe("");
 
-    app.toAssetsTab("estate");
+    // The Surface graph shows a scope refusal too: it must not show this page's.
+    app.toSection("surface");
     expect(app.scopeRefusal).toBe("");
     expect(app.scopeRefusalContradiction).toBe(false);
-    expect(app.assetsTab).toBe("estate");
   });
 
-  test("leaving the target leaves its estate and its scope behind", async () => {
+  test("leaving the target leaves its scope behind", async () => {
     const [app] = await onAssets((fake) => {
-      fake.onAssets = () => ok({ members: [], assets: [assetView()] });
       fake.onScope = () => ok(emptyScope({ promptBlock: "something" }));
     });
-    expect(app.estateRows).toHaveLength(1);
-    app.toAssetsTab("scope");
-    app.estateFilter = "uncovered";
+    expect(app.viewScope?.promptBlock).toBe("something");
+    app.entryValue = "half-typed";
 
     app.openTarget("other-target");
     await settle();
 
-    // Another client's screen must not carry this one's estate, and the tab resets so an
-    // operator does not land on the Scope tab of an engagement they just left.
-    expect(app.estateRows).toEqual([]);
+    // Another client's screen must not carry this one's scope, or its half-typed entry.
     expect(app.viewScope).toBeUndefined();
-    /*
-     * Read through widened locals.
-     *
-     * The assignments above narrow these properties to the literals they were given, and
-     * TypeScript does not know `openTarget` puts them back — so asserting on them
-     * directly would compare a value the compiler believes is `"scope"` against
-     * `"estate"` and fail to typecheck rather than fail to pass. The annotation says
-     * "whatever is in there now", which is the question the test is actually asking.
-     */
-    const tab: string = app.assetsTab;
-    const filter: string = app.estateFilter;
-    expect(tab).toBe("estate");
-    expect(filter).toBe("all");
+    expect(app.entryValue).toBe("");
   });
 });

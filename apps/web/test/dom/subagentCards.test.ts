@@ -167,7 +167,7 @@ const STOPPED = view({
   stop: "none",
 });
 
-/** The newest session continued on the Assets page, its replay holding `subagents`. */
+/** The newest session continued on the Scope page, its replay holding `subagents`. */
 const continueWith = async (
   fake: FakeServer,
   subagents: readonly SubagentView[],
@@ -221,7 +221,6 @@ const continueWith = async (
   await settle();
   app.toSection("assets");
   await settle();
-  app.toAssetsTab("scope");
   await settle();
   mounted.push(mountInto(ImporterPage, { app }));
   await settle();

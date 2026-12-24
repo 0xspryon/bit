@@ -49,7 +49,7 @@
  * ## In memory, for the life of the process, and deliberately
  *
  * An import is not a row. What it *writes* is rows — `scope_entries` and `asset_imports`,
- * both durable, both reviewable on the Assets screen forever. This registry holds only the
+ * both durable, both reviewable in the app forever. This registry holds only the
  * receipt for a write that has already landed, so a restart forgetting it loses nothing an
  * operator cannot recover by looking at the entries themselves. `ScopeImportNotFound` says
  * the same thing to a browser that reloads onto a forgotten import.

@@ -1,9 +1,9 @@
 <script lang="ts">
   /**
-   * Auto-load scope: the importer's page, reached from Assets (A6 D1).
+   * Auto-load scope: the importer's page, reached from the Scope page (A6 D1).
    *
    * **A page, not a dialog.** D1 is explicit that it "opens a full importer session with
-   * the target already in hand", so this is a sub-page of the Assets section — the target,
+   * the target already in hand", so this is a sub-page of the Scope section — the target,
    * its rail and its crumbs are all still there, and nothing about the target is asked for
    * again. It is not a screen of its own: that would be a second place the target could be
    * half-open in.
@@ -17,8 +17,8 @@
    * a session belongs to the target and not to the message being typed.
    *
    * **There is no page header, and that is the design's.** A6 D2–D5 draw the chat directly
-   * under the crumb bar: no title, no description, no button. The way back to Assets is the
-   * "Assets" crumb (`TitleBar` shows it on this page whether or not the rail is), which is
+   * under the crumb bar: no title, no description, no button. The way back to Scope is the
+   * "Scope" crumb (`TitleBar` shows it on this page whether or not the rail is), which is
    * where the design puts it; the page's title is the crumb's last segment and the lead the
    * chat opens with.
    *

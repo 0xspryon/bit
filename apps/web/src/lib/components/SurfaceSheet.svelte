@@ -14,22 +14,62 @@
    * view shows only the row's two numbers as tiles — the node's own and the tree's
    * on-or-below total, "N in all", as the row reads them — the node's constraints (which
    * belong to the target), and a line pointing at the goal picker.
+   *
+   * **Scope and Assets, in both views (round estate).** What the Assets page's Estate tab
+   * said of an asset is here, on the node the asset hangs on: the node's scope chip with
+   * the sentence that decided it, each asset with where it came from (the attempt that
+   * found it, or the page it was imported from, its sightings, "not yet seen"), the
+   * observations linked to it — the ones that tested it and the ones that used it, each a
+   * link — and the two controls a label has — the host's (every asset on that host, now
+   * and later) and one asset's (that one asset). These are the sheet's only actions; a
+   * refusal shows beside them. The asset list scrolls inside itself, as the observation
+   * list does.
+   *
+   * An asset's observations are not the Observations section's: that one holds what tested
+   * the node (or was placed on it) for the chosen goal, and leaves out what only used it.
+   *
+   * **A label's control keeps the focus.** While a change is out the controls say so
+   * (`aria-disabled`) and stay focusable; an asset's control is one button that changes its
+   * words; and the host's Clear label, which goes once it worked, hands the focus to the
+   * host's other control.
    */
   import {
+    ASSET_LABEL_REACH,
+    HOST_LABEL_REACH,
     INCONCLUSIVE_REASON_LABELS,
     INCONCLUSIVE_REASON_MEANINGS,
     INTENT_KIND_LABELS,
+    describeScopeState,
+    type AssetObservationView,
+    type AssetView,
     type ConstraintView,
+    type InconclusiveReason,
+    type ObservationOutcome,
+    type ScopeLabelDraft,
     type SurfaceNodeObservation,
     type SurfaceNodeQuestion,
     type SurfaceNodeRecordsView,
   } from "@bit/contracts";
+  import { untrack } from "svelte";
 
   import CopyButton from "./CopyButton.svelte";
   import SurfaceBadge from "./SurfaceBadge.svelte";
   import { IconClose, IconGoal } from "../icons";
   import { agoText } from "../plannerChannels";
-  import type { GraphNode } from "../surfaceGraph";
+  import {
+    SCOPE_CHIP_LABELS,
+    assetAction,
+    assetLabel,
+    chipOf,
+    foundBy,
+    hostAction,
+    notYetSeen,
+    observedText,
+    scopeReason,
+    sightingsText,
+    unlistedText,
+    type GraphNode,
+  } from "../surfaceGraph";
   import type { SurfaceReadState } from "../surfaceGraph.svelte";
 
   let {
@@ -41,6 +81,12 @@
     recordsDetail,
     constraints,
     link,
+    scopeBusy,
+    scopeRefusal,
+    scopeRefusalContradiction,
+    observationHref,
+    onobservation,
+    onlabel,
     onselect,
     onclose,
     onpickgoal,
@@ -56,6 +102,18 @@
     constraints: readonly ConstraintView[];
     /** A link that opens the page on this node. */
     link: string;
+    /** A scope change is out: the controls wait. */
+    scopeBusy: boolean;
+    /** The server's refusal of the last scope change, or "". */
+    scopeRefusal: string;
+    /** Whether that refusal is the contradiction, the one danger-red case. */
+    scopeRefusalContradiction: boolean;
+    /** The address of one observation's own page. */
+    observationHref: (observationId: string) => string;
+    /** A press on that link: the page routes it, or leaves it to the browser. */
+    onobservation: (observationId: string, event: MouseEvent) => void;
+    /** Sets, changes or clears one scope label. */
+    onlabel: (draft: ScopeLabelDraft) => void;
     onselect: (path: string) => void;
     onclose: () => void;
     onpickgoal: () => void;
@@ -84,6 +142,45 @@
   /** A crumb says an operation with its method, as its path does: `GET /api/orders/{id}`. */
   const crumbOf = (each: GraphNode): string =>
     each.badgeKind === "method" ? `${each.badge} ${each.name}` : each.name;
+
+  /** Why the chip says what it says, and the node that sentence is about. */
+  let reason = $derived(scopeReason(node, ancestors));
+  /** The host's own control, on a host's sheet. */
+  let hostControl = $derived(
+    node.level === "host" ? hostAction(node) : undefined,
+  );
+  /** The host label that decided, when one did: what Clear label withdraws. */
+  let hostLabelled = $derived(
+    node.level === "host" && node.hostScope?.by._tag === "hostLabel",
+  );
+
+  /** One asset's control: Clear label while its own label decides, else Exclude or Include. */
+  const labelAsset = (asset: AssetView): void => {
+    onlabel(
+      asset.scope.by._tag === "assetLabel"
+        ? {
+            subject: { _tag: "asset", assetId: asset.assetId },
+            state: "cleared",
+          }
+        : assetAction(asset).draft,
+    );
+  };
+
+  let hostButton = $state<HTMLButtonElement | undefined>(undefined);
+  let clearButton = $state<HTMLButtonElement | undefined>(undefined);
+  /* Clear label worked, so its button goes: the focus it holds moves to the host's other
+     control before that, while it still has it. */
+  $effect.pre(() => {
+    if (hostLabelled) return;
+    untrack(() => {
+      if (clearButton !== undefined && document.activeElement === clearButton)
+        hostButton?.focus();
+    });
+  });
+
+  /** An observation linked as tested and as used is two lines. */
+  const linkKey = (ref: AssetObservationView): string =>
+    `${ref.observationId}:${ref.relation}`;
 </script>
 
 {#snippet sectionHead(title: string, count: number | undefined)}
@@ -91,6 +188,31 @@
     <h3>{title}</h3>
     {#if count !== undefined}<span class="count">{count}</span>{/if}
   </div>
+{/snippet}
+
+{#snippet outcomePill(
+  outcome: ObservationOutcome,
+  inconclusiveReason: InconclusiveReason | null,
+)}
+  {#if outcome === "positive"}
+    <span class="pill success"
+      ><span class="glyph" aria-hidden="true">+</span>claim held</span
+    >
+  {:else if outcome === "negative"}
+    <span class="pill info"
+      ><span class="glyph" aria-hidden="true">−</span>claim refuted</span
+    >
+  {:else if inconclusiveReason === null}
+    <span class="pill"
+      ><span class="glyph" aria-hidden="true">?</span>inconclusive</span
+    >
+  {:else}
+    <span class="pill" title={INCONCLUSIVE_REASON_MEANINGS[inconclusiveReason]}
+      ><span class="glyph" aria-hidden="true">?</span>inconclusive · {INCONCLUSIVE_REASON_LABELS[
+        inconclusiveReason
+      ]}</span
+    >
+  {/if}
 {/snippet}
 
 {#snippet pending()}
@@ -140,6 +262,156 @@
       <code>{node.path}</code>
       <CopyButton text={node.path} label="Copy path" />
     </div>
+
+    <section aria-label="Scope">
+      {@render sectionHead("Scope", undefined)}
+      {#if node.scope === undefined}
+        <p class="empty">This target's scope could not be read.</p>
+      {:else}
+        <div class="scope-line">
+          <span class={["pill", "scope-chip", node.scope]}
+            >{SCOPE_CHIP_LABELS[node.scope]}</span
+          >
+          {#if reason !== undefined}
+            <span class="why"
+              >{#if reason.from.nodeId !== node.nodeId}<span class="from"
+                  >as {crumbOf(reason.from)}:</span
+                >{" "}{/if}{reason.text}</span
+            >
+          {/if}
+        </div>
+        {#if hostControl !== undefined}
+          <div class="scope-actions">
+            <button
+              type="button"
+              class="act"
+              aria-disabled={scopeBusy}
+              bind:this={hostButton}
+              onclick={() => onlabel(hostControl.draft)}
+              >{hostControl.label} host</button
+            >
+            <span class="reach">{HOST_LABEL_REACH}</span>
+            {#if hostLabelled}
+              <button
+                type="button"
+                class="act quiet"
+                aria-disabled={scopeBusy}
+                bind:this={clearButton}
+                onclick={() =>
+                  onlabel({
+                    subject: hostControl.draft.subject,
+                    state: "cleared",
+                  })}>Clear label</button
+              >
+            {/if}
+          </div>
+        {/if}
+      {/if}
+      {#if scopeRefusal !== ""}
+        <p
+          class={["refusal", scopeRefusalContradiction && "contradiction"]}
+          role="alert"
+        >
+          {scopeRefusal}
+        </p>
+      {/if}
+    </section>
+
+    <section class="assets" aria-label="Assets">
+      {@render sectionHead("Assets", node.assets.length)}
+      {#if node.assets.length === 0}
+        <p class="empty">No asset is recorded on this node itself.</p>
+      {:else}
+        <ul class="cards scroll-list asset-list">
+          {#each node.assets as asset (asset.assetId)}
+            {@const observed = observedText(asset)}
+            {@const labelled = asset.scope.by._tag === "assetLabel"}
+            {@const unlisted = unlistedText(asset)}
+            <li class="card">
+              <span class="asset-name" title={asset.identity}
+                >{assetLabel(asset)}</span
+              >
+              <!-- Where it came from: the attempt that found it or the page it was read
+                   off, and how often it was seen. -->
+              <!-- Each part carries its own separator, so a line that wraps (a long
+                   source page) never ends on a dot; one that starts a line is clipped. -->
+              <div class="meta parts">
+                <span class="part"><span>{asset.kind}</span></span>{" "}<span
+                  class="part"
+                  ><span class="dot" aria-hidden="true">·</span>{" "}<span
+                    class="mono">{foundBy(asset)}</span
+                  ></span
+                >{" "}<span class="part"
+                  ><span class="dot" aria-hidden="true">·</span>{" "}<span
+                    class={["mono", notYetSeen(asset) && "not-seen"]}
+                    >{sightingsText(asset)}</span
+                  ></span
+                >{#if observed !== ""}{" "}<span class="part"
+                    ><span class="dot" aria-hidden="true">·</span>{" "}<span
+                      >{observed}</span
+                    ></span
+                  >{/if}
+              </div>
+              <!-- An asset its own label decided says so, with what that beat; any other
+                   inherits its host, and the control here reaches this asset alone. One
+                   button for both, so the focus stays on it when the label lands. -->
+              <div class="scope-actions">
+                {#if labelled}
+                  <span class={["pill", "scope-chip", chipOf(asset.scope)]}
+                    >{SCOPE_CHIP_LABELS[chipOf(asset.scope)]}</span
+                  >
+                {/if}
+                <span class="why"
+                  >{labelled
+                    ? describeScopeState(asset.scope)
+                    : "inherits host"}</span
+                >
+                <button
+                  type="button"
+                  class={["act", labelled && "quiet"]}
+                  aria-disabled={scopeBusy}
+                  onclick={() => labelAsset(asset)}
+                  >{labelled
+                    ? "Clear label"
+                    : `${assetAction(asset).label} this asset`}</button
+                >
+                {#if !labelled}<span class="reach">{ASSET_LABEL_REACH}</span
+                  >{/if}
+              </div>
+              {#if asset.observations.length > 0}
+                <!-- The observations linked to it, newest first: how each relates to the
+                     asset, how it came out, its claim, and what the worker saw. -->
+                <ul class="linked" aria-label="Linked observations">
+                  {#each asset.observations as ref (linkKey(ref))}
+                    <li>
+                      <span class="pill relation">{ref.relation}</span>
+                      {@render outcomePill(
+                        ref.outcome,
+                        ref.inconclusiveReason ?? null,
+                      )}
+                      <a
+                        class="claim"
+                        href={observationHref(ref.observationId)}
+                        title={ref.testedClaim}
+                        onclick={(event) =>
+                          onobservation(ref.observationId, event)}
+                        >{ref.testedClaim}</a
+                      >
+                      {#if ref.relation === "tested" && ref.resultLine !== null}
+                        <span class="result" title={ref.resultLine}
+                          >{ref.resultLine}</span
+                        >
+                      {/if}
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+              {#if unlisted !== ""}<p class="unlisted">{unlisted}</p>{/if}
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </section>
 
     {#if wholeTarget}
       <!-- The row's two figures as the tree carries them: the node's own, and the
@@ -249,32 +521,10 @@
             {#each observations as observation (observation.observationId)}
               <li class="card">
                 <div class="lead">
-                  {#if observation.outcome === "positive"}
-                    <span class="pill success"
-                      ><span class="glyph" aria-hidden="true">+</span>claim held</span
-                    >
-                  {:else if observation.outcome === "negative"}
-                    <span class="pill info"
-                      ><span class="glyph" aria-hidden="true">−</span>claim
-                      refuted</span
-                    >
-                  {:else if observation.inconclusiveReason === null}
-                    <span class="pill"
-                      ><span class="glyph" aria-hidden="true">?</span
-                      >inconclusive</span
-                    >
-                  {:else}
-                    <span
-                      class="pill"
-                      title={INCONCLUSIVE_REASON_MEANINGS[
-                        observation.inconclusiveReason
-                      ]}
-                      ><span class="glyph" aria-hidden="true">?</span
-                      >inconclusive · {INCONCLUSIVE_REASON_LABELS[
-                        observation.inconclusiveReason
-                      ]}</span
-                    >
-                  {/if}
+                  {@render outcomePill(
+                    observation.outcome,
+                    observation.inconclusiveReason,
+                  )}
                   <span class="text">{observation.claim}</span>
                 </div>
                 <div class="meta">
@@ -377,6 +627,151 @@
     flex: 0 1 auto;
     min-height: 0;
   }
+  /* With a list to show it keeps room for one card: the body scrolls before the sections
+     lie over each other. */
+  .inner > section.observations:has(.scroll-list) {
+    min-height: 128px;
+  }
+  /* With none it is two short lines that must not shrink under the next section. */
+  .inner > section.observations:not(:has(.scroll-list)) {
+    flex: none;
+  }
+  /* A template can hold dozens of assets, each with up to ten observations: the first
+     card shows with some of its own, the rest scroll. */
+  .asset-list {
+    max-height: 280px;
+  }
+  .scope-line,
+  .scope-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+    min-width: 0;
+  }
+  .why {
+    flex: 1 1 200px;
+    min-width: 0;
+    color: var(--text-muted);
+    font: 400 12px/18px var(--font-mono);
+    overflow-wrap: anywhere;
+  }
+  .scope-actions .why {
+    flex: 0 1 auto;
+  }
+  .from {
+    color: var(--text-base);
+  }
+  .reach {
+    color: var(--text-faint);
+    font: 400 12px/16px var(--font-sans);
+  }
+  /* The three scope states as three shapes, never a colour: filled, outlined, dashed. */
+  .scope-chip.in {
+    border-color: var(--text-base);
+    background: var(--text-base);
+    color: var(--bg-base);
+  }
+  .scope-chip.out {
+    color: var(--text-base);
+  }
+  .scope-chip.uncovered,
+  .scope-chip.mixed {
+    border-style: dashed;
+  }
+  .act {
+    flex: none;
+    height: 24px;
+    padding: 0 9px;
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-base);
+    font: 500 12px/16px var(--font-sans);
+    cursor: pointer;
+  }
+  .act.quiet {
+    border-color: transparent;
+    color: var(--text-muted);
+  }
+  .act:hover:not([aria-disabled="true"]) {
+    background: var(--overlay-hover);
+    color: var(--text-base);
+  }
+  .act[aria-disabled="true"] {
+    color: var(--text-faint);
+    cursor: default;
+  }
+  .asset-name {
+    color: var(--text-base);
+    font: 500 13px/18px var(--font-mono);
+    overflow-wrap: anywhere;
+  }
+  .not-seen {
+    font-style: italic;
+  }
+  .linked {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 4px 0 0;
+    padding: 8px 0 0;
+    border-top: 1px solid var(--border-muted);
+    list-style: none;
+  }
+  .linked li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
+    min-width: 0;
+  }
+  /* The claim and the worker's line, each on its own line and cut to fit: the
+     observation's page has them whole. */
+  .linked .claim,
+  .linked .result {
+    display: -webkit-box;
+    flex: 1 0 100%;
+    min-width: 0;
+    overflow: hidden;
+    font: 400 12px/18px var(--font-sans);
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+  .linked .claim {
+    color: var(--text-base);
+    text-decoration: underline;
+    text-decoration-color: var(--border-strong);
+    text-underline-offset: 3px;
+  }
+  .linked .claim:hover {
+    text-decoration-color: currentColor;
+  }
+  .linked .result {
+    color: var(--text-muted);
+    -webkit-line-clamp: 1;
+    line-clamp: 1;
+  }
+  .unlisted {
+    margin: 0;
+    color: var(--text-muted);
+    font: 400 12px/16px var(--font-sans);
+  }
+  .refusal {
+    margin: 0;
+    padding: 8px 10px;
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    color: var(--text-base);
+    font: 400 12px/18px var(--font-sans);
+  }
+  .refusal.contradiction {
+    border-color: var(--state-border-danger);
+    background: var(--state-bg-danger);
+    color: var(--state-fg-danger);
+  }
   .scroll-list {
     min-height: 56px;
     overflow-y: auto;
@@ -468,6 +863,8 @@
   }
   .close:focus-visible,
   .crumb:focus-visible,
+  .act:focus-visible,
+  .claim:focus-visible,
   .pick:focus-visible {
     outline: 2px solid var(--border-focus);
     outline-offset: 1px;
@@ -596,6 +993,27 @@
   }
   .dot {
     color: var(--text-faint);
+  }
+  /* An asset's provenance: the separator travels with the part after it. The row is
+     pulled left by one separator's width and clipped there, which hides the separator of
+     a part that starts a line. */
+  .meta.parts {
+    gap: 2px 0;
+    margin-left: -14px;
+    clip-path: inset(0 0 0 14px);
+  }
+  .part {
+    display: inline-flex;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .part:first-child {
+    padding-left: 14px;
+  }
+  .part .dot {
+    flex: none;
+    width: 14px;
+    text-align: center;
   }
   .constraints li {
     display: flex;

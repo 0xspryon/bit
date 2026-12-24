@@ -13,8 +13,8 @@
  * That is not a second rule bolted onto the grammar — it *is* the grammar. D2 put the
  * resource in the path and the view modifier in the query for exactly this reason: "the
  * path says which resource; the query says how you were looking at it". So a change of
- * target, section, assets tab, goal, chat session or attempt moves the path and is worth
- * going back to; a change of nothing but `?filter` moves only the query and is not,
+ * target, section, goal, chat session or attempt moves the path and is worth
+ * going back to; a change of nothing but the graph's `?q` moves only the query and is not,
  * because the filter is a way of squinting at a page you are already on. Everything that
  * is neither — a picker, the theme, the live dock, a scroll offset — never reaches here at
  * all, because it is not in the URL by D1 and so cannot change what {@link placeOf}

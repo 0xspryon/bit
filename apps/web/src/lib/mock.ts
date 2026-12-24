@@ -29,6 +29,7 @@ export const previewCounts: TargetCounts = {
   unsettledAttempts: 1,
   observations: 148,
   assets: 37,
+  uncoveredAssets: 4,
   events: 212,
   waitingConstraints: 0,
   findingsNeedYou: 0,
@@ -194,11 +195,12 @@ export const navGroups: ReadonlyArray<{
   {
     label: "Investigation",
     items: [
-      // Goals, Observations and Assets are driven by real rows and render their own
-      // pages, so they have no placeholder rows either.
+      // Goals, the Surface graph, Observations and Scope are driven by real rows and
+      // render their own pages, so they have no placeholder rows either.
       { id: "goals", label: "Goals", icon: "goals" },
       // The target's surface tree for one goal or the whole target (SGP): right after Goals,
-      // with no count.
+      // with the count of assets recorded on it (round estate: the Estate tab's rows are
+      // this page's now).
       { id: "surface", label: "Surface graph", icon: "surface" },
       // What every agent on the target is told (A11, findings loop F2): right after Goals,
       // with no count: only the operator writes one, so nothing waits there.
@@ -210,7 +212,10 @@ export const navGroups: ReadonlyArray<{
       // count of findings whose report needs the operator; one behind its finding is not.
       { id: "findings", label: "Findings", icon: "findings" },
       { id: "observations", label: "Observations", icon: "observations" },
-      { id: "assets", label: "Assets", icon: "assets" },
+      // The scope rules (round estate): the Assets page without its Estate tab, which the
+      // Surface graph took in. Its id and its address stay `assets`, so older links land.
+      // Its count is the assets nothing covers, drawn as a dashed badge.
+      { id: "assets", label: "Scope", icon: "assets" },
     ],
   },
   {

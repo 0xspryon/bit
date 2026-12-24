@@ -902,7 +902,7 @@ const matchesText = (row: AgentSessionRow, q: string): boolean => {
   const needle = q.toLowerCase();
   // V2(chat): an importer session's harness title is read only for the rows a page shows
   // (`titles=1`), so the text filter does not find one by its title — only by where it
-  // lives ("Auto-load", "Assets") and its agent. Searching titles means reading every
+  // lives ("Auto-load", "Scope") and its agent. Searching titles means reading every
   // session's from its harness on each keystroke, or storing them, which S9 refused.
   return [
     row.subject,

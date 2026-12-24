@@ -948,7 +948,7 @@ export const describeScopeLabel = (
  *
  * Exported because three surfaces have to state it and they must state it identically:
  * {@link describeScopeLabel}'s sentence, the Scope tab's list of hand labels, and the
- * Estate tab's promote and exclude controls — which are the place it matters most,
+ * Surface graph's Exclude and Include — which are the place it matters most,
  * because "and later" is the part an operator cannot infer from a button reading
  * *Exclude host*. D8 and the view design both require every option to say what it
  * reaches, and three copies of this clause is three chances for one of them to drift

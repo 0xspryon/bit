@@ -8,7 +8,7 @@
    *
    * **A target is made from a folder, a name and a note, and nothing else.** It used to take
    * program links and a model for the scope importer too; A6 moved the importer to the
-   * Assets page ("Auto-load scope…"), where the target already exists and a session can be
+   * Scope page ("Auto-load scope…"), where the target already exists and a session can be
    * had with it in hand. Nothing here reads a program page.
    *
    * **The `Scope` field is gone, and its job is a plainly labelled Note for people.** It
@@ -75,7 +75,7 @@
       <h1>New target</h1>
       <p class="lead">
         Point it at the engagement's folder and give it a name. The scope is
-        loaded afterwards, from the Assets page.
+        loaded afterwards, from the Scope page.
       </p>
     </div>
 
@@ -125,7 +125,7 @@
 
         It used to read `Scope` with the placeholder `*.example.test`, which promised a
         machine-readable pattern: nothing has ever parsed this field, and the structured
-        scope that the agent *is* told about lives on the target's own Scope tab, typed per
+        scope that the agent *is* told about lives on the target's own Scope page, typed per
         entry with what each one covers spelled out. A field shaped like a wildcard rule is
         how an operator comes to believe they have authored a boundary they have not — so it
         is plainly a description now, and not mono.

@@ -30,7 +30,7 @@
   import Goal from "./Goal.svelte";
   import TargetSettings from "./TargetSettings.svelte";
   import AgentSessions from "./AgentSessions.svelte";
-  import Assets from "./Assets.svelte";
+  import Scope from "./Scope.svelte";
   import AutoLoad from "./AutoLoad.svelte";
   import Facts from "./Facts.svelte";
   import Finding from "./Finding.svelte";
@@ -96,7 +96,7 @@
       {#if app.importerOpen}
         <AutoLoad {app} />
       {:else}
-        <Assets {app} />
+        <Scope {app} />
       {/if}
     {:else if app.navItem === "surface"}
       <SurfaceGraph {app} />

@@ -106,7 +106,7 @@ const radios = () => [
   ),
 ];
 
-/** The newest session continued on the Assets page, its replay answered by `question`. */
+/** The newest session continued on the Scope page, its replay answered by `question`. */
 const continueWith = async (
   fake: FakeServer,
   question: PendingQuestion | null = null,
@@ -144,7 +144,6 @@ const continueWith = async (
   await settle();
   app.toSection("assets");
   await settle();
-  app.toAssetsTab("scope");
   await settle();
   mounted.push(mountInto(TitleBar, { app }), mountInto(Target, { app }));
   await settle();

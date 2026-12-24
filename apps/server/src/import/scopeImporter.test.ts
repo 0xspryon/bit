@@ -1107,7 +1107,7 @@ describe("every link failing is not an error state", () => {
     ]);
 
     // The target is registered and available — the same state as a target created with no
-    // links at all, which the Assets screen already has words for.
+    // links at all, which the Scope page already has words for.
     const row = await runtime.runPromise(
       Effect.flatMap(FleetStore, (fleet) => fleet.target(TARGET)),
     );
@@ -1269,7 +1269,7 @@ describe("the session index", () => {
     // The row is written before the session exists (the attempt rows' arrangement), so a
     // crash between creating a session and recording it cannot lose one. It stays unconfirmed
     // because `createSession` never returned, and the list reads only confirmed rows: the
-    // Assets screen's "Continue" must not be offered an id the harness never minted.
+    // Scope page's "Continue" must not be offered an id the harness never minted.
     expect(await sessionsOf(runtime)).toEqual([]);
     expect(await confirmations(built.root)).toEqual([
       { harness_session_id: "ses_import", session_created_at: null },

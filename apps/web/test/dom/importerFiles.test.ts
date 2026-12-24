@@ -46,7 +46,6 @@ const load = async (fake: FakeServer): Promise<App> => {
   await settle();
   app.toSection("assets");
   await settle();
-  app.toAssetsTab("scope");
   await settle();
   mounted.push(mountInto(TitleBar, { app }), mountInto(Target, { app }));
   await settle();

@@ -1,6 +1,6 @@
 /**
  * The importer's own parts of its chat: what only an import has (the entries and assets a
- * session wrote, the pages a message made citable, the Scope tab and the Estate), its words
+ * session wrote, the pages a message made citable, the Scope page and the Surface graph), its words
  * for the generic turn notes, and its binding of the generic turn builder.
  *
  * Everything else a chat does — the turns, the replay/live merge, the queued, taken and
@@ -135,14 +135,14 @@ export const acceptedNotice = (turn: {
 
 /** What the page says of a session the operator ended, and why it cannot be continued. */
 export const ENDED_NOTE =
-  "This session was ended, so its authority has ended with it: the importer's tools refuse every write under it, and it is not continued. Start a new session to carry on. What it wrote is on the Scope tab and in the Estate.";
+  "This session was ended, so its authority has ended with it: the importer's tools refuse every write under it, and it is not continued. Start a new session to carry on. What it wrote is on the Scope page and the Surface graph.";
 
 /**
  * What the page says of a session whose harness this server no longer runs, and why it
  * cannot be continued rather than merely not yet.
  */
 export const strandedNote = (instanceId: string): string =>
-  `This session ran on "${instanceId}", which this server does not run. It may still exist there, and asking another harness about it would only be told there is no such session, so it cannot be continued from here. What it wrote is on the Scope tab and in the Estate.`;
+  `This session ran on "${instanceId}", which this server does not run. It may still exist there, and asking another harness about it would only be told there is no such session, so it cannot be continued from here. What it wrote is on the Scope page and the Surface graph.`;
 
 /**
  * What the page says above a session the operator is reading and has not typed into, by what
@@ -171,7 +171,7 @@ export const readingNote = (
       case "resume":
         return "This session is no longer held by the server. Your next message takes it back over: the importer keeps everything above, and works against the scope as it stands now.";
       case "fresh":
-        return "This session cannot be carried on. Your next message starts a new one, and the importer in it will not have read any of this — what this session wrote is on the Scope tab and in the Estate.";
+        return "This session cannot be carried on. Your next message starts a new one, and the importer in it will not have read any of this — what this session wrote is on the Scope page and the Surface graph.";
       default:
         return "";
     }
@@ -180,7 +180,7 @@ export const readingNote = (
     case "resume":
       return "You are reading an earlier session. Your next message takes it back over: the importer keeps everything above, and works against the scope as it stands now, not as it stood then.";
     case "fresh":
-      return "You are reading an earlier session that cannot be carried on. Your next message starts a new one, and the importer in it will not have read any of this — what this session wrote is on the Scope tab and in the Estate.";
+      return "You are reading an earlier session that cannot be carried on. Your next message starts a new one, and the importer in it will not have read any of this — what this session wrote is on the Scope page and the Surface graph.";
     default:
       return "You are reading an earlier session. Your next message continues it, with the scope as it stands now, not as it stood then.";
   }
@@ -236,7 +236,7 @@ export const indexedSession = (
 });
 
 /**
- * The Assets screen's strip about the target's last importer session (A6 D1).
+ * The Scope page's strip about the target's last importer session (A6 D1).
  *
  * Three sentences, all about what the session did and none about what it said: still
  * running, wrote nothing, or wrote this much. "Ended" is only said of a session this server

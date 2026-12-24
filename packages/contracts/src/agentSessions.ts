@@ -78,7 +78,7 @@ export type AgentSessionSection = typeof AgentSessionSection.Type;
 export const AGENT_SESSION_SECTION_LABEL: Record<AgentSessionSection, string> =
   {
     goals: "Goals",
-    assets: "Assets",
+    assets: "Scope",
     workers: "Workers",
   };
 

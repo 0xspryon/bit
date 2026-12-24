@@ -66,7 +66,6 @@ import {
   surfaceHostKeyOf,
   surfaceNodePath,
   type AssetIdentity,
-  type AssetMemberView,
   type MemberIdentity,
   type ObservationAssetRelation,
   type OperationIdentity,
@@ -2097,63 +2096,15 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     return yield* viewsOf(targetId, tree);
   });
 
-  /** How many untested dimensions are about each member node of a target, and how many are open. */
-  const selectMemberQuestions = SqlSchema.findAll({
-    Request: Schema.String,
-    Result: NodeQuestionsRow,
-    execute: (targetId) =>
-      sql`SELECT d.node_id AS node_id, COUNT(*) AS questions,
-                 SUM(CASE WHEN EXISTS (
-                   SELECT 1 FROM observation_dimension_links l
-                     JOIN counted_observations a ON a.id = l.observation_id
-                    WHERE l.dimension_id = d.id AND a.outcome <> 'inconclusive')
-                 THEN 0 ELSE 1 END) AS open_questions
-            FROM observation_dimensions d
-            JOIN counted_observations o ON o.id = d.observation_id
-            JOIN surface_nodes n ON n.id = d.node_id
-           WHERE n.target_id = ${targetId} AND n.level = 'member'
-           GROUP BY d.node_id`,
-  });
-
   /**
-   * A target's member nodes as the Assets screen lists them (fun, R1-L7): each with what it
-   * hangs on — its host, or its operation and the assets on that — and how many
-   * observations and questions are on it, in tree order.
+   * The node each asset of a target hangs on, by asset id (round estate): what lets the
+   * Surface graph put an asset's scope and provenance on its node's row.
    */
-  const assetMembers = Effect.fn("SurfaceStore.assetMembers")(function* (
+  const assetNodes = Effect.fn("SurfaceStore.assetNodes")(function* (
     targetId: string,
   ) {
     const tree = yield* loadTree(targetId);
-    const views = yield* viewsOf(targetId, tree);
-    const questions = new Map(
-      (yield* query(selectMemberQuestions(targetId))).map((row) => [
-        row.node_id,
-        row,
-      ]),
-    );
-    return views.flatMap((view): readonly AssetMemberView[] => {
-      if (view.level !== "member" || view.parentId === null) return [];
-      const parent = tree.nodes.get(view.parentId);
-      const host = tree.chainOf(view.nodeId)[0];
-      if (parent === undefined || host === undefined) return [];
-      const onHost = parent.level === "host";
-      return [
-        {
-          path: view.path,
-          key: view.key,
-          on: onHost ? "host" : "operation",
-          hostKey: host.key,
-          assetIds: onHost
-            ? []
-            : tree.assets
-                .filter((asset) => asset.nodeId === parent.id)
-                .map((asset) => asset.assetId),
-          observations: view.observations,
-          questions: questions.get(view.nodeId)?.questions ?? 0,
-          openQuestions: questions.get(view.nodeId)?.open_questions ?? 0,
-        },
-      ];
-    });
+    return new Map(tree.assets.map((asset) => [asset.assetId, asset.nodeId]));
   });
 
   /**
@@ -3190,7 +3141,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     placementReceipt,
     observationPlacement,
     surfaceTree,
-    assetMembers,
+    assetNodes,
     resolveSurfacePath,
     surfaceLinksForGoal,
     /** The nodes some paths name, or the refusal naming the nearest. */

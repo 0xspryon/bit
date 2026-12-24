@@ -8,7 +8,17 @@
    * node's own as the server's tree says it; a collapsed row adds one roll-up the tree
    * carries, for observations (and, for the whole target, assets) and nothing else: one
    * goal's "N below" (`observationsUnder`), the whole target's "N in all" (`…Below`).
-   * Nothing here updates by itself: Refresh re-reads.
+   * Refresh re-reads; one thing follows the record on its own, the asset figures (below).
+   *
+   * **Scope is on the rows (round estate).** The Assets page's Estate tab was this tree
+   * again; what only it had is here. A host's row says whether it is in scope, excluded or
+   * not covered, and how many assets it holds; any other row says so when it differs from
+   * its host. A row whose assets were only imported says "not yet seen". The row under the
+   * pointer, the focused row and the open row carry Exclude or Include — a host's label,
+   * or one asset's — and the sheet has every label's control with its reach and its reason.
+   * Three scope filters sit beside the quick filters, each with the count of assets under
+   * it. Those counts, each host's, and the header's follow a worker as it records: the app
+   * re-reads them behind the record while this page is open (`App`'s live refresh).
    *
    * **The rows are windowed.** A row is 32 px, always, so the table draws only the rows
    * in view (and a margin) between two spacers. 80 hosts and some 5,000 nodes open and
@@ -20,7 +30,7 @@
    * → ← open and close a node or step into and out of it, Enter opens the sheet, `/`
    * focuses the filter, Esc closes the sheet — or, with no sheet, clears the filter.
    */
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
 
   import Button from "../components/Button.svelte";
   import CopyButton from "../components/CopyButton.svelte";
@@ -36,21 +46,31 @@
     IconWarning,
   } from "../icons";
   import { statusLabel } from "../goalFormat";
-  import { pathOf, placeOf } from "../place";
+  import { applyPlace, pathOf, placeOf, type Place } from "../place";
+  import { routedInApp } from "../placeLink";
+  import { ASSET_LABEL_REACH, HOST_LABEL_REACH } from "@bit/contracts";
   import {
     CHIPS,
+    SCOPE_CHIPS,
+    SCOPE_CHIP_LABELS,
     WHOLE_TARGET,
     ancestorsOf,
     asksPerGoal,
+    assetsText,
     columnsOf,
     constraintsOn,
     countCell,
     hasToken,
     parseQuery,
+    rowAction,
+    scopeToken,
     sizeText,
     toggleHas,
+    toggleScope,
     type Column,
+    type GraphNode,
     type Row,
+    type ScopeAction,
   } from "../surfaceGraph";
   import type { App } from "../app.svelte";
   import type { SurfaceFailure } from "../surfaceGraph.svelte";
@@ -85,10 +105,22 @@
   );
   let tokens = $derived(parseQuery(graph.query));
   let filtering = $derived(graph.matches !== undefined);
+  /** The scope filter that is on, if one is. */
+  let scopeOn = $derived(scopeToken(graph.query));
+
+  /** What a row's Exclude or Include reaches, for its title: the contract's own clause. */
+  const reachOf = (node: GraphNode, action: ScopeAction): string =>
+    action.subject === "host"
+      ? `${action.label} ${node.name}: ${HOST_LABEL_REACH}`
+      : `${action.label} ${node.badge} ${node.name}: ${ASSET_LABEL_REACH}`.replace(
+          /\s+/gu,
+          " ",
+        );
 
   let scroller = $state<HTMLElement | undefined>(undefined);
   let queryInput = $state<HTMLInputElement | undefined>(undefined);
   let pickerHost = $state<HTMLElement | undefined>(undefined);
+  let clearFilters = $state<HTMLButtonElement | undefined>(undefined);
   let scrollTop = $state(0);
   let viewport = $state(0);
   /** The row that holds the keyboard focus (its node id); "" for the first row. */
@@ -232,6 +264,79 @@
   }
 
   /**
+   * The row that holds the cursor can leave under it: with "Not covered" on, an Include
+   * takes its row out of the list. The cursor then goes to the next row that stayed (the
+   * last one before it when none follows), so ↑ ↓ go on from where the operator was, and
+   * the keyboard focus goes with it if the leaving row had it. With no row left, the focus
+   * goes to Clear filters.
+   */
+  let rowsBefore: readonly Row[] = [];
+  $effect.pre(() => {
+    const now = rows;
+    untrack(() => {
+      const before = rowsBefore;
+      rowsBefore = now;
+      if (cursor === "") return;
+      const stayed = new Set(now.map((row) => row.node.nodeId));
+      if (stayed.has(cursor)) return;
+      const at = before.findIndex((row) => row.node.nodeId === cursor);
+      if (at === -1) return;
+      const isHere = (row: Row): boolean => stayed.has(row.node.nodeId);
+      const next =
+        before.slice(at + 1).find(isHere) ??
+        before.slice(0, at).findLast(isHere);
+      // The rows are still drawn as they were: the focus has not been dropped yet.
+      const held =
+        document.activeElement?.closest<HTMLElement>(".row")?.dataset[
+          "node"
+        ] === cursor;
+      cursor = next?.node.nodeId ?? "";
+      if (!held) return;
+      if (next !== undefined) void focusRow(next.node.nodeId);
+      else void tick().then(() => clearFilters?.focus());
+    });
+  });
+
+  /**
+   * A row's Exclude or Include. The focus goes to the row, where ↑ ↓ → ← work: the button
+   * is the row's, and it can change its words or leave with the row.
+   */
+  function labelRow(row: Row, action: ScopeAction): void {
+    void focusRow(row.node.nodeId);
+    void app.labelScope(action.draft);
+  }
+
+  /**
+   * ↑ ↓ from a scope control in the sheet: the list goes on from the open node, and the
+   * sheet with it. When that node's own row has just left the list (a filter it no longer
+   * matches), ↓ takes the row that followed it, which is where the cursor waits.
+   */
+  function onSheetArrow(event: KeyboardEvent): void {
+    const open = rowIndex(graph.selectedNode?.nodeId ?? "");
+    const from = open === -1 ? focusIndex : open;
+    const step = event.key === "ArrowUp" ? -1 : open === -1 ? 0 : 1;
+    const next = rows[Math.max(0, Math.min(rows.length - 1, from + step))];
+    if (next === undefined) return;
+    event.preventDefault();
+    openSheet(next);
+  }
+
+  /** One linked observation, open on the Observations page. */
+  const observationPlace = (observationId: string): Place => ({
+    kind: "observations",
+    targetId: graph.targetId,
+    open: observationId,
+  });
+  const followObservation = (
+    observationId: string,
+    event: MouseEvent,
+  ): void => {
+    if (!routedInApp(event)) return;
+    event.preventDefault();
+    void applyPlace(app, observationPlace(observationId));
+  };
+
+  /**
    * Opens the sheet on a row, and puts the keyboard focus on that row: ↑ ↓ then go on from
    * the row the operator pressed, whatever moved the pointer (a mouse focuses it anyway; a
    * touch or an assistive click may not).
@@ -313,6 +418,14 @@
       queryInput?.focus();
       return;
     }
+    if (
+      (event.key === "ArrowDown" || event.key === "ArrowUp") &&
+      target instanceof Element &&
+      target.closest(".sheet .act") !== null
+    ) {
+      onSheetArrow(event);
+      return;
+    }
     if (event.key !== "Escape") return;
     // A dialog or a menu above the page owns its own Esc.
     if (document.querySelector("dialog[open], [role='dialog']") !== null)
@@ -366,9 +479,9 @@
   )}
   {@const rollUp =
     cell.below !== undefined
-      ? `${String(cell.below)} below`
+      ? { count: cell.below, word: "below" }
       : cell.inAll !== undefined
-        ? `${String(cell.inAll)} in all`
+        ? { count: cell.inAll, word: "in all" }
         : undefined}
   {#if graph.countsPending}
     <!-- The chosen goal's tree has not landed: no figure, not even another view's. -->
@@ -384,7 +497,9 @@
         {#if cell.own > 0}<span class={["own", column === "q" && "warn"]}
             >{cell.own}</span
           >{" "}<span class="sep" aria-hidden="true">·</span>{" "}{/if}<span
-          class="below">{rollUp}</span
+          class="below"
+          >{rollUp.count}<span class="roll-word">{` ${rollUp.word}`}</span
+          ></span
         >
       {:else if cell.own > 0}
         <span class={["own", column === "q" && "warn"]}>{cell.own}</span>
@@ -497,6 +612,24 @@
         </button>
       {/each}
     </div>
+    <!-- The scope filters (round estate): one at a time, each with the count of assets
+         under it — the node's own assets, each by its own state. The dashed one is the
+         group nothing covers, which is the one that waits for a decision. -->
+    <div class="chips scope-chips" role="group" aria-label="Scope filters">
+      {#each SCOPE_CHIPS as chip (chip.value)}
+        {@const on = scopeOn === chip.value}
+        <button
+          type="button"
+          class={["chip", on && "on", chip.chip === "uncovered" && "dashed"]}
+          aria-pressed={on}
+          data-scope={chip.value}
+          onclick={() => (graph.query = toggleScope(graph.query, chip.value))}
+        >
+          {chip.label}
+          <span class="tally">{graph.tally[chip.chip]}</span>
+        </button>
+      {/each}
+    </div>
     {#if filtering && graph.readState === "ready" && !graph.countsPending}
       <span class="summary" role="status"
         >{graph.matches?.size ?? 0}
@@ -519,6 +652,22 @@
           label="Copy error details"
           words="Copy error details"
         />
+      </div>
+    {/if}
+
+    <!-- A refused Exclude or Include, above the rows it was aimed at: the server refused
+         and changed nothing, so the tree below is still right. The sheet shows it too. -->
+    {#if app.scopeRefusal !== "" && graph.readState === "ready"}
+      <div
+        class={[
+          "refresh-bar",
+          "scope-refusal",
+          app.scopeRefusalContradiction && "contradiction",
+        ]}
+        role="alert"
+      >
+        <IconWarning width="13" height="13" aria-hidden="true" />
+        <span>{app.scopeRefusal}</span>
       </div>
     {/if}
 
@@ -653,6 +802,7 @@
                 <button
                   type="button"
                   class="clear-filters"
+                  bind:this={clearFilters}
                   onclick={() => (graph.query = "")}
                   >Clear filters <kbd>Esc</kbd></button
                 >
@@ -663,6 +813,7 @@
                 {@const row = drawn.row}
                 {@const node = row.node}
                 {@const selected = graph.selected === node.path}
+                {@const action = rowAction(node)}
                 <div
                   class={[
                     "row",
@@ -721,15 +872,48 @@
                       {/if}
                     </span>
                     <SurfaceBadge {node} {selected} />
-                    <span class={["name", node.level === "host" && "host-name"]}
+                    <span
+                      class={["name", node.level === "host" && "host-name"]}
+                      title={node.level === "host" ? node.name : undefined}
                       >{node.name}</span
                     >
                     {#if node.carries !== null}<span class="carries"
                         >{node.carries}</span
                       >{/if}
-                    {#if node.outOfScope}<span class="out-badge"
-                        >out of scope</span
+                    {#if node.scope !== undefined && node.scopeShown}<span
+                        class={[
+                          "scope",
+                          node.scope,
+                          node.ownScope !== undefined && "with-own",
+                        ]}>{SCOPE_CHIP_LABELS[node.scope]}</span
                       >{/if}
+                    {#if node.ownScope !== undefined}<span
+                        class={["scope", "own-scope", node.ownScope]}
+                        title={`The host's own asset is labelled by itself: ${SCOPE_CHIP_LABELS[node.ownScope]}. The rest of the host is ${SCOPE_CHIP_LABELS[node.scope ?? "mixed"]}.`}
+                        >itself {SCOPE_CHIP_LABELS[node.ownScope]}</span
+                      >{/if}
+                    {#if node.notSeen}<span
+                        class="not-seen"
+                        title="Imported from the program's page; no worker has seen it yet"
+                        >not yet seen</span
+                      >{/if}
+                    {#if node.level === "host"}<span class="host-assets"
+                        >{assetsText(node.whole.assetsBelow)}</span
+                      >{/if}
+                    {#if action !== undefined}
+                      <button
+                        type="button"
+                        class="row-act"
+                        tabindex="-1"
+                        aria-disabled={app.scopeBusy}
+                        title={reachOf(node, action)}
+                        aria-label={reachOf(node, action)}
+                        onclick={(event) => {
+                          event.stopPropagation();
+                          labelRow(row, action);
+                        }}>{action.label}</button
+                      >
+                    {/if}
                     {#if row.role === "match"}<span
                         class="match-dot"
                         aria-label="matches the filter"
@@ -749,6 +933,8 @@
         </div>
         <footer class="legend">
           <span class="legend-text">
+            <b>Scope</b> on each host, and on a row that differs from it
+            <span class="gap"></span>
             {#if graph.wholeTarget}
               <b>Assets</b> hosts and endpoints recorded on the node · in all,
               on or below it, on collapsed rows <span class="gap"></span>
@@ -786,6 +972,16 @@
       recordsDetail={graph.recordsDetail}
       constraints={constraintsOn(graph.constraints, node.path)}
       link={nodeLink}
+      scopeBusy={app.scopeBusy}
+      scopeRefusal={app.scopeRefusal}
+      scopeRefusalContradiction={app.scopeRefusalContradiction}
+      observationHref={(id) => pathOf(observationPlace(id))}
+      onobservation={followObservation}
+      onlabel={(draft) => {
+        // The cursor is on the open node, wherever it was opened from.
+        cursor = node.nodeId;
+        void app.labelScope(draft);
+      }}
       onselect={(path) => {
         graph.select(path);
         const target = graph.graph.byPath.get(path);
@@ -983,6 +1179,22 @@
     border: 1px dashed currentColor;
     border-radius: 50%;
   }
+  .chip.dashed {
+    border-style: dashed;
+  }
+  .tally {
+    color: var(--text-muted);
+    font: 500 11px/16px var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  .chip.on .tally {
+    color: var(--text-base);
+  }
+  /* A hairline between the two groups of chips, where they share a line. */
+  .scope-chips {
+    padding-left: 12px;
+    border-left: 1px solid var(--border-muted);
+  }
   .summary {
     margin-left: auto;
     color: var(--text-muted);
@@ -1011,7 +1223,14 @@
   .refresh-bar span {
     flex: 1;
   }
+  /* A refused scope change is an answer, not a fault: plain, except the contradiction. */
+  .scope-refusal:not(.contradiction) {
+    border-color: var(--border-strong);
+    background: var(--bg-layer-01);
+    color: var(--text-base);
+  }
   .table {
+    container: surface-table / inline-size;
     display: flex;
     flex: 1;
     flex-direction: column;
@@ -1171,15 +1390,17 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* On a narrow column a host's "not yet seen" gives way first, then its name, down to a
+     few characters and its ellipsis. Its asset count never does. */
   .host-name {
+    min-width: 5ch;
     font-weight: 500;
   }
   .row.out .name {
     color: var(--text-muted);
     text-decoration: line-through;
   }
-  .carries,
-  .out-badge {
+  .carries {
     flex: none;
     height: 18px;
     padding: 0 5px;
@@ -1188,6 +1409,95 @@
     color: var(--text-muted);
     font: 500 11px/16px var(--font-mono);
     white-space: nowrap;
+  }
+  /* The three scope states as three shapes (round estate), as the Estate tab drew them:
+     filled is in scope, outlined is excluded on purpose, dashed is covered by nothing. No
+     colour: out of scope is not an error. */
+  .scope {
+    flex: none;
+    height: 18px;
+    padding: 0 6px;
+    border: 1px solid var(--border-strong);
+    border-radius: 9px;
+    color: var(--text-muted);
+    font: 500 10px/16px var(--font-sans);
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+  }
+  .scope.in {
+    border-color: var(--text-muted);
+    background: var(--text-muted);
+    color: var(--bg-base);
+  }
+  .scope.out {
+    color: var(--text-base);
+  }
+  .scope.uncovered,
+  .scope.mixed {
+    border-style: dashed;
+  }
+  .not-seen {
+    flex: 0 1000 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-muted);
+    font: italic 400 11px/16px var(--font-sans);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .host-assets {
+    flex: none;
+    color: var(--text-muted);
+    font: 400 11px/16px var(--font-mono);
+    white-space: nowrap;
+  }
+  /* Exclude or Include: on the row under the pointer, the focused row and the open row.
+     Hidden, it takes no room, so a narrow column keeps its names; shown, it sits at the
+     right end of the node column and a name that filled the column gives way to it. On a
+     touch screen a tap opens the row, and the button with it. */
+  .row-act {
+    display: none;
+    flex: none;
+    height: 20px;
+    margin-left: auto;
+    padding: 0 8px;
+    border: 1px solid var(--border-strong);
+    border-radius: 5px;
+    background: var(--bg-base);
+    color: var(--text-base);
+    font: 500 11px/16px var(--font-sans);
+    cursor: pointer;
+  }
+  .row:hover .row-act,
+  .row:focus .row-act,
+  .row.selected .row-act,
+  .row-act:focus {
+    display: inline-block;
+  }
+  .row-act:hover:not([aria-disabled="true"]) {
+    background: var(--overlay-hover);
+  }
+  .row-act[aria-disabled="true"] {
+    color: var(--text-faint);
+    cursor: default;
+  }
+  /* A narrow table: the count columns keep their numbers and leave the word ("in all",
+     "below") to the legend, so a host's name and count get the room. Beside its own
+     asset's chip a host's chip goes, and the row's button takes the chips' place while it
+     shows — Exclude says the host is in scope, Include that it is not. The sheet has them
+     all. */
+  @container surface-table (max-width: 620px) {
+    .cell.obs,
+    .cell.assets {
+      width: 72px;
+    }
+    .roll-word {
+      display: none;
+    }
+    .scope.with-own,
+    .row:is(:hover, :focus, .selected):has(.host-assets):has(.row-act) .scope {
+      display: none;
+    }
   }
   .match-dot {
     flex: none;

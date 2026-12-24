@@ -120,7 +120,7 @@ import {
   ReportOperatorDecision,
 } from "./reports";
 import { CONVERSATION_MESSAGE_MAX_CHARS } from "./conversation";
-import { AssetMemberView, AssetView } from "./asset";
+import { AssetView } from "./asset";
 import {
   SurfaceChangeRefused,
   SurfaceChangeView,
@@ -467,6 +467,12 @@ export const TargetCounts = Schema.Struct({
   unsettledAttempts: Schema.Int,
   observations: Schema.Int,
   assets: Schema.Int,
+  /**
+   * Of {@link assets}, those no scope entry and no label covers (round estate): the rail's
+   * "not covered" badge on Scope. Counted off the one read that implements the scope
+   * ladder, so it is the Surface graph's "Not covered" figure.
+   */
+  uncoveredAssets: Schema.Int,
   events: Schema.Int,
   /**
    * Constraints that wait for the operator (surface tree ST3b-2): a policy rule, or one a
@@ -614,7 +620,7 @@ export const TargetDraft = Schema.Struct({
    * **Empty is the normal case and is not a degraded one.** A target with no program page
    * is still one click: the links are optional, the primary button never renames, and a
    * target created with none is identical to one whose every link yielded nothing — both
-   * have no scope yet and the Assets screen says what that means.
+   * have no scope yet and the Scope page says what that means.
    *
    * **Not bounded here, and the ceiling is applied rather than enforced.** One session
    * reads all of them (D15), so they share one context window and there has to be a limit
@@ -1768,7 +1774,7 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
      * Starts one scope import against a target that already exists, and answers at once.
      *
      * **The Auto-load page's only write.** Creating a target no longer takes program links;
-     * the importer is started from the Assets page, with the target already in hand. The
+     * the importer is started from the Scope page, with the target already in hand. The
      * target must be one this server can open — the same `TargetNotFound` and
      * `TargetUnavailable` as reading it — because an import writes into its database.
      *
@@ -2330,9 +2336,9 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
     /**
      * Every asset the hunt has recorded on one target, oldest first.
      *
-     * The read the Assets screen is built on. Until this existed the browser could see
-     * only `counts.assets` — a number with nothing behind it — so an operator could watch
-     * the estate's size change and never see what was in it.
+     * The read the Surface graph's scope chips, filters and asset cards are built on (round
+     * estate; the Assets screen's Estate tab before it). Each asset names the node it hangs
+     * on, so the page puts it on that node's row.
      *
      * **Nothing is filtered out.** An asset no in-scope entry covers is returned like any
      * other, because the whole point of the estate view is that a discovery is recorded,
@@ -2347,8 +2353,6 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       params: { targetId: Schema.String },
       success: Schema.Struct({
         assets: Schema.Array(AssetView),
-        /** The member nodes (fun, R1-L7), each under its host or its operation. */
-        members: Schema.Array(AssetMemberView),
       }),
       error: [TargetNotFound, TargetUnavailable],
     }),

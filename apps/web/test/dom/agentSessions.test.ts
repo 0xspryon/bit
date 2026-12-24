@@ -165,7 +165,7 @@ describe("the Agent sessions tab", () => {
     );
     const tab = labels.findIndex((each) => each?.startsWith("Agent sessions"));
     expect(tab).toBeGreaterThan(-1);
-    expect(labels[tab - 1]?.startsWith("Assets")).toBe(true);
+    expect(labels[tab - 1]?.startsWith("Scope")).toBe(true);
     expect(labels[tab + 1]?.startsWith("Blockers")).toBe(true);
     // It has a glyph: the rail draws one svg per item.
     expect(
@@ -245,7 +245,7 @@ describe("the Agent sessions list", () => {
     expect(rows).toHaveLength(3);
     // The importer: its harness title, its surface, what it is doing now, live.
     expect(rows[0]).toContain("Full policy sweep");
-    expect(rows[0]).toContain("Assets");
+    expect(rows[0]).toContain("Scope");
     expect(rows[0]).toContain("Auto-load");
     expect(rows[0]).toContain(
       "Testing X-Forwarded-For rotation · 14 tool calls so far",

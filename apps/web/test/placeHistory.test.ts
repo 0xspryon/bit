@@ -28,8 +28,8 @@ describe("a write that would change nothing", () => {
     expect(historyWrite(at("/t/acme-corp"), "/t/acme-corp")).toBe("skip");
     expect(
       historyWrite(
-        at("/t/acme-corp/assets/estate", "?filter=uncovered"),
-        "/t/acme-corp/assets/estate?filter=uncovered",
+        at("/t/acme-corp/surface", "?q=scope%3Auncovered"),
+        "/t/acme-corp/surface?q=scope%3Auncovered",
       ),
     ).toBe("skip");
     expect(
@@ -52,10 +52,7 @@ describe("opening a resource", () => {
     );
     expect(historyWrite(at("/t/acme-corp"), "/t/scratch")).toBe("push");
     expect(
-      historyWrite(
-        at("/t/acme-corp/assets/estate"),
-        "/t/acme-corp/assets/scope",
-      ),
+      historyWrite(at("/t/acme-corp/surface"), "/t/acme-corp/assets/scope"),
     ).toBe("push");
     expect(historyWrite(at("/t/acme-corp"), "/t/acme-corp/goals/goal_1")).toBe(
       "push",
@@ -88,27 +85,27 @@ describe("opening a resource", () => {
 describe("a view of the page you are already on", () => {
   test("replaces, because only the query moves", () => {
     /*
-     * Design decision 2 put the estate filter in the URL and D2 put it in the *query*,
+     * Design decision 2 put the graph's filter in the URL and D2 put it in the *query*,
      * precisely because it is a way of looking at a page rather than a page. So the
      * push/replace split is not a second rule over the grammar: it is the path/query split
      * already in it.
      */
     expect(
       historyWrite(
-        at("/t/acme-corp/assets/estate"),
-        "/t/acme-corp/assets/estate?filter=uncovered",
+        at("/t/acme-corp/surface"),
+        "/t/acme-corp/surface?q=scope%3Auncovered",
       ),
     ).toBe("replace");
     expect(
       historyWrite(
-        at("/t/acme-corp/assets/estate", "?filter=uncovered"),
-        "/t/acme-corp/assets/estate?filter=in",
+        at("/t/acme-corp/surface", "?q=scope%3Auncovered"),
+        "/t/acme-corp/surface?q=scope%3Ain",
       ),
     ).toBe("replace");
     expect(
       historyWrite(
-        at("/t/acme-corp/assets/estate", "?filter=uncovered"),
-        "/t/acme-corp/assets/estate",
+        at("/t/acme-corp/surface", "?q=scope%3Auncovered"),
+        "/t/acme-corp/surface",
       ),
     ).toBe("replace");
   });
@@ -131,8 +128,15 @@ describe("the same place under another name", () => {
     );
     expect(historyWrite(at("/t/acme-corp/"), "/t/acme-corp")).toBe("replace");
     expect(historyWrite(at("//t//acme-corp"), "/t/acme-corp")).toBe("replace");
+    // The Estate tab's old address is the Surface graph under another name (round estate).
     expect(
-      historyWrite(at("/t/acme-corp/assets"), "/t/acme-corp/assets/estate"),
+      historyWrite(at("/t/acme-corp/assets/estate"), "/t/acme-corp/surface"),
+    ).toBe("replace");
+    expect(
+      historyWrite(
+        at("/t/acme-corp/assets/estate", "?filter=uncovered"),
+        "/t/acme-corp/surface?q=scope%3Auncovered",
+      ),
     ).toBe("replace");
   });
 

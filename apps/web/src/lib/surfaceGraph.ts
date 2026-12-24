@@ -17,16 +17,28 @@
  * One that holds something (an asset, an observation, a question, an intent or a
  * constraint on itself) keeps its row, with its path as its name.
  *
+ * **Scope and provenance ride on the same rows (round estate).** The Assets page's Estate
+ * tab was this tree again, with three things of its own: each asset's scope label, the
+ * Exclude and Include that set one, and where the asset came from. They are here now: a
+ * node carries the assets that hang on it ({@link GraphNode.assets}) and a scope chip
+ * ({@link GraphNode.scope}), the query takes `scope:in`, `scope:excluded` and
+ * `scope:uncovered`, and {@link scopeTally} counts the assets under each. The counts are of
+ * **assets**, as the Estate tab's were, so they add up to the rail's figure.
+ *
  * Pure: no DOM, no Svelte, so the DOM-free suite tests it.
  */
 import {
   MEMBER_KINDS,
+  describeScopeState,
   normaliseHost,
   scopeStateOf,
+  type AssetView,
   type ConstraintView,
   type ConstraintsView,
   type GoalView,
   type OperationProtocol,
+  type ScopeLabelDraft,
+  type ScopeState,
   type ScopeView,
   type SurfaceLevel,
   type SurfaceNodeView,
@@ -38,6 +50,157 @@ export const WHOLE_TARGET = "whole";
 
 /** Past this many hosts, every host starts collapsed (G6). */
 export const COLLAPSE_HOSTS_PAST = 20;
+
+/* ── Scope ──────────────────────────────────────────────────────────────── */
+
+/**
+ * The three things a scope state reads as: in scope, excluded on purpose (an entry or a
+ * hand label says so), and covered by nothing. The last is `out` by default, and it is not
+ * "excluded": nobody decided it, which is why it is the one that waits for the operator.
+ */
+export type ScopeChip = "in" | "out" | "uncovered";
+
+export const chipOf = (state: ScopeState): ScopeChip =>
+  state.state === "in"
+    ? "in"
+    : state.by._tag === "default"
+      ? "uncovered"
+      : "out";
+
+export const SCOPE_CHIP_LABELS: Readonly<Record<ScopeChip | "mixed", string>> =
+  {
+    in: "in scope",
+    out: "excluded",
+    uncovered: "not covered",
+    mixed: "mixed scope",
+  };
+
+/** What `scope:` takes, and the chip each means. */
+export const SCOPE_VALUES = ["in", "excluded", "uncovered"] as const;
+export type ScopeValue = (typeof SCOPE_VALUES)[number];
+const CHIP_OF_VALUE: Readonly<Record<ScopeValue, ScopeChip>> = {
+  in: "in",
+  excluded: "out",
+  uncovered: "uncovered",
+};
+
+/** The scope filters, in the order the page draws them. */
+export const SCOPE_CHIPS: readonly {
+  readonly value: ScopeValue;
+  readonly chip: ScopeChip;
+  readonly label: string;
+}[] = [
+  { value: "in", chip: "in", label: "In scope" },
+  { value: "excluded", chip: "out", label: "Excluded" },
+  { value: "uncovered", chip: "uncovered", label: "Not covered" },
+];
+
+/** How many assets fall under each scope filter, and in all. */
+export interface ScopeTally {
+  readonly all: number;
+  readonly in: number;
+  readonly out: number;
+  readonly uncovered: number;
+}
+
+/**
+ * The assets under each scope filter. Counted off the assets the page holds, each by its
+ * own state — the server's, from the one read that implements the scope ladder.
+ */
+export const scopeTally = (assets: readonly AssetView[]): ScopeTally => {
+  const tally = { all: assets.length, in: 0, out: 0, uncovered: 0 };
+  for (const asset of assets) tally[chipOf(asset.scope)] += 1;
+  return tally;
+};
+
+/**
+ * A host's own scope state, by the entries and its host label: the contract's one ladder,
+ * minus the asset layer a bare host does not have. Undefined until the scope is read.
+ */
+export const hostScopeOf = (
+  host: string,
+  scope: ScopeView | undefined,
+): ScopeState | undefined => {
+  if (scope === undefined) return undefined;
+  const subject = normaliseHost(host);
+  const label = scope.hostLabels.find(
+    (each) => normaliseHost(each.host) === subject,
+  );
+  return scopeStateOf({
+    entries: scope.entries.map((entry) => ({ ...entry, targetId: "" })),
+    hostLabel: label === undefined ? undefined : { ...label, targetId: "" },
+    subject: { host: subject },
+  });
+};
+
+/* ── Provenance ─────────────────────────────────────────────────────────── */
+
+/**
+ * Whether an asset was only ever read off a program page: the scope importer recorded it
+ * and no worker has seen it yet. Zero discoveries alone is not that — an asset nothing
+ * accounts for has none either.
+ */
+export const notYetSeen = (asset: AssetView): boolean =>
+  asset.discoveries === 0 && asset.imports > 0;
+
+/** The host of a program page's URL; the text itself when it is not a URL. */
+const hostOfUrl = (url: string): string => {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+};
+
+/**
+ * How an asset came to be known. A worker's discovery wins the sentence: by then the more
+ * informative fact is that somebody has been there. An import is said before a hand label,
+ * which is a decision about scope and says nothing of where the asset came from.
+ */
+export const foundBy = (asset: AssetView): string => {
+  if (asset.firstAttemptId !== null)
+    return `via ${asset.firstAttemptId.slice(0, 11)}`;
+  if (asset.imports > 0)
+    return asset.firstSourceUrl === null
+      ? "imported from the program page"
+      : `imported from ${hostOfUrl(asset.firstSourceUrl)}`;
+  if (asset.scope.by._tag === "assetLabel") return "by hand";
+  return "no recorded provenance";
+};
+
+/** "3 sightings"; an imported asset no worker has met is "not yet seen", never "0". */
+export const sightingsText = (asset: AssetView): string =>
+  asset.discoveries === 0
+    ? notYetSeen(asset)
+      ? "not yet seen"
+      : "no sightings"
+    : `${String(asset.discoveries)} ${asset.discoveries === 1 ? "sighting" : "sightings"}`;
+
+/** "tested by 2 · used by 1": how many observations link the asset; "" for none. */
+export const observedText = (asset: AssetView): string =>
+  [
+    asset.testedCount === 0 ? "" : `tested by ${String(asset.testedCount)}`,
+    asset.usedCount === 0 ? "" : `used by ${String(asset.usedCount)}`,
+  ]
+    .filter((part) => part !== "")
+    .join(" · ");
+
+/**
+ * How many linked observations a card does not list: the server sends the newest five of
+ * each relation, and the counts say how many there are. "" when all are listed.
+ */
+export const unlistedText = (asset: AssetView): string => {
+  const more = asset.testedCount + asset.usedCount - asset.observations.length;
+  return more > 0
+    ? `${String(more)} more not listed: these are the newest of each relation.`
+    : "";
+};
+
+/** An asset as a card names it: an endpoint's method and path, a host's `host:port`. */
+export const assetLabel = (asset: AssetView): string =>
+  asset.kind === "endpoint"
+    ? `${asset.method ?? ""} ${asset.path ?? "/"}`.trim()
+    : asset.identity;
 
 /** One node as the page draws it. */
 export interface GraphNode {
@@ -63,8 +226,34 @@ export interface GraphNode {
   readonly method: string;
   /** The member kind of a member row, or "". */
   readonly memberKind: string;
-  /** A host the scope labels out. */
+  /** Excluded on purpose: its own {@link scope} is `out`. Drawn struck through. */
   readonly outOfScope: boolean;
+  /** The assets that hang on this node, in the order read (round estate). */
+  readonly assets: readonly AssetView[];
+  /** Its host's own scope state; undefined until the scope is read. */
+  readonly hostScope: ScopeState | undefined;
+  /**
+   * What the node's scope chip says. A host: its own state. A node with assets: theirs,
+   * or `mixed` when they differ (a template holding one excluded endpoint). Any other
+   * node: what its drawn parent says. Undefined until the scope is read.
+   */
+  readonly scope: ScopeChip | "mixed" | undefined;
+  /**
+   * Whether the row draws the chip: every host, and any node that differs from its host —
+   * so an in-scope host's forty rows do not each say "in scope".
+   */
+  readonly scopeShown: boolean;
+  /**
+   * What a host's own asset says, when that is not what the host says: a label on the one
+   * asset (`shop.test:8080`) beats the host's for it alone, so the row says both. Undefined
+   * when they agree, and on every other node.
+   */
+  readonly ownScope: ScopeChip | "mixed" | undefined;
+  /**
+   * It holds assets, and no worker has seen any of them: imported, not yet seen. A host is
+   * marked only while nothing under it was seen either.
+   */
+  readonly notSeen: boolean;
   readonly childIds: readonly string[];
   /** The whole target's counts. */
   readonly whole: {
@@ -130,25 +319,6 @@ const restPathOf = (path: string, host: string): string => {
   return where.startsWith(host) ? where.slice(host.length) || "/" : where;
 };
 
-/**
- * Whether a host is out of scope: the scope's entries or a host label say so. A host nothing
- * covers is `out` by default too, and that is not drawn as excluded — the Assets page's
- * "Excluded" filter makes the same cut: excluded means somebody said so.
- */
-const outOfScopeOf = (host: string, scope: ScopeView | undefined): boolean => {
-  if (scope === undefined) return false;
-  const subject = normaliseHost(host);
-  const label = scope.hostLabels.find(
-    (each) => normaliseHost(each.host) === subject,
-  );
-  const state = scopeStateOf({
-    entries: scope.entries.map((entry) => ({ ...entry, targetId: "" })),
-    hostLabel: label === undefined ? undefined : { ...label, targetId: "" },
-    subject: { host: subject },
-  });
-  return state.state === "out" && state.by._tag !== "default";
-};
-
 /** A node holds something of its own in the view, or a constraint sits on it. */
 const holdsSomething = (
   node: SurfaceNodeView,
@@ -175,9 +345,20 @@ export const buildGraph = (
     readonly goal?: GoalCounts | undefined;
     readonly scope?: ScopeView | undefined;
     readonly constraintPaths?: ReadonlySet<string> | undefined;
+    /** The target's assets, each naming its node (round estate). */
+    readonly assets?: readonly AssetView[] | undefined;
   } = {},
 ): Graph => {
   const constrained = options.constraintPaths ?? new Set<string>();
+  const assetsOn = new Map<string, AssetView[]>();
+  for (const asset of options.assets ?? []) {
+    if (asset.nodeId === null) continue;
+    const list = assetsOn.get(asset.nodeId) ?? [];
+    list.push(asset);
+    assetsOn.set(asset.nodeId, list);
+  }
+  const hostScopes = new Map<string, ScopeState | undefined>();
+  const scopeOfNode = new Map<string, ScopeChip | "mixed" | undefined>();
   const raw = new Map(tree.map((node) => [node.nodeId, node]));
   const drawnParent = new Map<string, string | null>();
   const hostOf = new Map<string, string>();
@@ -199,6 +380,13 @@ export const buildGraph = (
     while (up !== null && folded.has(up)) up = raw.get(up)?.parentId ?? null;
     drawnParent.set(node.nodeId, up);
   }
+  // The hosts something was seen on, or under: a worker has been there.
+  const seenHosts = new Set(
+    (options.assets ?? []).flatMap((asset) => {
+      const host = asset.nodeId === null ? undefined : hostOf.get(asset.nodeId);
+      return host === undefined || notYetSeen(asset) ? [] : [host];
+    }),
+  );
   const children = new Map<string, string[]>();
   const depthOf = new Map<string, number>();
   const nodes: GraphNode[] = [];
@@ -242,6 +430,20 @@ export const buildGraph = (
     } else {
       name = restPathOf(node.path, host);
     }
+    if (!hostScopes.has(host))
+      hostScopes.set(host, hostScopeOf(host, options.scope));
+    const hostScope = hostScopes.get(host);
+    const held = assetsOn.get(node.nodeId) ?? [];
+    const hostChip = hostScope === undefined ? undefined : chipOf(hostScope);
+    const heldChips = new Set(held.map((asset) => chipOf(asset.scope)));
+    const heldScope = heldChips.size > 1 ? "mixed" : [...heldChips][0];
+    let scope: ScopeChip | "mixed" | undefined;
+    if (hostScope === undefined) scope = undefined;
+    else if (node.level === "host") scope = hostChip;
+    else
+      scope =
+        heldScope ?? (parentId === null ? hostChip : scopeOfNode.get(parentId));
+    scopeOfNode.set(node.nodeId, scope);
     nodes.push({
       nodeId: node.nodeId,
       parentId,
@@ -256,8 +458,20 @@ export const buildGraph = (
       host,
       method: methodOf(node.path),
       memberKind,
-      outOfScope:
-        node.level === "host" ? outOfScopeOf(node.key, options.scope) : false,
+      outOfScope: scope === "out",
+      assets: held,
+      hostScope,
+      scope,
+      scopeShown:
+        scope !== undefined && (node.level === "host" || scope !== hostChip),
+      ownScope:
+        node.level === "host" && scope !== undefined && heldScope !== scope
+          ? heldScope
+          : undefined,
+      notSeen:
+        held.length > 0 &&
+        held.every(notYetSeen) &&
+        (node.level !== "host" || !seenHosts.has(host)),
       childIds: [],
       whole: {
         assets: node.assets,
@@ -395,6 +609,7 @@ export const QUERY_KEYS = [
   "host",
   "path",
   "has",
+  "scope",
 ] as const;
 export type QueryKey = (typeof QUERY_KEYS)[number];
 
@@ -471,6 +686,28 @@ export const toggleHas = (query: string, has: HasValue): string => {
   return next.join(" ");
 };
 
+/** The scope filter the query holds, if it holds one the page knows. */
+export const scopeToken = (query: string): ScopeValue | undefined => {
+  const value = parseQuery(query)
+    .find((token) => token.key === "scope")
+    ?.value.toLowerCase();
+  return SCOPE_VALUES.find((known) => known === value);
+};
+
+/**
+ * The query with `scope:<value>` in it, or without one when it already held that value.
+ * One scope filter at a time: an asset is under exactly one, so two would match nothing.
+ */
+export const toggleScope = (query: string, value: ScopeValue): string => {
+  const tokens = parseQuery(query);
+  const kept = tokens
+    .filter((token) => token.key !== "scope")
+    .map((token) => token.text);
+  return (
+    scopeToken(query) === value ? kept : [...kept, `scope:${value}`]
+  ).join(" ");
+};
+
 const loose = (value: string): string =>
   value
     .toLowerCase()
@@ -503,6 +740,14 @@ const tokenHolds = (
       return node.host.toLowerCase().includes(value.replace(/\/+$/u, ""));
     case "path":
       return node.path.toLowerCase().includes(value);
+    case "scope": {
+      // By the assets on the node, each under its own state: what the chips count.
+      const chip = CHIP_OF_VALUE[value as ScopeValue] as ScopeChip | undefined;
+      return (
+        chip !== undefined &&
+        node.assets.some((asset) => chipOf(asset.scope) === chip)
+      );
+    }
     case "has": {
       // …except Untouched, which is "nothing on it or below it".
       if (goal === undefined) {
@@ -649,6 +894,96 @@ export const constrainedPaths = (
         ],
   );
 
-/** "3 hosts · 31 nodes". */
-export const sizeText = (graph: Graph): string =>
-  `${String(graph.hostIds.length)} ${graph.hostIds.length === 1 ? "host" : "hosts"} · ${graph.nodes.length.toLocaleString("en-US")} ${graph.nodes.length === 1 ? "node" : "nodes"}`;
+/** "3 hosts · 31 nodes · 12 assets": the assets as the tree counts them, on its hosts and below. */
+export const sizeText = (graph: Graph): string => {
+  const assets = graph.hostIds.reduce(
+    (sum, id) => sum + (graph.byId.get(id)?.whole.assetsBelow ?? 0),
+    0,
+  );
+  return `${String(graph.hostIds.length)} ${graph.hostIds.length === 1 ? "host" : "hosts"} · ${graph.nodes.length.toLocaleString("en-US")} ${graph.nodes.length === 1 ? "node" : "nodes"} · ${assetsText(assets)}`;
+};
+
+/** "1 asset", "20 assets". */
+export const assetsText = (count: number): string =>
+  `${count.toLocaleString("en-US")} ${count === 1 ? "asset" : "assets"}`;
+
+/**
+ * Why a node's scope chip says what it says, as the contract's one sentence
+ * (`describeScopeState`): the node's own when it is a host or holds one asset, else the
+ * nearest drawn ancestor's that has one — and that ancestor, so the sheet can name it.
+ * A node whose several assets differ has no one sentence: each asset's card says its own.
+ */
+export const scopeReason = (
+  node: GraphNode,
+  ancestors: readonly GraphNode[],
+): { readonly text: string; readonly from: GraphNode } | undefined => {
+  const chain = [...ancestors, node];
+  for (let index = chain.length - 1; index >= 0; index -= 1) {
+    const each = chain[index];
+    if (each === undefined) continue;
+    if (each.level === "host")
+      return each.hostScope === undefined
+        ? undefined
+        : { text: describeScopeState(each.hostScope), from: each };
+    const first = each.assets[0];
+    if (first === undefined) continue;
+    return {
+      text:
+        each.scope === "mixed"
+          ? "its assets differ: each says its own below"
+          : describeScopeState(first.scope),
+      from: each,
+    };
+  }
+  return undefined;
+};
+
+/* ── Exclude and Include ────────────────────────────────────────────────── */
+
+/** One scope label a control sets: what it says, and what it sends. */
+export interface ScopeAction {
+  readonly label: string;
+  /** What the label reaches, for the control's title: the contract's own clause. */
+  readonly subject: "host" | "asset";
+  readonly draft: ScopeLabelDraft;
+}
+
+/**
+ * The label a host's control sets: Exclude while the host is in scope, Include otherwise.
+ * A host label covers every asset on that host, now and later.
+ */
+export const hostAction = (node: GraphNode): ScopeAction | undefined => {
+  if (node.hostScope === undefined) return undefined;
+  const excluding = node.hostScope.state === "in";
+  return {
+    label: excluding ? "Exclude" : "Include",
+    subject: "host",
+    draft: {
+      subject: { _tag: "host", host: normaliseHost(node.host) },
+      state: excluding ? "out" : "in",
+    },
+  };
+};
+
+/** The label one asset's control sets: that one asset, whatever its host says. */
+export const assetAction = (asset: AssetView): ScopeAction => {
+  const excluding = asset.scope.state === "in";
+  return {
+    label: excluding ? "Exclude" : "Include",
+    subject: "asset",
+    draft: {
+      subject: { _tag: "asset", assetId: asset.assetId },
+      state: excluding ? "out" : "in",
+    },
+  };
+};
+
+/**
+ * The one control a row carries: a host's own, or — on a node holding exactly one asset —
+ * that asset's. A node holding several (a template) has one per asset, in its sheet.
+ */
+export const rowAction = (node: GraphNode): ScopeAction | undefined => {
+  if (node.level === "host") return hostAction(node);
+  const only = node.assets.length === 1 ? node.assets[0] : undefined;
+  return only === undefined ? undefined : assetAction(only);
+};

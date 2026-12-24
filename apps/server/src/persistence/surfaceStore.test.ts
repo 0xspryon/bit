@@ -3937,49 +3937,39 @@ describe("a member the response returned is not one the request carried (fun, R1
   });
 });
 
-describe("the Assets screen's members (fun, R1-L7)", () => {
-  test("each member under its host or its operation's assets, with its observations and the questions about it", async () => {
+describe("the node each asset hangs on (round estate)", () => {
+  test("an endpoint's asset names its operation node, by asset id", async () => {
     const read = await withSeeded((store) =>
       Effect.gen(function* () {
         yield* store.recordObservation(
           CALLER,
           multiCaseInput({
-            operationId: "obs-asset-members",
+            operationId: "obs-asset-nodes",
             assets: [
               {
                 url: `${BASE}/api/me?ref=abc`,
                 method: "GET",
                 relation: "tested",
-                members: ["query: ref", "cookie: session"],
               },
-            ],
-            untestedDimensions: [
-              { question: "Is ref an encoded id?", about: "query: ref" },
-              {
-                question: "Does session carry a role?",
-                about: "cookie: session",
-              },
-              "Is there a rate limit?",
             ],
           }),
         );
         const assets = yield* store.assetsWithScope(TARGET);
-        return {
-          members: yield* store.assetMembers(TARGET),
-          endpoint: assets.find((entry) => entry.asset.method === "GET")?.asset
-            .id,
-        };
+        const nodes = yield* store.assetNodes(TARGET);
+        const paths = new Map(
+          (yield* store.surfaceTree(TARGET)).map((node) => [
+            node.nodeId,
+            node.path,
+          ]),
+        );
+        return assets.map(
+          (entry) =>
+            `${entry.asset.identity} on ${paths.get(nodes.get(entry.asset.id) ?? "") ?? "no node"}`,
+        );
       }),
     );
-    expect(
-      read.members.map(
-        (member) =>
-          `${member.on} ${member.hostKey} ${member.key} [${member.assetIds.join(",")}] ${String(member.observations)}/${String(member.questions)} ${member.path}`,
-      ),
-    ).toEqual([
-      "host shop.test:8080 cookie: session [] 1/1 shop.test:8080 cookie: session",
-      `operation shop.test:8080 query: ref [${read.endpoint ?? "?"}] 1/1 GET shop.test:8080/api/me query: ref`,
-    ]);
+    expect(read).toContain(`GET ${BASE}/api/me on GET shop.test:8080/api/me`);
+    expect(read.filter((line) => line.endsWith("no node"))).toEqual([]);
   });
 });
 
@@ -4019,7 +4009,7 @@ describe("a member with only questions on it (fun, R1-n1)", () => {
     });
   });
 
-  test("a question a later observation answered with evidence is counted, and no longer open, in the structure and on Assets (fun fix 1, n2)", async () => {
+  test("a question a later observation answered with evidence is counted, and no longer open, in the structure (fun fix 1, n2)", async () => {
     const read = await withSeeded((store) =>
       Effect.gen(function* () {
         const raiser = yield* store.recordObservation(
@@ -4059,12 +4049,9 @@ describe("a member with only questions on it (fun, R1-n1)", () => {
         const node = (yield* store.surfaceStructure("goal-1")).find(
           (each) => each.path === `${HOST} cookie: session`,
         );
-        const member = (yield* store.assetMembers(TARGET)).find(
-          (each) => each.key === "cookie: session",
-        );
-        return `${String(node?.questions)}/${String(node?.openQuestions)} ${String(member?.questions)}/${String(member?.openQuestions)}`;
+        return `${String(node?.questions)}/${String(node?.openQuestions)}`;
       }),
     );
-    expect(read).toBe("2/1 2/1");
+    expect(read).toBe("2/1");
   });
 });

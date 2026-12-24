@@ -1,9 +1,16 @@
-# UAT — target scope and the Assets screen
+# UAT — target scope, on the Surface graph and the Scope page
 
 > **2026-11-06:** the pre-execution policy gate this document mentions was removed at the
 > operator's request, to be redone later. See the "Policy gate removed" entry in
 > `docs/superpowers/plans/2026-11-03-a6-chat-revamp-breakdown.md`; the last commit with the
 > gate is `635c1fc`.
+
+> **2026-12-23 (round estate):** the Assets page's Estate tab is gone. Its steps are done on
+> the **Surface graph**: each host's row carries its scope (in scope, excluded, not covered)
+> and its asset count, the scope filters sit beside the quick filters, Exclude and Include
+> are on the row and in the side panel, and the side panel lists a node's assets with where
+> they came from and the observations linked to them. The rail's **Scope** item holds the
+> scope rules; `/t/<target>/assets/estate` opens the graph.
 
 > **Superseded in part.** Anything to do with the scope importer — opening a conversation,
 > sending turns, narration, records, replay, resume, the Agent sessions list, or recovery after a
@@ -65,7 +72,7 @@ BIT_PASSWORD=uat bun run dev
 `[ ] pass  [ ] fail` ______________________________________________
 
 **0.4** Open <http://localhost:5173>, sign in with `uat`, open the target `scope-demo`,
-then **Assets** in the rail.
+then **Surface graph** in the rail.
 
 `[ ] pass  [ ] fail` ______________________________________________
 
@@ -88,7 +95,7 @@ row before you look at it.
 | `out` subtree | `labs.acme.test`   |     | `x.labs.acme.test`  | in **by hand**, overriding |
 | `out` host    | `blog.acme.test`   |     |                     |                            |
 
-**A.1** On the **Estate** tab, confirm assets are grouped under the host they were found
+**A.1** On the **Surface graph**, confirm assets are grouped under the host they were found
 on, and that each host shows its own state.
 
 `[ ] pass  [ ] fail` ______________________________________________
@@ -199,7 +206,7 @@ exclusion still applies to everything else beneath it; only the one carved-out h
 
 `[ ] pass  [ ] fail` ______________________________________________
 
-**D.4** Go back to Estate, exclude `app.partner.test` by hand (it is in scope by a host
+**D.4** Go back to the Surface graph, exclude `app.partner.test` by hand (it is in scope by a host
 entry), then re-read the panel. It appears once, under the out list only.
 
 `[ ] pass  [ ] fail` ______________________________________________
@@ -210,7 +217,7 @@ entry), then re-read the panel. It appears once, under the out list only.
 
 ---
 
-## Part E · The Scope tab
+## Part E · The Scope page
 
 **E.1** Both authored lists are shown, and **every entry says what it covers** — "and
 every subdomain", "that host only", "every address in the block". An entry rendered as a
@@ -250,7 +257,7 @@ first, then try `in`. Also refused.
 
 ## Part F · A target with no scope
 
-**F.1** Create a second target (any folder). Open **Assets** → **Scope**.
+**F.1** Create a second target (any folder). Open **Scope** in the rail.
 
 → `No scope authored for this target`, and copy explaining the hunt still runs and still
 records everything, labelled `not covered`.
@@ -283,7 +290,7 @@ An agent on an unauthored target gets the prompt it always got, unchanged.
 **This part is a regression check.** Asset identities used to shred into one- and
 two-character-per-line ribbons between 768px and 1280px.
 
-**G.1** Back on `scope-demo`'s Estate tab, resize to **768px**. Every host and path stays
+**G.1** Back on `scope-demo`'s Surface graph, resize to **768px**. Every host and path stays
 on one line and stays readable.
 
 `[ ] pass  [ ] fail` ______________________________________________

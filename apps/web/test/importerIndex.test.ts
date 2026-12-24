@@ -57,7 +57,7 @@ describe("the importer session index", () => {
     app.openTarget("acme-corp");
     await settle();
 
-    // Straight to the page, without the Assets screen having read the index first: what is
+    // Straight to the page, without the Scope page having read the index first: what is
     // known when it opens is nothing, and the list fills in when the read comes back.
     app.openImporter();
     expect(app.importer.listed).toEqual([]);

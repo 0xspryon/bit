@@ -76,22 +76,6 @@ const INVENTORY: readonly (readonly [string, Place])[] = [
     "/t/acme-corp/goals/goal_1/chat",
     { kind: "goal", targetId: T, goalId: "goal_1", tab: "chat" },
   ],
-  [
-    "/t/acme-corp/assets/estate",
-    { kind: "estate", targetId: T, filter: "all" },
-  ],
-  [
-    "/t/acme-corp/assets/estate?filter=uncovered",
-    { kind: "estate", targetId: T, filter: "uncovered" },
-  ],
-  [
-    "/t/acme-corp/assets/estate?filter=in",
-    { kind: "estate", targetId: T, filter: "in" },
-  ],
-  [
-    "/t/acme-corp/assets/estate?filter=out",
-    { kind: "estate", targetId: T, filter: "out" },
-  ],
   ["/t/acme-corp/assets/scope", { kind: "scope", targetId: T }],
   [
     "/t/acme-corp/assets/chat/ses_1",
@@ -176,7 +160,7 @@ describe("the addressable inventory", () => {
     /*
      * The rail is the list of sections an operator can reach by clicking, so a section
      * missing from the grammar is a page with no link to it. `goals` and `assets` are
-     * covered by their own cases — a target's landing page and the Assets tabs — which is
+     * covered by their own cases — a target's landing page and the Scope page's addresses — which is
      * why they are not in `PLAIN_SECTIONS`.
      */
     for (const item of navItems) {
@@ -295,16 +279,28 @@ const GARBAGE: readonly (readonly [string, Place])[] = [
     "/t/acme-corp/settings/goal-defaults/extra",
     { kind: "targetSettings", targetId: T, page: "goal-defaults" },
   ],
-  // The Assets page without a tab, and with a tab it does not have.
-  ["/t/acme-corp/assets", { kind: "estate", targetId: T, filter: "all" }],
-  ["/t/acme-corp/assets/", { kind: "estate", targetId: T, filter: "all" }],
+  // The Estate tab's addresses, and the Assets page without a tab or with one it never
+  // had (round estate): the tab is the Surface graph now, and its old address lands there
+  // — never on a blank page — with the scope filter it named as the graph's own.
+  ["/t/acme-corp/assets", { kind: "surface", targetId: T }],
+  ["/t/acme-corp/assets/", { kind: "surface", targetId: T }],
+  ["/t/acme-corp/assets/estate", { kind: "surface", targetId: T }],
+  ["/t/acme-corp/assets/nonsense", { kind: "surface", targetId: T }],
   [
-    "/t/acme-corp/assets/nonsense",
-    { kind: "estate", targetId: T, filter: "all" },
+    "/t/acme-corp/assets/estate?filter=uncovered",
+    { kind: "surface", targetId: T, query: "scope:uncovered" },
+  ],
+  [
+    "/t/acme-corp/assets/estate?filter=in",
+    { kind: "surface", targetId: T, query: "scope:in" },
+  ],
+  [
+    "/t/acme-corp/assets/estate?filter=out",
+    { kind: "surface", targetId: T, query: "scope:excluded" },
   ],
   [
     "/t/acme-corp/assets?filter=uncovered",
-    { kind: "estate", targetId: T, filter: "uncovered" },
+    { kind: "surface", targetId: T, query: "scope:uncovered" },
   ],
   // A chat with no session named is the importer on an empty session (U8), not the Estate
   // tab it used to fall to.
@@ -380,44 +376,46 @@ describe("a path that is not one of ours", () => {
   });
 });
 
-describe("the estate filter", () => {
-  const filterOf = (query: string): string => {
+describe("the Estate tab's old filter, on the Surface graph (round estate)", () => {
+  const queryOf = (query: string): string | undefined => {
     const place = parsePath(`/t/acme-corp/assets/estate${query}`);
-    expect(place.kind).toBe("estate");
-    return place.kind === "estate" ? place.filter : "";
+    expect(place.kind).toBe("surface");
+    return place.kind === "surface" ? place.query : "";
   };
 
-  test("an absent, misspelled or impossible filter is the default view", () => {
+  test("an absent, misspelled or impossible filter is the graph with no scope filter", () => {
     // A query parameter says how you were looking at a page, not which page it is, so
     // getting it wrong must still land. Every one of these is a link that made it into a
     // bookmark somehow.
-    expect(filterOf("")).toBe("all");
-    expect(filterOf("?")).toBe("all");
-    expect(filterOf("?filter=")).toBe("all");
-    expect(filterOf("?filter=nonsense")).toBe("all");
-    expect(filterOf("?filter=UNCOVERED")).toBe("all");
-    expect(filterOf("?filter=in-scope")).toBe("all");
-    expect(filterOf("?other=uncovered")).toBe("all");
+    expect(queryOf("")).toBeUndefined();
+    expect(queryOf("?")).toBeUndefined();
+    expect(queryOf("?filter=")).toBeUndefined();
+    expect(queryOf("?filter=all")).toBeUndefined();
+    expect(queryOf("?filter=nonsense")).toBeUndefined();
+    expect(queryOf("?filter=UNCOVERED")).toBeUndefined();
+    expect(queryOf("?filter=in-scope")).toBeUndefined();
+    expect(queryOf("?other=uncovered")).toBeUndefined();
+    // A word every object has is not a filter either.
+    expect(queryOf("?filter=constructor")).toBeUndefined();
   });
 
   test("a filter is read beside other parameters, in any order", () => {
-    // `&q=` is the home the design leaves for the estate's search text. It must not matter
-    // whether it arrives before or after the filter, nor that it is unknown today.
-    expect(filterOf("?filter=uncovered&q=admin")).toBe("uncovered");
-    expect(filterOf("?q=admin&filter=uncovered")).toBe("uncovered");
+    expect(queryOf("?filter=uncovered&q=admin")).toBe("scope:uncovered");
+    expect(queryOf("?q=admin&filter=uncovered")).toBe("scope:uncovered");
   });
 
   test("a repeated filter takes the first", () => {
     // Arbitrary, and the alternative is worse: a link with two answers has to resolve to
     // one, and the first is the one a reader sees.
-    expect(filterOf("?filter=in&filter=uncovered")).toBe("in");
+    expect(queryOf("?filter=in&filter=uncovered")).toBe("scope:in");
   });
 
-  test("the default view keeps the short URL", () => {
-    // `?filter=all` is the whole estate and so is no query at all. Writing the parameter
-    // would put it in every bookmark of the Assets page.
-    expect(pathOf({ kind: "estate", targetId: T, filter: "all" })).toBe(
-      "/t/acme-corp/assets/estate",
+  test("the old address is read and never written: the graph's own is", () => {
+    expect(pathOf(parsePath("/t/acme-corp/assets/estate?filter=out"))).toBe(
+      "/t/acme-corp/surface?q=scope%3Aexcluded",
+    );
+    expect(pathOf(parsePath("/t/acme-corp/assets"))).toBe(
+      "/t/acme-corp/surface",
     );
   });
 
@@ -628,34 +626,17 @@ describe("replaying a place", () => {
     expect(app.navItem).toBe("goals");
   });
 
-  test("the estate opens the Assets page on the Estate tab, filtered", async () => {
-    const app = await landed({
-      kind: "estate",
-      targetId: T,
-      filter: "uncovered",
-    });
-    expect(app.navItem).toBe("assets");
-    expect(app.assetsTab).toBe("estate");
-    expect(app.estateFilter).toBe("uncovered");
+  test("the Estate tab's old address opens the Surface graph on its scope filter", async () => {
+    const app = await landed(
+      parsePath("/t/acme-corp/assets/estate?filter=uncovered"),
+    );
+    expect(app.navItem).toBe("surface");
+    expect(app.surfaceGraph.query).toBe("scope:uncovered");
   });
 
-  test("the default view clears a filter left by the place before it", async () => {
-    // Each case sets everything its place implies rather than trusting what the last one
-    // left, because this is also a transition between two places on the same target —
-    // where `openTarget`, which would have cleared the filter, is deliberately not called.
-    const app = await landed({
-      kind: "estate",
-      targetId: T,
-      filter: "uncovered",
-    });
-    applyPlace(app, { kind: "estate", targetId: T, filter: "all" });
-    expect(app.estateFilter).toBe("all");
-  });
-
-  test("the scope opens the Assets page on the Scope tab", async () => {
+  test("the scope opens the Scope page", async () => {
     const app = await landed({ kind: "scope", targetId: T });
     expect(app.navItem).toBe("assets");
-    expect(app.assetsTab).toBe("scope");
   });
 
   test("a chat from a cold load opens the Auto-load page on that session", async () => {
