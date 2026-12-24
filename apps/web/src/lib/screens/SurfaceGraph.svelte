@@ -1044,12 +1044,13 @@
     gap: 12px;
     padding: 14px 20px 10px;
   }
+  /* The title is always whole: with a long goal title on a tablet the counts beside it give
+     way first (they take only the room that is left), then the goal picker. */
   .titles {
     display: flex;
     flex: 1;
     align-items: baseline;
     gap: 10px;
-    min-width: 0;
   }
   h1 {
     margin: 0;
@@ -1057,6 +1058,9 @@
     white-space: nowrap;
   }
   .size {
+    flex: 1;
+    width: 0;
+    min-width: 0;
     overflow: hidden;
     color: var(--text-muted);
     font: 400 12px/16px var(--font-mono);
@@ -1065,14 +1069,27 @@
   }
   .actions {
     display: flex;
-    flex: none;
     align-items: center;
     gap: 8px;
+    min-width: 0;
+  }
+  .picker {
+    display: flex;
+    min-width: 0;
+  }
+  .picker :global(.menu-root) {
+    min-width: 0;
+  }
+  .picker :global(.goal-trigger > svg),
+  .refresh,
+  .link {
+    flex: none;
   }
   .picker :global(.goal-trigger) {
     display: inline-flex;
     align-items: center;
     gap: 6px;
+    min-width: 0;
     max-width: 340px;
     height: 30px;
     padding: 0 10px;
