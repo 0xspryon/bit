@@ -28,9 +28,10 @@ import {
   seedEveryTargetsTestAgents,
   seedTestAgents,
 } from "../agent/testAgents";
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -55,6 +56,7 @@ import {
   Redacted,
   Scope,
   Stream,
+  type Duration,
 } from "effect";
 
 import { reportingProbe } from "../errors/fixtures/reportingProbe";
@@ -69,6 +71,7 @@ import {
   type HarnessNarration,
   type McpRegistration,
   type SessionContinuation,
+  type SessionRef,
 } from "../harness/agentHarness";
 import {
   claudeCodeHarness,
@@ -78,7 +81,11 @@ import {
 } from "../harness/claudeCodeClient";
 import { InstanceId } from "../harness/identity";
 import { piHarness } from "../harness/piClient";
-import { fakeModelsJson, startFakeModel } from "../harness/piFakeModel";
+import {
+  fakeModelsJson,
+  noPiLeft,
+  startFakeModel,
+} from "../harness/piFakeModel";
 import { HarnessResolver } from "../harness/resolver";
 import { HarnessTransportError } from "../harness/errors";
 import { continuationMessage } from "../recovery/continuation";
@@ -4119,6 +4126,126 @@ const briefLine = (number: number) =>
 
 const hasPi = spawnSync("pi", ["--version"], { stdio: "ignore" }).status === 0;
 
+/**
+ * The real Pi driver over the scripted fake model, one per control timeout for the whole
+ * file, as one server's is for all its chats: building one starts Pi twice (its version, its
+ * list) before a test begins. See {@link onSharedPi}.
+ */
+const piRigs = new Map<string, Awaited<ReturnType<typeof piRig>>>();
+
+const piRig = async (controlTimeout: Duration.Input | undefined) => {
+  const model = startFakeModel();
+  const piRoot = mkdtempSync(join(tmpdir(), "bit-goal-pi-"));
+  const agentDir = join(piRoot, "agent");
+  const records = join(piRoot, "records");
+  mkdirSync(agentDir, { recursive: true });
+  writeFileSync(join(agentDir, "models.json"), fakeModelsJson(model.url));
+  // A goal endpoint that offers no tools: the extension lists them once at start.
+  const endpoint = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: () =>
+      Response.json({ jsonrpc: "2.0", id: 1, result: { tools: [] } }),
+  });
+  const scope = await Effect.runPromise(Scope.make());
+  const context = await Effect.runPromise(
+    Layer.buildWithScope(
+      piHarness({
+        instanceId: InstanceId.make("pi-test"),
+        displayName: "Pi test",
+        agentDir,
+        defaultModel: "fake/fake-1",
+        recordDirectory: records,
+        ...(controlTimeout === undefined ? {} : { controlTimeout }),
+        stopBounds: { terminateGrace: 1_000, killGrace: 1_000, poll: 25 },
+      }),
+      scope,
+    ),
+  );
+  return {
+    model,
+    agentDir,
+    records,
+    harness: Context.get(context, AgentHarness),
+    goalMcp: `http://127.0.0.1:${String(endpoint.port)}/api/v1/goal/mcp`,
+    close: async () => {
+      await Effect.runPromise(Scope.close(scope, Exit.void));
+      await model.stop();
+      await endpoint.stop(true);
+      rmSync(piRoot, { recursive: true, force: true });
+    },
+  };
+};
+
+const closePiRig = async (key: string) => {
+  const rig = piRigs.get(key);
+  piRigs.delete(key);
+  await rig?.close();
+};
+
+afterAll(async () => {
+  for (const key of [...piRigs.keys()]) await closePiRig(key);
+});
+
+const pidsRecorded = (records: string): number[] =>
+  existsSync(records)
+    ? readdirSync(records)
+        .filter((file) => file.endsWith(".json"))
+        .map((file) => Number(file.replace(/\.json$/, "")))
+    : [];
+
+/**
+ * Runs a test on the file's Pi driver. What the test does stays its own: its goal's store,
+ * its Pi sessions, and only the requests the model was sent since it began. Every session it
+ * opened is ended after it, so no Pi process is recorded when the next test starts; were one
+ * left, the driver is closed and the next test builds a new one.
+ */
+const onSharedPi = async (
+  body: (input: {
+    readonly harness: AgentHarness["Service"];
+    readonly model: Pick<ReturnType<typeof startFakeModel>, "requests">;
+    readonly agentDir: string;
+    readonly pid: () => number;
+    readonly goalMcp: string;
+  }) => Promise<void>,
+  controlTimeout?: "1 second",
+) => {
+  const key = controlTimeout ?? "default";
+  const rig = piRigs.get(key) ?? (await piRig(controlTimeout));
+  piRigs.set(key, rig);
+  const { harness, records } = rig;
+  const before = rig.model.requests.length;
+  /** The sessions as handed out: `endSession` knows one by its object, not its id. */
+  const opened: SessionRef[] = [];
+  try {
+    await body({
+      harness: {
+        ...harness,
+        createSession: (input) =>
+          Effect.tap(harness.createSession(input), (ref) =>
+            Effect.sync(() => opened.push(ref)),
+          ),
+      },
+      model: {
+        get requests() {
+          return rig.model.requests.slice(before);
+        },
+      },
+      agentDir: rig.agentDir,
+      goalMcp: rig.goalMcp,
+      pid: () => {
+        const [only, ...others] = pidsRecorded(records);
+        if (only === undefined || others.length > 0)
+          throw new Error("not exactly one Pi process recorded");
+        return only;
+      },
+    });
+  } finally {
+    for (const ref of opened) await Effect.runPromise(harness.endSession(ref));
+    if (!(await noPiLeft(records))) await closePiRig(key);
+  }
+};
+
 describe("Answer on a goal with no chat, on the real drivers (goal port P4 fix 1, M1)", () => {
   /**
    * Claude Code: the real driver over an SDK that records what the CLI was sent and answers
@@ -4212,37 +4339,10 @@ describe("Answer on a goal with no chat, on the real drivers (goal port P4 fix 1
   test.skipIf(!hasPi)(
     "on Pi, the brief that opened the session replays as bit's line from Pi's own transcript",
     async () => {
-      const model = startFakeModel();
-      const piRoot = mkdtempSync(join(tmpdir(), "bit-answer-pi-"));
-      const agentDir = join(piRoot, "agent");
-      mkdirSync(agentDir, { recursive: true });
-      writeFileSync(join(agentDir, "models.json"), fakeModelsJson(model.url));
-      // A goal endpoint that offers no tools: the extension lists them once at start.
-      const endpoint = Bun.serve({
-        port: 0,
-        hostname: "127.0.0.1",
-        fetch: () =>
-          Response.json({ jsonrpc: "2.0", id: 1, result: { tools: [] } }),
-      });
-      const harnessScope = await Effect.runPromise(Scope.make());
-      try {
-        const context = await Effect.runPromise(
-          Layer.buildWithScope(
-            piHarness({
-              instanceId: InstanceId.make("pi-test"),
-              displayName: "Pi test",
-              agentDir,
-              defaultModel: "fake/fake-1",
-              recordDirectory: join(piRoot, "records"),
-              stopBounds: { terminateGrace: 1_000, killGrace: 1_000, poll: 25 },
-            }),
-            harnessScope,
-          ),
-        );
-        const harness = Context.get(context, AgentHarness);
+      await onSharedPi(async ({ harness, model, goalMcp }) => {
         const { first, ready } = world({
           harness,
-          goalMcp: `http://127.0.0.1:${String(endpoint.port)}/api/v1/goal/mcp`,
+          goalMcp,
         });
         await ready;
         const asked = await askQuestion(first.runtime, "rnd_pi");
@@ -4268,12 +4368,7 @@ describe("Answer on a goal with no chat, on the real drivers (goal port P4 fix 1
         for (const item of view.items)
           expect(item.body).not.toContain("bit_message");
         await first.runtime.dispose();
-      } finally {
-        await Effect.runPromise(Scope.close(harnessScope, Exit.void));
-        await model.stop();
-        await endpoint.stop(true);
-        rmSync(piRoot, { recursive: true, force: true });
-      }
+      });
     },
     60_000,
   );
@@ -4426,43 +4521,10 @@ describe("a goal chat's turn in flight is marked durably for a restart (goal por
       test.skipIf(!hasPi)(
         `on Pi, ${busy ? "mid-turn" : "idle"} at ${stop}: ${busy ? "the mark survives and the chat is owed the note" : "no mark, nothing owed"}`,
         async () => {
-          const model = startFakeModel();
-          const piRoot = mkdtempSync(join(tmpdir(), "bit-turns-pi-"));
-          const agentDir = join(piRoot, "agent");
-          mkdirSync(agentDir, { recursive: true });
-          writeFileSync(
-            join(agentDir, "models.json"),
-            fakeModelsJson(model.url),
-          );
-          const endpoint = Bun.serve({
-            port: 0,
-            hostname: "127.0.0.1",
-            fetch: () =>
-              Response.json({ jsonrpc: "2.0", id: 1, result: { tools: [] } }),
-          });
-          const harnessScope = await Effect.runPromise(Scope.make());
-          try {
-            const context = await Effect.runPromise(
-              Layer.buildWithScope(
-                piHarness({
-                  instanceId: InstanceId.make("pi-test"),
-                  displayName: "Pi test",
-                  agentDir,
-                  defaultModel: "fake/fake-1",
-                  recordDirectory: join(piRoot, "records"),
-                  stopBounds: {
-                    terminateGrace: 1_000,
-                    killGrace: 1_000,
-                    poll: 25,
-                  },
-                }),
-                harnessScope,
-              ),
-            );
-            const harness = Context.get(context, AgentHarness);
+          await onSharedPi(async ({ harness, model, goalMcp }) => {
             const outcome = await throughAStop({
               harness,
-              goalMcp: `http://127.0.0.1:${String(endpoint.port)}/api/v1/goal/mcp`,
+              goalMcp,
               message: `SCRIPT:${JSON.stringify(busy ? [{ hang: true }] : [{ text: "nothing is running" }])}`,
               busy,
               stop,
@@ -4471,12 +4533,7 @@ describe("a goal chat's turn in flight is marked durably for a restart (goal por
             expect(outcome.marks).toEqual(busy ? [outcome.sessionId] : []);
             expect(outcome.decided).toEqual([busy ? "queued" : "none"]);
             expect(outcome.after).toEqual([]);
-          } finally {
-            await Effect.runPromise(Scope.close(harnessScope, Exit.void));
-            await model.stop();
-            await endpoint.stop(true);
-            rmSync(piRoot, { recursive: true, force: true });
-          }
+          });
         },
         60_000,
       );
@@ -4657,36 +4714,10 @@ describe('several goal-agent sessions and a critical answer\'s "told", on the re
   test.skipIf(!hasPi)(
     "on Pi: two sessions of one goal are two Pi sessions, and bit's answer is told when Pi takes it — by then it is in Pi's session file",
     async () => {
-      const model = startFakeModel();
-      const piRoot = mkdtempSync(join(tmpdir(), "bit-told-pi-"));
-      const agentDir = join(piRoot, "agent");
-      mkdirSync(agentDir, { recursive: true });
-      writeFileSync(join(agentDir, "models.json"), fakeModelsJson(model.url));
-      const endpoint = Bun.serve({
-        port: 0,
-        hostname: "127.0.0.1",
-        fetch: () =>
-          Response.json({ jsonrpc: "2.0", id: 1, result: { tools: [] } }),
-      });
-      const harnessScope = await Effect.runPromise(Scope.make());
-      try {
-        const context = await Effect.runPromise(
-          Layer.buildWithScope(
-            piHarness({
-              instanceId: InstanceId.make("pi-test"),
-              displayName: "Pi test",
-              agentDir,
-              defaultModel: "fake/fake-1",
-              recordDirectory: join(piRoot, "records"),
-              stopBounds: { terminateGrace: 1_000, killGrace: 1_000, poll: 25 },
-            }),
-            harnessScope,
-          ),
-        );
-        const harness = Context.get(context, AgentHarness);
+      await onSharedPi(async ({ harness, model, agentDir, goalMcp }) => {
         const { first, ready } = world({
           harness,
-          goalMcp: `http://127.0.0.1:${String(endpoint.port)}/api/v1/goal/mcp`,
+          goalMcp,
         });
         await ready;
         const one = await sending(first.runtime, "first session");
@@ -4749,12 +4780,7 @@ describe('several goal-agent sessions and a critical answer\'s "told", on the re
         for (const item of view.items)
           expect(item.body).not.toContain("bit_message");
         await first.runtime.dispose();
-      } finally {
-        await Effect.runPromise(Scope.close(harnessScope, Exit.void));
-        await model.stop();
-        await endpoint.stop(true);
-        rmSync(piRoot, { recursive: true, force: true });
-      }
+      });
     },
     60_000,
   );
@@ -4786,6 +4812,7 @@ describe("a goal session's reopen says what happened to it, on the real drivers 
       readonly harness: AgentHarness["Service"];
       readonly sent: ReturnType<typeof recordingClaudeSdk>["sent"];
     }) => Promise<void>,
+    interruptTimeout?: Duration.Input,
   ) => {
     const configDir = mkdtempSync(join(tmpdir(), "bit-reopen-cc-"));
     const previous = process.env["CLAUDE_CONFIG_DIR"];
@@ -4795,7 +4822,11 @@ describe("a goal session's reopen says what happened to it, on the real drivers 
     try {
       const context = await Effect.runPromise(
         Layer.buildWithScope(
-          claudeCodeHarness({ sdk, controlTimeout: "1 second" }),
+          claudeCodeHarness({
+            sdk,
+            controlTimeout: "1 second",
+            ...(interruptTimeout === undefined ? {} : { interruptTimeout }),
+          }),
           harnessScope,
         ),
       );
@@ -4856,6 +4887,8 @@ describe("a goal session's reopen says what happened to it, on the real drivers 
         expect(after.note).toContain("did not take a message into it in time");
         await first.runtime.dispose();
       },
+      // Never acknowledged, so waited out: 300 ms here, 3 s by default.
+      "300 millis",
     );
   }, 30_000);
 
@@ -4877,64 +4910,14 @@ describe("a goal session's reopen says what happened to it, on the real drivers 
     });
   }, 30_000);
 
-  const onPi = async (
-    body: (input: {
-      readonly harness: AgentHarness["Service"];
-      readonly model: ReturnType<typeof startFakeModel>;
-      readonly pid: () => number;
-      readonly goalMcp: string;
-    }) => Promise<void>,
-  ) => {
-    const model = startFakeModel();
-    const piRoot = mkdtempSync(join(tmpdir(), "bit-reopen-pi-"));
-    const agentDir = join(piRoot, "agent");
-    const records = join(piRoot, "records");
-    mkdirSync(agentDir, { recursive: true });
-    writeFileSync(join(agentDir, "models.json"), fakeModelsJson(model.url));
-    const endpoint = Bun.serve({
-      port: 0,
-      hostname: "127.0.0.1",
-      fetch: () =>
-        Response.json({ jsonrpc: "2.0", id: 1, result: { tools: [] } }),
-    });
-    const harnessScope = await Effect.runPromise(Scope.make());
-    try {
-      const context = await Effect.runPromise(
-        Layer.buildWithScope(
-          piHarness({
-            instanceId: InstanceId.make("pi-test"),
-            displayName: "Pi test",
-            agentDir,
-            defaultModel: "fake/fake-1",
-            recordDirectory: records,
-            controlTimeout: "1 second",
-            stopBounds: { terminateGrace: 1_000, killGrace: 1_000, poll: 25 },
-          }),
-          harnessScope,
-        ),
-      );
-      await body({
-        harness: Context.get(context, AgentHarness),
-        model,
-        goalMcp: `http://127.0.0.1:${String(endpoint.port)}/api/v1/goal/mcp`,
-        pid: () => {
-          const [name] = readdirSync(records).filter((file) =>
-            file.endsWith(".json"),
-          );
-          if (name === undefined) throw new Error("no Pi process recorded");
-          return Number(name.replace(/\.json$/, ""));
-        },
-      });
-    } finally {
-      await Effect.runPromise(Scope.close(harnessScope, Exit.void));
-      await model.stop();
-      await endpoint.stop(true);
-      rmSync(piRoot, { recursive: true, force: true });
-    }
-  };
+  /** A second is enough here, and what a process that stops answering is waited for. */
+  const onPi = (body: Parameters<typeof onSharedPi>[0]) =>
+    onSharedPi(body, "1 second");
 
   /** The newest user message the fake model was sent. */
-  const lastUserText = (model: ReturnType<typeof startFakeModel>) =>
+  const lastUserText = (
+    model: Pick<ReturnType<typeof startFakeModel>, "requests">,
+  ) =>
     model.requests
       .at(-1)
       ?.messages.filter((message) => message.role === "user")
