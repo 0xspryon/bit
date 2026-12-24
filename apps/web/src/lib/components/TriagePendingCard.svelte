@@ -8,6 +8,9 @@
    * on the stored claim. **Mark valid** confirms it without the triager. **Dismiss…** needs
    * a reason — its button stays disabled until there is one — and says what follows. bit does
    * not retry on its own, so the card stays until one of the three is chosen.
+   *
+   * On the observation's own page (A19) the claim, its result and its requests are already
+   * there: `lean` leaves them out, and its id from the first line; nothing else changes.
    */
   import {
     TRIAGE_CAUSE_LABELS,
@@ -23,11 +26,14 @@
     app,
     triage,
     workerRunning,
+    lean = false,
   }: {
     app: App;
     triage: TriageView;
     /** Whether the attempt that recorded it still runs: the card's first line says which. */
     workerRunning: boolean;
+    /** Without the id, the claim, the result line and the cited requests. */
+    lean?: boolean;
   } = $props();
 
   let dismissing = $state(false);
@@ -68,7 +74,9 @@
 >
   <p class="head">
     <strong>Triage pending</strong>
-    {#if checking}
+    {#if lean}
+      <span class="what">· holds this intent open</span>
+    {:else if checking}
       <span class="what">· {label} being checked · holds this intent open</span>
     {:else}
       <span class="what"
@@ -90,25 +98,27 @@
   {#if triage.reason !== null && !checking}
     <p class="detail">{triage.reason}</p>
   {/if}
-  <p class="claim">{triage.testedClaim}</p>
-  <p class="result">{triage.resultLine}</p>
-  <ul class="cited" aria-label="Cited requests">
-    {#each triage.requests as request (request.caidoId + request.kind)}
-      <li>
-        <span class="req mono">{request.caidoId}</span>
-        <CopyButton text={request.caidoId} label="Copy request id" />
-        <span class="kind">{request.kind}</span>
-        {#if request.whyNotReplayed !== null}
-          <span class="not-replayed">{request.whyNotReplayed}</span>
-        {/if}
-        {#if request.identifies !== undefined}
-          <span class="not-replayed" data-identifies={request.identifies}
-            >identifies {request.identifies}</span
-          >
-        {/if}
-      </li>
-    {/each}
-  </ul>
+  {#if !lean}
+    <p class="claim">{triage.testedClaim}</p>
+    <p class="result">{triage.resultLine}</p>
+    <ul class="cited" aria-label="Cited requests">
+      {#each triage.requests as request (request.caidoId + request.kind)}
+        <li>
+          <span class="req mono">{request.caidoId}</span>
+          <CopyButton text={request.caidoId} label="Copy request id" />
+          <span class="kind">{request.kind}</span>
+          {#if request.whyNotReplayed !== null}
+            <span class="not-replayed">{request.whyNotReplayed}</span>
+          {/if}
+          {#if request.identifies !== undefined}
+            <span class="not-replayed" data-identifies={request.identifies}
+              >identifies {request.identifies}</span
+            >
+          {/if}
+        </li>
+      {/each}
+    </ul>
+  {/if}
 
   {#if triage.status !== "running"}
     {#if dismissing}

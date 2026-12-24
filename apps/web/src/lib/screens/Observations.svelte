@@ -2,8 +2,9 @@
   /**
    * The Observations page (A17, round obev): every observation on the target, newest first
    * across all goals, with the three filters and Triage pending, run on the server, a pager,
-   * and the one record open in the panel. Read-only, apart from the triage card's three
-   * buttons in the panel.
+   * and the one record open in the panel, which "Open as page" gives a page of its own
+   * (`Observation.svelte`). Read-only, apart from the triage card's three buttons in the
+   * panel.
    *
    * Each row holds only what the record holds: its number, outcome, tested claim, result
    * line, goal and when. A positive's triage sits under its pill in bit's words; a dismissed
@@ -15,9 +16,11 @@
     OBSERVATION_PAGE_SIZES,
     type TargetObservationRow,
   } from "@bit/contracts";
+  import { onMount } from "svelte";
 
   import MenuButton from "../components/MenuButton.svelte";
   import ObservationPanel from "../components/ObservationPanel.svelte";
+  import OutcomePill from "../components/OutcomePill.svelte";
   import Pager from "../components/Pager.svelte";
   import { IconAngleDown, IconSearch } from "../icons";
   import { relative, type App } from "../app.svelte";
@@ -28,7 +31,7 @@
     observationCount,
     triageLine,
   } from "../observationsText";
-  import { applyPlace, pathOf, placeOf, type Place } from "../place";
+  import { pathOf, placeOf, type Place } from "../place";
   import { routedInApp } from "../placeLink";
 
   let { app }: { app: App } = $props();
@@ -53,6 +56,17 @@
   });
   $effect(() => () => clearTimeout(typing));
 
+  // Back from an observation's own page: its row is where the operator was.
+  onMount(() => {
+    const id = page.leftRow;
+    page.leftRow = "";
+    if (id === "") return;
+    const left = document.querySelector<HTMLElement>(
+      `[data-observation="${CSS.escape(id)}"]`,
+    );
+    left?.focus();
+  });
+
   const onType = (value: string): void => {
     typed = value;
     clearTimeout(typing);
@@ -74,12 +88,6 @@
     event.preventDefault();
     if (page.openId === row.observationId) return;
     void page.open(row.observationId);
-  };
-
-  const follow = (place: Place, event: MouseEvent): void => {
-    if (!routedInApp(event)) return;
-    event.preventDefault();
-    void applyPlace(app, place);
   };
 
   function onWindowKey(event: KeyboardEvent): void {
@@ -272,17 +280,7 @@
               <div role="gridcell" class="seq mono">#{row.sequence}</div>
               <div role="gridcell" class="outcome">
                 <span class="line-one">
-                  <span
-                    class={["pill", row.outcome, dismissed && "dismissed"]}
-                    data-pill={dismissed ? "dismissed" : row.outcome}
-                    ><span class="glyph" aria-hidden="true"
-                      >{row.outcome === "positive"
-                        ? "+"
-                        : row.outcome === "negative"
-                          ? "−"
-                          : "?"}</span
-                    >{row.outcome}</span
-                  >
+                  <OutcomePill outcome={row.outcome} {dismissed} />
                   <span class="when-narrow mono"
                     >{relative(row.recordedAt, now)}</span
                   >
@@ -353,7 +351,7 @@
   </div>
 
   {#if page.openId !== ""}
-    <ObservationPanel {app} {now} {follow} />
+    <ObservationPanel {app} {now} />
   {/if}
 </div>
 
@@ -582,36 +580,8 @@
     color: var(--text-faint);
     font-size: 12px;
   }
-  .pill {
-    display: inline-flex;
-    flex: none;
-    align-items: center;
-    gap: 4px;
-    box-sizing: border-box;
-    height: 20px;
-    padding: 0 7px;
-    border: 1px solid var(--border-strong);
-    border-radius: 10px;
-    color: var(--text-muted);
-    font: 500 11px/16px var(--font-sans);
-    white-space: nowrap;
-  }
   .glyph {
     font: 600 11px/1 var(--font-mono);
-  }
-  .pill.positive {
-    border-color: var(--state-border-success);
-    color: var(--state-fg-success);
-  }
-  .pill.negative {
-    border-color: var(--state-border-info);
-    color: var(--state-fg-info);
-  }
-  /* A dismissed positive never reads as a green positive (review 2). */
-  .pill.positive.dismissed {
-    border-color: var(--border-strong);
-    color: var(--text-faint);
-    text-decoration: line-through;
   }
   .reason {
     color: var(--text-muted);

@@ -256,6 +256,15 @@ export type Place =
    */
   | ObservationsPlace
   /**
+   * One observation on its own page (A19, round obspage): `/t/<id>/observations/<obs>`. The
+   * list, with one open in its panel, is {@link ObservationsPlace}.
+   */
+  | {
+      readonly kind: "observation";
+      readonly targetId: string;
+      readonly observationId: string;
+    }
+  /**
    * The Event log (A18, round obev): `/t/<id>/events`, with its search, kind groups, page and
    * page size in the query string — `?q=&kinds=planner,attempts&page=&size=`.
    */
@@ -490,16 +499,10 @@ export const placeOf = (app: App): Place => {
   // The Observations page (round obev): its filters, page and open record.
   if (app.navItem === OBSERVATIONS) {
     const page = app.observations;
+    if (page.ownPage)
+      return { kind: "observation", targetId, observationId: page.openId };
     return {
-      kind: "observations",
-      targetId,
-      ...(page.q.trim() === "" ? {} : { q: page.q }),
-      ...(page.outcome === "" ? {} : { outcome: page.outcome }),
-      ...(page.goal === "" ? {} : { goal: page.goal }),
-      ...(page.page > 1 ? { page: page.page } : {}),
-      ...(page.pageSize === DEFAULT_OBSERVATION_PAGE_SIZE
-        ? {}
-        : { pageSize: page.pageSize }),
+      ...observationListPlace(app),
       ...(page.openId === "" ? {} : { open: page.openId }),
     };
   }
@@ -525,6 +528,22 @@ export const placeOf = (app: App): Place => {
   return section === undefined
     ? { kind: "target", targetId }
     : { kind: "section", targetId, section };
+};
+
+/** The Observations list as it stands, its filters and page, with nothing open. */
+export const observationListPlace = (app: App): ObservationsPlace => {
+  const page = app.observations;
+  return {
+    kind: "observations",
+    targetId: app.viewTargetId,
+    ...(page.q.trim() === "" ? {} : { q: page.q }),
+    ...(page.outcome === "" ? {} : { outcome: page.outcome }),
+    ...(page.goal === "" ? {} : { goal: page.goal }),
+    ...(page.page > 1 ? { page: page.page } : {}),
+    ...(page.pageSize === DEFAULT_OBSERVATION_PAGE_SIZE
+      ? {}
+      : { pageSize: page.pageSize }),
+  };
 };
 
 /**
@@ -608,6 +627,8 @@ export const pathOf = (place: Place): string => {
       const search = params.toString();
       return `${target}/${SURFACE}${search === "" ? "" : `?${search}`}`;
     }
+    case "observation":
+      return `${target}/${OBSERVATIONS}/${segment(place.observationId)}`;
     case "observations": {
       const params = new URLSearchParams();
       if (place.q !== undefined && place.q !== "") params.set(Q_PARAM, place.q);
@@ -806,6 +827,9 @@ export const parsePath = (path: string): Place => {
     };
   }
 
+  // One observation's own page (A19); no id is the list.
+  if (second === OBSERVATIONS && third !== "")
+    return { kind: "observation", targetId, observationId: third };
   if (second === OBSERVATIONS) return observationsPlaceOf(targetId, query);
   if (second === EVENTS) return eventsPlaceOf(targetId, query);
 
@@ -1036,6 +1060,15 @@ export const applyPlace = (app: App, place: Place): Promise<void> => {
         query: place.query,
         node: place.node,
       });
+      return SETTLED;
+    case "observation":
+      // Already on it: nothing to do.
+      if (
+        app.navItem !== OBSERVATIONS ||
+        !app.observations.ownPage ||
+        app.observations.openId !== place.observationId
+      )
+        app.openObservation(place.observationId);
       return SETTLED;
     case "observations":
       if (app.navItem !== OBSERVATIONS) app.toSection(OBSERVATIONS);

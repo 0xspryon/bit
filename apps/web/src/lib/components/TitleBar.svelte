@@ -10,7 +10,9 @@
    *
    * - **Above target scope** (All targets) there is one chip, and it does not switch:
    *   there is nothing beside it to switch to.
-   * - **The section crumb appears only while the rail is hidden.** The rail is what moves
+   * - **The section crumb appears while the rail is hidden, and on any page below a
+   *   section's own.** There it is split: its name goes back to the section, its arrow
+   *   opens the list of sections. On a section's own page the rail is what moves
    *   you between Goals, Findings and Observations; with it put away nothing else can, so
    *   the crumb bar takes on exactly that job and gives it back when the rail returns. On a
    *   list page with the rail showing, a `Goals ▾` crumb would be the third statement of
@@ -46,6 +48,7 @@
   import { tallyLine } from "../importerChat";
   import { parkedMark, parkedStart } from "../conversationParked";
   import { navItems } from "../mock";
+  import { observationListPlace, pathOf } from "../place";
   import type { App } from "../app.svelte";
 
   let { app }: { app: App } = $props();
@@ -224,24 +227,74 @@
       app.navItem === "findings" &&
       app.findings.openId !== "",
   );
-  /** The section a plain crumb names, and the way back to it. */
-  let plainSection = $derived(
-    findingShown
-      ? { name: "Findings", go: () => app.closeFinding() }
-      : { name: "Goals", go: () => app.toSection("goals") },
+  /** An observation's own page is open (A19): its number is the last crumb. */
+  let observationShown = $derived(
+    app.screen === "target" &&
+      app.navItem === "observations" &&
+      app.observations.ownPage,
+  );
+  /** The record open on a page of its own, as the last crumb names it; "" for none. */
+  let recordLeaf = $derived.by(() => {
+    if (findingShown) return app.findings.openId;
+    if (!observationShown) return "";
+    const row = app.observations.record?.row;
+    // Its number is known once it is read; its id is too long for a crumb.
+    return row === undefined ? "Observation" : `#${String(row.sequence)}`;
+  });
+  /**
+   * The way back to the section's own page, while a page below it is open: a goal's or an
+   * attempt's, a finding's (A14), an observation's (A19), Auto-load, a settings page.
+   * `undefined` on the section's own page, which has nothing to go back to.
+   */
+  let sectionWay = $derived.by(
+    (): { name: string; href: string; go: () => void } | undefined => {
+      const targetId = app.viewTargetId;
+      if (findingShown)
+        return {
+          name: "Findings",
+          href: pathOf({ kind: "section", targetId, section: "findings" }),
+          go: () => app.closeFinding(),
+        };
+      if (observationShown)
+        return {
+          name: "Observations",
+          // The list with its filters and page.
+          href: pathOf(observationListPlace(app)),
+          go: () => app.observations.closePage(),
+        };
+      if (goalPageShown || attemptShown)
+        return {
+          name: "Goals",
+          href: pathOf({ kind: "target", targetId }),
+          go: () => app.toSection("goals"),
+        };
+      if (importerShown)
+        return {
+          name: section?.label ?? "Scope",
+          href: pathOf({ kind: "scope", targetId }),
+          go: () => app.toSection("assets"),
+        };
+      // Goal defaults is the page Settings itself opens on.
+      if (settingsShown && app.targetSettingsPage !== "goal-defaults")
+        return {
+          name: "Settings",
+          href: pathOf({
+            kind: "targetSettings",
+            targetId,
+            page: "goal-defaults",
+          }),
+          go: () => app.toSettings(),
+        };
+      return undefined;
+    },
   );
 
   /**
-   * The section crumb's form: a plain way back to Goals on a goal's page with the rail
-   * showing (A9 H1), or to Findings on a finding's (A14); the section switcher wherever the
-   * rail cannot switch; or none.
+   * Whether the section crumb shows: on every page below a section's own, and wherever the
+   * rail is hidden and cannot switch.
    */
-  let sectionCrumb = $derived<"plain" | "picker" | "none">(
-    (goalPageShown || attemptShown || findingShown) && !app.drawerHidden
-      ? "plain"
-      : app.drawerHidden || importerShown || goalPageShown || settingsShown
-        ? "picker"
-        : "none",
+  let sectionShown = $derived(
+    sectionWay !== undefined || app.drawerHidden || settingsShown,
   );
 
   /** One crumb of the row, as the tablet's "…" menu lists it. */
@@ -271,27 +324,22 @@
         go: () => app.openTarget(app.selectedId),
       },
     ];
-    if (sectionCrumb === "plain") {
-      out.push({
-        key: "section",
-        kind: "Section",
-        name: plainSection.name,
-        go: plainSection.go,
-      });
-    } else if (sectionCrumb === "picker") {
+    if (sectionShown) {
       const at = section;
       out.push({
         key: "section",
         kind: "Section",
-        name: at?.label ?? "Settings",
-        go: () => (at === undefined ? app.toSettings() : app.toSection(at.id)),
+        name: sectionWay?.name ?? at?.label ?? "Settings",
+        go:
+          sectionWay?.go ??
+          (() => (at === undefined ? app.toSettings() : app.toSection(at.id))),
       });
     }
-    if (findingShown) {
+    if (recordLeaf !== "") {
       out.push({
         key: "leaf",
         kind: "",
-        name: app.findings.openId,
+        name: recordLeaf,
         go: stay,
       });
     }
@@ -535,28 +583,19 @@
       </CrumbPicker>
 
       <!--
-      The section crumb, which is how A6 draws the way back from the Auto-load page
-      (`acme_corp › Scope › Auto-load`). It shows with the rail hidden, as it always has,
-      and on this page whatever the rail is doing: the page has no header of its own to
-      carry a "back" button, so its way out is where the design puts it.
+      The section crumb. Below a section's own page it is the way back, whatever the rail
+      is doing (no page there has a back button of its own), with the list of sections on
+      its arrow; on a section's own page, with the rail hidden, the whole crumb opens the
+      list.
     -->
-      {#if sectionCrumb === "plain"}
-        <!-- A goal's or a finding's page with the rail showing (A9 H1, A14): its section is a
-           plain crumb, the way back to the list; the rail is the section switcher. -->
-        <IconAngleRight class="sep" width="12" height="12" />
-        <button
-          type="button"
-          class="crumb-plain"
-          title={plainSection.name}
-          onclick={plainSection.go}>{plainSection.name}</button
-        >
-      {:else if sectionCrumb === "picker"}
+      {#if sectionShown}
         <IconAngleRight class="sep" width="12" height="12" />
         <CrumbPicker
           label="Switch section"
           placeholder="Find section…"
           title={section?.label ?? "Settings"}
           width={260}
+          way={sectionWay}
           bind:open={sectionOpen}
           bind:query={sectionQuery}
           onenter={() => {
@@ -604,10 +643,9 @@
         </CrumbPicker>
       {/if}
 
-      {#if findingShown}
+      {#if recordLeaf !== ""}
         <IconAngleRight class="sep" width="12" height="12" />
-        <span class="crumb-leaf" aria-current="page">{app.findings.openId}</span
-        >
+        <span class="crumb-leaf" aria-current="page">{recordLeaf}</span>
       {/if}
 
       {#if goal !== undefined}

@@ -110,3 +110,5 @@ export { default as IconStop } from "line-awesome/svg/stop-solid.svg?component";
 export { default as IconArrowLeft } from "line-awesome/svg/long-arrow-alt-left-solid.svg?component";
 export { default as IconArrowRight } from "line-awesome/svg/long-arrow-alt-right-solid.svg?component";
 export { default as IconUndo } from "line-awesome/svg/undo-solid.svg?component";
+/** Open as page (A17, A19, A20): the same record, bigger. */
+export { default as IconOpenPage } from "line-awesome/svg/expand-arrows-alt-solid.svg?component";

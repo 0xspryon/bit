@@ -72,6 +72,13 @@ describe("opening a resource", () => {
     expect(
       historyWrite(at("/t/acme-corp"), "/t/acme-corp/attempts/att_1"),
     ).toBe("push");
+    // "Open as page" from the panel over the list (round obspage): Back is the panel again.
+    expect(
+      historyWrite(
+        at("/t/acme-corp/observations", "?outcome=positive&o=obs_145"),
+        "/t/acme-corp/observations/obs_145",
+      ),
+    ).toBe("push");
   });
 
   test("pushes on the way back out to the list, which is a resource too", () => {

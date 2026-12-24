@@ -3,11 +3,12 @@
    * One finding (A14): `/t/<id>/findings/<F-n>`, an old revision read-only as
    * `?revision=<n>`.
    *
-   * - **Header**, which stays while the page scrolls: the way back and the id, the claim at
+   * - **Header**, which stays while the page scrolls: the id, the claim at
    *   the revision shown, the goal and the intent it came from on one line, the report's
    *   state and when it was confirmed. Withdraw… (a reason is required) on a live finding at
    *   its current revision; there is no un-withdraw, and nothing else here is editable. On an
-   *   old revision, Back to current, and a band that says which one this is.
+   *   old revision, Back to current, and a band that says which one this is. The way back to
+   *   the list is the title bar's "Findings" crumb.
    * - What the operator should see before anything else is a panel at the top: the reviewer's
    *   notes when the report was flagged for them (P2), the withdrawal and its reason (P5).
    * - **Claim** and **Markers** — declared up front, with the confirming worker's results and
@@ -99,11 +100,6 @@
   );
   const title = $derived(shown === undefined ? "" : withoutMarks(shown.claim));
 
-  const listPlace = $derived<Place>({
-    kind: "section",
-    targetId: app.viewTargetId,
-    section: "findings",
-  });
   const currentPlace = $derived<Place>({
     kind: "finding",
     targetId: app.viewTargetId,
@@ -170,14 +166,6 @@
     <div class="top">
       <div class="titles">
         <div class="id-line">
-          <PlaceLink
-            {app}
-            cls="back"
-            label="Back to Findings"
-            place={listPlace}
-            onfollow={() => app.closeFinding()}
-            ><IconArrowLeft width="15" height="15" /></PlaceLink
-          >
           <span class="id">{findings.openId}</span>
           {#if withdrawn}
             <span class="chip" data-part="withdrawn-chip"
@@ -564,19 +552,6 @@
     gap: 10px;
     min-height: 28px;
   }
-  .id-line :global(.back) {
-    display: inline-flex;
-    flex: none;
-    align-items: center;
-    justify-content: center;
-    width: 28px;
-    height: 28px;
-    border-radius: var(--radius-md);
-    color: var(--icon-base);
-  }
-  .id-line :global(.back:hover) {
-    background: var(--overlay-hover);
-  }
   .id {
     color: var(--text-muted);
     font: 500 13px/20px var(--font-mono);
@@ -600,7 +575,7 @@
   }
   h1 {
     display: -webkit-box;
-    margin: 0 0 0 38px;
+    margin: 0;
     overflow: hidden;
     color: var(--text-base);
     font: 530 20px/28px var(--font-sans);
@@ -616,7 +591,7 @@
   .from {
     display: flex;
     gap: 6px;
-    margin: 0 0 0 38px;
+    margin: 0;
     color: var(--text-faint);
     font: 400 12px/18px var(--font-sans);
     white-space: nowrap;
@@ -689,7 +664,7 @@
     display: flex;
     flex-wrap: wrap;
     gap: 8px 32px;
-    margin: 0 0 0 38px;
+    margin: 0;
   }
   dl > div {
     display: flex;
