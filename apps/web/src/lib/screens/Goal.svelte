@@ -16,6 +16,9 @@
    * had, unchanged: they are redesigned in later slices, and nothing they did regresses by
    * moving behind a tab. The Planner tab is {@link PlannerTab} (goal-loop slice 4a): the
    * rounds, each round's chain as a stepper, and each stage's transcript, drafts and briefing.
+   *
+   * An intent's own page (A20) stands in the place of all of it, without the tabs: the title
+   * bar's crumbs are its way back.
    */
   import GoalAgentChat from "../components/GoalAgentChat.svelte";
   import GoalBriefingPanel from "../components/GoalBriefingPanel.svelte";
@@ -23,6 +26,7 @@
   import GoalSettingsTab from "../components/GoalSettingsTab.svelte";
   import IntentList from "../components/IntentList.svelte";
   import AttemptTranscript from "./AttemptTranscript.svelte";
+  import Intent from "./Intent.svelte";
   import PlannerTab from "../components/PlannerTab.svelte";
   import RunDialog from "../components/RunDialog.svelte";
   import { goalIsOpen } from "@bit/contracts";
@@ -114,7 +118,12 @@
 </script>
 
 <div class="goal-page">
-  {#if goal === undefined}
+  {#if app.intentPageOpen}
+    {#key app.intentPageId}
+      <Intent {app} />
+    {/key}
+    <RunDialog {app} />
+  {:else if goal === undefined}
     <p class="quiet" role="status">
       This goal is not in the open target's list. It may belong to another
       target, or the list has not been read yet.

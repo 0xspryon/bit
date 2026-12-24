@@ -20,6 +20,9 @@
    * - **The goal crumb appears inside a goal** (A9 H1d): the goal's title cut short, and a
    *   switcher of at most five goals, most recently active first, with a search and "All
    *   goals" at its foot. Then the tab's crumb.
+   * - **An intent's own page, and an attempt's under it,** read `… › goal › Intents › intent`
+   *   and `… › Intents › intent › Attempt N` (A12, A20): Intents is the tab as it was left,
+   *   and the crumbs are those pages' way back.
    * - **Target settings** reads `target › Settings › Goal defaults` (A10 T1).
    */
   import { goalIsOpen } from "@bit/contracts";
@@ -48,8 +51,14 @@
   import { tallyLine } from "../importerChat";
   import { parkedMark, parkedStart } from "../conversationParked";
   import { navItems } from "../mock";
-  import { observationListPlace, pathOf } from "../place";
+  import {
+    intentListPlace,
+    observationListPlace,
+    pathOf,
+    type Place,
+  } from "../place";
   import type { App } from "../app.svelte";
+  import PlaceLink from "./PlaceLink.svelte";
 
   let { app }: { app: App } = $props();
 
@@ -154,11 +163,20 @@
    * `target › Goals › goal › Intents › intent › Attempt N · Worker N`.
    */
   let attemptShown = $derived(app.screen === "target" && app.attemptPageOpen);
-  let attemptIntent = $derived(
-    attemptShown
-      ? app.intents.find((each) => each.intentId === app.transcriptIntentId)
-      : undefined,
-  );
+  /** An intent's own page is open (A20): its question is the last crumb. */
+  let intentShown = $derived(app.screen === "target" && app.intentPageOpen);
+  /** The intent the page is about: the page's own, or the one its attempt ran under. */
+  let crumbIntent = $derived.by(() => {
+    if (!attemptShown && !intentShown) return undefined;
+    const id = attemptShown ? app.transcriptIntentId : app.intentPageId;
+    return app.intents.find((each) => each.intentId === id);
+  });
+  const intentPage = (intentId: string): Place => ({
+    kind: "intent",
+    targetId: app.viewTargetId,
+    goalId: app.openGoalId,
+    intentId,
+  });
   let attemptLabel = $derived.by(() => {
     const id = app.transcriptAttemptId;
     for (const intent of app.intents) {
@@ -212,8 +230,8 @@
   /** Switches goal and lands on the same tab of the one picked (H1d). */
   function pickGoal(goalId: string) {
     goalOpen = false;
-    if (attemptShown) {
-      // From an attempt's page, to the goal's intents: the tab the attempt is listed on.
+    if (attemptShown || intentShown) {
+      // From an attempt's page or an intent's, to the goal's intents: the tab it is listed on.
       if (goalId === app.openGoalId) app.showAllIntents();
       else app.openGoal(goalId, "intents");
       return;
@@ -350,24 +368,29 @@
         name: goalName,
         go: () => app.showGoalTab("overview"),
       });
-      if (attemptShown) {
+      if (attemptShown || intentShown) {
         out.push({
           key: "intents",
           kind: "Goal tab",
           name: "Intents",
-          go: () => app.showAllIntents(),
+          go: () => app.backToIntents(),
         });
-        const back = attemptIntent;
-        if (back !== undefined) {
+        const back = crumbIntent;
+        if (attemptShown && back !== undefined) {
           out.push({
             key: "intent",
             kind: "Intent",
             name: back.question,
             go: () =>
-              app.showIntent(back.intentId, undefined, app.transcriptAttemptId),
+              app.openIntentPage(back.intentId, app.transcriptAttemptId),
           });
         }
-        out.push({ key: "leaf", kind: "", name: attemptLabel, go: stay });
+        out.push({
+          key: "leaf",
+          kind: "",
+          name: attemptShown ? attemptLabel : (back?.question ?? "Intent"),
+          go: stay,
+        });
       } else {
         out.push({
           key: "leaf",
@@ -726,31 +749,39 @@
           {/snippet}
         </CrumbPicker>
         <IconAngleRight class="sep" width="12" height="12" />
-        {#if attemptShown}
-          <!-- A12 W1: Intents, then the intent, lead back; the attempt is the leaf. -->
-          <button
-            type="button"
-            class="crumb-plain"
+        {#if attemptShown || intentShown}
+          <!-- A12 W1, A20: Intents, then the intent, lead back; the page's own is the leaf. -->
+          <PlaceLink
+            {app}
+            cls="crumb-plain"
             title="Intents"
-            onclick={() => app.showAllIntents()}>Intents</button
+            place={intentListPlace(app)}
+            onfollow={() => app.backToIntents()}>Intents</PlaceLink
           >
-          {#if attemptIntent !== undefined}
-            {@const back = attemptIntent}
+          {#if attemptShown && crumbIntent !== undefined}
+            {@const back = crumbIntent}
             <IconAngleRight class="sep" width="12" height="12" />
-            <button
-              type="button"
-              class="crumb-plain crumb-intent mono"
+            <PlaceLink
+              {app}
+              cls="crumb-plain crumb-intent mono"
               title={back.question}
-              onclick={() =>
-                app.showIntent(
-                  back.intentId,
-                  undefined,
-                  app.transcriptAttemptId,
-                )}>{back.question}</button
+              place={intentPage(back.intentId)}
+              onfollow={() =>
+                app.openIntentPage(back.intentId, app.transcriptAttemptId)}
+              >{back.question}</PlaceLink
             >
           {/if}
           <IconAngleRight class="sep" width="12" height="12" />
-          <span class="crumb-leaf" aria-current="page">{attemptLabel}</span>
+          {#if attemptShown}
+            <span class="crumb-leaf" aria-current="page">{attemptLabel}</span>
+          {:else}
+            <span
+              class="crumb-leaf crumb-intent"
+              aria-current="page"
+              title={crumbIntent?.question}
+              >{crumbIntent?.question ?? "Intent"}</span
+            >
+          {/if}
         {:else}
           <span class="crumb-leaf" aria-current="page"
             >{TAB_LABELS[app.openGoalTab] ?? "Overview"}</span
@@ -1210,7 +1241,7 @@
     color: var(--text-faint);
     font: 400 11px/1 var(--font-mono);
   }
-  .crumb-plain {
+  .crumbs :global(.crumb-plain) {
     display: inline-flex;
     flex: none;
     align-items: center;
@@ -1221,10 +1252,11 @@
     background: none;
     color: var(--text-muted);
     font: 400 12px/16px var(--font-sans);
+    text-decoration: none;
     cursor: pointer;
   }
   /* The attempt page's intent crumb (A12 W1): the question in mono, cut by CSS. */
-  .crumb-plain.crumb-intent {
+  .crumbs :global(.crumb-plain.crumb-intent) {
     display: inline-block;
     flex: 0 10 auto;
     min-width: 0;
@@ -1234,7 +1266,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .crumb-plain:hover {
+  .crumbs :global(.crumb-plain:hover) {
     background: var(--overlay-hover);
     color: var(--text-base);
   }
@@ -1243,6 +1275,15 @@
     padding: 0 6px;
     color: var(--text-base);
     font: 500 12px/16px var(--font-sans);
+  }
+  /* An intent page's own crumb (A20): its question, cut; whole on hover and in the page. */
+  .crumb-leaf.crumb-intent {
+    flex: 0 10 auto;
+    min-width: 0;
+    max-width: 380px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .crumb-leaf.mono-leaf {
     font-family: var(--font-mono);
