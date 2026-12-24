@@ -99,6 +99,24 @@ describe("a finding's proofs on disk (A14 P1, P7)", () => {
     ]);
   });
 
+  test("a file longer than what is read says no exchange: a second one may stand past the cut (R1-L2)", () => {
+    const { stored, folder } = world();
+    const first = "GET /first HTTP/1.1\n\nHTTP/1.1 200 OK\n\n";
+    const exchange = (length: number) => {
+      writeFileSync(
+        join(folder, "req-5012.http"),
+        first + "a".repeat(length - first.length),
+      );
+      return proofsOnDisk(stored).files[0]?.exchange;
+    };
+    expect(exchange(FINDING_PROOF_READ_MAX_BYTES)).toEqual({
+      method: "GET",
+      path: "/first",
+      status: 200,
+    });
+    expect(exchange(FINDING_PROOF_READ_MAX_BYTES + 1)).toBeNull();
+  });
+
   test("missing: the folder was moved; every row stays, none present", () => {
     const { stored, root, folder } = world();
     renameSync(folder, join(root, "moved"));

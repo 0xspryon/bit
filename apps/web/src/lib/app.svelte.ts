@@ -7288,6 +7288,9 @@ export class App {
               void this.refreshGoal(this.openGoalId);
               void this.loadIntents(this.openGoalId);
             }
+            // The findings too (round findpage, R1-M1): the rail counts the list once it
+            // was read, on every screen.
+            if (this.findings.targetId === targetId) this.#readFindingsAgain();
           }
         }
         this.applyLiveFrame(targetId, frame);
@@ -7788,13 +7791,18 @@ export class App {
     if (this.#findingsRefresh !== undefined) return;
     this.#findingsRefresh = this.countdown.after(GOALS_REFRESH_MS, () => {
       this.#findingsRefresh = undefined;
-      // The target open now, for {@link #refreshAssetsFor}'s reason.
-      const open = this.viewTargetId;
-      if (open === "") return;
-      void this.findings.load(open);
-      if (this.navItem === "findings" && this.findings.openId !== "")
-        void this.findings.reload();
+      this.#readFindingsAgain();
     });
+  }
+
+  /** The open target's list of findings and the open Finding page, as they are now. */
+  #readFindingsAgain() {
+    // The target open now, for {@link #refreshAssetsFor}'s reason.
+    const open = this.viewTargetId;
+    if (open === "") return;
+    void this.findings.load(open);
+    if (this.navItem === "findings" && this.findings.openId !== "")
+      void this.findings.reload();
   }
 
   /**

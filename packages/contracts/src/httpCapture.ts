@@ -6,7 +6,11 @@
  * file's request and response apart, and its row says `GET /path → 200`, **only** when the
  * file itself says so without doubt: exactly one request line, or exactly one status line,
  * or one of each with the request first. Anything else — two exchanges in one file, prose, a
- * bare JSON body — is no exchange, and the page shows the file whole and plain.
+ * bare JSON body — is no exchange, and the page shows the file whole and plain. So is a file
+ * with a response heading between its request and a status line the heading does not stand
+ * directly over: the request's own response is under that heading, and the status may be
+ * another's. A file only partly read is not for this function: the rest may hold a second
+ * exchange.
  *
  * Nothing in the file is dropped but its Markdown fences: what is neither request nor
  * response comes back as `text`, in its place. The server reads a file's row with the same
@@ -44,7 +48,7 @@ const FENCE = /^\s*(?:`{3,}|~{3,})/u;
  * last line is not taken for one.
  */
 const RESPONSE_HEADING =
-  /^\s*(?:(?:[=\-*_<>]{2,}|#{1,6}\s).*\bresponse\b.*|response\b[^{}"]{0,40}:?)\s*$/iu;
+  /^\s*(?:(?:[=\-*_<>]{2,}|#{1,6}\s).*\bresponse\b.*|response\b[^{}"=&]{0,40}:?)\s*$/iu;
 
 /** Lines `from`..`to` (exclusive) as text, without the blank lines around them. */
 const textOf = (lines: readonly string[], from: number, to: number): string => {
@@ -68,6 +72,25 @@ export const parseHttpCapture = (content: string): HttpCapture | undefined => {
   const statusAt = statuses[0];
   if (requestAt === undefined && statusAt === undefined) return undefined;
   if (requestAt !== undefined && statusAt !== undefined && statusAt < requestAt)
+    return undefined;
+
+  // Where the request ends at the latest: at the worker's first heading of a response, which
+  // belongs to neither block, or at the status line.
+  let requestLimit = statusAt ?? lines.length;
+  if (requestAt !== undefined)
+    for (let at = requestAt + 1; at < requestLimit; at += 1)
+      if (RESPONSE_HEADING.test(lines[at] ?? "")) requestLimit = at;
+  if (
+    statusAt !== undefined &&
+    lines
+      .slice(requestLimit, statusAt)
+      .some(
+        (line) =>
+          line.trim() !== "" &&
+          !FENCE.test(line) &&
+          !RESPONSE_HEADING.test(line),
+      )
+  )
     return undefined;
 
   /** Where a block that starts at `start` ends: its closing fence, or `limit`. */
@@ -95,17 +118,7 @@ export const parseHttpCapture = (content: string): HttpCapture | undefined => {
   let from = 0;
   if (requestAt !== undefined) {
     add("text", 0, requestAt);
-    let limit = lines.length;
-    if (statusAt !== undefined) {
-      limit = statusAt;
-      // The worker's heading of the response belongs to neither block.
-      let above = limit - 1;
-      while (above > requestAt && (lines[above] ?? "").trim() === "")
-        above -= 1;
-      if (above > requestAt && RESPONSE_HEADING.test(lines[above] ?? ""))
-        limit = above;
-    }
-    from = endOf(requestAt, limit);
+    from = endOf(requestAt, requestLimit);
     add("request", requestAt, from);
   }
   if (statusAt !== undefined) {

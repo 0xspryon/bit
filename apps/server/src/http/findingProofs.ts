@@ -154,6 +154,7 @@ const unreadable = (
 /**
  * The one HTTP exchange a proof file holds, for its row (round findpage): read from the same
  * bytes the page opens and by the same parser, so the row never says what the file does not.
+ * A file longer than what is read says nothing: a second exchange may stand past the cut.
  */
 const exchangeOf = (
   name: string,
@@ -161,7 +162,7 @@ const exchangeOf = (
   size: number,
 ): FindingProofFileView["exchange"] => {
   const read = readLocatedProof("", name, real, size);
-  if (read._tag === "refused") return null;
+  if (read._tag === "refused" || read.view.truncated) return null;
   const capture = parseHttpCapture(read.view.content);
   return capture === undefined
     ? null

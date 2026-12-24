@@ -817,6 +817,29 @@ describe("what a finding builds on (A14 P1, P8)", () => {
           T,
           recorded["intent-a"]?.[1],
         );
+        // Its first is contested: checked valid, its attempt's result dismissed over it.
+        for (const [id, subject, status, dismissal] of [
+          ["tri-a0", "observation", "valid", null],
+          ["tri-a0r", "result", "dismissed", 1],
+        ] as const)
+          yield* raw(
+            path,
+            `INSERT INTO observation_triage (id, target_id, intent_id, attempt_id, operation_key,
+               operation_id, caller_scope, harness_session_id, worker_id, request_hash, claim_key,
+               tested_claim, result_line, input, requests, observation_id, status, cause,
+               verdict_reason, decided_by, created_at, updated_at, subject, dismissal)
+             VALUES (?, ?, 'intent-a', 'att-intent-a', ?, 'op', 'sc', 'ses', 'w', 'h', ?, 'c',
+               'rl', '{}', '[{"caidoId":"7001","kind":"sent"}]', ?, ?, NULL, 'Own note.',
+               'triager', 2, 2, ?, ?)`,
+            id,
+            T,
+            id,
+            id,
+            recorded["intent-a"]?.[0],
+            status,
+            subject,
+            dismissal,
+          );
         const first = yield* store.findingDetail(T, "F-1");
         yield* openRound(store, "rnd-1");
         yield* store.updateFinding(round("rnd-1"), {
@@ -869,6 +892,12 @@ describe("what a finding builds on (A14 P1, P8)", () => {
         observations: [recorded["intent-c"]?.[1]],
       },
     ] as never);
+    // The contested mark goes with an observation into its intent's card (R1-L5).
+    expect(
+      read.first?.builtOn.flatMap((each) =>
+        each.observations.map((one) => one.contested?.requestIds),
+      ),
+    ).toEqual([undefined, ["7001"]]);
     expect(read.first?.intent).toMatchObject({
       intentId: INTENT,
       goalEndedAt: null,

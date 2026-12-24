@@ -32,9 +32,9 @@
   const note = $derived(
     proofs === undefined ? undefined : proofsStateNote(proofs.state),
   );
-  /** The open file's one HTTP exchange, or `undefined`: it is shown whole. */
+  /** The open file's one HTTP exchange, or `undefined` — a cut file's too: it is shown whole. */
   const capture = $derived(
-    findings.proof === undefined
+    findings.proof === undefined || findings.proof.truncated
       ? undefined
       : parseHttpCapture(findings.proof.content),
   );

@@ -18,7 +18,7 @@
   } from "@bit/contracts";
 
   import type { App } from "../app.svelte";
-  import { dayText } from "../dates";
+  import { dayText, onDay } from "../dates";
   import { attemptOutcome, contestedLine, namedFrom } from "../findingsText";
   import {
     anchorShort,
@@ -352,7 +352,7 @@
               .slice(index + 1)
               .some((later) => later.goalId === each.goalId)}
             <p class="aside" data-part="ended-goal-note">
-              This goal ended on {dayText(elsewhere)} ({statusLabel(
+              This goal ended {onDay(elsewhere)}{dayText(elsewhere)} ({statusLabel(
                 each.goalStatus,
               ).toLowerCase()}). Its intents and observations stay readable here
               and on its goal page; nothing new is added to them, and the

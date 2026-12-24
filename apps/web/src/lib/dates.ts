@@ -42,6 +42,12 @@ export const dayText = (at: number, now: number = Date.now()): string => {
   });
 };
 
+/** "on ", before a {@link dayText} that is a date; nothing before "today" and "yesterday". */
+export const onDay = (at: number, now: number = Date.now()): string => {
+  const days = daysAgo(at, now);
+  return days === 0 || days === 1 ? "" : "on ";
+};
+
 /** The full date and time, in the reader's own locale: what a date's hover says. */
 export const fullDateText = (at: number): string =>
   new Date(at).toLocaleString(undefined, {

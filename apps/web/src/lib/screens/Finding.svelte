@@ -22,6 +22,7 @@
    * it is marked as code, a link only for a cited request that has a proof. A cited request
    * lights its proof's row and a click opens it, from wherever on the page it is cited.
    */
+  import { onDay } from "../dates";
   import {
     MAX_REPORT_RETURNS,
     WITHDRAW_REASON_MAX_CHARS,
@@ -341,7 +342,7 @@
             <p class="panel-title">
               <IconArchive width="14" height="14" aria-hidden="true" />
               <span
-                >Withdrawn by you on <When
+                >Withdrawn by you {onDay(finding.withdrawnAt ?? 0)}<When
                   at={finding.withdrawnAt ?? 0}
                 /></span
               >

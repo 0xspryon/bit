@@ -463,6 +463,90 @@ describe("the rail's Findings count (round findpage)", () => {
     expect(badge()).toBe("2");
     expect(app.navItem).toBe("observations");
   });
+
+  /** The live feed breaks, and comes back with everything it missed as history. */
+  const dropAndCatchUp = async (
+    fake: FakeServer,
+    clock: FakeCountdown,
+    meanwhile: () => void,
+  ) => {
+    fake.watch.close({ _tag: "failed", detail: "Failed to fetch" });
+    await settle();
+    meanwhile();
+    clock.fire();
+    await settle();
+    fake.watch.send(
+      liveItem({ id: "record:w1", sequence: 1, kind: "finding.withdrawn" }),
+    );
+    fake.watch.send(liveCursor({ sequence: 1, caughtUp: true }));
+    await settle();
+  };
+
+  test("back after the feed broke, the list is read again: a finding withdrawn meanwhile is out of the count (R1-M1)", async () => {
+    const { app, fake, clock } = await withRail(3, (server) => {
+      server.findingsPage = {
+        needsYou: 0,
+        findings: [summary(3), summary(2), summary(1)],
+      };
+    });
+    app.toSection("findings");
+    await settle();
+    app.toSection("observations");
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    expect(badge()).toBe("3");
+    await dropAndCatchUp(fake, clock, () => {
+      fake.findingsPage = LIVE_TWO;
+    });
+    expect(badge()).toBe("2");
+  });
+
+  test("and the open finding's page with it (R1-M1)", async () => {
+    const { fake, clock } = await showPage("F-6");
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    expect(document.querySelector("[data-part='withdrawn']")).toBeNull();
+    await dropAndCatchUp(fake, clock, () => {
+      const page = detail();
+      fake.findingPages.set("F-6", {
+        ...page,
+        finding: {
+          ...page.finding,
+          withdrawnAt: Date.now(),
+          withdrawReason: "Out of scope.",
+        },
+      });
+    });
+    // No "on" before "today" (R1-L4).
+    expect(text("[data-part='withdrawn'] .panel-title")).toMatch(
+      /^Withdrawn by you today \d/,
+    );
+    expect(text("[data-part='withdrawn'] .quote")).toBe("“Out of scope.”");
+  });
+
+  test("a finding stored just after switching target is counted, though the other target's re-read was still waiting (R1-L5)", async () => {
+    const { app, fake, clock } = await withRail(1);
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    fake.watch.send(
+      liveItem({ id: "record:a1", sequence: 1, kind: "finding.stored" }),
+    );
+    await settle();
+    app.openTarget("other-corp");
+    await settle();
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    expect(badge()).toBe("1");
+    fake.findingsPage = { needsYou: 0, findings: [summary(2), summary(1)] };
+    fake.watch.send(
+      liveItem({ id: "record:b1", sequence: 1, kind: "finding.stored" }),
+    );
+    await settle();
+    for (const armed of clock.live)
+      if (armed.ms === GOALS_REFRESH_MS) armed.fire();
+    await settle();
+    expect(app.viewTargetId).toBe("other-corp");
+    expect(badge()).toBe("2");
+  });
 });
 
 describe("a Finding page (A14)", () => {
@@ -716,6 +800,7 @@ describe("a Finding page (A14)", () => {
             },
             one,
           ],
+          goalEndedAt: Date.now(),
         },
       ],
     });
@@ -735,7 +820,10 @@ describe("a Finding page (A14)", () => {
       "obs_30",
       "obs_9",
     ]);
-    // Said once for the goal, on its last card.
+    // Said once for the goal, on its last card, with no "on" before "today" (R1-L4).
+    expect(text("[data-part='ended-goal-note']")).toMatch(
+      /^This goal ended today \d/,
+    );
     expect(all("[data-part='ended-goal-note']")).toHaveLength(1);
     click(button("Show 2 more observations"));
     await settle();
@@ -1055,7 +1143,7 @@ describe("a Finding page's report and proofs (A14 P1/P2/P7)", () => {
   });
 
   test("a proof opens on a click, request and response apart, and closes on another; one that is no exchange opens whole", async () => {
-    const { fake } = await page();
+    const { fake, clock } = await page();
     click(row("req-5012.http"));
     await settle();
     const parts = () =>
@@ -1083,6 +1171,17 @@ describe("a Finding page's report and proofs (A14 P1/P2/P7)", () => {
     expect(parts()).toEqual([]);
     click(row("notes/summary.md"));
     await settle();
+    expect(parts()).toEqual(["file: # What it shows\nbob's."]);
+    // A live re-read of the page leaves the open proof open (R1-L5).
+    const reads = fake.countOf("finding");
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    fake.watch.send(
+      liveItem({ id: "record:x1", sequence: 1, kind: "finding.updated" }),
+    );
+    await settle();
+    clock.live.find((armed) => armed.ms === GOALS_REFRESH_MS)?.fire();
+    await settle();
+    expect(fake.countOf("finding")).toBe(reads + 1);
     expect(parts()).toEqual(["file: # What it shows\nbob's."]);
     // One the server will not read says why, in its words.
     click(row("req-5010.http"));
@@ -1121,13 +1220,13 @@ describe("a Finding page's report and proofs (A14 P1/P2/P7)", () => {
 
   test("a capture that was cut says where in bytes, not characters (F6b-2 review 1, n6)", async () => {
     const { fake } = await page();
-    // 600 two-byte characters shown of a 2 KB file: 1,200 bytes, not 600.
+    // 600 two-byte characters shown of a 2 KB file: 1.2 KB, not 617 characters.
     fake.onFindingProof = (_baseUrl, _targetId, _findingId, file) =>
       ok({
         name: file,
         size: 2_048,
-        content: "é".repeat(600),
-        shownBytes: 1_200,
+        content: `GET /a HTTP/1.1\n\n${"é".repeat(600)}`,
+        shownBytes: 1_217,
         truncated: true,
       });
     click(row("req-5012.http"));
@@ -1135,6 +1234,12 @@ describe("a Finding page's report and proofs (A14 P1/P2/P7)", () => {
     expect(text("[data-part='proof-cut']")).toBe(
       `Cut at 1.2 KB of 2.0 KB: the whole file is at ${FOLDER}/req-5012.http.`,
     );
+    // Not split either, as its row says no exchange: the rest is not here (R1-L2).
+    expect(
+      document
+        .querySelector("[data-part='proof-text']")
+        ?.getAttribute("data-kind"),
+    ).toBe("file");
   });
 
   test("a cited request lights its proof row on hover; a click opens it and goes to it, and never closes it; a longer id is not it", async () => {
