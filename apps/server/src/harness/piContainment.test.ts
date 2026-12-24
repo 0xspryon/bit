@@ -50,6 +50,7 @@ import {
   piScopePrefix,
   probeUserScopes,
   reapUserScopes,
+  SCOPE_SCRIPT,
   scopedCommand,
   scopeHandle,
   scopeUnitFor,
@@ -410,6 +411,11 @@ describe.skipIf(!hasPi || skipScopes)(
         child.kill("SIGKILL");
       }
     }, 40_000);
+
+    test("a fired watcher ignores SIGTERM before it sends any", () => {
+      // The next test sends its SIGTERM after the loop, so it cannot see this order.
+      expect(SCOPE_SCRIPT).toContain("end() {\n  trap '' TERM\n");
+    });
 
     test("a watcher that has fired is not stopped by the other's SIGTERM: a job that ignores SIGTERM is still killed", async () => {
       // Both watchers fire when a killed server's agent goes with it, and each sends every
