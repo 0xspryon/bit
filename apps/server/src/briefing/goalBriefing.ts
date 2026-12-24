@@ -98,6 +98,7 @@ import {
   renderPlannerNotes,
   SIDE_QUEST_RULE,
   SIDE_QUESTS_INTRO,
+  neutraliseTag,
   sideQuestLine,
   sideQuestsLeftOutLine,
 } from "@bit/prompts";
@@ -560,6 +561,8 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
     );
   });
   const changed = yield* store.whatChangedSince(goalId);
+  // Where path segments may be values of one kind (round graphids): the butler's to judge.
+  const mergePlaces = yield* store.mergePlaces(goal.targetId);
   // The target's constraints (surface tree ST3b-2): the approved ones for every stage, and
   // this goal's unjudged proposals and each running attempt's set for its butler.
   const stored = yield* store.constraintsForButler(goal.targetId, goalId);
@@ -653,6 +656,7 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
     notesSection,
     ...(runningNow.length === 0 ? {} : { runningNow }),
     ...(constraints === undefined ? {} : { constraints }),
+    ...(mergePlaces.places.length === 0 ? {} : { mergePlaces }),
     ...(untestedEndpoints === undefined ? {} : { untestedEndpoints }),
     ...(findings.length === 0 ? {} : { findings }),
   };
@@ -2112,7 +2116,8 @@ export const renderButlerInbox = (briefing: GoalBriefing): string => {
     `# Butler inbox`,
     ``,
     `This is one goal's housekeeping, not its record: the workers of the goal running`,
-    `now, the operator's notes not yet resolved, and the target's constraints. The record is one read away:`,
+    `now, the operator's notes not yet resolved, the target's constraints, and the path`,
+    `segments that may be ids. The record is one read away:`,
     `read_node_observations, read_ancestor_observations, read_observation and`,
     `read_surface. There is no prior conversation to consult.`,
     ``,
@@ -2128,17 +2133,52 @@ export const renderButlerInbox = (briefing: GoalBriefing): string => {
     ``,
     notes.length === 0 ? `No note is waiting.` : renderPlannerNotes(notes),
     ...renderButlerConstraints(briefing),
+    ...renderMergePlaces(briefing),
   ].join("\n");
 };
 
+/** How many places, and segments of one place, the butler's inbox lists. */
+const MERGE_PLACES_MAX = 40;
+const MERGE_SEGMENTS_MAX = 40;
+
 /**
- * Whether a round's butler has anything to do: a worker running, a note waiting, or a
- * constraint one of the goal's workers proposed and nobody has judged (surface tree ST3b-2).
+ * The butler's part of the tree (round graphids): one line a place, its literal segments and
+ * the template already there. A place or a segment past the bound is counted, with the read
+ * that lists it. A segment comes from a URL, so bit's tag is made inert in it.
+ */
+const renderMergePlaces = (briefing: GoalBriefing): readonly string[] => {
+  const places = briefing.mergePlaces?.places ?? [];
+  const lines = [``, `## Path segments (${String(places.length)})`, ``];
+  if (places.length === 0)
+    return [...lines, `No place of the tree has segments to compare.`];
+  lines.push(
+    `The places of the target's tree with several segments, the fullest first. merge_path_segments(paths) makes the ones that are ids of one kind one {id}. A path is the place, a slash and the segment.`,
+    ``,
+  );
+  for (const place of places.slice(0, MERGE_PLACES_MAX)) {
+    const shown = place.segments.slice(0, MERGE_SEGMENTS_MAX);
+    const more = place.segments.length - shown.length;
+    lines.push(
+      `- ${neutraliseTag(place.parent)}/ : ${neutraliseTag(shown.join(" · "))}${more === 0 ? "" : ` · … ${String(more)} more: read_surface(path: ${JSON.stringify(neutraliseTag(place.parent))}, depth: 1) lists them`}${place.templates.length === 0 ? "" : ` · already a template: ${place.templates.join(", ")}`}`,
+    );
+  }
+  if (places.length > MERGE_PLACES_MAX)
+    lines.push(
+      `- … ${String(places.length - MERGE_PLACES_MAX)} more places with fewer segments: read_surface lists the tree`,
+    );
+  return lines;
+};
+
+/**
+ * Whether a round's butler has anything to do: a worker running, a note waiting, a
+ * constraint one of the goal's workers proposed and nobody has judged (surface tree ST3b-2),
+ * or a path segment made since a butler of this target last looked (round graphids).
  */
 export const butlerHasWork = (briefing: GoalBriefing): boolean =>
   (briefing.runningNow?.length ?? 0) > 0 ||
   (briefing.operatorNotes?.length ?? 0) > 0 ||
-  (briefing.constraints?.pending.length ?? 0) > 0;
+  (briefing.constraints?.pending.length ?? 0) > 0 ||
+  briefing.mergePlaces?.unseen === true;
 
 /** The clock "Running now" measures against; a seam for the tests. */
 let briefingNow = (): number => Date.now();

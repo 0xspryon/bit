@@ -206,6 +206,7 @@ export const ROLE_TOOLS = {
     "list_attempts",
     "read_attempt",
     "resolve_planner_note",
+    "merge_path_segments",
     "judge_constraint",
     "read_constraints",
     "read_facts",
@@ -491,7 +492,7 @@ export const ROLES: readonly RoleSpec[] = [
     id: "butler",
     label: "Butler",
     writes:
-      "Steers into running workers, stops of stray workers, the housekeeping notes it resolves and its judgement of the constraints workers propose; it asks you nothing, creates no intent and saves no draft",
+      "Steers into running workers, stops of stray workers, the housekeeping notes it resolves, its judgement of the constraints workers propose and the ids it merges into one path segment; it asks you nothing, creates no intent and saves no draft",
     tools: ROLE_TOOLS.butler,
   },
   {

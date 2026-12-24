@@ -40,7 +40,7 @@ export interface AgentFileSpec {
 
 /** The butler's one-line purpose, in lists and pickers (surface tree ST3b-1). */
 export const BUTLER_DESCRIPTION =
-  "Runs first in a round when a worker is running or a note waits: steers or stops workers going astray and resolves housekeeping notes.";
+  "Runs first in a round when a worker is running, a note waits or a new path appeared: steers or stops workers going astray, resolves housekeeping notes and merges ids in paths.";
 
 /** The report reviewer's one-line purpose, in lists and pickers (findings loop F6b). */
 export const REPORT_REVIEWER_DESCRIPTION =

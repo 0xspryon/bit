@@ -117,7 +117,7 @@ describe("a role's card says what its tools write, and nothing its tools cannot 
   test("the butler's card: it judges constraints and asks the operator nothing", () => {
     const butler = ROLES.find((role) => role.id === "butler");
     expect(butler?.writes).toBe(
-      "Steers into running workers, stops of stray workers, the housekeeping notes it resolves and its judgement of the constraints workers propose; it asks you nothing, creates no intent and saves no draft",
+      "Steers into running workers, stops of stray workers, the housekeeping notes it resolves, its judgement of the constraints workers propose and the ids it merges into one path segment; it asks you nothing, creates no intent and saves no draft",
     );
     expect(ROLE_TOOLS.butler as readonly string[]).not.toContain(
       "ask_operator",

@@ -16579,6 +16579,7 @@ const makeStore = Effect.fnUntraced(function* () {
     observationPlacement: surfaceOperations.observationPlacement,
     observationNodeCandidates,
     moveObservation,
+    mergePlaces: surfaceOperations.mergePlaces,
     mergeSurfaceNodes: surfaceOperations.mergeSurfaceNodes,
     splitSurfaceTemplate: surfaceOperations.splitSurfaceTemplate,
     roundStages: chainOperations.roundStages,

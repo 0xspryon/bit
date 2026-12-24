@@ -1220,21 +1220,24 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
         body: "",
         outcome: null,
       };
-    // The operator's corrections to the surface tree (surface tree ST1; review 1, L4):
+    // The operator's corrections to the surface tree (surface tree ST1; review 1, L4), and
+    // the butler's merges (round graphids), each naming who made it:
     // plain lines in words, like the goal defaults below. The paths are the payload's, as
     // the nodes stood — the record of the change; the node id beside them is not, since a
     // later merge or split may delete that node.
     case "surface.merged": {
       const merged = texts(event.payload, "merged");
       const into = text(event.payload, "into");
+      const who =
+        text(event.payload, "by") === "butler" ? "The butler" : "The operator";
       return {
         ...base,
         kind: "record.other",
         headline: "Surface nodes merged",
         body:
           merged.length === 1
-            ? `The operator made ${merged[0] ?? ""} the template ${into}. What is recorded under it from now on lands in that template.`
-            : `The operator merged ${merged.join(" and ")} into the template ${into}. What is recorded under those segments from now on lands in that template.`,
+            ? `${who} made ${merged[0] ?? ""} the template ${into}. What is recorded under it from now on lands in that template.`
+            : `${who} merged ${merged.join(" and ")} into the template ${into}. What is recorded under those segments from now on lands in that template.`,
         outcome: null,
       };
     }

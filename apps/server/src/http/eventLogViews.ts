@@ -105,7 +105,26 @@ export const chipsOf = (
       ? value
       : undefined;
   };
+  /** The last segment of each path a list holds. */
+  const segments = (key: string): string => {
+    const value = payload[key];
+    return Array.isArray(value)
+      ? value.map((each) => String(each).split("/").at(-1) ?? "").join(", ")
+      : "";
+  };
   switch (kind) {
+    // Who, what, and what it became (round graphids); the whole paths are in the pairs.
+    case "surface.merged":
+      return words(
+        payload["by"] === "butler" && "by the butler",
+        segments("merged"),
+        `→ ${text(payload, "into") ?? ""}`,
+      );
+    case "surface.split":
+      return words(
+        segments("into"),
+        `out of ${text(payload, "template") ?? ""}`,
+      );
     case "goal.added":
       return words(text(payload, "title"));
     case "goal.paused":

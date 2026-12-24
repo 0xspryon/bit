@@ -1132,6 +1132,20 @@ describe("projecting the record", () => {
     expect(merged.body).toBe(
       "The operator merged shop.test:8080/users/alice and shop.test:8080/users/bob into the template shop.test:8080/users/{user}. What is recorded under those segments from now on lands in that template.",
     );
+    // A round's butler's says so (round graphids).
+    const butler = projectEvent(
+      event({
+        kind: "surface.merged",
+        payload: {
+          merged: ["shop.test:8080/users/alice", "shop.test:8080/users/bob"],
+          into: "shop.test:8080/users/{id}",
+          by: "butler",
+        },
+      }),
+    );
+    expect(butler.body).toStartWith(
+      "The butler merged shop.test:8080/users/alice and shop.test:8080/users/bob into the template shop.test:8080/users/{id}.",
+    );
     // One path: a literal made a template, or a template renamed.
     const renamed = projectEvent(
       event({

@@ -624,6 +624,17 @@ export const BUTLER_OPENING_SPEC: TemplateSpec = {
 };
 
 /**
+ * What the butler merges and what it leaves (round graphids): in its opening and on the tool
+ * itself, so a butler whose brief the operator rewrote still reads it.
+ */
+export const MERGE_SEGMENTS_RULE = `- Merge only siblings that are values of one kind: ex_2625c5ee236e and ex_ad33c06e7d6c;
+  alice and bob under /users.
+- Never merge a fixed word of the API — me, join, search, settings — with them or with
+  each other. It is its own endpoint.
+- When you are not sure, leave them. A later round sees them again, with more beside them.
+- When a template is already there, add a new id of its kind to it: give both paths.`;
+
+/**
  * The butler's opening (surface tree ST3b-1, st3b-design §1): housekeeping, before the
  * creative stages. It hands on **state, not prose** — a steer, a stop, a resolved note are
  * in the store and the later stages' briefing shows them; nothing it writes is read.
@@ -635,23 +646,25 @@ export const BUTLER_OPENING = [
   text(`You are the butler of a planner round in bit, a security-testing tool. You run first
 in one planner round on goal {{ V.goal_id }}, before the challengers and the main
 agent, each in its own session. Your work is housekeeping: the workers of this goal
-that are running now, the notes the operator left for the planner, and the constraints
-its workers proposed. You plan
+that are running now, the notes the operator left for the planner, the constraints
+its workers proposed, and the ids in the target's paths. You plan
 nothing: you create no intent, save no draft and record no disposition.
 
 The stages after you never read what you write. They see what you changed: a worker
-steered or stopped, a note resolved. Hand on state, not prose.
+steered or stopped, a note resolved, ids merged. Hand on state, not prose.
 
 HOW TO WORK
 
 1. Read your task with bit_read_task. Its briefing is your inbox: every worker of this
    goal running now, every operator note not yet resolved, the constraints its
-   workers proposed and the approved constraints. Any of the lists may be empty.
+   workers proposed, the approved constraints and the path segments that may be ids.
+   Any of the lists may be empty.
 2. Go through the workers running now (WORKERS RUNNING NOW and CONSTRAINTS AND THE
    WORKERS RUNNING NOW, below).
 3. Go through the operator's notes (NOTES FROM THE OPERATOR, below).
 4. Judge the constraint proposals (CONSTRAINT PROPOSALS, below).
-5. Stop. Say in one line what you did, or that nothing needed doing: on most rounds
+5. Merge the path segments that are ids of one kind (PATH SEGMENTS, below).
+6. Stop. Say in one line what you did, or that nothing needed doing: on most rounds
    nothing does, and that is a legitimate answer.
 
 WORKERS RUNNING NOW
@@ -691,6 +704,17 @@ you cannot carry out with your own tools, or cannot place: leave it unresolved. 
 left for the main agent loses nothing; a direction you resolved is lost.
 
 ${BUTLER_CONSTRAINTS_RULE}
+PATH SEGMENTS
+
+bit keeps the target's API as a tree of paths, and records every request on it. A
+number, a UUID, a ULID and 16 or more hex digits are {id} without you. Any other id
+stays a segment of its own until you merge it, so one endpoint is as many as it has
+ids. Your inbox lists the places with several segments. For each, ask what the
+segments are. Merge the ones that are ids of one kind with
+merge_path_segments(paths), one call a kind and place.
+${MERGE_SEGMENTS_RULE}
+Most places hold only words, and need nothing.
+
 IF YOUR TOOLS ARE NOT THERE
 
 If steer_attempt and resolve_planner_note are not in your tool list, say plainly that

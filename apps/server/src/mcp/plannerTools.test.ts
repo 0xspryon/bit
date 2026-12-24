@@ -1293,6 +1293,43 @@ describe("constraints: a worker proposes, the butler judges, every role reads th
     }
   });
 
+  test("the butler merges path segments through its own tool: refused by name for a path that is none, unread task included, and the old path is read afterwards (round graphids)", async () => {
+    for (const id of ["ex_1", "ex_2"])
+      await callWorker("record_asset", {
+        operation_id: `ids-${id}`,
+        kind: "endpoint",
+        url: `https://ids.test/exchanges/${id}`,
+        method: "GET",
+        note: "seen",
+      });
+    const paths = ["ex_1", "ex_2"].map((id) => `ids.test:443/exchanges/${id}`);
+    const registration = await Effect.runPromise(
+      taskRegistry.register({
+        key: `butler:${ROUND}`,
+        role: "butler",
+        read: Effect.succeed({ task: { round: ROUND }, fingerprint: "b-ids" }),
+      }),
+    );
+    try {
+      const unread = await callButler("merge_path_segments", { paths });
+      expect(unread.data).toMatchObject({ reason: "task_unread" });
+    } finally {
+      await Effect.runPromise(registration.release);
+    }
+    const unknown = await callButler("merge_path_segments", {
+      paths: [paths[0], "ids.test:443/exchanges/ex_9"],
+    });
+    expect(unknown.isError).toBe(true);
+    expect(unknown.data).toMatchObject({ reason: "unknown_path" });
+    const merged = await callButler("merge_path_segments", { paths });
+    expect(merged.isError).toBe(false);
+    expect(merged.data).toMatchObject({
+      template: "ids.test:443/exchanges/{id}",
+    });
+    const read = await callButler("read_surface", { path: paths[0], depth: 0 });
+    expect(read.data).toMatchObject({ path: "ids.test:443/exchanges/{id}" });
+  });
+
   test("every write of the butler waits for it to read its task: resolve_planner_note, steer_attempt and stop_attempt too (ST3b-1 review 2, L1)", async () => {
     const registration = await Effect.runPromise(
       taskRegistry.register({
@@ -3245,6 +3282,7 @@ describe("the butler's grant is its tool list (surface tree ST3b-1)", () => {
     expect(names).toEqual([
       "judge_constraint",
       "list_attempts",
+      "merge_path_segments",
       "read_ancestor_observations",
       "read_attempt",
       "read_constraints",

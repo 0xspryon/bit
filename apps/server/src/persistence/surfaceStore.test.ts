@@ -2535,6 +2535,214 @@ describe("a path is looked up the way it is saved (round graphids)", () => {
   });
 });
 
+describe("a round's butler merges by itself (round graphids)", () => {
+  const BUTLER = `${TARGET}/butler/round-7`;
+  const at = (segment: string) => `${HOST}/api/exchanges/${segment}`;
+  const seeded = (store: Store, ...segments: readonly string[]) =>
+    Effect.forEach(segments, (segment) =>
+      endpoint(store, "GET", `/api/exchanges/${segment}`),
+    );
+
+  test("it needs no name, takes the template that is there, and its event is its round's and says who and what", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        yield* seeded(store, "ex_1", "ex_2", "join");
+        const first = yield* store.mergeSurfaceNodes(
+          TARGET,
+          { paths: [at("ex_1"), at("ex_2")] },
+          BUTLER,
+        );
+        // The operator's own name for it stays through the butler's next merges.
+        yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [at("{id}")],
+          name: "exchange",
+        });
+        yield* seeded(store, "ex_3", "ex_4", "ex_5");
+        const later = [
+          yield* store.mergeSurfaceNodes(
+            TARGET,
+            { paths: [at("ex_3"), at("ex_4")] },
+            BUTLER,
+          ),
+          yield* store.mergeSurfaceNodes(
+            TARGET,
+            { paths: [at("ex_5"), at("{exchange}")] },
+            BUTLER,
+          ),
+        ];
+        return {
+          first,
+          later,
+          tree: yield* treeLines(store),
+          events: yield* sql<{
+            caller_scope: string;
+            payload: string;
+          }>`SELECT caller_scope, payload FROM events
+              WHERE kind = 'surface.merged' ORDER BY sequence`,
+        };
+      }),
+    );
+    expect(read.first).toBe(at("{id}"));
+    expect(read.later).toEqual([at("{exchange}"), at("{exchange}")]);
+    expect(read.tree.slice(3)).toEqual([
+      `${at("join")} [namespace] 0/0`,
+      `GET ${at("join")} [operation] 1/0`,
+      `${at("{exchange}")} [namespace] 0/0`,
+      `GET ${at("{exchange}")} [operation] 5/0`,
+    ]);
+    expect(read.events.map((event) => event.caller_scope)).toEqual([
+      BUTLER,
+      `${TARGET}/operator`,
+      BUTLER,
+      BUTLER,
+    ]);
+    expect(
+      [0, 1, 3].map((index) => {
+        const payload = JSON.parse(
+          read.events[index]?.payload ?? "{}",
+        ) as Record<string, unknown>;
+        return [payload["by"], payload["merged"], payload["into"]];
+      }),
+    ).toEqual([
+      ["butler", [at("ex_1"), at("ex_2")], at("{id}")],
+      [undefined, [at("{id}")], at("{exchange}")],
+      ["butler", [at("ex_5")], at("{exchange}")],
+    ]);
+  });
+
+  test("it never undoes the operator and never merges one segment alone: a segment taken out, two templates, one value and a merge already made are each refused, and nothing changes", async () => {
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        yield* seeded(store, "ex_1", "ex_2", "ex_3", "odd");
+        const alone = yield* surfaceRefused(
+          store.mergeSurfaceNodes(TARGET, { paths: [at("odd")] }, BUTLER),
+        );
+        yield* store.mergeSurfaceNodes(
+          TARGET,
+          { paths: [at("ex_1"), at("ex_2"), at("odd")] },
+          BUTLER,
+        );
+        yield* store.splitSurfaceTemplate(TARGET, {
+          path: at("{id}"),
+          segments: ["odd"],
+        });
+        const before = yield* treeLines(store);
+        const refusals = [
+          alone,
+          yield* surfaceRefused(
+            store.mergeSurfaceNodes(
+              TARGET,
+              { paths: [at("odd"), at("ex_3")] },
+              BUTLER,
+            ),
+          ),
+          yield* surfaceRefused(
+            store.mergeSurfaceNodes(
+              TARGET,
+              { paths: [at("ex_1"), at("ex_2")] },
+              BUTLER,
+            ),
+          ),
+        ];
+        const after = yield* treeLines(store);
+        yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [at("ex_3")],
+          name: "slug",
+        });
+        refusals.push(
+          yield* surfaceRefused(
+            store.mergeSurfaceNodes(
+              TARGET,
+              { paths: [at("{id}"), at("{slug}")] },
+              BUTLER,
+            ),
+          ),
+        );
+        // The operator may put it back.
+        const back = yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [at("odd"), at("{id}")],
+        });
+        return {
+          details: refusals.map((refusal) => refusal.detail),
+          before,
+          after,
+          back,
+        };
+      }),
+    );
+    expect(read.details[0]).toContain("one value does not show a kind");
+    expect(read.details[1]).toContain(
+      `The operator took ${at("odd")} out of a template`,
+    );
+    expect(read.details[2]).toContain("there is nothing left to merge");
+    expect(read.details[3]).toContain("only the operator makes two into one");
+    expect(read.after).toEqual(read.before);
+    expect(read.back).toBe(at("{id}"));
+  });
+
+  test("the places it is handed: siblings to compare, never one the operator took out, the fullest first; and whether any is newer than the last butler that finished", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        const none = yield* store.mergePlaces(TARGET);
+        yield* seeded(store, "ex_1", "ex_2", "join");
+        yield* endpoint(store, "GET", "/api/users/alice");
+        yield* endpoint(store, "GET", "/api/users/7");
+        yield* endpoint(store, "GET", "/api/lone/only");
+        const fresh = yield* store.mergePlaces(TARGET);
+        yield* store.mergeSurfaceNodes(
+          TARGET,
+          { paths: [at("ex_1"), at("ex_2")] },
+          BUTLER,
+        );
+        yield* store.splitSurfaceTemplate(TARGET, {
+          path: at("{id}"),
+          segments: ["ex_2"],
+        });
+        const round = (status: string, startedAt: number) =>
+          Effect.gen(function* () {
+            const id = `round-${status}`;
+            yield* sql`INSERT INTO planner_rounds
+                (id, goal_id, target_id, status, started_at, started_at_sequence, budget)
+              VALUES (${id}, 'goal-1', ${TARGET}, 'concluded', 1, 0, 1)`;
+            yield* sql`INSERT INTO round_stages
+                (round_id, stage, kind, definition_id, brief, status, started_at)
+              VALUES (${id}, 0, 'butler', 'butler', '', ${status}, ${startedAt})`;
+          });
+        yield* round("skipped", Date.now() + 60_000);
+        const skipped = yield* store.mergePlaces(TARGET);
+        yield* round("done", Date.now() + 60_000);
+        return {
+          none,
+          fresh,
+          skipped,
+          seen: yield* store.mergePlaces(TARGET),
+        };
+      }),
+    );
+    const shown = (places: typeof read.fresh) =>
+      places.places.map(
+        (place) =>
+          `${place.parent}: ${place.segments.join(",")} | ${place.templates.join(",")}`,
+      );
+    expect(read.none).toEqual({ places: [], unseen: false });
+    expect(shown(read.fresh)).toEqual([
+      `${HOST}/api: exchanges,lone,users | `,
+      `${HOST}/api/exchanges: ex_1,ex_2,join | `,
+      `${HOST}/api/users: alice | {id}`,
+    ]);
+    expect(shown(read.seen)).toEqual([
+      `${HOST}/api: exchanges,lone,users | `,
+      `${HOST}/api/exchanges: join | {id}`,
+      `${HOST}/api/users: alice | {id}`,
+    ]);
+    expect([read.fresh.unseen, read.skipped.unseen, read.seen.unseen]).toEqual([
+      true,
+      true,
+      false,
+    ]);
+  });
+});
+
 describe("the operator splits segments out of a template", () => {
   test("a raw segment becomes its own literal node with the assets and observation rows recorded under it, operations declared below its endpoint go with it, the rest stays, and it stays literal for what is recorded later", async () => {
     const read = await withSeeded((store, sql) =>

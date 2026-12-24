@@ -264,6 +264,18 @@ export interface NodeObservations {
   }[];
 }
 
+/** One place of the tree whose segments a butler judges ({@link SurfaceOperations.mergePlaces}). */
+export interface MergePlace {
+  /** The path of the node the segments are under. */
+  readonly parent: string;
+  /** Its literal segments, as a request sent them. */
+  readonly segments: readonly string[];
+  /** The templates already there, `{id}`. */
+  readonly templates: readonly string[];
+  /** When the newest of the segments was made a node. */
+  readonly newest: number;
+}
+
 interface LoadedTree {
   readonly nodes: ReadonlyMap<string, LoadedNode>;
   readonly children: ReadonlyMap<string, readonly LoadedNode[]>;
@@ -2805,19 +2817,21 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
       VALUES (${parentId}, ${segment}, ${nodeId}, ${at})
       ON CONFLICT (parent_id, segment) DO UPDATE SET node_id = excluded.node_id`);
 
-  const operatorEvent = (
+  /** A correction's event: the operator's, or a butler's under its round's scope. */
+  const correctionEvent = (
     targetId: string,
     kind: string,
     operation: string,
     nodeId: string,
     payload: Record<string, unknown>,
     at: number,
+    callerScope = `${targetId}/operator`,
   ) =>
     inTx(
       deps.appendEvent({
         kind,
         targetId,
-        callerScope: `${targetId}/operator`,
+        callerScope,
         intentId: null,
         attemptId: null,
         operation,
@@ -2923,8 +2937,87 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     return undefined;
   };
 
+  /** A segment the operator took out of a template: its rule names its own literal node. */
+  const takenOut = (tree: LoadedTree, node: LoadedNode): boolean =>
+    tree.rules.get(node.parentId ?? "")?.get(node.key.slice(1)) === node.id;
+
   /**
-   * Merges REST path nodes under one parent into one template (the operator's correction).
+   * Why a butler may not make this merge, or undefined (round graphids). It acts by itself,
+   * so it never undoes the operator: not a segment they took out of a template, and not two
+   * templates, which somebody named apart. And one segment alone shows no kind.
+   */
+  const butlerMergeProblem = (
+    tree: LoadedTree,
+    parentId: string,
+    merged: readonly LoadedNode[],
+    beside: readonly LoadedNode[],
+  ): string | undefined => {
+    const kept = merged.filter((node) => takenOut(tree, node));
+    if (kept.length > 0)
+      return `The operator took ${kept.map((node) => tree.pathOf(node.id)).join(" and ")} out of a template: leave ${kept.length === 1 ? "it" : "them"} as ${kept.length === 1 ? "it is" : "they are"}, and send the call again without ${kept.length === 1 ? "it" : "them"} if others remain.`;
+    const templates = merged.filter((node) => isTemplateKey(node.key));
+    if (templates.length > 1)
+      return `${templates.map((node) => tree.pathOf(node.id)).join(" and ")} are two templates, and only the operator makes two into one.`;
+    if (merged.length === templates.length)
+      return `Every path given is the template ${tree.pathOf(templates[0]?.id ?? "")} already: there is nothing left to merge.`;
+    if (merged.length === 1 && beside.length !== 1)
+      return `${tree.pathOf(merged[0]?.id ?? "")} is one segment, and one value does not show a kind: name at least two under ${tree.pathOf(parentId)}, or the template it belongs to beside it.`;
+    return undefined;
+  };
+
+  /**
+   * The places of a target's tree where path segments may be values of one kind (round
+   * graphids): every node with two or more literal REST segments under it, or one beside a
+   * template — what a round's butler is handed to judge. A segment the operator took out of
+   * a template is not among them. The places with the most segments first: a place where a
+   * new segment keeps appearing is the likeliest to hold ids.
+   */
+  const mergePlaces = Effect.fn("SurfaceStore.mergePlaces")(function* (
+    targetId: string,
+  ) {
+    const made = new Map(
+      (yield* query(selectTargetNodes(targetId))).map((row) => [
+        row.id,
+        row.created_at,
+      ]),
+    );
+    const tree = yield* loadTree(targetId);
+    const places: MergePlace[] = [];
+    for (const parent of tree.nodes.values()) {
+      const children = namespacesUnder(tree, parent.id);
+      const literals = children.filter(
+        (node) =>
+          !isTemplateKey(node.key) && node.key !== "/" && !takenOut(tree, node),
+      );
+      const templates = children.filter((node) => isTemplateKey(node.key));
+      if (literals.length + Math.min(templates.length, 1) < 2) continue;
+      if (literals.length === 0) continue;
+      places.push({
+        parent: tree.pathOf(parent.id),
+        segments: literals.map((node) => node.key.slice(1)).sort(),
+        templates: templates.map((node) => node.key.slice(1)).sort(),
+        newest: Math.max(...literals.map((node) => made.get(node.id) ?? 0)),
+      });
+    }
+    places.sort(
+      (a, b) =>
+        b.segments.length - a.segments.length ||
+        a.parent.localeCompare(b.parent),
+    );
+    // When a butler of this target last read its inbox and finished.
+    const looked = yield* query(
+      sql<{ at: number | null }>`SELECT MAX(s.started_at) AS at
+          FROM round_stages s JOIN planner_rounds r ON r.id = s.round_id
+         WHERE r.target_id = ${targetId} AND s.kind = 'butler'
+           AND s.status = 'done'`,
+    );
+    const since = looked[0]?.at ?? 0;
+    return { places, unseen: places.some((place) => place.newest > since) };
+  });
+
+  /**
+   * Merges REST path nodes under one parent into one template (the operator's correction,
+   * and a round's butler's: {@link butlerMergeProblem}).
    *
    * The template is the sibling already named as asked, else a template among the merged
    * (renamed when a name was given), else a new node `{name}` — `{id}` when no name was
@@ -2943,6 +3036,8 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     function* (
       targetId: string,
       input: { readonly paths: readonly string[]; readonly name?: string },
+      /** A round's butler merging by itself: its caller scope. Absent: the operator. */
+      butler?: string,
     ) {
       return yield* transaction(
         Effect.gen(function* () {
@@ -2983,9 +3078,20 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
             );
           }
           const templates = merged.filter((node) => isTemplateKey(node.key));
+          const beside = namespacesUnder(tree, parentId).filter((node) =>
+            isTemplateKey(node.key),
+          );
+          if (butler !== undefined) {
+            const problem = butlerMergeProblem(tree, parentId, merged, beside);
+            if (problem !== undefined)
+              return yield* refuse(first, `${problem} Nothing was changed.`);
+          }
+          // The butler gives no name: a place that has one template keeps it.
+          const only =
+            butler !== undefined && beside.length === 1 ? beside[0] : undefined;
           const key =
             name === undefined
-              ? (templates[0]?.key ?? INFERRED_TEMPLATE_KEY)
+              ? (templates[0]?.key ?? only?.key ?? INFERRED_TEMPLATE_KEY)
               : `/{${name}}`;
           const sibling = (tree.children.get(parentId) ?? []).find(
             (node) => node.key === key,
@@ -3007,15 +3113,15 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
               );
             }
             // "The template beside it" only when the literal has one (ST1 review 2, R2-5).
-            const beside = (
+            const near = (
               tree.children.get(conflict.other.parentId ?? "") ?? []
             ).find((node) => isRestNamespace(node) && isTemplateKey(node.key));
             return yield* refuse(
               first,
               `These disagree about the segment '${conflict.segment}': it is its own node at ${other} and inside the template ${template}. Merged, it would be both. Make them agree first — split '${conflict.segment}' out of ${template}, or ${
-                beside === undefined
+                near === undefined
                   ? `merge ${other} by itself, which makes it a template`
-                  : `merge ${other} into the template beside it, ${tree.pathOf(beside.id)}`
+                  : `merge ${other} into the template beside it, ${tree.pathOf(near.id)}`
               } — then merge again. Nothing was changed.`,
             );
           }
@@ -3062,13 +3168,20 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
           yield* adoptInference(parentId);
           const after = yield* loadTree(targetId);
           const path = after.pathOf(templateId);
-          yield* operatorEvent(
+          yield* correctionEvent(
             targetId,
             "surface.merged",
             "merge_surface_nodes",
             templateId,
-            { merged: merged.map((node) => tree.pathOf(node.id)), into: path },
+            {
+              merged: merged
+                .filter((node) => node.id !== templateId || merged.length === 1)
+                .map((node) => tree.pathOf(node.id)),
+              into: path,
+              ...(butler === undefined ? {} : { by: "butler" }),
+            },
             at,
+            butler,
           );
           return path;
         }),
@@ -3217,7 +3330,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
           }
           const after = yield* loadTree(targetId);
           const paths = literals.map((id) => after.pathOf(id));
-          yield* operatorEvent(
+          yield* correctionEvent(
             targetId,
             "surface.split",
             "split_surface_template",
@@ -3267,6 +3380,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     surfaceStructure,
     surfaceNodeOrder,
     nodeObservations,
+    mergePlaces,
     mergeSurfaceNodes,
     splitSurfaceTemplate,
   };

@@ -1412,11 +1412,57 @@ describe("constraints in the briefing and in the butler's inbox (surface tree ST
     expect(read.withProposal.rendered).not.toContain("Twenty requests");
   });
 
+  test("the butler's inbox lists the places with segments to compare, bounded with the read for the rest, and a new one is work for it (round graphids)", async () => {
+    const read = await seeded();
+    const many = Array.from({ length: 43 }, (_, n) => `ex_${String(n)}`);
+    const withPlaces = (unseen: boolean): typeof read.none => ({
+      ...read.none,
+      mergePlaces: {
+        unseen,
+        places: [
+          { parent: "h:1/x", segments: many, templates: [], newest: 1 },
+          {
+            parent: "h:1/users",
+            segments: ["alice", "me"],
+            templates: ["{id}"],
+            newest: 1,
+          },
+          ...Array.from({ length: 41 }, (_, n) => ({
+            parent: `h:1/p${String(n)}`,
+            segments: ["a", "b"],
+            templates: [],
+            newest: 1,
+          })),
+        ],
+      },
+    });
+    expect(butlerHasWork(withPlaces(true))).toBe(true);
+    expect(butlerHasWork(withPlaces(false))).toBe(false);
+    const inbox = renderButlerInbox(withPlaces(true));
+    const lines = inbox
+      .slice(inbox.indexOf("## Path segments (43)"))
+      .split("\n")
+      .filter((line) => line.startsWith("- "));
+    expect(lines).toHaveLength(41);
+    expect(lines[0]).toContain("- h:1/x/ : ex_0 · ex_1 · ");
+    expect(lines[0]).toEndWith(
+      ` · ex_39 · … 3 more: read_surface(path: "h:1/x", depth: 1) lists them`,
+    );
+    expect(lines[1]).toBe(
+      "- h:1/users/ : alice · me · already a template: {id}",
+    );
+    expect(lines[40]).toStartWith("- … 3 more places");
+  });
+
   test("the butler's inbox carries its goal's proposals to judge, every approved one, and what each running worker was given", async () => {
     const read = await seeded();
     expect(butlerHasWork(read.withProposal.briefing)).toBe(true);
     const inbox = renderButlerInbox(read.withProposal.briefing);
-    const section = inbox.slice(inbox.indexOf("## Constraint proposals"));
+    const section = inbox.slice(
+      inbox.indexOf("## Constraint proposals"),
+      inbox.indexOf("\n\n## Path segments"),
+    );
+    expect(inbox).toEndWith("No place of the tree has segments to compare.");
     expect(section.split("\n")).toEqual([
       "## Constraint proposals (1)",
       "",
