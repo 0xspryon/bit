@@ -310,6 +310,7 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
   const loadReach = (targetId: string) =>
     inTx(deps.surface.surfaceNodeOrder(targetId)).pipe(Effect.map(reachOf));
 
+  // Ids are random, so two saved in one millisecond keep the order they were saved in.
   const selectByStatus = SqlSchema.findAll({
     Request: Schema.Struct({ targetId: Schema.String, status: Schema.String }),
     Result: ConstraintRow,
@@ -318,7 +319,7 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
                  remark, sent_by, duplicate_of, decided_by, created_at, decided_at, edited_at
             FROM constraints
            WHERE target_id = ${targetId} AND status = ${status}
-           ORDER BY created_at, id`,
+           ORDER BY created_at, rowid`,
   });
 
   const selectOne = SqlSchema.findOneOption({
