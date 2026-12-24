@@ -1,7 +1,7 @@
 /**
  * The Observations page (A17, round obev): one page of the target's observations across
  * every goal, newest first, with the filters the server runs, and the one record open in
- * the panel.
+ * the panel, or on its own page (A19, round obspage).
  *
  * The filters, the page and the open record are the page's place: `placeOf` reads them
  * here, so a filter change writes the URL and a link restores them. Server-fed, one target
@@ -69,8 +69,12 @@ export class ObservationsState {
   page = $state(1);
   pageSize = $state<number>(DEFAULT_OBSERVATION_PAGE_SIZE);
 
-  /** The observation open in the panel, or "". */
+  /** The observation open in the panel, or on its own page; "" for neither. */
   openId = $state("");
+  /** The open observation is on its own page (A19) rather than in the panel over the list. */
+  ownPage = $state(false);
+  /** The row whose page was just left: the list comes back with it in view. */
+  leftRow = "";
   record = $state<TargetObservationDetail | undefined>(undefined);
   recordState = $state<ObservationReadState>("idle");
   recordDetail = $state("");
@@ -92,9 +96,10 @@ export class ObservationsState {
     this.close();
   }
 
-  /** Puts the panel away. The list keeps its page. */
+  /** Puts the panel away, or the observation's own page. The list keeps its page. */
   close(): void {
     this.openId = "";
+    this.ownPage = false;
     this.record = undefined;
     this.recordState = "idle";
     this.recordDetail = "";
@@ -134,6 +139,7 @@ export class ObservationsState {
     this.goal = next.goal;
     this.page = next.page;
     this.pageSize = next.pageSize;
+    this.#leaveOwnPage();
     void this.load(same);
     const open = ask.open ?? "";
     if (open === "") this.close();
@@ -147,6 +153,8 @@ export class ObservationsState {
       this.arrive(targetId, {});
       return;
     }
+    // Going to the section is going to its list: an observation's own page is left.
+    if (this.ownPage) this.close();
     void this.refresh();
   }
 
@@ -180,10 +188,13 @@ export class ObservationsState {
     void this.load(false);
   }
 
-  /** Re-reads the list and the open record as they are now, without a loading state. */
+  /**
+   * Re-reads what is on screen as it is now, without a loading state: the open record, and
+   * the list unless the record has its own page (the list is read again on the way back).
+   */
   async refresh(): Promise<void> {
     await Promise.all([
-      this.load(true),
+      this.ownPage ? Promise.resolve() : this.load(true),
       this.openId === "" ? Promise.resolve() : this.#readRecord(this.openId),
     ]);
   }
@@ -234,6 +245,25 @@ export class ObservationsState {
     this.recordDetail = "";
     if (this.record === undefined) this.recordState = "loading";
     await this.#readRecord(observationId);
+  }
+
+  /** Opens one observation on its own page (A19). The panel's record is shown at once. */
+  openPage(observationId: string): void {
+    this.ownPage = true;
+    void this.open(observationId);
+  }
+
+  /** From an observation's own page back to the list, with its filters and page as left. */
+  closePage(): void {
+    this.#leaveOwnPage();
+    this.close();
+    void this.load(true);
+  }
+
+  #leaveOwnPage(): void {
+    if (!this.ownPage) return;
+    this.ownPage = false;
+    this.leftRow = this.openId;
   }
 
   async #readRecord(observationId: string): Promise<void> {

@@ -861,6 +861,8 @@ export class App {
       },
     }))(this),
     () => {
+      // The card is on the Observations page too, in the panel and on the record's own page.
+      if (this.navItem === "observations") void this.observations.refresh();
       if (this.openGoalId === "") return;
       void this.loadIntents(this.openGoalId);
       void this.refreshGoal(this.openGoalId);
@@ -7289,6 +7291,13 @@ export class App {
               void (afterGap
                 ? this.surfaceGraph.treeMoved()
                 : this.surfaceGraph.assetsMoved());
+            // The Observations page the same way (round obspage): the list with its panel,
+            // or the one record on its own page.
+            if (
+              this.navItem === "observations" &&
+              this.observations.targetId === targetId
+            )
+              void this.observations.refresh();
           }
           /*
            * Back after a gap (bug-forge C1 fix 1, M1): what changed meanwhile arrived as
@@ -7914,6 +7923,12 @@ export class App {
   openFinding(findingId: string, revision?: number) {
     if (this.navItem !== "findings") this.toSection("findings");
     void this.findings.open(findingId, revision);
+  }
+
+  /** Opens one observation on its own page (A19, round obspage). */
+  openObservation(observationId: string) {
+    if (this.navItem !== "observations") this.toSection("observations");
+    this.observations.openPage(observationId);
   }
 
   /** Back to the Findings list from a finding's page. */

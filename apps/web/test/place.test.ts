@@ -132,6 +132,11 @@ const INVENTORY: readonly (readonly [string, Place])[] = [
       open: "obs_000145_a",
     },
   ],
+  // One observation on its own page (A19, round obspage).
+  [
+    "/t/acme-corp/observations/obs_000145_a",
+    { kind: "observation", targetId: T, observationId: "obs_000145_a" },
+  ],
   ["/t/acme-corp/events", { kind: "events", targetId: T }],
   [
     "/t/acme-corp/events?q=refund&kinds=planner%2Cattempts&page=2&size=100",
