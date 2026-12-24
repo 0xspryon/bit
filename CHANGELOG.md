@@ -2,6 +2,17 @@
 
 Each release of bit, newest first. `bun run release` writes it.
 
+## 0.0.4 (2026-12-24)
+
+Since bit-v0.0.3:
+
+- Merge intentpage (an intent on its own page; browser Back finds it as it was left; a tablet's Intents table shows the question; review 1's six findings fixed) onto develop (1f4e3bff)
+- Merge obspage (an observation on its own page; the crumbs are the way back, the section crumb split) onto develop (3c9ea03e)
+- Merge graphids (a valid positive is always stored; the butler merges ids; the graph counts positives) onto develop (fb18cd79)
+- Merge findpage (the Finding page as designed; the rail counts live findings) onto develop (8a401363)
+- Merge constraint-order (constraints saved in one millisecond keep their order; two flaky tests) onto develop (2efb94f5)
+- Merge checkurl (a triager's or report reviewer's session has its own address) onto develop (f77c20f6)
+
 ## 0.0.3 (2026-12-24)
 
 Since bit-v0.0.2:
