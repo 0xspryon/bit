@@ -2,6 +2,16 @@
 
 Each release of bit, newest first. `bun run release` writes it.
 
+## 0.0.5 (2026-12-25)
+
+Since bit-v0.0.4:
+
+- Merge intentorder (the planner sets the order its goal's waiting intents start in and may withdraw one; the target's slots still go round its goals; review 1's four findings fixed) onto develop (8a180267)
+- Merge runlimit (a refused Run is said above the dialog's buttons and leads to the target's limit; a goal's Run at most says when that limit holds it back) onto develop (990fb879)
+- fix: messages in a worker's chat sit at the right edge, as in the other chats (72ed4755)
+- Merge stagewidth (a wide line no longer pushes the planner's transcript off the page; its opening line sits between its two rules) onto develop (30c6d775)
+- build: move the Bun pin from 1.4.3 to 1.5.0 (08253fd7)
+
 ## 0.0.4 (2026-12-24)
 
 Since bit-v0.0.3:
