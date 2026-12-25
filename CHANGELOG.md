@@ -2,6 +2,14 @@
 
 Each release of bit, newest first. `bun run release` writes it.
 
+## 0.0.6 (2026-12-25)
+
+Since bit-v0.0.5:
+
+- Merge needsyou (the Needs you page: everything on a target that waits for the operator, with its buttons, and its number in the rail, the lists of targets and the tab title; the review's findings fixed) onto develop (c2749ecd)
+- Merge intentgroups and plannerdrop (the Intents tab in four groups with what needs the operator first and its buttons on the row, one count of it for tabs, Goals list and goal picker; the planner's rounds in a dropdown with their own address; both reviews' findings fixed) onto develop (5e2ea16b)
+- Merge chatquestion (Chat opens on a planner question when the goal has no chat yet; a page reloaded while Answer opens the chat no longer cuts it) onto develop (0a9cbc01)
+
 ## 0.0.5 (2026-12-25)
 
 Since bit-v0.0.4:
