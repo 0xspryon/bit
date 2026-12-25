@@ -1,6 +1,6 @@
 /**
- * The Planner tab's own state (goal-loop slice 4a, A9 H3/H3b): which round and stage are
- * selected, which panel is open, and what the server answered for them.
+ * The Planner tab's own state (goal-loop slice 4a, A9 H3/H3b): which stage of the open round
+ * (`app.openRoundId`) is selected, which panel is open, and what the server answered for them.
  *
  * The rounds themselves are the app's (`app.planRounds`, re-read while one runs); this holds
  * only what one selected stage needs — its drafts, its stored message and its transcript —
@@ -48,11 +48,12 @@ export interface RoundDrafts {
 }
 
 export class PlannerView {
-  /** The round picked in the list; `undefined` follows the newest. */
-  roundId = $state<string | undefined>(undefined);
-  /** The stage picked in the stepper; `undefined` follows the running one, else the last. */
-  stage = $state<number | undefined>(undefined);
-  panel = $state<StagePanel>("transcript");
+  /** What was picked, and in which round: another round starts on its own defaults. */
+  #picked = $state<{
+    readonly roundId: string;
+    readonly stage: number | undefined;
+    readonly panel: StagePanel;
+  }>({ roundId: "", stage: undefined, panel: "transcript" });
   drafts = $state<Loaded<RoundDrafts> | undefined>(undefined);
   briefing = $state<Loaded<StageBriefingView> | undefined>(undefined);
   narration = $state<Loaded<RoundNarration> | undefined>(undefined);
@@ -64,11 +65,29 @@ export class PlannerView {
     this.#appOf = appOf;
   }
 
-  /** Picks a round, back on its default stage and panel. */
-  pickRound(roundId: string): void {
-    this.roundId = roundId;
-    this.stage = undefined;
-    this.panel = "transcript";
+  #here() {
+    const { openRoundId } = this.#appOf();
+    return this.#picked.roundId === openRoundId
+      ? this.#picked
+      : {
+          roundId: openRoundId,
+          stage: undefined,
+          panel: "transcript" as const,
+        };
+  }
+
+  /** The stage picked in the stepper; `undefined` follows the running one, else the last. */
+  get stage(): number | undefined {
+    return this.#here().stage;
+  }
+  set stage(stage: number | undefined) {
+    this.#picked = { ...this.#here(), stage };
+  }
+  get panel(): StagePanel {
+    return this.#here().panel;
+  }
+  set panel(panel: StagePanel) {
+    this.#picked = { ...this.#here(), panel };
   }
 
   /** Picks a stage; a stage's own panels differ, so an unavailable one falls back. */
@@ -218,7 +237,7 @@ export const stageWord = (
       : stageStatusWord(stage.status);
 
 /**
- * How a round stands or ended, in a word: the round list's chip and the heading's lead. A
+ * How a round stands or ended, in a word: the round menu's chip and the heading's lead. A
  * round a server stop cut is not "stopped", which is what Stop round reads as.
  */
 export const roundEndWord = (round: PlanRoundView): string => {

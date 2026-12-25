@@ -174,7 +174,7 @@ describe("the Planner tab after fix 1", () => {
     click(byLabel("Stop round 2"));
     await settle();
     await settle();
-    expect(focused().startsWith("<h3")).toBe(true);
+    expect(document.activeElement?.closest("h3")).not.toBeNull();
     expect(text(document.activeElement)).toContain("Round 2");
   });
 
@@ -513,7 +513,7 @@ describe("fix round 2 on the Planner tab", () => {
     ]);
   });
 
-  test("Plan next puts focus on the new round's entry, never the page (L-a)", async () => {
+  test("Plan next opens the new round, with focus on its heading, never the page (L-a)", async () => {
     const fake = new FakeServer();
     const goal = goalView({ goalId: "goal_1", status: "running" });
     let planned = false;
@@ -556,6 +556,7 @@ describe("fix round 2 on the Planner tab", () => {
     await settle();
     expect(focused().startsWith("<button")).toBe(true);
     expect(text(document.activeElement)).toContain("Round 2");
-    expect(document.activeElement?.getAttribute("aria-current")).toBe("true");
+    expect(document.activeElement?.closest("h3")).not.toBeNull();
+    expect(app.openRoundId).toBe("rnd_new");
   });
 });

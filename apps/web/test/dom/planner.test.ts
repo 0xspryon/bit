@@ -125,6 +125,13 @@ const QUIET: PlanRoundView = planRoundView({
   stages: [stage({ stage: 1, kind: "main", definitionId: "main-agent" })],
 });
 
+/** Opens the round menu (A23): the cards are in it, not beside the round. */
+const openMenu = async (): Promise<void> => {
+  if (document.querySelector(".rounds") !== null) return;
+  click(document.querySelector(".picker .trigger") as Element);
+  await settle();
+};
+
 const openPlanner = async (
   goals: GoalView[] = [GOAL],
 ): Promise<{ app: App; fake: FakeServer }> => {
@@ -480,7 +487,7 @@ describe("the round list says what started each round (slice 6c, goal port B1)",
         },
       });
     await app.loadPlanRounds("goal_1");
-    await settle();
+    await openMenu();
     // What started each round is the row's title (bug-forge C2: A9 H3 draws no line for it).
     const rounds = [...document.querySelectorAll(".rounds .round")].map(
       (each) => `${each.getAttribute("title") ?? ""} ${text(each)}`,
@@ -515,6 +522,7 @@ describe("the round list reads a page at a time (goal port G2, G1 review L4)", (
     await app.loadPlanRounds("goal_1");
     await settle();
     expect(limits.at(-1)).toBe(50);
+    await openMenu();
     expect(text(document.querySelector(".older") ?? undefined)).toContain(
       "The newest 1 of 60 rounds.",
     );
@@ -525,8 +533,9 @@ describe("the round list reads a page at a time (goal port G2, G1 review L4)", (
 });
 
 describe("the Planner tab (A9 H3, H3b)", () => {
-  test("rounds on the left with a strip per stage and where each stands; Plan next names the chain", async () => {
+  test("the menu's rounds have a strip per stage and where each stands; Plan next names the chain", async () => {
     await openPlanner();
+    await openMenu();
     const rounds = [...document.querySelectorAll(".rounds .round")].map(
       (each) => text(each),
     );
@@ -546,7 +555,9 @@ describe("the Planner tab (A9 H3, H3b)", () => {
         .slice(0, 3),
     ).toEqual(["segment done", "segment skipped", "segment done"]);
     expect(text()).toContain("Plan next");
-    expect(text()).toContain("uses the planner chain in Settings");
+    expect(button("Plan next").getAttribute("title")).toBe(
+      "Uses the planner chain in Settings",
+    );
     expect(text()).toContain("The planner can't be prompted.");
   });
 
@@ -725,8 +736,11 @@ describe("a round's butler in the Planner tab (surface tree ST3b-1)", () => {
   const openWith = async (rounds: PlanRoundView[]) => {
     const opened = await openPlanner();
     opened.fake.onGoalRounds = () => ok({ rounds });
+    // These take the place of the rounds the tab opened on: the open one is held otherwise.
+    opened.app.openRound(rounds[0]?.roundId ?? "");
     await opened.app.loadPlanRounds("goal_1");
     for (let index = 0; index < 3; index += 1) await settle();
+    await openMenu();
     return opened;
   };
   const roundRows = () =>
@@ -883,7 +897,7 @@ describe("a round's butler in the Planner tab (surface tree ST3b-1)", () => {
     ]);
   });
 
-  test("Stop butler sits under the running Butler step, asks in one line, and stops the butler alone (ST3c, B)", async () => {
+  test("Stop butler sits beside Stop round while the butler runs, asks in one line, and stops the butler alone (ST3c, B)", async () => {
     const live = round(
       "rnd_live",
       5,
@@ -922,9 +936,12 @@ describe("a round's butler in the Planner tab (surface tree ST3b-1)", () => {
         '[aria-label="Stop the butler of round 5"]',
       );
     expect(control()).not.toBeNull();
-    // Under the steps, not one of them: the stepper is a tablist of tabs only.
-    expect(control()?.closest(".stepper")).toBeNull();
-    expect(control()?.closest(".butler-stop")).not.toBeNull();
+    // In the round's row, left of Stop round (A23 R11).
+    expect(
+      [...document.querySelectorAll(".toolbar .stop-round button")].map(
+        (each) => each.getAttribute("aria-label"),
+      ),
+    ).toEqual(["Stop the butler of round 5", "Stop round 5"]);
     expect(
       document.querySelector('[aria-label="Stop round 5"]'),
     ).not.toBeNull();
