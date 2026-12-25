@@ -667,11 +667,16 @@
   /*
     A row: the chat's column, and E8's panel beside it when there is one. The column is the
     flex column the chat was always drawn in, so without a panel nothing moves.
+
+    `min-width: 0` because a host may itself be a row (the Planner's stage): without it the
+    shell grows to its widest unwrapped line, a thought's or a fence's, and the centred
+    column leaves the page with it.
   */
   .chat-shell {
     position: relative;
     display: flex;
     flex: 1;
+    min-width: 0;
     min-height: 0;
   }
   .column {

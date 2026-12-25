@@ -1772,7 +1772,7 @@ const make = Effect.fnUntraced(function* (options?: {
           reason: "target_at_capacity",
           detail: allReleasing
             ? `target '${input.targetId}' runs at most ${String(cap)} attempt${cap === 1 ? "" : "s"} at once across its goals, and its place${holders.length === 1 ? " is" : "s are"} still held: ${named}. Try again in a moment; nothing was started.`
-            : `target '${input.targetId}' runs at most ${String(cap)} attempt${cap === 1 ? "" : "s"} at once across its goals, and ${String(holders.length)} ${holders.length === 1 ? "is" : "are"} running: ${named}. Wait for one to end or stop it, or raise "Run at most (whole target)" in Target settings; nothing was started.`,
+            : `Nothing was started: this target runs at most ${String(cap)} attempt${cap === 1 ? "" : "s"} at once across all its goals, and ${String(holders.length)} ${holders.length === 1 ? "is" : "are"} running. Wait for one to end, stop one, or raise the target's "Run at most (whole target)" in Target settings; a goal's own "Run at most" does not lift it. Running now: ${named}.`,
         });
       }
       startingRuns.set(ids.attemptId, {

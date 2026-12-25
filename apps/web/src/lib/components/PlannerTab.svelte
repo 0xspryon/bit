@@ -1575,6 +1575,8 @@
   }
   /* The lead of the thread: the marker as a centred mono line between rules, then the brief. */
   .lead {
+    /* The whole row of the chat's separator, or the rules beside the marker have no width. */
+    width: 100%;
     display: flex;
     flex-direction: column;
     gap: 12px;

@@ -312,6 +312,7 @@
     <Modal
       title={ending ? "End this goal?" : "Mark this goal complete?"}
       onclose={() => app.cancelGoalEnd()}
+      refusal={app.goalEndDetail}
     >
       {#snippet body()}
         <div class="dialog">
@@ -347,9 +348,6 @@
               ? "Ended by operator"
               : "Completed · Met"}.
           </p>
-          {#if app.goalEndDetail !== ""}
-            <p class="error" role="alert">{app.goalEndDetail}</p>
-          {/if}
         </div>
       {/snippet}
       {#snippet footer()}
@@ -569,8 +567,5 @@
     color: var(--text-base);
     font: 400 13px/20px var(--font-sans);
     resize: vertical;
-  }
-  .error {
-    color: var(--state-fg-danger) !important;
   }
 </style>

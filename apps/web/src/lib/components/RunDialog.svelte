@@ -11,13 +11,14 @@
    *
    * Opened by {@link App.chooseRun} (the row and attempt menus' Run this intent), closed by
    * Cancel, Esc, or the run being accepted; a refusal stays in the dialog with the server's
-   * sentence.
+   * sentence, beside the buttons, as does why it cannot run at all.
    */
   import type { ModelPill } from "@bit/contracts";
 
   import Button from "./Button.svelte";
   import Modal from "./Modal.svelte";
   import ModelPillPicker from "./ModelPillPicker.svelte";
+  import TargetLimitLink from "./TargetLimitLink.svelte";
   import { IconPlay } from "../icons";
   import { notRunnableBecause, pillWords, suggestionText } from "../goalFormat";
   import { modelNameIn } from "../modelNames";
@@ -77,6 +78,7 @@
     title="Run this intent"
     closeDisabled={app.starting}
     onclose={() => app.clearRunChoice()}
+    refusal={app.runDetail !== "" ? app.runDetail : (blocked ?? noHarness)}
   >
     {#snippet body()}
       <form
@@ -119,22 +121,16 @@
             default runs and the attempt says so.
           </p>
         {/if}
-        {#if blocked !== null}
-          <p class="quiet" role="status">{blocked}</p>
-        {/if}
-        {#if noHarness !== ""}
-          <p class="quiet">{noHarness}</p>
-        {/if}
         {#if app.starting}
           <p class="quiet" role="status">
             Starting the run. This closes when the server answers; it cannot be
             cancelled before then.
           </p>
         {/if}
-        {#if app.runDetail !== ""}
-          <p class="error" role="alert">{app.runDetail}</p>
-        {/if}
       </form>
+    {/snippet}
+    {#snippet refusalMore()}
+      <TargetLimitLink {app} onclose={() => app.clearRunChoice()} />
     {/snippet}
     {#snippet footer()}
       <Button
@@ -185,10 +181,6 @@
   }
   .quiet {
     color: var(--text-muted);
-    font-size: 12px;
-  }
-  .error {
-    color: var(--state-fg-danger);
     font-size: 12px;
   }
 </style>
