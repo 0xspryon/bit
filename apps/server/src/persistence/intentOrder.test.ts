@@ -449,28 +449,38 @@ describe("set_intent_order in the store", () => {
     ]);
   });
 
-  test("a turn handed on is what an intent stands for, until the operator reopens it", async () => {
+  test("two that swapped turns stand for each other's, until the operator reopens one; no other intent moves", async () => {
     const read = await withStore((store, sql) =>
       Effect.gen(function* () {
-        yield* planned(store, "i-1");
-        const turn = () =>
-          store.dispatchableIntents("g").pipe(
-            Effect.map((each) => ({
-              own: each[0]?.createdAt,
-              turn: each[0]?.turnAt,
-            })),
-          );
-        const before = yield* turn();
-        yield* store.handTurn("i-1", 9_999_999_999_999);
-        const handed = yield* turn();
+        for (const id of ["i-1", "i-2", "i-3"]) yield* planned(store, id);
+        const turns = () =>
+          store
+            .dispatchableIntents("g")
+            .pipe(
+              Effect.map((each) =>
+                Object.fromEntries(
+                  each.map(({ intentId, createdAt, turnAt }) => [
+                    intentId,
+                    turnAt === createdAt ? "its age" : turnAt,
+                  ]),
+                ),
+              ),
+            );
+        const before = yield* turns();
+        yield* store.swapTurns(
+          { intentId: "i-2", turnAt: 11 },
+          { intentId: "i-1", turnAt: 22 },
+        );
+        const swapped = yield* turns();
         yield* sql`UPDATE intents SET status = 'rejected' WHERE id = 'i-1'`;
         yield* store.reopenIntent(HOST, "i-1");
-        return { before, handed, reopened: yield* turn() };
+        return { before, swapped, reopened: yield* turns() };
       }),
     );
-    expect(read.before.turn).toBe(read.before.own);
-    expect(read.handed.turn).toBe(9_999_999_999_999);
-    expect(read.reopened.turn).toBe(read.reopened.own);
+    const age = "its age";
+    expect(read.before).toEqual({ "i-1": age, "i-2": age, "i-3": age });
+    expect(read.swapped).toEqual({ "i-1": 22, "i-2": 11, "i-3": age });
+    expect(read.reopened).toEqual({ "i-1": age, "i-2": 11, "i-3": age });
   });
 });
 
@@ -576,6 +586,10 @@ describe("withdraw_intent in the store", () => {
         });
         for (const id of ["i-back", "i-gone"]) yield* withdraw(store, id);
         yield* store.reopenIntent(HOST, "i-back");
+        // It waits, but in another goal: not this round's to withdraw (review 1, L3).
+        yield* openGoal(store, "h");
+        yield* openRound(store, "h", "r-h");
+        yield* planned(store, "h-1", { goalId: "h", roundId: "r-h" });
         const answers: Record<string, { reason: string; detail: string }> = {};
         for (const id of [
           "i-done",
@@ -587,6 +601,7 @@ describe("withdraw_intent in the store", () => {
           "i-back",
           "i-gone",
           "nope",
+          "h-1",
         ])
           answers[id] = yield* refusal(
             withdraw(store, id, { operationId: `op-again-${id}` }),
@@ -608,6 +623,7 @@ describe("withdraw_intent in the store", () => {
       "i-back": "operators_intent",
       "i-gone": "not_waiting",
       nope: "unknown_intent",
+      "h-1": "unknown_intent",
     });
     expect(read["i-prop"]?.detail).toContain("the operator's decision");
     expect(read["i-held"]?.detail).toContain("bit resumes that work first");

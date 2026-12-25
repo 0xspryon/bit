@@ -54,7 +54,7 @@ interface FakeIntent {
   pauseHeld?: { readonly resumeFrom: string; readonly workerIndex: number };
   /** When it was added, across the target's goals; its place in its goal's list if unset. */
   createdAt?: number;
-  /** The turn it was handed (`intents.turn_at`), when it is not its age. */
+  /** The turn it got in a swap (`intents.turn_at`), when it is not its age. */
   turnAt?: number;
   /**
    * Its worker is parked on a report (findings loop F6c): claimed, nothing of it runs, and
@@ -174,11 +174,13 @@ const makeWorld = (
           goals[goalId]?.order ?? [],
         ),
       ),
-    handTurn: (intentId: string, turnAt: number) =>
+    swapTurns: (...swapped: readonly { intentId: string; turnAt: number }[]) =>
       Effect.sync(() => {
         for (const goal of Object.values(goals))
           for (const intent of goal.intents)
-            if (intent.intentId === intentId) intent.turnAt = turnAt;
+            for (const each of swapped)
+              if (intent.intentId === each.intentId)
+                intent.turnAt = each.turnAt;
       }),
     runningGoals: () =>
       Effect.sync(() =>
@@ -1343,6 +1345,84 @@ describe("the planner's order of a goal's waiting intents (round intentorder)", 
         expect(world.goals["g1"]?.intents[0]?.turnAt).toBe(6);
       }),
     );
+  });
+
+  /** Which goal each start went to: `a1` and `a3` are the same goal's. */
+  const goalsOf = (ids: readonly string[]) => ids.map((id) => id.charAt(0));
+
+  test("two starts of a goal in one check use its two oldest turns, and no turn of a later check (review 1, M1)", async () => {
+    const twoGoals = (order?: readonly string[]) =>
+      makeWorld(
+        {
+          g1: goal({
+            maxConcurrent: 2,
+            intents: [open("a1", 1), open("a2", 2), open("a3", 6)],
+            ...(order === undefined ? {} : { order }),
+          }),
+          g2: goal({
+            maxConcurrent: 2,
+            intents: [open("b1", 3), open("b2", 4), open("b3", 5)],
+          }),
+        },
+        { targetMax: 2 },
+      );
+    const plain = twoGoals();
+    await runAll(plain);
+    expect(startedIds(plain)).toEqual(["a1", "a2", "b1", "b2", "b3", "a3"]);
+    const listed = twoGoals(["a3", "a1", "a2"]);
+    await runAll(listed);
+    expect(startedIds(listed)).toEqual(["a3", "a1", "b1", "b2", "b3", "a2"]);
+  });
+
+  test("a listed intent given back by a pause keeps the turn it used, so its goal keeps its place (review 1, M1)", async () => {
+    const run = async (order?: readonly string[]) => {
+      const world = makeWorld(
+        {
+          g1: goal({
+            intents: [open("a1", 1), open("a2", 6)],
+            ...(order === undefined ? {} : { order }),
+          }),
+          g2: goal({
+            intents: [open("b1", 2), open("b2", 3), open("b3", 4)],
+          }),
+        },
+        { targetMax: 1 },
+      );
+      /** The starts and the resumes, in the one order they came. */
+      const went: string[] = [];
+      await withLoop(world, ({ loop, signal }) =>
+        Effect.gen(function* () {
+          yield* loop.begin;
+          yield* settle;
+          const [first] = world.active.splice(0, 1);
+          const given = world.goals["g1"]?.intents.find(
+            (each) => each.intentId === first?.intentId,
+          );
+          if (first === undefined || given === undefined)
+            throw new Error("nothing of g1 ran");
+          went.push(first.intentId);
+          given.status = "open";
+          given.pauseHeld = { resumeFrom: first.attemptId, workerIndex: 0 };
+          yield* signal({
+            _tag: "runEnded",
+            targetId: TARGET,
+            goalId: "g1",
+            intentId: first.intentId,
+          } as unknown as LoopSignal);
+          while (world.active.length > 0) {
+            const next = world.active[0]?.intentId ?? "";
+            went.push(next);
+            yield* signal(runEnds(world, next));
+          }
+        }),
+      );
+      return went;
+    };
+    const plain = await run();
+    expect(plain).toEqual(["a1", "a1", "b1", "b2", "b3", "a2"]);
+    const listed = await run(["a2"]);
+    expect(listed).toEqual(["a2", "a2", "b1", "b2", "b3", "a1"]);
+    expect(goalsOf(listed)).toEqual(goalsOf(plain));
   });
 });
 

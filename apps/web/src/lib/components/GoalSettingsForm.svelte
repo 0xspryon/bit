@@ -779,9 +779,10 @@
       <div class="about">
         <h3><label for="settings-max-concurrent">Run at most</label></h3>
         <p>
-          With Plan automatically on, open intents start by themselves, oldest
-          first; this caps how many run at the same time. Pause stops new rounds
-          and attempts; Resume lets them start again.
+          With Plan automatically on, open intents start by themselves, in the
+          order the planner set, or else oldest first; this caps how many run at
+          the same time. Pause stops new rounds and attempts; Resume lets them
+          start again.
         </p>
       </div>
       <div class="control inline">

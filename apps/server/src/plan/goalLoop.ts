@@ -46,11 +46,11 @@
  * last. An intent whose start is refused passes, and the goal's next turn takes the one
  * behind it.
  *
- * A list moves a goal's own intents about and nothing else: when a younger intent starts on
- * the turn an older one earned, the older one takes over the younger one's turn
- * (`handTurn`). So the target's slots go round its goals exactly as they would with no list
- * saved. Without that, an old intent ordered last would keep its goal at the front of the
- * target's queue for as long as it waited.
+ * A list moves a goal's own intents about and nothing else: when an intent starts on the turn
+ * another one of its goal earned, the two swap turns (`swapTurns`). So the target's slots go
+ * round its goals exactly as they would with no list saved. Without the one half, an old
+ * intent ordered last would keep its goal at the front of the target's queue for as long as it
+ * waited; without the other, a started one given back would lose its goal's place.
  *
  * **A check is per target** (goal port W1, B1 review L2): it walks every goal of the target,
  * since they share its cap. It runs when an intent becomes open, when a run of the target
@@ -616,14 +616,18 @@ export class GoalLoop extends Context.Service<
                 goalSlots.set(goalId, (goalSlots.get(goalId) ?? 0) - 1);
                 busy.all.add(intentId);
                 lastRefusal.delete(`intent:${targetId}/${intentId}`);
-                // Started on another's turn: that one stands for this one's from now on.
+                // Started on another's turn: the two swap theirs.
                 const { owner } = turn;
                 const own = turns.find((each) => each.owner === intentId);
                 if (own !== undefined && own !== turn) {
                   own.owner = owner;
+                  turn.owner = intentId;
                   yield* Effect.scoped(
                     Effect.flatMap(stores.open(targetId), (store) =>
-                      store.handTurn(owner, own.at),
+                      store.swapTurns(
+                        { intentId, turnAt: turn.at },
+                        { intentId: owner, turnAt: own.at },
+                      ),
                     ),
                   );
                 }

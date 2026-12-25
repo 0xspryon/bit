@@ -24,7 +24,6 @@ import {
   type RoundStageView,
   type StageBriefingView,
 } from "@bit/contracts";
-import { closureWords } from "./intentText";
 import { pillText, resolvePill } from "./modelPill";
 
 import type { App } from "./app.svelte";
@@ -401,7 +400,8 @@ export const promotedChip = (intent: IntentView): string => {
     intent.closure !== null &&
     isWithdrawal(intent.closure)
   )
-    return `Closed by planner · ${closureWords(intent.closure)}`;
+    // Why is said under the question: a long chip squeezes it (review 1, L2).
+    return "Closed by planner · withdrawn";
   if (intent.status === "closed_by_planner")
     return `Closed by planner · cites attempt${intent.closure?.attemptIds.length === 1 ? "" : "s"} ${intent.closure?.attemptIds.join(", ") ?? ""}`;
   if (isSideQuest(intent))

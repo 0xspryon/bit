@@ -4006,10 +4006,10 @@ const goalDefinition = statements(
  *   is ignored when the list is read, so nothing prunes it. No row: oldest first.
  * - `intents.turn_at` — the turn under the target's shared cap this intent stands for, when
  *   that is no longer its own age. The target's slots go round its goals oldest waiting
- *   intent first; when a goal starts a listed intent on the turn an older one of its intents
- *   earned, the older one takes over the started one's turn. So a list moves a goal's own
- *   intents about and never moves the goal ahead of another. Null: its age, which is what
- *   every intent already here has.
+ *   intent first; when a goal starts a listed intent on the turn another one of its intents
+ *   earned, the two swap turns. So a list moves a goal's own intents about and never moves the
+ *   goal ahead of another, or behind it. Null: its age, which is what every intent already
+ *   here has.
  */
 const intentOrder = statements(
   `CREATE TABLE intent_orders (

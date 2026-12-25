@@ -177,8 +177,8 @@ export interface WaitingIntent {
   readonly intentId: string;
   readonly createdAt: number;
   /**
-   * The turn it stands for under the target's shared cap: its age, or the turn it was handed
-   * when a younger intent of its goal started on its own (`intents.turn_at`).
+   * The turn it stands for under the target's shared cap: its age, or the turn it got in a
+   * swap with another intent of its goal (`intents.turn_at`).
    */
   readonly turnAt: number;
   /** Where it resumes from, for one its goal's pause held. */
@@ -469,15 +469,19 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
   });
 
   /**
-   * Hands an intent the turn of one that started in its place (`intents.turn_at`), so that
-   * its goal has used the turn it had and no other (round intentorder).
+   * Two intents of a goal swap turns (`intents.turn_at`): the one that started takes the turn
+   * it used, and the one that turn stood for takes the started one's (round intentorder). Both
+   * or neither: the started one may come back to the line, given back by a pause or a restart.
    */
-  const handTurn = Effect.fn("ObservationStore.handTurn")(function* (
-    intentId: string,
-    turnAt: number,
+  const swapTurns = Effect.fn("ObservationStore.swapTurns")(function* (
+    started: { readonly intentId: string; readonly turnAt: number },
+    waits: { readonly intentId: string; readonly turnAt: number },
   ) {
     yield* query(
-      sql`UPDATE intents SET turn_at = ${turnAt} WHERE id = ${intentId}`,
+      sql`UPDATE intents
+          SET turn_at = CASE id WHEN ${started.intentId} THEN ${started.turnAt}
+                                ELSE ${waits.turnAt} END
+          WHERE id IN (${started.intentId}, ${waits.intentId})`,
     );
   });
 
@@ -1009,7 +1013,7 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
     claimedIntents,
     dispatchableIntents,
     runOrder,
-    handTurn,
+    swapTurns,
     pauseHeld,
     workInFlight,
     runningGoals,

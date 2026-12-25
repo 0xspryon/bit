@@ -8222,6 +8222,8 @@ export class App {
       frame.kind !== "intent.added" &&
       frame.kind !== "intent.abandoned" &&
       frame.kind !== "intent.released" &&
+      // A round closed or withdrew one (round intentorder, review 1 L1).
+      frame.kind !== "intent.chain" &&
       // The brief gives the run order (round intentorder).
       frame.kind !== "plan.order.set"
     ) {

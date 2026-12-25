@@ -383,7 +383,7 @@ describe("the Planner tab's words (F8b fix 1, RV-L4)", () => {
     };
     expect(
       promotedChip(intentView({ ...withdrawn, status: "closed_by_planner" })),
-    ).toBe("Closed by planner · withdrawn before it started");
+    ).toBe("Closed by planner · withdrawn");
     expect(
       promotedChip(intentView({ ...withdrawn, status: "open" })),
     ).not.toContain("withdrawn");
