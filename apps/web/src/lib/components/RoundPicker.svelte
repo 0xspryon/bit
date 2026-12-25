@@ -14,7 +14,7 @@
 
   import type { App } from "../app.svelte";
   import { ageText, whenText } from "../goalFormat";
-  import { IconAngleDown, IconCheck, IconClose, IconQuestion } from "../icons";
+  import { IconAngleDown, IconCheck, IconClose } from "../icons";
   import { applyPlace, pathOf } from "../place";
   import { routedInApp } from "../placeLink";
   import {
@@ -155,7 +155,7 @@
     {:else if round.status === "interrupted"}
       <IconClose width="11" height="11" />
     {:else if round.status === "uncertain"}
-      <IconQuestion width="11" height="11" />
+      <span class="unsure">?</span>
     {:else}
       <IconCheck width="11" height="11" />
     {/if}
@@ -396,6 +396,9 @@
     justify-content: center;
     width: 11px;
     color: var(--icon-muted);
+  }
+  .unsure {
+    font: 600 12px/11px var(--font-sans);
   }
   .live-dot {
     width: 7px;

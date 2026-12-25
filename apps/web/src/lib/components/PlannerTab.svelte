@@ -1796,6 +1796,9 @@
       width: 44px;
       height: 44px;
     }
+    .bones:not(.tall) span {
+      height: 44px;
+    }
     .tab {
       min-height: 38px;
       padding: 0 14px;

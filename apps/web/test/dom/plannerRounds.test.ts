@@ -160,6 +160,10 @@ describe("the round menu", () => {
     expect(menu()).toBeNull();
     expect(heading()).toContain("Round 1");
     expect(text(document.activeElement)).toBe(heading());
+    // Opened again it starts on that round, not on the newest.
+    press("ArrowDown");
+    await settled();
+    expect(focusedRound()).toBe("rnd_1");
   });
 
   test("a press outside closes it, and Tab leaves from the heading", async () => {
