@@ -12679,6 +12679,18 @@ const makeStore = Effect.fnUntraced(function* () {
     },
   );
 
+  /** How many of the target's workers are at work now (round needsyou). */
+  const runningWorkers = Effect.fn("ObservationStore.runningWorkers")(
+    function* () {
+      const rows = yield* sql<{
+        count: number;
+      }>`SELECT COUNT(*) AS count FROM attempts WHERE status = 'running'`.pipe(
+        Effect.mapError(asDatabaseError("query")),
+      );
+      return Number(rows[0]?.count ?? 0);
+    },
+  );
+
   const selectReplaced = SqlSchema.findAll({
     Request: Schema.Void,
     Result: Schema.Struct({ replaces_attempt_id: Schema.String }),
@@ -17023,6 +17035,7 @@ const makeStore = Effect.fnUntraced(function* () {
     loadIntent,
     loadAttempt,
     unsettledAttempts,
+    runningWorkers,
     replacedAttemptIds,
     recoveriesForAttempt,
     plannerLineage,
@@ -17888,6 +17901,8 @@ export class ObservationStore extends Context.Service<
         readonly AttemptRow[],
         DatabaseError | StoredRowError
       >;
+      /** How many of the target's workers are at work now (round needsyou). */
+      readonly runningWorkers: () => Effect.Effect<number, DatabaseError>;
       /**
        * Every attempt some later attempt already replaces (S7): the set a restart
        * continuation must not open a second replacement for.

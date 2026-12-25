@@ -264,6 +264,24 @@ const STARTS_A_TURN: ReadonlySet<string> = new Set([
   "subagent",
 ]);
 
+/** One question an agent waits on, and since when. */
+interface HeldQuestion {
+  readonly question: HarnessQuestion;
+  readonly since: number;
+}
+
+/** One question an agent waits on the operator for, and whose session asks it. */
+export interface WaitingQuestion extends HeldQuestion {
+  readonly subject: NarrationSubject;
+}
+
+/** What one subject's agent waits on, by question id. */
+interface WaitingSubject {
+  readonly targetId: string;
+  readonly subject: NarrationSubject;
+  readonly questions: Map<string, HeldQuestion>;
+}
+
 /** The summaries, by subject, bounded. A `Map` keeps insertion order, so the oldest is first. */
 export class SessionActivities {
   readonly #kept = new Map<string, ActivityState>();
@@ -274,13 +292,17 @@ export class SessionActivities {
    * went with it — or `lost` takes them all (see {@link #question}). Bounded with the
    * summaries: a subject dropped from {@link #kept} is dropped here too.
    */
-  readonly #waiting = new Map<string, Map<string, HarnessQuestion>>();
+  readonly #waiting = new Map<string, WaitingSubject>();
 
   constructor(readonly limit: number = ACTIVITY_SUBJECTS_KEPT) {}
 
-  record(subject: NarrationSubject, entry: HarnessNarration): void {
+  record(
+    subject: NarrationSubject,
+    entry: HarnessNarration,
+    targetId = "",
+  ): void {
     const key = activityKey(subject);
-    this.#question(key, entry);
+    this.#question(key, entry, subject, targetId);
     const next = foldActivityState(this.#kept.get(key), entry);
     // Re-inserted, so it moves to the newest end.
     this.#kept.delete(key);
@@ -293,16 +315,28 @@ export class SessionActivities {
     }
   }
 
-  #question(key: string, entry: HarnessNarration): void {
+  #question(
+    key: string,
+    entry: HarnessNarration,
+    subject: NarrationSubject,
+    targetId: string,
+  ): void {
     const detail = entry.detail;
     if (detail._tag === "question") {
-      const held = this.#waiting.get(key) ?? new Map<string, HarnessQuestion>();
-      held.set(detail.question.questionId, detail.question);
+      const held = this.#waiting.get(key) ?? {
+        targetId,
+        subject,
+        questions: new Map<string, HeldQuestion>(),
+      };
+      held.questions.set(detail.question.questionId, {
+        question: detail.question,
+        since: detail.question.askedAt ?? entry.at,
+      });
       this.#waiting.set(key, held);
     } else if (detail._tag === "questionSettled") {
       const held = this.#waiting.get(key);
-      held?.delete(detail.questionId);
-      if (held?.size === 0) this.#waiting.delete(key);
+      held?.questions.delete(detail.questionId);
+      if (held?.questions.size === 0) this.#waiting.delete(key);
     } else if (detail._tag === "connection" && detail.state === "closed") {
       // `closed`: the session's requests went with it.
       this.#waiting.delete(key);
@@ -316,7 +350,25 @@ export class SessionActivities {
   /** The newest question `subject`'s agent is waiting on the operator for, if any (A7-Q). */
   waiting(subject: NarrationSubject): HarnessQuestion | undefined {
     const held = this.#waiting.get(activityKey(subject));
-    return held === undefined ? undefined : [...held.values()].at(-1);
+    return held === undefined
+      ? undefined
+      : [...held.questions.values()].at(-1)?.question;
+  }
+
+  /**
+   * Every question the agents of one target wait on, each subject's in the order asked
+   * (round needsyou). Two can wait in one session: a critical action beside a question the
+   * agent's own tool asked, or two of those at once.
+   */
+  waitingOn(targetId: string): readonly WaitingQuestion[] {
+    return [...this.#waiting.values()].flatMap((held) =>
+      held.targetId === targetId
+        ? [...held.questions.values()].map((each) => ({
+            subject: held.subject,
+            ...each,
+          }))
+        : [],
+    );
   }
 
   get size(): number {

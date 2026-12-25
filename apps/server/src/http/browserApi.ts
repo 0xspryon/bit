@@ -167,6 +167,7 @@ import {
 import { BrowserSessions } from "./browserSessions";
 import { errorTunnelRoutes } from "./errorTunnel";
 import { capacityWaits, intentPlaces, intentViewsOf } from "./intentViews";
+import { needsYouCountOf, needsYouViewOf } from "./needsYouViews";
 import {
   pageAgentSessions,
   unionAgentSessions,
@@ -2155,6 +2156,23 @@ const fleetHandlers = HttpApiBuilder.group(
       return summaries;
     });
 
+    /**
+     * The questions this target's agents hold their sessions with, as this process knows them
+     * (round needsyou). Held is asked of the registries: a summary can outlive its session.
+     */
+    const askedOn = (targetId: string) =>
+      Effect.flatMap(narrations.waitingOn(targetId), (asked) =>
+        Effect.filter(asked, ({ subject }) =>
+          subject._tag === "goal"
+            ? Effect.sync(
+                () => conversations.live(subject.goalSessionId) !== undefined,
+              )
+            : subject._tag === "import"
+              ? importer.holds(subject.importId)
+              : Effect.succeed(false),
+        ),
+      );
+
     return handlers.handleAll({
       /**
        * Confirms a session is still good, and says where the picker may look.
@@ -2187,6 +2205,35 @@ const fleetHandlers = HttpApiBuilder.group(
 
       /** Every registered target, archived ones included, with real availability. */
       targets: () => summaries().pipe(Effect.orDie),
+
+      /** What waits for the operator on one target, across its goals (round needsyou). */
+      needsYou: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const asked = yield* askedOn(row.targetId);
+        const read = yield* withTargetStore(stores, row.targetId, (store) =>
+          needsYouViewOf(store, row.targetId, asked),
+        ).pipe(Effect.orDie);
+        return { ...read, goals: read.goals.map(goalView) };
+      }),
+
+      /**
+       * How much waits on each available target (round needsyou). One file after another: a
+       * list's numbers are not worth holding every engagement's database open at once for. A
+       * target that cannot be read is left out, and the others are answered.
+       */
+      needsYouCounts: Effect.fn(function* () {
+        const targets: { targetId: string; waiting: number }[] = [];
+        for (const target of yield* summaries().pipe(Effect.orDie)) {
+          if (!target.available) continue;
+          const asked = yield* askedOn(target.id);
+          const waiting = yield* withTargetStore(stores, target.id, (store) =>
+            needsYouCountOf(store, target.id, asked),
+          ).pipe(Effect.option);
+          if (Option.isSome(waiting))
+            targets.push({ targetId: target.id, waiting: waiting.value });
+        }
+        return { targets };
+      }),
 
       /**
        * Opens one target and reads what its own database holds.

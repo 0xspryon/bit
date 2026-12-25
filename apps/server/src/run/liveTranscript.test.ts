@@ -182,6 +182,7 @@ const narrationsFrom = (items: readonly RunNarration[]) =>
     subscriberCount: Effect.succeed(0),
     activity: () => Effect.succeed(undefined),
     waiting: () => Effect.succeed(undefined),
+    waitingOn: () => Effect.succeed([]),
   }) satisfies RunNarrations["Service"];
 
 const NO_NARRATION = narrationsFrom([]);

@@ -873,12 +873,22 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
       Effect.map((rows) => new Map(rows.map((row) => [row.id, row.rule]))),
     );
 
-  /** How many constraints wait for the operator: the rail's count. */
-  const waitingConstraintCount = (targetId: string) =>
+  /** The constraints that wait for the operator, longest wait first (round needsyou). */
+  const waitingConstraints = (targetId: string) =>
     query(
-      sql<{ count: number }>`SELECT COUNT(*) AS count FROM constraints
-          WHERE target_id = ${targetId} AND status = 'operator_review'`,
-    ).pipe(Effect.map((rows) => Number(rows[0]?.count ?? 0)));
+      sql<{ id: string; created_at: number }>`
+        SELECT id, created_at FROM constraints
+          WHERE target_id = ${targetId} AND status = 'operator_review'
+          ORDER BY created_at, id`,
+    ).pipe(
+      Effect.map((rows) =>
+        rows.map((row) => ({ id: row.id, since: Number(row.created_at) })),
+      ),
+    );
+
+  /** How many wait: {@link waitingConstraints}' number. */
+  const waitingConstraintCount = (targetId: string) =>
+    Effect.map(waitingConstraints(targetId), (waiting) => waiting.length);
 
   /* ── Writes ────────────────────────────────────────────────────────────── */
 
@@ -1714,6 +1724,7 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
     constraintsRetiredSince,
     constraintsView,
     constraintRules,
+    waitingConstraints,
     waitingConstraintCount,
     proposeConstraint,
     judgeConstraint,

@@ -101,6 +101,7 @@ import {
   CUT_UNREADABLE,
   RESTART_WITHDRAWN_OUTCOME,
   STOP_WORKER,
+  criticalActionPlace,
   criticalActionQuestion,
   goalAgentStopReason,
   workerWords,
@@ -355,22 +356,7 @@ const make = Effect.fnUntraced(function* () {
 
   /** The worker's words and the intent's question, for the dock and the answers. */
   const placeOf = (targetId: string, action: StoredCriticalAction) =>
-    onStore(targetId, (store) =>
-      Effect.gen(function* () {
-        const intent = yield* store.intent(action.intentId);
-        const attempts = yield* store.attemptsForIntent(action.intentId);
-        const at = attempts.findIndex((row) => row.id === action.attemptId);
-        const row = attempts[at];
-        return {
-          intentQuestion: intent?.question ?? "",
-          workerNumber:
-            row?.chain_index === null || row === undefined
-              ? null
-              : row.chain_index + 1,
-          attemptNumber: at < 0 ? null : at + 1,
-        };
-      }),
-    ).pipe(
+    onStore(targetId, (store) => criticalActionPlace(store, action)).pipe(
       Effect.orElseSucceed(() => ({
         intentQuestion: "",
         workerNumber: null,

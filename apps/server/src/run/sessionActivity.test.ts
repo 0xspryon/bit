@@ -289,3 +289,71 @@ describe("the store", () => {
     });
   });
 });
+
+describe("what a target's agents wait on (round needsyou)", () => {
+  const CHAT = { _tag: "goal", goalId: "g", goalSessionId: "gs" } as const;
+  const asked = (at: number, questionId: string, askedAt?: number) =>
+    entry(at, {
+      _tag: "question",
+      question: {
+        questionId,
+        fields: [
+          {
+            key: "q0",
+            header: null,
+            question: `${questionId}?`,
+            kind: "text",
+            options: [],
+            custom: true,
+            required: false,
+          },
+        ],
+        askedAt,
+        callId: undefined,
+      },
+    });
+  const waits = (store: SessionActivities, targetId = "shop") =>
+    store
+      .waitingOn(targetId)
+      .map((each) => [each.question.questionId, each.since]);
+
+  test("every question of a session, not only the newest, since it was asked; the target's own only", () => {
+    const store = new SessionActivities();
+    store.record(CHAT, asked(9, "first", 5), "shop");
+    // One with no time of its own waits since it was heard of.
+    store.record(CHAT, asked(12, "second"), "shop");
+    store.record(
+      { _tag: "import", importId: "i" },
+      asked(20, "elsewhere", 20),
+      "other",
+    );
+    expect(waits(store)).toEqual([
+      ["first", 5],
+      ["second", 12],
+    ]);
+    expect(waits(store, "other")).toEqual([["elsewhere", 20]]);
+    expect(store.waitingOn("shop")[0]?.subject).toEqual(CHAT);
+  });
+
+  test("one settled goes and the other stays; a session let go takes all of its own", () => {
+    const store = new SessionActivities();
+    store.record(CHAT, asked(1, "first", 1), "shop");
+    store.record(CHAT, asked(2, "second", 2), "shop");
+    store.record(
+      CHAT,
+      entry(3, {
+        _tag: "questionSettled",
+        questionId: "second",
+        settled: "answered",
+      }),
+      "shop",
+    );
+    expect(waits(store)).toEqual([["first", 1]]);
+    store.record(
+      CHAT,
+      entry(4, { _tag: "connection", state: "closed", reason: "ended" }),
+      "shop",
+    );
+    expect(waits(store)).toEqual([]);
+  });
+});

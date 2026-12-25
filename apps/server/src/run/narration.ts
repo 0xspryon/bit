@@ -56,7 +56,7 @@ import type {
   HarnessNarration,
   HarnessQuestion,
 } from "../harness/agentHarness";
-import { SessionActivities } from "./sessionActivity";
+import { SessionActivities, type WaitingQuestion } from "./sessionActivity";
 
 /**
  * How many entries are held for a subscriber that is behind.
@@ -281,6 +281,14 @@ export class RunNarrations extends Context.Service<
     readonly waiting: (
       subject: NarrationSubject,
     ) => Effect.Effect<HarnessQuestion | undefined>;
+    /**
+     * Every question the agents of one target wait on the operator for, from the same memory
+     * (round needsyou): the Needs you page's agent questions, read without asking the store
+     * which sessions there are.
+     */
+    readonly waitingOn: (
+      targetId: string,
+    ) => Effect.Effect<readonly WaitingQuestion[]>;
   }
 >()("bit/run/RunNarrations") {
   static readonly layer: Layer.Layer<RunNarrations> = Layer.effect(
@@ -300,7 +308,7 @@ export class RunNarrations extends Context.Service<
         publish: (item) =>
           Effect.suspend(() => {
             published += 1;
-            activities.record(item.subject, item.entry);
+            activities.record(item.subject, item.entry, item.targetId);
             const sent = PubSub.publish(pubsub, { ...item, id: published });
             /*
              * The next question, said again once one settles (slice 3 fix, M1). A chat docks
@@ -371,6 +379,8 @@ export class RunNarrations extends Context.Service<
         subscriberCount: Effect.sync(() => subscribers),
         activity: (subject) => Effect.sync(() => activities.get(subject)),
         waiting: (subject) => Effect.sync(() => activities.waiting(subject)),
+        waitingOn: (targetId) =>
+          Effect.sync(() => activities.waitingOn(targetId)),
       });
     }),
   );
