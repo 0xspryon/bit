@@ -111,6 +111,11 @@ describe("an item's words", () => {
     expect(lines(PAUSED)).toEqual([
       "You stopped it after Attempt 1. It won't start again on its own.",
     ]);
+    expect(
+      lines({ ...PAUSED, intent: { ...PAUSED.intent, attemptList: [] } }),
+    ).toEqual([
+      "It stopped before its first attempt. It won't start again on its own.",
+    ]);
   });
 
   test("a constraint says what it covers; a duplicate what it repeats", () => {

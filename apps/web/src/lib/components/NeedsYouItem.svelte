@@ -693,6 +693,8 @@
   .headline {
     max-width: 700px;
     margin: 0;
+    /* Focus scrolls to it: with its chips above, not cut at the edge. */
+    scroll-margin: 44px 0;
     color: var(--text-base);
     font: 500 14px/21px var(--font-sans);
     overflow-wrap: anywhere;

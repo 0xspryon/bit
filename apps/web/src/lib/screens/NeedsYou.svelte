@@ -34,15 +34,20 @@
   let list = $state<HTMLOListElement>();
   let pageTitle = $state<HTMLElement>();
 
-  /** Focus on the first headline that waits after `key`'s place, else the first, else the page's. */
+  /**
+   * Focus on the headline of the item `key` while it waits, else on the next one that does,
+   * else the one before it, else the page's.
+   */
   const focusOnFrom = (key: string): void => {
     const all = [
       ...(list?.querySelectorAll<HTMLElement>("li[data-item]") ?? []),
     ];
     const at = all.findIndex((each) => each.dataset["item"] === key);
+    const waits = (each: HTMLElement): boolean =>
+      each.dataset["settled"] === undefined;
     const next =
-      all.slice(at + 1).find((each) => each.dataset["settled"] === undefined) ??
-      all.find((each) => each.dataset["settled"] === undefined);
+      all.slice(Math.max(at, 0)).find(waits) ??
+      all.slice(0, Math.max(at, 0)).findLast(waits);
     const target = next?.querySelector<HTMLElement>("h2") ?? pageTitle;
     target?.focus({ preventScroll: true });
     target?.scrollIntoView?.({ block: "nearest" });
@@ -67,7 +72,10 @@
     const key = at?.dataset["item"];
     if (key === undefined) return;
     void tick().then(() => {
-      if (document.activeElement === document.body) focusOnFrom(key);
+      // While the server has a decision its button is disabled, which drops the focus: the
+      // item gives it back, or hands it on, once the answer is there.
+      if (document.activeElement === document.body && !needsYou.busy.has(key))
+        focusOnFrom(key);
     });
   });
 </script>

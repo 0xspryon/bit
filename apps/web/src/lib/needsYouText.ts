@@ -75,18 +75,15 @@ export const reportOf = (
 const requests = (count: number): string =>
   `${String(count)} cited request${count === 1 ? "" : "s"}`;
 
-/** "Attempt 2" of the intent's newest attempt that ran; "its last attempt" for none listed. */
+/** "Attempt 2" of the intent's newest attempt that ran; `undefined` when none did. */
 const lastAttempt = (
   intent: IntentView,
-): { readonly words: string; readonly stoppedByYou: boolean } => {
+): { readonly words: string | undefined; readonly stoppedByYou: boolean } => {
   const last = intent.attemptList.findLast(
     (attempt) => attempt.startRefusal === null,
   );
   return {
-    words:
-      last === undefined
-        ? "its last attempt"
-        : `Attempt ${String(last.number)}`,
+    words: last === undefined ? undefined : `Attempt ${String(last.number)}`,
     stoppedByYou:
       last?.stop != null && (last.stop.by ?? "operator") === "operator",
   };
@@ -125,7 +122,7 @@ const linesOf = (item: NeedsYouItem): readonly NeedsYouLine[] => {
       const { words } = lastAttempt(item.intent);
       return [
         {
-          text: `${words[0]?.toUpperCase() ?? ""}${words.slice(1)} ended without bit learning the result.`,
+          text: `${words ?? "Its last attempt"} ended without bit learning the result.`,
         },
       ];
     }
@@ -133,7 +130,7 @@ const linesOf = (item: NeedsYouItem): readonly NeedsYouLine[] => {
       const { words, stoppedByYou } = lastAttempt(item.intent);
       return [
         {
-          text: `${stoppedByYou ? "You stopped it" : "It stopped"} after ${words}. It won't start again on its own.`,
+          text: `${stoppedByYou ? "You stopped it" : "It stopped"} ${words === undefined ? "before its first attempt" : `after ${words}`}. It won't start again on its own.`,
         },
       ];
     }

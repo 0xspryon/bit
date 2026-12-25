@@ -29,7 +29,7 @@ export interface Settlement {
   /** "Approved", "Settled elsewhere". */
   readonly words: string;
   readonly at: number;
-  /** What the server had to add: a critical message whose delivery it could not confirm. */
+  /** What the server had to add: an unconfirmed delivery, or why a decision came too late. */
   readonly notice?: string;
 }
 
@@ -213,10 +213,14 @@ export class NeedsYouState {
     this.rows = rowsAfter(
       this.rows,
       view.items,
-      (item) => ({
-        words: this.#said.get(questionIdOf(item)) ?? SETTLED_ELSEWHERE,
-        at: Date.now(),
-      }),
+      (item) => {
+        const refusal = this.refusals[item.key];
+        return {
+          words: this.#said.get(questionIdOf(item)) ?? SETTLED_ELSEWHERE,
+          at: Date.now(),
+          ...(refusal === undefined ? {} : { notice: refusal }),
+        };
+      },
       (row, now) =>
         // Asked before the decision was taken, so it cannot know of it.
         (this.#settledAt.get(row.item.key) ?? 0) >= read ||

@@ -138,6 +138,16 @@ const order = (): readonly string[] =>
       `${each.dataset["item"] ?? ""}${each.dataset["settled"] === undefined ? "" : " (settled)"}`,
   );
 const focused = (): string => text(document.activeElement);
+/**
+ * What a browser does to the focus of a button that is disabled; happy-dom keeps it, and
+ * blurs only what can have focus. Answers whether the page itself has the focus now.
+ */
+const dropFocus = (): boolean => {
+  const other = document.querySelector<HTMLElement>("li[data-item] h2");
+  other?.focus();
+  other?.blur();
+  return document.activeElement === document.body;
+};
 const sent = (fake: FakeServer, method: string): readonly unknown[] =>
   fake.calls
     .filter((call) => call.method === method)
@@ -397,6 +407,26 @@ describe("a settled item", () => {
     expect(order()).toEqual([`${APPROVAL.key} (settled)`]);
   });
 
+  test("focus goes on also when the browser took it from the button while the server had the call", async () => {
+    let whileAsked = false;
+    const { fake } = await show([APPROVAL, TRIAGE]);
+    fake.onApproveIntent = () => {
+      whileAsked = dropFocus();
+      list(fake, [TRIAGE]);
+      return ok(APPROVAL.intent);
+    };
+    await press(APPROVAL, "Approve");
+    expect(whileAsked).toBe(true);
+    expect(focused()).toBe("GET /view reflects the host.");
+  });
+
+  test("the last in the list hands focus to the one above it, not to the top", async () => {
+    const { fake } = await show([CRITICAL_MESSAGE, TRIAGE, APPROVAL]);
+    list(fake, [CRITICAL_MESSAGE, TRIAGE]);
+    await press(APPROVAL, "Approve");
+    expect(focused()).toBe("GET /view reflects the host.");
+  });
+
   test("is gone when the operator leaves and comes back", async () => {
     const { app, fake } = await show([APPROVAL, TRIAGE]);
     fake.onApproveIntent = () => {
@@ -420,11 +450,19 @@ describe("a settled item", () => {
         answer = () => resolve(ok(view));
       }) as never;
     void app.needsYou.load("acme-corp");
-    fake.onNeedsYou = () => ok({ items: [], goals: [], runningWorkers: 0 });
+    await settle();
+    let behind: (() => void) | undefined;
+    fake.onNeedsYou = () =>
+      new Promise((resolve) => {
+        behind = () => resolve(ok({ items: [], goals: [], runningWorkers: 0 }));
+      }) as never;
     // The late answer lands first after the decision, then the read made behind it.
     fake.onDecideReport = () => ok({} as never);
     await press(REPORT_FAILED, "Re-run review");
     answer?.();
+    await settle();
+    expect(order()).toEqual([`${REPORT_FAILED.key} (settled)`]);
+    behind?.();
     await settle();
     expect(order()).toEqual([`${REPORT_FAILED.key} (settled)`]);
     fake.onNeedsYou = before;
@@ -449,13 +487,15 @@ describe("a settled item", () => {
 describe("a decision that was not taken", () => {
   test("leaves the item with the server's reason and its buttons, and focus on the one pressed", async () => {
     const { fake } = await show([APPROVAL, TRIAGE]);
-    fake.onApproveIntent = () =>
-      refused(
+    fake.onApproveIntent = () => {
+      dropFocus();
+      return refused(
         new IntentRefused({
           reason: "not_allowed",
           detail: "This intent is no longer proposed.",
         }),
       );
+    };
     await press(APPROVAL, "Approve");
     expect(text(li(APPROVAL).querySelector('[role="alert"]'))).toBe(
       "This intent is no longer proposed.",
@@ -466,6 +506,22 @@ describe("a decision that was not taken", () => {
     fake.onApproveIntent = () => ok(APPROVAL.intent);
     await press(APPROVAL, "Approve");
     expect(li(APPROVAL).querySelector('[role="alert"]')).toBeNull();
+  });
+
+  test("that came too late: the quiet line keeps the server's reason", async () => {
+    const { fake } = await show([APPROVAL, TRIAGE]);
+    fake.onApproveIntent = () =>
+      refused(
+        new IntentRefused({
+          reason: "not_allowed",
+          detail: "This intent is no longer proposed.",
+        }),
+      );
+    list(fake, [TRIAGE]);
+    await press(APPROVAL, "Approve");
+    expect(text(li(APPROVAL))).toContain(
+      "Settled elsewhere · just now This intent is no longer proposed.",
+    );
   });
 
   test("a refused form keeps what was typed", async () => {
@@ -633,8 +689,8 @@ describe("the number, on every screen", () => {
   for (const kind of [
     "intent.added",
     "run.settled",
-    "triage.decided",
-    "report.reviewed",
+    "triage.pending",
+    "report.review_failed",
     "plan.question.asked",
     "constraint.judged",
     "goal.ended",
