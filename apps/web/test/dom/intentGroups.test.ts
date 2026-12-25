@@ -406,6 +406,8 @@ describe("a row that was just decided", () => {
       proposal("p-1", 30),
       proposal("p-2", 20),
     ]);
+    // The row as the browser laid it out: what comes after it must not jump.
+    Object.defineProperty(row("p-1"), "offsetHeight", { value: 96 });
     await press("p-1", "Approve");
     // Read again as open with a place, as the live feed does at once.
     const after = [
@@ -419,6 +421,7 @@ describe("a row that was just decided", () => {
       "Approved by you · ",
     );
     expect(buttons("p-1")).toHaveLength(0);
+    expect(row("p-1").style.height).toBe("96px");
     expect(focusedRow()).toBe("p-1");
 
     // Reading another row is not acting on it.
@@ -443,6 +446,34 @@ describe("a row that was just decided", () => {
     void app.triage.markValid("tri_1");
     await settle();
     expect(lines()).toEqual(["[Needs you 1]", "i-triage", "[Up next 1]", "p"]);
+  });
+
+  test("read unfolded, it goes to its group folded", async () => {
+    const { app, reread } = await openIntents([
+      proposal("p-1", 30),
+      proposal("p-2", 20),
+    ]);
+    app.intentExpanded = "p-1";
+    await settle();
+    await press("p-1", "Approve");
+    await reread([
+      intentView({ intentId: "p-1", status: "open" }),
+      proposal("p-2", 20),
+    ]);
+    expect(app.intentExpanded).toBe("p-1");
+    await press("p-2", "Approve");
+    expect(lines()).toEqual(["[Needs you 0]", "p-2", "[Up next 1]", "p-1"]);
+    expect(app.intentExpanded).toBe("");
+  });
+
+  test("after Cancel it is a row like any other: approved elsewhere, it moves at once", async () => {
+    const { app, reread } = await openIntents([proposal("p", 30)]);
+    await press("p", "Decline…");
+    app.closeIntentDialog();
+    await settle();
+    await reread([intentView({ intentId: "p", status: "open" })]);
+    expect(lines()).toEqual(["[Up next 1]", "p"]);
+    expect(text(row("p"))).not.toContain("Approved");
   });
 
   test("Decline… does the same once its reason is sent; Cancel changes nothing", async () => {
@@ -598,6 +629,17 @@ describe("search and the status filter", () => {
     expect(lines()).toEqual(["[Finished 2]", "invite", "print"]);
   });
 
+  test("a link followed during a search leaves Finished open after it", async () => {
+    const { app } = await openIntents([done("invite", 1), done("print", 2)]);
+    await search("invite");
+    app.showIntent("invite");
+    await settle();
+    await settle();
+    expect(focusedRow()).toBe("invite");
+    await search("");
+    expect(lines()).toEqual(["[Finished 2]", "invite", "print"]);
+  });
+
   test("the status filter does the same, and nothing found says so", async () => {
     const { app } = await openIntents([proposal("p", 5), done("d", 1)]);
     app.intentStatusFilter = "completed_negative";
@@ -610,7 +652,56 @@ describe("search and the status filter", () => {
   });
 });
 
+/**
+ * As a browser has it, and happy-dom does not: an element put in another place of the page
+ * loses the focus that was in it.
+ */
+const movesDropFocus = (): (() => void) => {
+  const insertBefore = Node.prototype.insertBefore;
+  Node.prototype.insertBefore = function <T extends Node>(
+    this: Node,
+    node: T,
+    child: Node | null,
+  ): T {
+    const had = document.activeElement;
+    if (node.isConnected && had instanceof HTMLElement && node.contains(had))
+      had.blur();
+    return insertBefore.call(this, node, child) as T;
+  };
+  return () => {
+    Node.prototype.insertBefore = insertBefore;
+  };
+};
+
 describe("a row that moves", () => {
+  test("keeps the focus on the very control that had it", async () => {
+    const restore = movesDropFocus();
+    try {
+      const { reread } = await openIntents([
+        intentView({ intentId: "a", status: "open", runsNext: 1 }),
+        intentView({ intentId: "b", status: "open", runsNext: 2 }),
+        intentView({ intentId: "c", status: "open", runsNext: 3 }),
+      ]);
+      // Whichever of the rows is taken out of its place, the focus stays where it was.
+      for (const [intentId, order] of [
+        ["c", ["c", "a", "b"]],
+        ["a", ["b", "c", "a"]],
+      ] as const) {
+        row(intentId).querySelector<HTMLElement>("button.expand")?.focus();
+        await reread(
+          order.map((each, at) =>
+            intentView({ intentId: each, status: "open", runsNext: at + 1 }),
+          ),
+        );
+        expect(lines()).toEqual(["[Up next 3]", ...order]);
+        expect(focusedRow()).toBe(intentId);
+        expect(document.activeElement?.className).toContain("expand");
+      }
+    } finally {
+      restore();
+    }
+  });
+
   test("takes the text typed in its card along, and its focus", async () => {
     const other = intentView({ intentId: "o", status: "open" });
     const { app, reread } = await openIntents([other, triaging]);
