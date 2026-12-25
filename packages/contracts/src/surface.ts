@@ -127,7 +127,7 @@ export type OperationProtocol = typeof OperationProtocol.Type;
 
 /** What a tool that takes an asset's URL says of a traversal (`traversalRefusalOf`). */
 export const TRAVERSAL_URL_RULE =
-  "A path with a .. segment, encoded or not, is refused: give the endpoint with an ordinary value there.";
+  "A path with a .. segment, encoded or not, is refused: give the endpoint it was sent to, with one ordinary value for the whole payload (/api/users/7, not /api/users/../../admin).";
 
 /** What the `operation` parameter of `record_asset` and of an asset link says. */
 export const ASSET_OPERATION_DESCRIPTION =

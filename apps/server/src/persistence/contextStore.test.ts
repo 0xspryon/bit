@@ -565,6 +565,34 @@ describe("the identity rules", () => {
     ]);
   });
 
+  test("4: any one proof holds a learned address, and only a proof of that context: the same address known behind another host does not", async () => {
+    const read = await withKit((kit) =>
+      Effect.gen(function* () {
+        const users = `GET ${A}/users/{id}`;
+        const one = yield* kit.observe([`GET ${A}/users/1`]);
+        const { contextId } = yield* kit.connect(one, users, {
+          name: "backend",
+        });
+        const learned = yield* kit.pending([`GET ${A}/users/2`]);
+        const again = yield* kit.pending([`GET ${A}/users/3`]);
+        for (const each of [learned, again])
+          yield* kit.connect(each, users, {
+            context: contextId,
+            address: LOOP,
+          });
+        const other = yield* kit.observe([`POST ${B}/previews`]);
+        yield* kit.connect(other, `POST ${B}/previews`, { address: LOOP });
+        yield* learned.dismiss;
+        const held = yield* kit.lines;
+        yield* again.dismiss;
+        return { held, lost: yield* kit.lines };
+      }),
+    );
+    expect(read.held[0]).toBe(`${A}: backend 127.0.0.1:4310`);
+    expect(read.lost[0]).toBe(`${A}: backend unknown`);
+    expect(read.lost).toContain(`${B}: print room 127.0.0.1:4310`);
+  });
+
   test("6: a known id with a way in on another host, or behind another context, is refused; so is one of another target", async () => {
     const read = await withKit((kit) =>
       Effect.gen(function* () {

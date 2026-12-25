@@ -174,7 +174,7 @@ describe("which URLs hold a traversal", () => {
 
   test("the refusal names the URL and says what to send instead", () => {
     expect(traversalRefusalOf(`${H}/a/../b`)?.detail).toBe(
-      `'${H}/a/../b' has a .. segment in its path, which is a payload and not an endpoint; list the endpoint with an ordinary value in its place, and keep the payload in the case and in the request you cite`,
+      `'${H}/a/../b' has a .. segment in its path, which is a payload and not an endpoint; list the endpoint the payload was sent to, with one ordinary value for the whole payload, like /api/users/7 for /api/users/../../admin/keys, and keep the payload in the case and in the request you cite`,
     );
   });
 });
@@ -313,33 +313,36 @@ describe("a claim accepted before the rule settles after it", () => {
     expect(read.tree).not.toContain("GET shop.test:8080/admin/keys");
   });
 
-  test("one whose only asset is the traversal is kept too, linked to nothing and unplaced", async () => {
-    const read = await withSeeded((store, sql) =>
-      Effect.gen(function* () {
-        const input = (url: string) =>
-          multiCaseInput({
-            operationId: "op-old",
-            node: "shop.test:8080",
-            assets: [{ url, method: "GET", relation: "tested" }],
-          });
-        const begun = yield* store.beginTriage(CALLER, input(`${H}/x`));
-        if (begun._tag !== "started")
-          return yield* Effect.die(new Error(begun._tag));
-        yield* sql`UPDATE observation_triage
+  test.each([
+    { status: "valid", reason: "holds" },
+    { status: "pending", cause: "timed_out", reason: null },
+  ] as const)(
+    "one whose only asset is the traversal is kept too, linked to nothing and unplaced: $status",
+    async (outcome) => {
+      const read = await withSeeded((store, sql) =>
+        Effect.gen(function* () {
+          const input = (url: string) =>
+            multiCaseInput({
+              operationId: "op-old",
+              node: "shop.test:8080",
+              assets: [{ url, method: "GET", relation: "tested" }],
+            });
+          const begun = yield* store.beginTriage(CALLER, input(`${H}/x`));
+          if (begun._tag !== "started")
+            return yield* Effect.die(new Error(begun._tag));
+          yield* sql`UPDATE observation_triage
             SET input = ${Schema.encodeSync(TriageInputJson)(input(`${H}/..%2fadmin`))}
             WHERE id = ${begun.triageId}`;
-        const settled = yield* store.settleTriage(begun.triageId, {
-          status: "valid",
-          reason: "holds",
-        });
-        const assets = yield* sql`SELECT id FROM assets`;
-        return { settled, assets };
-      }),
-    );
-    if (read.settled._tag !== "recorded")
-      throw new Error(`not recorded: ${read.settled._tag}`);
-    expect(read.settled.result.triage?.status).toBe("valid");
-    expect(read.settled.result.placed).toContain("not placed");
-    expect(read.assets).toEqual([]);
-  });
+          const settled = yield* store.settleTriage(begun.triageId, outcome);
+          const assets = yield* sql`SELECT id FROM assets`;
+          return { settled, assets };
+        }),
+      );
+      if (read.settled._tag !== "recorded")
+        throw new Error(`not recorded: ${read.settled._tag}`);
+      expect(read.settled.result.triage?.status).toBe(outcome.status);
+      expect(read.settled.result.placed).toContain("not placed");
+      expect(read.assets).toEqual([]);
+    },
+  );
 });

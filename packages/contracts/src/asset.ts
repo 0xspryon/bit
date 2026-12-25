@@ -339,7 +339,7 @@ export const traversalRefusalOf = (
     return undefined;
   return {
     _tag: "refused",
-    detail: `'${url}' has a .. segment in its path, which is a payload and not an endpoint; list the endpoint with an ordinary value in its place, and keep the payload in the case and in the request you cite`,
+    detail: `'${url}' has a .. segment in its path, which is a payload and not an endpoint; list the endpoint the payload was sent to, with one ordinary value for the whole payload, like /api/users/7 for /api/users/../../admin/keys, and keep the payload in the case and in the request you cite`,
   };
 };
 
