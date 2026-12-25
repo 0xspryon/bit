@@ -23,6 +23,7 @@ import { FakeCountdown } from "../fakeCountdown";
 import {
   FakeServer,
   goalConversationView,
+  goalNeeds,
   goalView,
   intentView,
   liveItem,
@@ -209,8 +210,7 @@ const openGoal = async (
     over.goal ??
     goalView({
       goalId: "goal_1",
-      openPlannerQuestions: 1,
-      attention: { needed: true, reasons: ["planner_questions"] },
+      attention: goalNeeds({ planner_question: 1 }),
     });
   const fake = new FakeServer();
   fake.onGoals = () => ok({ goals: [goal] });
@@ -348,7 +348,7 @@ describe("Overview's Questions from the planner (H1, H1e)", () => {
       goal: goalView({
         goalId: "goal_1",
         status: "ended",
-        openPlannerQuestions: 1,
+        attention: goalNeeds({ planner_question: 1 }),
       }),
     });
     const section = document.querySelector(
@@ -829,9 +829,9 @@ describe("the goal chat (H2e)", () => {
 describe("the goal's question count", () => {
   test("the goal switcher says how many planner questions wait", async () => {
     await openGoal("overview");
-    expect(
-      byLabel("needs your attention · 1 question").getAttribute("title"),
-    ).toBe("Needs your attention · 1 question");
+    expect(byLabel("needs you: 1 planner question").getAttribute("title")).toBe(
+      "Needs you: 1 planner question",
+    );
   });
 });
 

@@ -9,8 +9,8 @@
    * defaults are a settings record, not a goal, so nothing that lists goals lists them.
    *
    * Each row: the goal's title (the goal itself, up to three lines), its intents by status
-   * (only the non-zero ones), its status with the one generic "Needs your attention" line
-   * under it (the server's derivation, never this page's), when it last moved, and the fixed
+   * (only the non-zero ones), its status with the one line "Needs you · 3" under it (the
+   * server's derivation, never this page's; what it is made of on hover), when it last moved, and the fixed
    * actions: View · Pause or Resume (one slot) · Pin · Archive · Delete. Archive and Delete
    * are drawn disabled so the row's layout is final (A8 G3).
    *
@@ -54,11 +54,11 @@
   } from "../icons";
   import {
     ageText,
-    attentionLine,
     goalDefinitionLine,
     goalListOrder,
     goalStatusLabel,
-    unknownOutcomeLine,
+    needsYouLine,
+    needsYouParts,
   } from "../goalFormat";
   import { pathOf } from "../place";
   import { routedInApp } from "../placeLink";
@@ -95,14 +95,14 @@
   /* ── Search, filter, pages: how this list is being looked at ─────────────── */
 
   type StatusFilter = GoalView["status"] | "attention";
-  /** G2's multi-select, in its order: the five statuses, then Needs attention. */
+  /** G2's multi-select, in its order: the five statuses, then Needs you. */
   const FILTERS: readonly { id: StatusFilter; label: string }[] = [
     { id: "running", label: "Running" },
     { id: "paused", label: "Paused" },
     { id: "completed_met", label: "Completed · Met" },
     { id: "completed_not_met", label: "Completed · Not met" },
     { id: "ended", label: "Ended by operator" },
-    { id: "attention", label: "Needs attention" },
+    { id: "attention", label: "Needs you" },
   ];
   const PAGE_SIZES = [10, 25, 50, 100] as const;
 
@@ -115,7 +115,7 @@
   let filterButton = $state<HTMLButtonElement | undefined>(undefined);
   let filterRoot = $state<HTMLElement | undefined>(undefined);
 
-  /** Needs attention matches any goal waiting on you, whatever its status (G2). */
+  /** Needs you matches any goal waiting on you, whatever its status (G2). */
   const matchesFilter = (goal: GoalView, filter: StatusFilter): boolean =>
     filter === "attention" ? goal.attention.needed : goal.status === filter;
 
@@ -318,16 +318,11 @@
         {goalStatusLabel(goal)}
       </span>
       {#if goal.attention.needed}
-        <span class="attention">
+        <span class="attention" title={needsYouParts(goal)}>
           <IconWarning width="11" height="11" />
-          {attentionLine(goal)}
-        </span>
-      {/if}
-      {#if goal.unknownOutcomes > 0}
-        <!-- Intents whose last attempt's outcome bit could not learn (bug-forge C1 fix 1, M1). -->
-        <span class="attention unknown">
-          <IconWarning width="11" height="11" />
-          {unknownOutcomeLine(goal.unknownOutcomes)}
+          {needsYouLine(goal)}<span class="visually-hidden"
+            >: {needsYouParts(goal)}</span
+          >
         </span>
       {/if}
       {#if unsupervised(goal.goalId) > 0}
@@ -1196,6 +1191,9 @@
     margin-top: 2px;
     color: var(--state-fg-warning);
     font: 400 12px/16px var(--font-sans);
+  }
+  .attention :global(svg) {
+    flex: none;
   }
   .dot {
     width: 7px;

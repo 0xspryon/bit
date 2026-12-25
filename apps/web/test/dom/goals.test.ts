@@ -26,6 +26,7 @@ import {
   FakeServer,
   goalDefaultsView,
   goalSettingsView,
+  goalNeeds,
   goalView,
   ok,
   refused,
@@ -184,7 +185,7 @@ const COUPON = goalView({
     closedByPlanner: 0,
     rejected: 0,
   },
-  attention: { needed: true, reasons: ["approvals"] },
+  attention: goalNeeds({ approval: 2 }, 2),
   counts: { intents: 3, attempts: 1, observations: 2 },
 });
 const ROUNDING = goalView({
@@ -231,7 +232,7 @@ describe("the Goals list (A8)", () => {
     expect(rows[0]).toContain("rounds each line");
     expect(rows[1]).toContain("2 proposed · 1 open");
     expect(rows[1]).toContain("Running");
-    expect(rows[1]).toContain("Needs your attention");
+    expect(rows[1]).toContain("Needs you · 2");
     expect(rows[2]).toContain("Completed · Met");
     // A goal with no intents says so; only non-zero statuses are counted.
     expect(rows[0]).toContain("No intents yet");
@@ -462,7 +463,7 @@ describe("the Goals list (A8)", () => {
     expect(document.activeElement?.getAttribute("type")).toBe("search");
   });
 
-  test("the status filter lists A8's six choices, takes Needs attention, and says what matched", async () => {
+  test("the status filter lists A8's six choices, takes Needs you, and says what matched", async () => {
     await open([COUPON, ROUNDING, REFUND, PAUSED]);
     const filter = document.querySelector<HTMLButtonElement>(".filter-button");
     if (filter === null) throw new Error("no filter");
@@ -478,7 +479,7 @@ describe("the Goals list (A8)", () => {
       "Completed · Met",
       "Completed · Not met",
       "Ended by operator",
-      "Needs attention",
+      "Needs you",
     ]);
     const boxes = [
       ...document.querySelectorAll<HTMLInputElement>(".filter-pop input"),
@@ -487,14 +488,14 @@ describe("the Goals list (A8)", () => {
     attention?.click();
     await settle();
     expect(document.querySelectorAll("tr.row").length).toBe(1);
-    expect(text(filter)).toContain("Needs attention");
+    expect(text(filter)).toContain("Needs you");
 
-    // Paused or Needs attention.
+    // Paused or Needs you.
     boxes[1]?.click();
     await settle();
     expect(document.querySelectorAll("tr.row").length).toBe(2);
     expect(text()).toContain(
-      "2 of 4 goals match with status Paused, Needs attention.",
+      "2 of 4 goals match with status Paused, Needs you.",
     );
   });
 
@@ -583,7 +584,7 @@ describe("the Goals list (A8)", () => {
 });
 
 describe("the goal page (A9)", () => {
-  test("six tabs, each a link to its own URL, with Chat's attention dot and the intent count", async () => {
+  test("six tabs, each a link to its own URL, with the intent count and how many need you", async () => {
     await open([COUPON], { goal: "goal_coupon" });
     const tabs = [
       ...document.querySelectorAll<HTMLAnchorElement>('[role="tab"]'),
@@ -597,8 +598,9 @@ describe("the goal page (A9)", () => {
       "/t/acme-corp/goals/goal_coupon/settings",
     ]);
     expect(tabs[0]?.getAttribute("aria-selected")).toBe("true");
-    expect(tabs[1]?.querySelector(".dot.warning")).not.toBeNull();
-    expect(text(tabs[3] ?? document)).toBe("Intents 3");
+    // Its two proposals are answered on the Intents tab, not in the chat.
+    expect(tabs[1]?.querySelector(".dot.warning")).toBeNull();
+    expect(text(tabs[3] ?? document)).toBe("Intents 3 2");
   });
 
   test("a tab click changes the tab, and the crumb says which", async () => {
@@ -895,7 +897,7 @@ describe("the goal page (A9)", () => {
       text(each),
     );
     expect(rows.length).toBe(5);
-    expect(rows[0]).toContain("Needs your attention");
+    expect(rows[0]).toContain("Needs you · 2");
     // Each row's title, cut to one line, is whole on hover (bug-forge C2).
     expect(
       document

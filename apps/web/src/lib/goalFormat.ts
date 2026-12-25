@@ -13,6 +13,7 @@ import type {
   HarnessInstanceView,
   IntentStatus,
   IntentView,
+  NeedsYouKind,
   PlanRoundView,
   RoundDisposition,
   RoundStatus,
@@ -80,18 +81,19 @@ export const shortGoalTitle = (title: string, max = 60): string => {
 
 /**
  * The Goals list's order (A8 G1, G3): pinned goals in a band on top, then everything else.
- * Within each band, goals still in progress (running, paused) come first and finished ones
- * (completed met, completed not met, ended) after them, dimmed; within each of those, most
- * recently updated first. Archived goals will form the bands' tails once Archive exists.
+ * Within each band, goals that need the operator come first (round intentgroups), then those
+ * still in progress (running, paused), then finished ones (completed met, completed not met,
+ * ended), dimmed; within each of those, most recently updated first. Archived goals will form the bands' tails once Archive exists.
  */
 export const goalListOrder = (
-  a: Pick<GoalView, "pinned" | "status" | "updatedAt" | "goalId">,
-  b: Pick<GoalView, "pinned" | "status" | "updatedAt" | "goalId">,
+  a: Pick<GoalView, "pinned" | "attention" | "status" | "updatedAt" | "goalId">,
+  b: Pick<GoalView, "pinned" | "attention" | "status" | "updatedAt" | "goalId">,
 ): number => {
   const finished = (status: GoalStatus) =>
     status === "running" || status === "paused" ? 0 : 1;
   return (
     Number(b.pinned) - Number(a.pinned) ||
+    Number(b.attention.needed) - Number(a.attention.needed) ||
     finished(a.status) - finished(b.status) ||
     b.updatedAt - a.updatedAt ||
     a.goalId.localeCompare(b.goalId)
@@ -1217,17 +1219,13 @@ export const budgetLine = (
     round.budget === 1 ? "intent" : "intents"
   } added`;
 
-/**
- * "Needs your attention", with the number of open planner questions when there are any
- * (A9 H1d; goal-loop slice 4b): "Needs your attention · 2 questions".
- */
 /** A goal-agent session's state, as the picker says it (A9 H2b, goal-loop slice 6a). */
 export const sessionStateLabel = (
   state: "needs_attention" | "running" | "idle" | "ended",
 ): string => {
   switch (state) {
     case "needs_attention":
-      return "Needs your attention";
+      return "Needs you";
     case "running":
       return "Running";
     case "idle":
@@ -1276,57 +1274,50 @@ export const sessionName = (
   return at < 0 ? "Session" : `Session ${String(at + 1)}`;
 };
 
-export const attentionLine = (
-  goal: Pick<GoalView, "openPlannerQuestions"> &
-    Partial<
-      Pick<
-        GoalView,
-        | "pendingCriticalActions"
-        | "triagePending"
-        | "reportsWaiting"
-        | "sideQuestsWaiting"
-        | "status"
-      >
-    >,
+/** "Needs you · 3": how many things a goal waits on the operator for, as the server counts. */
+export const needsYouLine = (goal: Pick<GoalView, "attention">): string =>
+  `Needs you · ${String(goal.attention.count)}`;
+
+/** One kind of waiting thing, counted: "2 intents to approve". */
+const needWords = (
+  kind: NeedsYouKind,
+  count: number,
+  goalEnded: boolean,
 ): string => {
-  // An ended goal's side-quest can only be declined (F8b fix 2, RV2-M1): Approve would run
-  // it under a goal that runs nothing.
-  const ended = goal.status !== undefined && !goalIsOpen(goal.status);
-  const parts = [
-    ...(goal.openPlannerQuestions > 0
-      ? [
-          `${String(goal.openPlannerQuestions)} ${goal.openPlannerQuestions === 1 ? "question" : "questions"}`,
-        ]
-      : []),
-    // A critical action a goal-agent session asks you to approve (slice 6a).
-    ...((goal.pendingCriticalActions ?? 0) > 0
-      ? [
-          `${String(goal.pendingCriticalActions)} critical ${goal.pendingCriticalActions === 1 ? "action" : "actions"}`,
-        ]
-      : []),
-    // A positive the triager could not check (findings loop F4): only you move it.
-    ...((goal.triagePending ?? 0) > 0
-      ? [
-          `${String(goal.triagePending)} ${goal.triagePending === 1 ? "positive" : "positives"} waiting for triage`,
-        ]
-      : []),
-    // A report whose review failed (findings loop F6b-1): Re-run, Accept or Return is yours.
-    ...((goal.reportsWaiting ?? 0) > 0
-      ? [
-          `${String(goal.reportsWaiting)} ${goal.reportsWaiting === 1 ? "report" : "reports"} whose review failed`,
-        ]
-      : []),
-    // A side-quest the planner proposed (findings loop F8b fix 1): only you move it.
-    ...((goal.sideQuestsWaiting ?? 0) > 0
-      ? [
-          `${String(goal.sideQuestsWaiting)} ${goal.sideQuestsWaiting === 1 ? "side-quest" : "side-quests"} waiting for you${ended ? " to decline" : ""}`,
-        ]
-      : []),
-  ];
-  return parts.length === 0
-    ? "Needs your attention"
-    : `Needs your attention · ${parts.join(" · ")}`;
+  const of = (one: string, many: string): string =>
+    `${String(count)} ${count === 1 ? one : many}`;
+  switch (kind) {
+    case "approval":
+      return `${of("intent", "intents")} to approve or decline`;
+    case "side_quest":
+      // An ended goal's side-quest can only be declined (F8b fix 2, RV2-M1).
+      return `${of("side-quest", "side-quests")} to ${goalEnded ? "decline" : "approve or decline"}`;
+    case "triage_pending":
+      return `${of("positive", "positives")} the triager could not check`;
+    case "report_waiting":
+      return `${of("report", "reports")} whose review failed`;
+    case "outcome_unknown":
+      return `outcome unknown on ${of("intent", "intents")}`;
+    case "paused_for_you":
+      return `${of("intent", "intents")} paused for you`;
+    case "planner_question":
+      return of("planner question", "planner questions");
+    case "critical_action":
+      return of("critical action", "critical actions");
+  }
 };
+
+/** What {@link needsYouLine}'s number is made of, for its tooltip and for a screen reader. */
+export const needsYouParts = (
+  goal: Pick<GoalView, "attention" | "status">,
+  kinds?: readonly NeedsYouKind[],
+): string =>
+  goal.attention.reasons
+    .filter((reason) => kinds === undefined || kinds.includes(reason.kind))
+    .map((reason) =>
+      needWords(reason.kind, reason.count, !goalIsOpen(goal.status)),
+    )
+    .join(" · ");
 
 /** One attempt startup recovery reconciled, as the target's view lists it. */
 export type AttemptRecovery = TargetView["recoveries"][number];
@@ -1341,7 +1332,7 @@ export const hasUnknownOutcome = (intent: IntentView): boolean =>
   (intent.status === "open" || intent.status === "claimed") &&
   intent.attemptList.at(-1)?.status === "uncertain";
 
-/** The Goals list's and Overview's line for {@link GoalView.unknownOutcomes}. */
+/** Overview's line for {@link GoalView.unknownOutcomes}. */
 export const unknownOutcomeLine = (count: number): string =>
   `Outcome unknown on ${String(count)} ${count === 1 ? "intent" : "intents"}`;
 

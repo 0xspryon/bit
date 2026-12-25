@@ -27,6 +27,7 @@ import {
   CHALLENGER_DEFINITION_ID,
   GOAL_AGENT_DEFINITION_ID,
   MAIN_AGENT_DEFINITION_ID,
+  NeedsYouKind,
   TRIAGER_DEFINITION_ID,
   REPORT_REVIEWER_DEFINITION_ID,
   WORKER_DEFINITION_ID,
@@ -500,14 +501,24 @@ export const goalView = (over: Partial<GoalView> = {}): GoalView => ({
   endedInRound: null,
   endsOnFinding: true,
   pinned: false,
-  attention: { needed: false, reasons: [] },
-  openPlannerQuestions: 0,
-  pendingCriticalActions: 0,
+  attention: { needed: false, count: 0, intents: 0, reasons: [] },
   unknownOutcomes: 0,
   updatedAt: AT,
   windDown: null,
   ...over,
 });
+
+/** What a goal waits on the operator for, as the server counts it: `intents` of its intents. */
+export const goalNeeds = (
+  counts: Partial<Record<NeedsYouKind, number>>,
+  intents = 0,
+): GoalView["attention"] => {
+  const reasons = NeedsYouKind.literals.flatMap((kind) =>
+    counts[kind] === undefined ? [] : [{ kind, count: counts[kind] }],
+  );
+  const count = reasons.reduce((sum, reason) => sum + reason.count, 0);
+  return { needed: count > 0, count, intents, reasons };
+};
 
 /** The agent definitions the server lists: its six built-ins. */
 export const chainDefinitions = (): AgentDefinitionView[] => [
