@@ -830,7 +830,7 @@ describe("the number, on every screen", () => {
 
   test("a saved goal setting reads it again: Plan automatically decides what is paused for you", async () => {
     const { app, fake } = await rail([PAUSED]);
-    await app.goalSettings.loadGoal("goal_1");
+    await app.goalSettings.loadGoal("acme-corp", "goal_1");
     list(fake, []);
     await app.goalSettings.saveGoal(goalSettingsView({}).settings);
     await settle();
