@@ -199,7 +199,7 @@ export const REACHED_THROUGH_RULES: Readonly<Record<ScopeAudience, string>> = {
   worker: `What you reach only through an in-scope asset, and is not in scope itself: a service
 behind it, or its host's own files (an SSRF, a path traversal, a proxy).
 - Prove that the bug reaches it and how, with as few harmless requests as that takes: one
-  answer from a service, or one harmless file. Report it as that bug's impact, in the
+  answer from a service, or one harmless file. Report it with that bug, in the
   connections of record_observation. Do nothing further there.
 - Never send a request straight to its address, only through the asset: to you, 127.0.0.1
   and localhost are the operator's own machine, not the target's.

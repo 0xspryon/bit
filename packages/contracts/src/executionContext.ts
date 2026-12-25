@@ -74,7 +74,7 @@ export const ObservationConnectionInput = Schema.Struct({
   }),
   shows: ConnectionShows.annotate({
     description:
-      "suggests: something points to it. reached: a response came from it. impact: harm shown there. These three go with a positive outcome. not_reached: this way in as a whole does not get there, not one refused payload; it goes with a negative outcome.",
+      "suggests: something points to it. reached: a response came from it; a proof that stops at one harmless answer or file is this. impact: harm shown there beyond that, like private data or a change made. These three go with a positive outcome. not_reached: this way in as a whole does not get there, not one refused payload; it goes with a negative outcome.",
   }),
   resource: optionalNone(Schema.String, {
     description: "What was reached there: GET /tags/{id}, or /etc/passwd.",
