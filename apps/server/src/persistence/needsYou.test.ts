@@ -10,7 +10,10 @@ import { join } from "node:path";
 import { Effect, Layer } from "effect";
 import { SqlClient } from "effect/sql";
 
+import type { HarnessQuestion } from "../harness/agentHarness";
 import { intentViewsOf } from "../http/intentViews";
+import { needsYouCountOf, needsYouViewOf } from "../http/needsYouViews";
+import type { WaitingQuestion } from "../run/sessionActivity";
 import { openStartedGoal } from "./fixtures";
 import type { StoredNeedsYou } from "./needsYou";
 import { sqliteLayer } from "./sql";
@@ -403,5 +406,184 @@ describe("what waits on the operator", () => {
         { kind: "planner_question", count: 1 },
       ],
     });
+  });
+});
+
+describe("the target's list (round needsyou)", () => {
+  const constraint = (
+    sql: SqlClient.SqlClient,
+    id: string,
+    status: string,
+    createdAt: number,
+  ) =>
+    sql`INSERT INTO constraints (id, target_id, node_id, kind, rule, why, status, created_by,
+          goal_id, intent_id, attempt_id, caller_scope, operation_id, created_at)
+        VALUES (${id}, ${TARGET}, NULL, 'policy', ${`Rule ${id}.`}, 'the page says so',
+          ${status}, 'worker', 'g', 'i-triage', 'att', 's', ${id}, ${createdAt})`;
+
+  const asks = (
+    questionId: string,
+    since: number,
+    subject: WaitingQuestion["subject"],
+    tag?: HarnessQuestion["tag"],
+  ): WaitingQuestion => ({
+    subject,
+    since,
+    harnessSessionId: "ses",
+    question: {
+      questionId,
+      fields: ["Whole first question?", "And the second?"].map(
+        (question, index) => ({
+          key: `q${String(index)}`,
+          header: "Short",
+          question,
+          kind: "text" as const,
+          options: [],
+          custom: true,
+          required: false,
+        }),
+      ) as unknown as HarnessQuestion["fields"],
+      askedAt: since,
+      callId: undefined,
+      tag,
+    },
+  });
+  const CHAT = { _tag: "goal", goalId: "g", goalSessionId: "gs" } as const;
+  const ASKED = [
+    asks("toolu_goal", 500, CHAT),
+    // Docked as a question as well as recorded: the goal's own row is the one that counts.
+    asks("cra-1", 30, CHAT, "critical"),
+    asks("toolu_import", 10, { _tag: "import", importId: "imp" }),
+    // A worker's session never asks the operator; if one did, it is not this list's.
+    asks("toolu_worker", 5, { _tag: "attempt", attemptId: "att-new" }),
+  ];
+
+  /** One of everything, and two constraints: one waits, one is with the butler. */
+  const everything = (store: Store, sql: SqlClient.SqlClient) =>
+    Effect.gen(function* () {
+      yield* oneOfEach(store, sql);
+      // The round its planner question was asked in, which a question is read with.
+      yield* sql`INSERT INTO planner_rounds (id, goal_id, target_id, status, provider_id,
+            model_id, started_at_sequence, budget, started_at)
+          VALUES ('rnd', 'g', ${TARGET}, 'succeeded', 'openai', 'gpt', 0, 3, 1)`;
+      yield* constraint(sql, "con-1", "operator_review", 75);
+      yield* constraint(sql, "con-2", "pending", 1);
+      yield* attempt(sql, "att-run", "i-triage", "running", 5, null);
+      yield* attempt(sql, "att-2", "i-unknown", "uncertain", 25, 26);
+      yield* sql`UPDATE attempts SET chain_index = 1 WHERE id = 'att-2'`;
+      yield* sql`UPDATE goal_critical_actions SET attempt_id = 'att-2' WHERE id = 'cra-1'`;
+    });
+
+  test("the agents that are waiting first, then the longest wait, and the number is the list's length", async () => {
+    const read = await withStore((store, sql) =>
+      Effect.gen(function* () {
+        yield* everything(store, sql);
+        return {
+          view: yield* needsYouViewOf(store, TARGET, ASKED),
+          count: yield* needsYouCountOf(store, TARGET, ASKED),
+          goal: (yield* store.loadGoal("g"))?.attention.count,
+        };
+      }),
+    );
+    expect(read.view.items.map((item) => item.key)).toEqual([
+      "agent_question:toolu_import",
+      "critical_action:cra-1",
+      "agent_question:toolu_goal",
+      "planner_question:q-1",
+      "outcome_unknown:i-unknown",
+      "report_waiting:rpt-1",
+      "constraint:con-1",
+      "triage_pending:tri-1",
+      "side_quest:i-side",
+      "approval:i-proposed",
+      "paused_for_you:i-paused",
+    ]);
+    expect(read.count).toBe(read.view.items.length);
+    // The goal's own number, and what no goal's number holds: a constraint and two questions.
+    expect(read.count).toBe((read.goal ?? 0) + 3);
+    expect(read.view.goals.map((each) => each.goalId)).toEqual(["g"]);
+    expect(read.view.runningWorkers).toBe(1);
+  });
+
+  test("each item carries what the page shows of it", async () => {
+    const view = await withStore((store, sql) =>
+      Effect.andThen(
+        everything(store, sql),
+        needsYouViewOf(store, TARGET, ASKED),
+      ),
+    );
+    const item = (key: string) => view.items.find((each) => each.key === key);
+    expect(item("critical_action:cra-1")).toMatchObject({
+      since: 30,
+      goalId: "g",
+      worker: "Worker 2",
+      intentQuestion: "Question i-unknown?",
+      action: { kind: "stop", goalSessionId: "gs", attemptId: "att-2" },
+    });
+    expect(item("agent_question:toolu_goal")).toMatchObject({
+      questions: ["Whole first question?", "And the second?"],
+      goalId: "g",
+      goalSessionId: "gs",
+      importerSessionId: null,
+    });
+    expect(item("agent_question:toolu_import")).toMatchObject({
+      goalId: null,
+      goalSessionId: null,
+      importerSessionId: "ses",
+    });
+    expect(item("planner_question:q-1")).toMatchObject({
+      question: { question: "Which account?", state: "open" },
+    });
+    expect(item("constraint:con-1")).toMatchObject({
+      constraint: { rule: "Rule con-1.", why: "the page says so" },
+    });
+    expect(item("triage_pending:tri-1")).toMatchObject({
+      subjectId: "tri-1",
+      intent: { intentId: "i-triage", triagePending: [{ triageId: "tri-1" }] },
+    });
+    expect(item("report_waiting:rpt-1")).toMatchObject({
+      intent: {
+        reportsWaiting: [{ reportId: "rpt-1", failure: "no verdict" }],
+      },
+    });
+  });
+
+  test("an entry settled between the list and what it shows is left out", async () => {
+    const view = await withStore((store, sql) =>
+      Effect.gen(function* () {
+        yield* everything(store, sql);
+        // Everything the page reads of them is gone by the second read.
+        const settled: Store = {
+          ...store,
+          intent: () => Effect.succeed(undefined),
+          plannerQuestions: () => Effect.succeed([]),
+          pendingCriticalActions: () => Effect.succeed([]),
+          constraintsView: (targetId) =>
+            Effect.map(store.constraintsView(targetId), (all) => ({
+              ...all,
+              waiting: [],
+            })),
+        };
+        return yield* needsYouViewOf(settled, TARGET, ASKED);
+      }),
+    );
+    expect(view.items.map((item) => item.key)).toEqual([
+      "agent_question:toolu_import",
+      "agent_question:toolu_goal",
+    ]);
+  });
+
+  test("a target with nothing to decide has an empty list, and still says how many workers run", async () => {
+    const view = await withStore((store, sql) =>
+      Effect.gen(function* () {
+        yield* goal(store, sql);
+        yield* intent(sql, "i-run", "claimed", 1);
+        yield* attempt(sql, "att-1", "i-run", "running", 1, null);
+        return yield* needsYouViewOf(store, TARGET, []);
+      }),
+    );
+    expect(view.items).toEqual([]);
+    expect(view.goals).toEqual([]);
+    expect(view.runningWorkers).toBe(1);
   });
 });

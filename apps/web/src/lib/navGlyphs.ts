@@ -5,11 +5,11 @@
  * hidden: two maps would let the same section wear two different icons.
  */
 import {
-  IconBlocked,
   IconCube,
   IconEye,
   IconFacts,
   IconGoal,
+  IconInbox,
   IconList,
   IconRobot,
   IconSearch,
@@ -18,6 +18,7 @@ import {
 } from "./icons";
 
 export const navGlyphs: Record<string, typeof IconGoal> = {
+  "needs-you": IconInbox,
   goals: IconGoal,
   surface: IconSurface,
   facts: IconFacts,
@@ -25,7 +26,6 @@ export const navGlyphs: Record<string, typeof IconGoal> = {
   findings: IconSearch,
   observations: IconEye,
   assets: IconCube,
-  blockers: IconBlocked,
   events: IconList,
   "agent-sessions": IconRobot,
 };

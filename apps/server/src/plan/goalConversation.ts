@@ -210,7 +210,11 @@ import {
   type GoalSessionDeparture,
 } from "@bit/prompts";
 import { newGoalSessionId } from "../persistence/identifier";
-import { cameOf, criticalActionQuestion } from "./criticalQuestion";
+import {
+  cameOf,
+  criticalActionPlace,
+  criticalActionQuestion,
+} from "./criticalQuestion";
 import { briefText, definitionText, goalAgentOf } from "../agent/promptTexts";
 import { SessionTasks, type TaskRegistration } from "../agent/sessionTasks";
 import { goalAgentTask } from "../agent/taskContent";
@@ -2490,19 +2494,10 @@ const make = Effect.fnUntraced(function* () {
           // would be taken.
           const action = pending.find((each) => each.claim === null);
           if (action === undefined) return undefined;
-          const intent = yield* store.intent(action.intentId);
-          const attempts = yield* store.attemptsForIntent(action.intentId);
-          const at = attempts.findIndex((row) => row.id === action.attemptId);
-          const row = attempts[at];
           return criticalActionQuestion({
             action,
             harnessSessionId,
-            intentQuestion: intent?.question ?? "",
-            workerNumber:
-              row === undefined || row.chain_index === null
-                ? null
-                : row.chain_index + 1,
-            attemptNumber: at < 0 ? null : at + 1,
+            ...(yield* criticalActionPlace(store, action)),
           });
         }),
       ),

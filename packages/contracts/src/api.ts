@@ -192,6 +192,7 @@ import {
   PlannerQuestionRefused,
 } from "./plannerChannels";
 import { AgentSessionsQuery, AgentSessionsView } from "./agentSessions";
+import { NeedsYouCounts, NeedsYouView } from "./needsYou";
 import { LiveFrame, LiveItem } from "./live";
 import {
   QuestionAnswerRequest,
@@ -1750,6 +1751,20 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       params: { targetId: Schema.String },
       success: TargetView,
       error: [TargetNotFound, TargetUnavailable],
+    }),
+    /** What waits for the operator on one target, across its goals (round needsyou). */
+    HttpApiEndpoint.get("needsYou", "/targets/:targetId/needs-you", {
+      params: { targetId: Schema.String },
+      success: NeedsYouView,
+      error: [TargetNotFound, TargetUnavailable],
+    }),
+    /**
+     * How much waits on each available target, by the same derivation (round needsyou). It
+     * opens every target's file, which is why {@link TargetSummary} does not carry it: the
+     * list of targets answers at once, and its numbers follow.
+     */
+    HttpApiEndpoint.get("needsYouCounts", "/needs-you", {
+      success: NeedsYouCounts,
     }),
     /**
      * Registers a target, and starts the scope importer when links were given.

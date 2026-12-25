@@ -144,13 +144,24 @@ const buttonNamed = (name: string): HTMLButtonElement => {
   return found;
 };
 
+/** The tab's own toggle: the rail's first item has the same words. */
+const needsYouToggle = (): HTMLButtonElement => {
+  const found = [...document.querySelectorAll("button")].find(
+    (each) =>
+      each.closest("nav") === null &&
+      (each.textContent ?? "").includes("Needs you"),
+  );
+  if (found === undefined) throw new Error("no Needs you toggle");
+  return found;
+};
+
 const choose = (select: HTMLSelectElement, value: string) => {
   select.value = value;
   select.dispatchEvent(new Event("change", { bubbles: true }));
 };
 
 describe("the Agent sessions tab", () => {
-  test("is first in the rail under Operations, before Blockers (A7 E6; Workers left the rail in round obev)", async () => {
+  test("is first in the rail under Operations, before the Event log (A7 E6)", async () => {
     const fake = new FakeServer();
     const app = new App(fake, new FakeCountdown());
     app.password = "correct-horse";
@@ -166,7 +177,7 @@ describe("the Agent sessions tab", () => {
     const tab = labels.findIndex((each) => each?.startsWith("Agent sessions"));
     expect(tab).toBeGreaterThan(-1);
     expect(labels[tab - 1]?.startsWith("Scope")).toBe(true);
-    expect(labels[tab + 1]?.startsWith("Blockers")).toBe(true);
+    expect(labels[tab + 1]?.startsWith("Event log")).toBe(true);
     // It has a glyph: the rail draws one svg per item.
     expect(
       document.querySelectorAll(".item")[tab]?.querySelector("svg"),
@@ -210,22 +221,14 @@ describe("the Agent sessions tab", () => {
     expect(item?.querySelector(".dot")).toBeNull();
   });
 
-  test("with sessions waiting, the number waiting, with a dot, in warning; the hidden rail keeps the dot", async () => {
-    const { app, item } = await railWith({ active: 3, needsYou: 2 });
+  test("with sessions waiting, the number waiting, said in its name and quiet: the colour is Needs you's (round needsyou)", async () => {
+    const { item } = await railWith({ active: 3, needsYou: 2 });
     const count = item?.querySelector(".count");
     expect(count?.textContent?.trim()).toBe("2");
-    expect(count?.classList.contains("waiting")).toBe(true);
-    expect(item?.querySelector(".dot")).not.toBeNull();
+    expect(count?.classList.contains("waiting")).toBe(false);
+    expect(item?.querySelector(".dot")).toBeNull();
     expect(item?.getAttribute("aria-label")).toBe(
       "Agent sessions, 2 waiting on you",
-    );
-    expect(document.querySelector(".drawer .waiting-dot")).toBeNull();
-    app.drawerHidden = true;
-    await settle();
-    const drawer = document.querySelector(".drawer");
-    expect(drawer?.querySelector(".waiting-dot")).not.toBeNull();
-    expect(drawer?.getAttribute("aria-label")).toBe(
-      "Show panel — 2 agent sessions are waiting on you",
     );
   });
 });
@@ -573,7 +576,7 @@ describe("tabs and filters (A7 E1, E2)", () => {
       counts: { active: 3, ended: 0, all: 3, needsYou: 0 },
       hidden: { running: 2, idle: 1, ended: 0 },
     });
-    click(buttonNamed("Needs you"));
+    click(needsYouToggle());
     await settle();
     expect(pageReads(fake).at(-1)).toMatchObject({ needsYou: true });
     expect(app.agentSessionsQuery.needsYou).toBe(true);
@@ -590,7 +593,7 @@ describe("tabs and filters (A7 E1, E2)", () => {
     const { app } = await openList([WORKER]);
     app.setAgentSessionsQuery({ tab: "ended" });
     await settle();
-    expect(buttonNamed("Needs you").disabled).toBe(true);
+    expect(needsYouToggle().disabled).toBe(true);
   });
 
   test("the agent filter asks for one kind; the text filter asks once typing pauses", async () => {

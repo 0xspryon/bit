@@ -28,6 +28,7 @@ import {
   GOAL_AGENT_DEFINITION_ID,
   MAIN_AGENT_DEFINITION_ID,
   NeedsYouKind,
+  type NeedsYouView,
   TRIAGER_DEFINITION_ID,
   REPORT_REVIEWER_DEFINITION_ID,
   WORKER_DEFINITION_ID,
@@ -1863,6 +1864,16 @@ export class FakeServer implements ServerClient {
       defaultAgentId: "importer",
     });
 
+  /** What waits on the target: nothing, until a test says otherwise. */
+  needsYouList: NeedsYouView = { items: [], goals: [], runningWorkers: 0 };
+  onNeedsYou: (
+    ...args: Parameters<ServerClient["needsYou"]>
+  ) => Answer<"needsYou"> = () => ok(this.needsYouList);
+
+  onNeedsYouCounts: (
+    ...args: Parameters<ServerClient["needsYouCounts"]>
+  ) => Answer<"needsYouCounts"> = () => ok({ targets: [] });
+
   onApproveIntent: (
     ...args: Parameters<ServerClient["approveIntent"]>
   ) => Answer<"approveIntent"> = (_baseUrl, _targetId, intentId) =>
@@ -2780,6 +2791,12 @@ export class FakeServer implements ServerClient {
 
   resumeIntent = (...args: Parameters<ServerClient["resumeIntent"]>) =>
     this.record("resumeIntent", args, () => this.onResumeIntent(...args));
+
+  needsYou = (...args: Parameters<ServerClient["needsYou"]>) =>
+    this.record("needsYou", args, () => this.onNeedsYou(...args));
+
+  needsYouCounts = (...args: Parameters<ServerClient["needsYouCounts"]>) =>
+    this.record("needsYouCounts", args, () => this.onNeedsYouCounts(...args));
 
   approveIntent = (...args: Parameters<ServerClient["approveIntent"]>) =>
     this.record("approveIntent", args, () => this.onApproveIntent(...args));

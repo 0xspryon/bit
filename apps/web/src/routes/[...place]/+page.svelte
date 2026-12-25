@@ -302,6 +302,10 @@
     });
   });
 
+  let waiting = $derived(
+    app.screen === "target" ? app.navCount("needs-you") : undefined,
+  );
+
   // The token sheet is scoped to :root, so the theme has to land on <html>.
   $effect(() => {
     const theme = app.theme;
@@ -327,7 +331,10 @@
 />
 
 <svelte:head>
-  <title>bit · Hunt Platform</title>
+  <!-- What waits on the open target, for a tab that is not in front (round needsyou). -->
+  <title
+    >{waiting === undefined ? "" : `(${String(waiting)}) `}bit · Hunt Platform</title
+  >
 </svelte:head>
 
 <div class="app">

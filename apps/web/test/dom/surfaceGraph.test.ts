@@ -514,12 +514,11 @@ const show = async (setup?: (fake: FakeServer) => void) => {
 };
 
 describe("the Surface graph rail item", () => {
-  test("it sits right after Goals and is no placeholder", () => {
+  test("it sits right after Goals", () => {
     const ids = navItems.map((item) => item.id);
     expect(ids[ids.indexOf("goals") + 1]).toBe("surface");
     const item = navItems.find((each) => each.id === "surface");
     expect(item?.label).toBe("Surface graph");
-    expect(item?.placeholderRows).toBeUndefined();
   });
 });
 

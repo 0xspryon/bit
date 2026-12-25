@@ -51,6 +51,8 @@ import {
   type RunningAttempt,
   type ScopeImportView,
   type AgentSessionsView,
+  type NeedsYouCounts,
+  type NeedsYouView,
   API_PREFIX,
   BitApi,
 } from "@bit/contracts";
@@ -104,7 +106,7 @@ import {
   taskReadyMessage,
 } from "@bit/prompts";
 import { LIVE_HEARTBEAT } from "../run/liveTranscript";
-import { RunNarrations } from "../run/narration";
+import { RunNarrations, type NarrationSubject } from "../run/narration";
 import { GoalConversations } from "../plan/goalConversation";
 import { GoalWindDowns } from "../plan/goalWindDown";
 import { GoalCriticalActions } from "../plan/criticalActions";
@@ -417,6 +419,8 @@ const supervisorHolding: Layer.Layer<RunSupervisor> = Layer.succeed(
  * admits to, and the importer-sessions tests seed a session whose run it is.
  */
 const LIVE_IMPORT_ID = "imp_live_in_this_suite";
+/** The one goal-agent session this suite says is held (round needsyou). */
+const HELD_GOAL_SESSION_ID = "gas_held_in_this_suite";
 
 /**
  * An import this suite's importer **holds** with no run in flight: a conversation open between
@@ -545,6 +549,8 @@ const conversationsRecordingClose = Layer.effect(
       // A goal-agent session a brief opened is held, as a live one is, until its goal is
       // closed.
       live: (goalSessionId) => {
+        if (goalSessionId === HELD_GOAL_SESSION_ID)
+          return { sessionId: "ses_held", model: "stub/stub", goalId: "held" };
         const goalId = goalSessionId.startsWith("gas_test_")
           ? goalSessionId.slice("gas_test_".length)
           : undefined;
@@ -13454,5 +13460,168 @@ describe("the surface graph page's reads leave out what the rule turns off (SGP 
       observationsUnder: 1,
     });
     expect((await records(CART_REF)).observations).toHaveLength(1);
+  });
+});
+
+describe("what waits for the operator on a target (round needsyou)", () => {
+  const WAITS = "needs-a";
+  const QUIET = "needs-b";
+  const DAMAGED = "needs-c";
+  let goalId = "";
+
+  const onFile = (targetId: string, use: (database: Database) => void) => {
+    const database = new Database(
+      join(fleetRoot, "targets", targetId, HUNT_FILE),
+    );
+    try {
+      use(database);
+    } finally {
+      database.close();
+    }
+  };
+  const list = (targetId: string) =>
+    signedIn(`/targets/${targetId}/needs-you`).then(read) as Promise<{
+      status: number;
+      body: unknown;
+    }>;
+  const keys = async (targetId: string) =>
+    ((await list(targetId)).body as NeedsYouView).items.map((item) => item.key);
+  const numbers = async () =>
+    new Map(
+      (
+        (await signedIn("/needs-you").then(read))
+          .body as unknown as NeedsYouCounts
+      ).targets.map((each) => [each.targetId, each.waiting]),
+    );
+  /** What an agent asks, as its driver narrates it. */
+  const asks = (
+    subject: NarrationSubject & { readonly _tag: "import" | "goal" },
+    questionId: string,
+  ) =>
+    runtime.runPromise(
+      Effect.flatMap(RunNarrations, (narrations) =>
+        narrations.publish({
+          targetId: WAITS,
+          subject,
+          harnessSessionId: "ses_asks",
+          entry: {
+            type: "question",
+            sequence: undefined,
+            at: 5,
+            outcome: undefined,
+            detail: {
+              _tag: "question",
+              question: {
+                questionId,
+                fields: [
+                  {
+                    key: "q0",
+                    header: null,
+                    question: "How far does the rule reach?",
+                    kind: "text",
+                    options: [],
+                    custom: true,
+                    required: false,
+                  },
+                ],
+                askedAt: 5,
+                callId: undefined,
+              },
+            },
+          },
+        }),
+      ),
+    );
+
+  beforeAll(async () => {
+    for (const name of [WAITS, QUIET, DAMAGED]) {
+      mkdirSync(join(workspaceRoot, name), { recursive: true });
+      const created = await signedIn("/targets", {
+        method: "POST",
+        body: {
+          workspacePath: join(workspaceRoot, name),
+          name,
+          scopeNote: "",
+        },
+      });
+      expect(created.status).toBe(200);
+    }
+    const goal = await signedIn(`/targets/${WAITS}/goals`, {
+      method: "POST",
+      body: { title: "Orders are private." },
+    }).then(read);
+    goalId = String(goal.body["goalId"]);
+    onFile(WAITS, (database) => {
+      for (const [id, status, at] of [
+        ["int_wait_b", "proposed", 200],
+        ["int_wait_a", "proposed", 100],
+        ["int_wait_open", "open", 1],
+      ] as const)
+        database.run(
+          `INSERT INTO intents (id, goal_id, target_id, question, created_at, status)
+           VALUES (?, ?, ?, 'Does it hold?', ?, ?)`,
+          [id, goalId, WAITS, at, status],
+        );
+    });
+  });
+
+  test("one request answers the list, its goals and the running workers; the number elsewhere is its length", async () => {
+    const { status, body } = await list(WAITS);
+    expect(status).toBe(200);
+    const view = body as NeedsYouView;
+    expect(view.items.map((item) => item.key)).toEqual([
+      "approval:int_wait_a",
+      "approval:int_wait_b",
+    ]);
+    expect(view.goals).toHaveLength(1);
+    expect(view.goals[0]).toMatchObject({
+      goalId,
+      title: "Orders are private.",
+      attention: { count: 2 },
+    });
+    expect(view.runningWorkers).toBe(0);
+    expect((await list(QUIET)).body).toEqual({
+      items: [],
+      goals: [],
+      runningWorkers: 0,
+    });
+    const waiting = await numbers();
+    expect(waiting.get(WAITS)).toBe(2);
+    // Read and nothing waits: 0, which is not the same as not being there.
+    expect(waiting.get(QUIET)).toBe(0);
+  });
+
+  test("an agent's question is in both while its session is held, and in neither when it is not", async () => {
+    const goalAgent = (goalSessionId: string) =>
+      ({ _tag: "goal", goalId, goalSessionId }) as const;
+    await asks({ _tag: "import", importId: LIVE_IMPORT_ID }, "toolu_held");
+    await asks({ _tag: "import", importId: "imp_nobody_holds" }, "toolu_gone");
+    await asks(goalAgent(HELD_GOAL_SESSION_ID), "toolu_goal_held");
+    await asks(goalAgent("gas_nobody_holds"), "toolu_goal_gone");
+    expect(await keys(WAITS)).toEqual([
+      "agent_question:toolu_goal_held",
+      "agent_question:toolu_held",
+      "approval:int_wait_a",
+      "approval:int_wait_b",
+    ]);
+    expect((await numbers()).get(WAITS)).toBe(4);
+    expect(await keys(QUIET)).toEqual([]);
+  });
+
+  test("a target whose file cannot be read has no number, never 0, and the others keep theirs", async () => {
+    expect((await numbers()).get(DAMAGED)).toBe(0);
+    onFile(DAMAGED, (database) => {
+      database.run("ALTER TABLE goals RENAME TO goals_gone");
+    });
+    const waiting = await numbers();
+    expect(waiting.has(DAMAGED)).toBe(false);
+    expect(waiting.has("broken")).toBe(false);
+    expect(waiting.has(WAITS)).toBe(true);
+  });
+
+  test("an unknown target is a 404, and nobody reads either without a session", async () => {
+    expect((await list("not-a-target")).status).toBe(404);
+    expect((await call(`/targets/${WAITS}/needs-you`)).status).toBe(401);
+    expect((await call("/needs-you")).status).toBe(401);
   });
 });

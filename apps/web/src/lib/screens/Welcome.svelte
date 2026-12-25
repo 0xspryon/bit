@@ -15,9 +15,12 @@
    * edit, duplicate, export, archive or delete a target, so those entries are shown
    * disabled and say why, rather than looking like controls that silently do nothing.
    */
+  import { untrack } from "svelte";
+
   import Badge from "../components/Badge.svelte";
   import Banner from "../components/Banner.svelte";
   import Button from "../components/Button.svelte";
+  import WaitingCount from "../components/WaitingCount.svelte";
   import {
     IconArchive,
     IconCopy,
@@ -39,6 +42,11 @@
       target.name.toLowerCase().includes(app.search.trim().toLowerCase()),
     ),
   );
+
+  // What waits on each, read as the list opens (round needsyou).
+  $effect(() => {
+    untrack(() => void app.needsYou.loadCounts());
+  });
 
   /** The target whose row menu is open, or "" for none. */
   let menuFor = $state("");
@@ -134,6 +142,7 @@
         <ul class="rows">
           {#each visible as target (target.id)}
             {@const missing = target.status === "missing"}
+            {@const waiting = app.needsYou.waitingOn(target.id) ?? 0}
             <li class={["row", menuFor === target.id && "menu-open"]}>
               <button
                 class="row-main"
@@ -158,6 +167,7 @@
                       Cannot be opened
                     </span>
                   {/if}
+                  {#if waiting > 0}<WaitingCount {waiting} />{/if}
                 </span>
                 <span class="col-scope mono">{target.scope}</span>
                 <span class="col-when mono">{when(target.lastActivity)}</span>

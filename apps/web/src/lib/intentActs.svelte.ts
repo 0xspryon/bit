@@ -4,7 +4,7 @@
  */
 import { tick, untrack } from "svelte";
 
-import type { IntentView } from "@bit/contracts";
+import type { GoalStatus, IntentView } from "@bit/contracts";
 
 import { ATTEMPT_FOCUS_MS, type App } from "./app.svelte";
 import {
@@ -28,22 +28,25 @@ export interface IntentAct {
 }
 
 /** Whether the open goal is running or paused: only then do its intents take an action. */
-export const goalTakesActions = (app: App): boolean =>
-  app.openGoalView?.status === "running" ||
-  app.openGoalView?.status === "paused";
+export const goalTakesActions = (
+  app: App,
+  status: GoalStatus | undefined = app.openGoalView?.status,
+): boolean => status === "running" || status === "paused";
 
 /** What the intent is eligible for now, as the server would accept it. */
 export const intentActs = (
   app: App,
   intent: IntentView,
+  /** Its goal's status; the open goal's, unless the list is of several goals' intents. */
+  status: GoalStatus | undefined = app.openGoalView?.status,
 ): readonly IntentAct[] => {
   const resumable = resumableAttempt(intent);
-  const running = app.openGoalView?.status === "running";
+  const running = status === "running";
   return [
     ...intentActions(
       intent.status,
       running,
-      goalTakesActions(app),
+      goalTakesActions(app, status),
       resumable !== undefined,
     ).map((action) => ({
       id: action,

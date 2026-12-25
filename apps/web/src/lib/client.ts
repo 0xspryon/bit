@@ -1467,6 +1467,18 @@ export const server = {
       ),
     ),
 
+  /** What waits for the operator on one target, across its goals (round needsyou). */
+  needsYou: (baseUrl: string, targetId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.needsYou({ params: { targetId } }),
+      ),
+    ),
+
+  /** How much waits on every target that could be read (round needsyou). */
+  needsYouCounts: (baseUrl: string) =>
+    run(Effect.flatMap(client(baseUrl), (api) => api.fleet.needsYouCounts())),
+
   /** Approves a proposed intent: it becomes open and may run (goal-loop slice 4a). */
   approveIntent: (baseUrl: string, targetId: string, intentId: string) =>
     run(

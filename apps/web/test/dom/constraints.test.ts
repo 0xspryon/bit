@@ -260,7 +260,8 @@ describe("the Constraints rail item", () => {
     const { app } = await open(APPROVED);
     mounted = mountInto(Sidebar, { app });
     await settle();
-    expect(all("nav .item .item-label").slice(0, 4)).toEqual([
+    expect(all("nav .item .item-label").slice(0, 5)).toEqual([
+      "Needs you",
       "Goals",
       "Surface graph",
       "Facts",
@@ -272,7 +273,7 @@ describe("the Constraints rail item", () => {
     expect(app.navWaiting("constraints")).toBe(false);
   });
 
-  test("what waits for the operator is its count, in the waiting colour and titled, from the target's counts before the page was ever read", async () => {
+  test("what waits for the operator is its count, quiet and titled, from the target's counts before the page was ever read", async () => {
     const { app, fake } = await open(pageOf({ waiting: [WAITING_POLICY] }), 2);
     mounted = mountInto(Sidebar, { app });
     await settle();
@@ -280,7 +281,7 @@ describe("the Constraints rail item", () => {
     expect(fake.countOf("constraints")).toBe(0);
     const item = document.querySelector('[data-item="constraints"]');
     expect(text('[data-item="constraints"] .count')).toBe("2");
-    expect(item?.querySelector(".count")?.className).toContain("waiting");
+    expect(item?.querySelector(".count")?.className).not.toContain("waiting");
     expect(item?.getAttribute("title")).toBe("2 waiting for you");
     expect(item?.getAttribute("aria-label")).toBe(
       "Constraints, 2 waiting on you",

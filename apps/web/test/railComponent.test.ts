@@ -82,7 +82,7 @@ describe("the rail of a target with nothing in it", () => {
 
     // Nothing has counted these. The prototype's figures used to be shown here.
     expect(badge(html, "findings")).toBeUndefined();
-    expect(badge(html, "blockers")).toBeUndefined();
+    expect(badge(html, "needs-you")).toBeUndefined();
   });
 
   test("the Scope row counts the assets nothing covers, and says what the number is (round estate)", async () => {

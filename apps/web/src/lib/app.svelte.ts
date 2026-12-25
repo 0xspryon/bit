@@ -117,6 +117,7 @@ import { FactsState } from "./facts.svelte";
 import { EventLogState } from "./eventLog.svelte";
 import { FindingsState } from "./findings.svelte";
 import { ObservationsState } from "./observations.svelte";
+import { NeedsYouState } from "./needsYou.svelte";
 import { ConstraintsState } from "./constraints.svelte";
 import { SurfaceGraphState } from "./surfaceGraph.svelte";
 import { TriageState } from "./triage.svelte";
@@ -224,6 +225,9 @@ export const AGENT_SESSIONS_REFRESH_MS = 2_500;
  * read again (bug-forge C1 fix 2, L1): a round that adds five intents is one read, not five.
  */
 export const GOALS_REFRESH_MS = 500;
+
+/** How long the frames that move what needs the operator settle before it is read again. */
+export const NEEDS_YOU_REFRESH_MS = 450;
 
 /**
  * How long the observations read waits behind an `observation.recorded` or `triage.*`
@@ -745,8 +749,6 @@ export class App {
   liveExpanded = $state(false);
   /** Whether the prototype's state picker is open. See `ScenarioBar`. */
   statesOpen = $state(false);
-  detailOpen = $state(false);
-  detailRow = $state(0);
 
   /* ── Runs ─────────────────────────────────────────────────────────────────── */
   /**
@@ -861,6 +863,26 @@ export class App {
       },
     }))(this),
   );
+  /** What waits for the operator on the target (round needsyou), as the server last said. */
+  readonly needsYou = new NeedsYouState(
+    ((app: App) => ({
+      get client() {
+        return app.client;
+      },
+      get serverUrl() {
+        return app.serverUrl;
+      },
+      get viewTargetId() {
+        return app.viewTargetId;
+      },
+      get needsYouOpen() {
+        return app.needsYouOpen;
+      },
+      signOut(reason: "expired") {
+        app.signOut(reason);
+      },
+    }))(this),
+  );
   /**
    * A pending positive's actions and a check session's read (findings loop F4). A decision
    * may complete an intent or reopen it, so the open goal's intents are read again after one.
@@ -951,6 +973,8 @@ export class App {
       // Plan automatically decides which Open intents have a place in line (round
       // intentorder), and a save of it leaves no record a live frame could say it by.
       goalSaved: (goalId: string) => {
+        // It decides too which stopped intents wait for the operator (round needsyou).
+        void app.needsYou.load(app.viewTargetId);
         if (app.openGoalId !== goalId) return;
         void app.loadIntents(goalId);
         void app.refreshGoal(goalId);
@@ -1103,6 +1127,8 @@ export class App {
   #agentSessionsRefresh: (() => void) | undefined;
   /** A Goals list re-read scheduled by live record frames, or `undefined` (C1 fix 2, L1). */
   #goalsRefresh: (() => void) | undefined;
+  /** The Needs you re-read waiting for the record to settle (round needsyou). */
+  #needsYouRefresh: (() => void) | undefined;
   /** The pending re-read of the target's facts ({@link #refreshFactsFor}), or none. */
   #factsRefresh: (() => void) | undefined;
   /** The pending re-read of the target's constraints, or none. */
@@ -1899,9 +1925,29 @@ export class App {
   intentSearch = $state("");
 
   /** The intent the run box is aimed at, with its current status. */
-  runIntent = $derived(
-    this.intents.find((intent) => intent.intentId === this.runIntentId),
-  );
+  runIntent = $derived(this.intentById(this.runIntentId));
+
+  /** Whether the Needs you page is the screen (round needsyou). */
+  get needsYouOpen(): boolean {
+    return this.screen === "target" && this.navItem === "needs-you";
+  }
+
+  /**
+   * An intent on screen, for the dialogs that act on one: the open goal's, or on the Needs
+   * you page the one an item is about, which may be any goal's.
+   */
+  intentById(intentId: string): IntentView | undefined {
+    return this.needsYouOpen
+      ? this.needsYou.intent(intentId)
+      : this.intents.find((intent) => intent.intentId === intentId);
+  }
+
+  /** The status of the goal an {@link intentById} intent is under. */
+  goalStatusOf(intent: IntentView): GoalView["status"] | undefined {
+    return this.needsYouOpen
+      ? this.needsYou.goal(intent.goalId)?.status
+      : this.openGoalView?.status;
+  }
 
   /**
    * How many goals the sidebar says the open target has.
@@ -1950,6 +1996,10 @@ export class App {
    * been. A section gets a count here when something reads one.
    */
   navCount(id: string): number | undefined {
+    if (id === "needs-you") {
+      const waiting = this.needsYou.waiting ?? 0;
+      return waiting > 0 ? waiting : undefined;
+    }
     if (id === "goals") return this.goalCount;
     if (id === "constraints") {
       // The constraints that wait for the operator (surface tree ST3b-2); with none
@@ -1988,11 +2038,12 @@ export class App {
   }
 
   /**
-   * Whether a rail item's count is sessions waiting on the operator (A7 E6): drawn in the
-   * warning colour, with a dot, and the dot is on the hidden rail's toggle too.
+   * Whether a rail item's count is things waiting on the operator, as its name then says:
+   * Needs you's, and the sessions and constraints among them. Only Needs you's is drawn in
+   * the warning colour (`NavItem.attention`, round needsyou).
    */
   navWaiting(id: string): boolean {
-    // A constraint that waits is given to no agent until the operator decides it.
+    if (id === "needs-you") return (this.needsYou.waiting ?? 0) > 0;
     if (id === "constraints") return this.#constraintsWaiting() > 0;
     if (id !== "agent-sessions") return false;
     const counts = this.agentSessionCounts;
@@ -2742,7 +2793,6 @@ export class App {
     this.select(id);
     this.screen = "target";
     this.navItem = "goals";
-    this.detailOpen = false;
     this.runIntentId = "";
     this.runFallback = null;
     this.runDetail = "";
@@ -2762,6 +2812,8 @@ export class App {
     this.watchLive(id);
     // The rail's Agent sessions count (A7 E6), which is on screen on every section.
     void this.loadAgentSessionCounts(id);
+    // And Needs you's (round needsyou): the rail's, and the browser tab's.
+    void this.needsYou.load(id);
   }
 
   /**
@@ -2891,7 +2943,6 @@ export class App {
     this.#retireArrivalNote();
     this.select(id);
     this.screen = "target";
-    this.detailOpen = false;
     this.viewTargetId = id;
     this.counts = previewCounts;
     this.viewState = "ready";
@@ -3057,6 +3108,13 @@ export class App {
     ) {
       void this.loadGoals(this.viewTargetId);
     }
+    // Read on every visit, without the last one's settled lines (round needsyou). A dialog
+    // left open on another page's intent does not follow the operator here.
+    if (id === "needs-you" && this.viewTargetId !== "") {
+      this.clearRunChoice();
+      this.closeIntentDialog();
+      this.needsYou.visit(this.viewTargetId);
+    }
     // Read on every visit: agents save facts while the operator is elsewhere.
     if (id === "facts" && this.viewTargetId !== "") {
       void this.facts.load(this.viewTargetId);
@@ -3183,6 +3241,7 @@ export class App {
     this.observations.clear();
     this.eventLog.clear();
     this.constraints.clear();
+    this.needsYou.clear();
     this.surfaceGraph.clear();
     this.goalSettings.clear();
     this.goalSettingsFrom = "defaults";
@@ -6292,18 +6351,16 @@ export class App {
     this.atTargetLimit = false;
     // Suggest a worker… starts from the chain's last worker, the likeliest starting point
     // for "another model"; the pill is the operator's to change.
-    const last = this.intents
-      .find((entry) => entry.intentId === dialog.intentId)
-      ?.chain.at(-1)?.pill;
+    const last = this.intentById(dialog.intentId)?.chain.at(-1)?.pill;
     this.intentDialogPill =
       dialog.kind === "suggest" && last !== undefined
         ? { ...last }
         : { harness: null, model: null, thinking: null };
     // The definitions as the goal's settings last read them, then read again (slice 5b).
     this.intentDialogDefinitions = this.goalSettings.goal?.definitions ?? [];
-    const lastDefinition = this.intents
-      .find((entry) => entry.intentId === dialog.intentId)
-      ?.chain.at(-1)?.definitionId;
+    const lastDefinition = this.intentById(dialog.intentId)?.chain.at(
+      -1,
+    )?.definitionId;
     // Suggest starts from the last worker's definition while it is still offered (an
     // archived one is never added); Resume from the chosen chain worker's own.
     this.intentDialogDefinition =
@@ -6318,9 +6375,7 @@ export class App {
     if (dialog.kind === "suggest" || dialog.kind === "resume")
       void this.#refreshDialogDefinitions(dialog.intentId);
     if (dialog.kind === "resume") {
-      const intent = this.intents.find(
-        (entry) => entry.intentId === dialog.intentId,
-      );
+      const intent = this.intentById(dialog.intentId);
       const from = intent?.attemptList.find(
         (attempt) => attempt.attemptId === dialog.attemptId,
       );
@@ -6332,7 +6387,7 @@ export class App {
   /** Reads the target's definitions again for an open dialog's worker picker (slice 5b). */
   async #refreshDialogDefinitions(intentId: string) {
     const targetId = this.viewTargetId;
-    const goalId = this.openGoalId;
+    const goalId = this.intentById(intentId)?.goalId ?? this.openGoalId;
     if (targetId === "" || goalId === "") return;
     const call = await this.client.goalSettings(
       this.serverUrl,
@@ -6359,8 +6414,11 @@ export class App {
   async submitIntentDialog() {
     const dialog = this.intentDialog;
     const targetId = this.viewTargetId;
+    // The goal whose lists are read again; "" on the Needs you page with none open.
     const goalId = this.openGoalId;
-    if (dialog === null || targetId === "" || goalId === "") return;
+    const fromNeedsYou = this.needsYouOpen;
+    if (dialog === null || targetId === "") return;
+    if (goalId === "" && !fromNeedsYou) return;
     if (this.intentDialogBusy) return;
     const text = this.intentDialogText.trim();
     if (dialog.kind === "reject" && text === "") {
@@ -6417,9 +6475,9 @@ export class App {
                     // Another definition than the chain worker's own (slice 5b).
                     ...(this.intentDialogDefinition === "" ||
                     this.intentDialogDefinition ===
-                      this.intents
-                        .find((entry) => entry.intentId === dialog.intentId)
-                        ?.chain.at(this.intentDialogWorker)?.definitionId
+                      this.intentById(dialog.intentId)?.chain.at(
+                        this.intentDialogWorker,
+                      )?.definitionId
                       ? {}
                       : { definitionId: this.intentDialogDefinition }),
                   },
@@ -6446,7 +6504,8 @@ export class App {
                 : "That intent could not be resumed.",
         );
         this.atTargetLimit = isTargetLimit(call.error as object);
-        void this.loadIntents(goalId);
+        if (goalId !== "") void this.loadIntents(goalId);
+        if (fromNeedsYou) void this.needsYou.load(targetId);
         return;
       }
       if (dialog.kind === "reject" || dialog.kind === "suggest") {
@@ -6468,7 +6527,9 @@ export class App {
             this.intentMoveDetailId = dialog.intentId;
           }
         }
-        if (dialog.kind === "resume") {
+        if (dialog.kind === "resume" && fromNeedsYou) {
+          this.needsYou.ran(dialog.intentId, "Resumed");
+        } else if (dialog.kind === "resume") {
           const started = call.value as { readonly attemptId: string };
           if (!this.intentPageOpen) this.intentExpanded = dialog.intentId;
           this.attemptFocus = {
@@ -6484,10 +6545,10 @@ export class App {
           )
             void this.loadTranscript(targetId, started.attemptId);
         }
-        void this.loadIntents(goalId);
+        if (goalId !== "") void this.loadIntents(goalId);
       }
       this.#agentSessionsMoved(targetId);
-      void this.refreshGoal(goalId);
+      if (goalId !== "") void this.refreshGoal(goalId);
       void this.refreshTarget(targetId);
       this.intentDialog = null;
       this.intentDialogText = "";
@@ -7434,6 +7495,7 @@ export class App {
     const intentId = this.runIntentId;
     if (targetId === "" || intentId === "") return;
     if (this.starting) return;
+    const fromNeedsYou = this.needsYouOpen;
     this.starting = true;
     this.runDetail = "";
     this.atTargetLimit = false;
@@ -7465,17 +7527,22 @@ export class App {
         // goal ended since this list was loaded, and the row should then say so instead of
         // offering the same run again.
         if (this.openGoalId !== "") void this.loadIntents(this.openGoalId);
+        if (fromNeedsYou) void this.needsYou.load(targetId);
         return;
       }
+      if (fromNeedsYou && this.viewTargetId === targetId)
+        this.needsYou.ran(intentId, "Run started");
       this.runIntentId = "";
       // The Start run button is gone with the run box's intent: the new attempt in its
       // intent's details takes focus once listed (fix 1, L5).
-      if (!this.intentPageOpen) this.intentExpanded = call.value.intentId;
-      this.attemptFocus = {
-        intentId: call.value.intentId,
-        attemptId: call.value.attemptId,
-        at: Date.now(),
-      };
+      if (!fromNeedsYou) {
+        if (!this.intentPageOpen) this.intentExpanded = call.value.intentId;
+        this.attemptFocus = {
+          intentId: call.value.intentId,
+          attemptId: call.value.attemptId,
+          at: Date.now(),
+        };
+      }
       this.runFallback =
         call.value.instanceFallback === null
           ? null
@@ -7651,6 +7718,9 @@ export class App {
           this.liveDetail = "";
           if (wasCatchingUp) {
             void this.refreshTarget(targetId);
+            // Needs you on every screen (round needsyou): what began or stopped waiting
+            // while the feed was down, or while it first caught up, came as history.
+            void this.needsYou.load(targetId);
             // The open Surface graph with it (round estate fix 1, M1): an asset recorded
             // while the feed was down, or while this page first read, arrived as history,
             // which refreshes nothing — and the rail beside the graph would say otherwise.
@@ -7685,6 +7755,8 @@ export class App {
               this.#readIntentRecordsAgain();
               void this.loadPlanRounds(this.openGoalId);
             }
+            // The constraints that wait, for the rail's count and their open page.
+            void this.constraints.load(targetId);
             // The findings too (round findpage, R1-M1): the rail counts the list once it
             // was read, on every screen.
             if (this.findings.targetId === targetId) this.#readFindingsAgain();
@@ -7957,6 +8029,8 @@ export class App {
       if (usageScope(frame) === undefined) return;
       this.importer.noteConnection(frame);
       this.#agentSessionsMoved(targetId);
+      // Its question, if it had one, is asked by nobody now.
+      this.#needsYouStale(targetId);
       return;
     }
     if (frame._tag === "question") {
@@ -7992,6 +8066,8 @@ export class App {
         void this.refreshGoal(frame.goalId);
       }
       this.#agentSessionsMoved(targetId);
+      if (this.viewTargetId === targetId) this.needsYou.noteQuestion(frame);
+      this.#needsYouStale(targetId);
       return;
     }
     if (frame._tag === "usage") {
@@ -8055,6 +8131,7 @@ export class App {
     this.#refreshPlannerChannelsFor(targetId, frame);
     this.#refreshFactsFor(targetId, frame);
     this.#refreshConstraintsFor(targetId, frame);
+    this.#refreshNeedsYouFor(targetId, frame);
     this.#refreshFindingsFor(targetId, frame);
     this.#refreshObservationsFor(targetId, frame);
     this.#refreshAssetsFor(targetId, frame);
@@ -8185,6 +8262,40 @@ export class App {
     this.#constraintsRefresh = this.countdown.after(GOALS_REFRESH_MS, () => {
       this.#constraintsRefresh = undefined;
       if (this.viewTargetId === targetId) void this.constraints.load(targetId);
+    });
+  }
+
+  /**
+   * Re-reads what waits for the operator when the record says something began or stopped
+   * waiting (round needsyou): an intent, its runs, its triage or its report, a planner
+   * question, a constraint, a goal's status — by anyone, on any screen, since the rail and
+   * the browser's tab show the number everywhere. A saved goal edit too, which leaves no
+   * record. An agent's question is no record either: {@link applyLiveFrame} says so.
+   */
+  #refreshNeedsYouFor(targetId: string, frame: LiveItem) {
+    const recorded =
+      frame.origin === "record" &&
+      (frame.goalStatus !== undefined ||
+        [
+          "intent.",
+          "run.",
+          "triage.",
+          "report.",
+          "plan.question.",
+          "constraint.",
+          "goal.",
+        ].some((part) => frame.kind.startsWith(part)));
+    if (recorded || this.#savedGoalEdit(frame)) this.#needsYouStale(targetId);
+  }
+
+  /** Debounced by {@link NEEDS_YOU_REFRESH_MS}, and only once the history has arrived. */
+  #needsYouStale(targetId: string) {
+    if (!this.liveCaughtUp || this.viewTargetId !== targetId) return;
+    if (this.#needsYouRefresh !== undefined) return;
+    this.#needsYouRefresh = this.countdown.after(NEEDS_YOU_REFRESH_MS, () => {
+      this.#needsYouRefresh = undefined;
+      // The target open now, for {@link #refreshAssetsFor}'s reason.
+      void this.needsYou.load(this.viewTargetId);
     });
   }
 
@@ -8707,7 +8818,6 @@ export class App {
     this.#clearGoals();
     this.drawerHidden = false;
     this.liveExpanded = false;
-    this.detailOpen = false;
     this.passwordVisible = false;
     this.viewTargetId = "";
     this.counts = undefined;
@@ -8841,18 +8951,6 @@ export const scenarios: Scenario[] = [
     apply: (a) => {
       a.reset();
       a.previewTarget("acme-corp");
-    },
-  },
-  {
-    id: "target-detail",
-    group: "Level 2 shell",
-    label: "Detail panel open",
-    apply: (a) => {
-      a.reset();
-      a.previewTarget("acme-corp");
-      a.navItem = "findings";
-      a.detailRow = 0;
-      a.detailOpen = true;
     },
   },
   {

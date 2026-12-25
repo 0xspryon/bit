@@ -4,12 +4,14 @@
  * the agent's reason — with Approve once / Read-only instead / Deny for a message, and Stop
  * worker / Don't stop for a stop request, plus the operator's own words.
  *
- * Pure, and its own module, so the goal conversation's replay and the critical-action service
- * both build it without importing each other.
+ * Its own module, so the goal conversation's replay and the critical-action service both build
+ * it without importing each other.
  */
 import type { PendingQuestion, QuestionField } from "@bit/contracts";
+import { Effect } from "effect";
 
 import type { StoredCriticalAction } from "../persistence/goalSessionStore";
+import type { ObservationStore } from "../persistence/store";
 
 /** The one field's key: what an answer comes back under. */
 export const CRITICAL_FIELD_KEY = "critical_action";
@@ -109,6 +111,26 @@ export const workerWords = (input: {
     : input.attemptNumber !== null
       ? `the worker of attempt ${String(input.attemptNumber)}`
       : "the worker";
+
+/**
+ * The intent and the worker a critical action is about: what {@link workerWords} names. One
+ * read, for the dock, the replay and the Needs you page.
+ */
+export const criticalActionPlace = (
+  store: Pick<ObservationStore["Service"], "intent" | "attemptsForIntent">,
+  action: Pick<StoredCriticalAction, "intentId" | "attemptId">,
+) =>
+  Effect.gen(function* () {
+    const intent = yield* store.intent(action.intentId);
+    const attempts = yield* store.attemptsForIntent(action.intentId);
+    const at = attempts.findIndex((row) => row.id === action.attemptId);
+    const chainIndex = attempts[at]?.chain_index ?? null;
+    return {
+      intentQuestion: intent?.question ?? "",
+      workerNumber: chainIndex === null ? null : chainIndex + 1,
+      attemptNumber: at < 0 ? null : at + 1,
+    };
+  });
 
 export const criticalActionField = (input: {
   readonly action: StoredCriticalAction;

@@ -46,6 +46,7 @@ export * from "./goalReads";
 export * from "./plan";
 export * from "./plannerChannels";
 export * from "./goalAgent";
+export * from "./needsYou";
 export * from "./messageUpload";
 export * from "./event";
 export * from "./eventLog";
