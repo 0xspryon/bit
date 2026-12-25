@@ -114,6 +114,7 @@ import {
   ScopeKind,
   ScopeLabelState,
   assetIdentityOf,
+  traversalRefusalOf,
   describeScopeState,
   dimensionAddress,
   endsInNumberRefusal,
@@ -4558,6 +4559,8 @@ const makeStore = Effect.fnUntraced(function* () {
     input: RecordObservationInput,
     /** A triaged positive: a question whose about names no node never refuses it. */
     triaged = false,
+    /** A triaged positive whose verdict is in: a traversal in its assets does not refuse it. */
+    settling = false,
   ) {
     // The pairing rule (findings loop F1): an inconclusive outcome names its
     // reason, and no other outcome carries one. After the receipt, so a retry of
@@ -4593,7 +4596,10 @@ const makeStore = Effect.fnUntraced(function* () {
     );
     // The assets it names, reduced to identities before anything is written (goal
     // port G1): one that cannot be read refuses the whole call.
-    const assetLinks = yield* resolveObservationAssets(input.assets ?? []);
+    const assetLinks = yield* resolveObservationAssets(
+      input.assets ?? [],
+      settling,
+    );
     // What each dimension is about (encv), before anything is written and before a triage
     // run is spent: a member its links name, or a node that exists. A path on a host this
     // observation links may name a node its own write makes: that one is resolved after the
@@ -4630,20 +4636,38 @@ const makeStore = Effect.fnUntraced(function* () {
    * result. Transaction-local: the caller's transaction also writes the receipt, and, for a
    * triaged positive, the triage row's new state.
    *
-   * `triage` is what the result says of a positive's check (findings loop F4); absent for
+   * `verdict` is what the result says of a positive's check (findings loop F4); absent for
    * an observation that was not triaged.
    */
   const insertObservation = Effect.fnUntraced(function* (
     worker: Omit<AttemptCaller, "attemptFence" | "_tag">,
     input: RecordObservationInput,
     recordedAt: number,
-    triage?: RecordObservationResult["triage"],
+    verdict?: RecordObservationResult["triage"],
   ) {
     const { addressed, assetLinks } = yield* checkedObservation(
       { ...worker, _tag: "attempt", attemptFence: 0 },
       input,
-      triage !== undefined,
+      verdict !== undefined,
+      verdict !== undefined,
     );
+    // A traversal among the assets of a claim accepted before that was refused (round
+    // contexts1): the positive is kept, without that entry, and its receipt says so.
+    const leftOut = (input.assets ?? [])
+      .map((entry) => entry.url)
+      .filter((url) => traversalRefusalOf(url) !== undefined);
+    if (leftOut.length > 0)
+      yield* Effect.logWarning(
+        "a triaged positive listed a path traversal as an asset; it was recorded without that entry",
+        { targetId: worker.targetId, attemptId: worker.attemptId, leftOut },
+      );
+    const triage =
+      verdict === undefined || leftOut.length === 0
+        ? verdict
+        : {
+            ...verdict,
+            detail: `${verdict.detail} It is linked to no asset for ${leftOut.join(" and ")}: a path with a .. segment is a payload and not an endpoint. Do not send the observation again for this.`,
+          };
 
     // Allocated inside the transaction, so a sequence gap cannot outlive a rollback.
     const cursor = yield* bumpSequence(SEQUENCE_NAME).pipe(
@@ -6853,9 +6877,15 @@ const makeStore = Effect.fnUntraced(function* () {
    * One asset listed as a gRPC method and with an operation of another protocol is refused
    * (ST1 review 1, L1): a gRPC method is the whole endpoint. What is already recorded of an
    * asset is checked by {@link refuseContradictingOperations}, which reads the store.
+   *
+   * An entry whose path holds a traversal (`traversalRefusalOf`, round contexts1) is refused
+   * as well, before a triage run is spent. A claim that is `settling` was accepted already,
+   * before this rule for one a restart carried over: its verdict stands, so that entry alone
+   * is left out by the caller, and never made an endpoint.
    */
   const resolveObservationAssets = (
     entries: readonly ObservationAssetInput[],
+    settling = false,
   ): Effect.Effect<readonly ResolvedAssetLink[], MutationError> =>
     Effect.gen(function* () {
       const seen = new Map<
@@ -6885,6 +6915,14 @@ const makeStore = Effect.fnUntraced(function* () {
           return yield* new MutationError({
             reason: "invalid",
             detail: `assets[${String(index)}]: ${identity.detail}. Nothing was recorded: fix or drop that entry and send the observation again`,
+          });
+        }
+        const traversal = traversalRefusalOf(entry.url);
+        if (traversal !== undefined) {
+          if (settling) continue;
+          return yield* new MutationError({
+            reason: "invalid",
+            detail: `assets[${String(index)}]: ${traversal.detail}. Nothing was recorded: fix or drop that entry and send the observation again`,
           });
         }
         const operation = declaredOperation(entry.operation, identity);
@@ -7500,6 +7538,13 @@ const makeStore = Effect.fnUntraced(function* () {
               detail: identity.detail,
             });
           }
+          const traversal = traversalRefusalOf(input.url);
+          if (traversal !== undefined) {
+            return yield* new MutationError({
+              reason: "invalid",
+              detail: traversal.detail,
+            });
+          }
           // The operation it carries (surface tree ST1), reduced before anything is written.
           const operation = declaredOperation(input.operation, identity);
           if (operation !== undefined && isOperationRefusal(operation)) {
@@ -7782,6 +7827,13 @@ const makeStore = Effect.fnUntraced(function* () {
             return yield* new MutationError({
               reason: "invalid",
               detail: identity.detail,
+            });
+          }
+          const traversal = traversalRefusalOf(input.url);
+          if (traversal !== undefined) {
+            return yield* new MutationError({
+              reason: "invalid",
+              detail: traversal.detail,
             });
           }
 

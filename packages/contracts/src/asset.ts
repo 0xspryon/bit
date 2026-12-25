@@ -24,6 +24,7 @@ import { normaliseHost, ScopeState } from "./scope";
 import {
   ASSET_OPERATION_DESCRIPTION,
   AssetOperationInput,
+  TRAVERSAL_URL_RULE,
   resourceUriTemplateOf,
   type OperationProtocol,
   type SurfaceLevel,
@@ -66,8 +67,7 @@ const recordAssetInputFields = {
    * discovery record, so nothing about how it was found is lost to normalisation.
    */
   url: Schema.NonEmptyString.annotate({
-    description:
-      "The asset as you observed it, as an absolute URL, for example http://127.0.0.1:8080/login.",
+    description: `The asset as you observed it, as an absolute URL, for example http://127.0.0.1:8080/login. ${TRAVERSAL_URL_RULE}`,
   }),
   /** Required for `endpoint`, and must be absent for `host`. */
   // z.ai sends null as the word "null"; read back as the host marker (operator, 2026-11-27).
@@ -285,6 +285,60 @@ export const assetIdentityOf = (
     scheme,
     method,
     path,
+  };
+};
+
+/** One round of percent-decoding, of the ASCII range only: all a separator or a dot needs. */
+const decodedOnce = (text: string): string =>
+  text.replace(/%([0-7][0-9a-f])/giu, (_, hex: string) =>
+    String.fromCharCode(Number.parseInt(hex, 16)),
+  );
+
+/** A URL's text as `new URL()` reads it: no tab or newline anywhere, no blank at its end. */
+const urlText = (url: string): string => {
+  const text = url.replace(/[\t\n\r]/gu, "");
+  let end = text.length;
+  while (end > 0 && text.charCodeAt(end - 1) <= 0x20) end -= 1;
+  return text.slice(0, end);
+};
+
+/** Everything before a URL's path: its scheme, the slashes after it, and its authority. */
+const BEFORE_PATH = /^[^:/\\?#]*:[/\\]*[^/\\?#]*/u;
+
+/**
+ * A segment that is `..`: alone, with a path parameter (`..;x=1`), or cut off by an encoded
+ * `?` or `#`, which a backend that decodes it reads as the path's end.
+ */
+const TRAVERSAL_SEGMENT = /^\.\.(?:[;?#]|$)/u;
+
+/**
+ * Why a URL may not become an asset although it reads as one: its path climbs with a `..`
+ * segment. Undefined for every other URL.
+ *
+ * `new URL()` resolves such a segment, so `/api/users/../../admin/keys` would be recorded as
+ * `/admin/keys` on the public host, an endpoint nobody has seen there; the encoded forms it
+ * leaves alone would each become an endpoint of their own. So this reads the **raw text**:
+ * the path up to the first `?` or `#`, plain and percent-decoded once and twice, cut at `/`
+ * and `\`. A `..` inside a name (`/a..b`), in a query or in a fragment is no traversal.
+ *
+ * Asked wherever something an agent sends is reduced with {@link assetIdentityOf}, and not
+ * by that function itself: a claim that was accepted before this rule existed still settles
+ * (`resolveObservationAssets` in the store).
+ */
+export const traversalRefusalOf = (
+  url: string,
+): AssetIdentityRefusal | undefined => {
+  const path = urlText(url).replace(BEFORE_PATH, "").split(/[?#]/u)[0] ?? "";
+  // Decoding never undoes a `..`, so the twice-decoded text holds every spelling's.
+  if (
+    !decodedOnce(decodedOnce(path))
+      .split(/[/\\]/u)
+      .some((segment) => TRAVERSAL_SEGMENT.test(segment))
+  )
+    return undefined;
+  return {
+    _tag: "refused",
+    detail: `'${url}' has a .. segment in its path, which is a payload and not an endpoint; list the endpoint with an ordinary value in its place, and keep the payload in the case and in the request you cite`,
   };
 };
 

@@ -37,6 +37,7 @@ import { nullableWord, optionalNone, optionalNoneWord } from "./none";
 import {
   ASSET_MEMBERS_DESCRIPTION,
   ASSET_OPERATION_DESCRIPTION,
+  TRAVERSAL_URL_RULE,
   AssetOperationInput,
 } from "./surface";
 import {
@@ -348,8 +349,7 @@ export type ObservationAssetRelation = typeof ObservationAssetRelation.Type;
  */
 export const ObservationAssetInput = Schema.Struct({
   url: Schema.NonEmptyString.annotate({
-    description:
-      "The asset as an absolute URL, as you called it, for example http://127.0.0.1:8080/api/cart. Query and fragment are not part of its identity.",
+    description: `The asset as an absolute URL, as you called it, for example http://127.0.0.1:8080/api/cart. Query and fragment are not part of its identity. ${TRAVERSAL_URL_RULE}`,
   }),
   method: Schema.optionalKey(
     nullableWord(Schema.NonEmptyString, {
