@@ -63,6 +63,7 @@ import {
   type ImporterModelView,
   type ImporterSessionView,
   type IntentStatus,
+  type IntentRunOrder,
   type IntentView,
   type ModelPill,
   type AgentDefinitionView,
@@ -939,6 +940,11 @@ export class App {
       signOut: (reason: "expired") => {
         app.signOut(reason);
       },
+      // Plan automatically decides which Open intents have a place in line (round
+      // intentorder), and a save of it leaves no record a live frame could say it by.
+      goalSaved: (goalId: string) => {
+        if (app.openGoalId === goalId) void app.loadIntents(goalId);
+      },
     }))(this),
   );
   /** Where the New goal dialog's goal copies its settings from: the split button's choice. */
@@ -1655,6 +1661,8 @@ export class App {
    */
   intents = $state<IntentView[]>([]);
   intentsGoalId = $state("");
+  /** The order the open goal's waiting intents start in, while one is in force and shows. */
+  intentRunOrder = $state<IntentRunOrder | undefined>(undefined);
   intentsState = $state<GoalsState>("idle");
   /**
    * Whether the open goal's intents were read at least once. An intent's own page (A20) then
@@ -3204,6 +3212,7 @@ export class App {
   /** Puts every intent field back where a fresh goal leaves it. */
   #clearIntents() {
     this.intents = [];
+    this.intentRunOrder = undefined;
     this.intentsGoalId = "";
     this.goalGlanceView = undefined;
     this.intentShown = null;
@@ -5752,6 +5761,7 @@ export class App {
     if (targetId === "" || this.openGoalId !== goalId) return;
     if (this.intentsGoalId !== goalId) {
       this.intents = [];
+      this.intentRunOrder = undefined;
       this.intentsGoalId = goalId;
     }
     this.intentsState = "loading";
@@ -5782,6 +5792,7 @@ export class App {
       return;
     }
     this.intents = call.value.intents.map((intent) => ({ ...intent }));
+    this.intentRunOrder = call.value.runOrder;
     this.intentsState = "ready";
     this.intentsRead = true;
     // At a glance follows the list it summarises (slice 5b): the same derivation over it.
@@ -7831,6 +7842,8 @@ export class App {
       frame.kind !== "intent.abandoned" &&
       frame.kind !== "intent.rejected" &&
       frame.kind !== "intent.chain" &&
+      // The order the waiting ones start in (round intentorder): each one's place.
+      frame.kind !== "plan.order.set" &&
       // A positive's triage moved (findings loop F4): its attempt's records, its intent's
       // pending card and what holds the intent open are all read from the intents.
       !frame.kind.startsWith("triage.") &&
@@ -8114,6 +8127,9 @@ export class App {
       edited;
     if (!moved) return;
     void this.refreshGoal(this.openGoalId);
+    // Which Open intents start by themselves, and in what place, is the goal's status too
+    // (round intentorder): a paused goal has none.
+    void this.loadIntents(this.openGoalId);
     void this.loadPlannerChannels(this.openGoalId);
     // The briefing carries the title and how the goal ends (review 2, L1).
     if (edited) void this.loadGoalBriefing(this.openGoalId);
@@ -8205,7 +8221,11 @@ export class App {
       frame.kind !== "run.settled" &&
       frame.kind !== "intent.added" &&
       frame.kind !== "intent.abandoned" &&
-      frame.kind !== "intent.released"
+      frame.kind !== "intent.released" &&
+      // A round closed or withdrew one (round intentorder, review 1 L1).
+      frame.kind !== "intent.chain" &&
+      // The brief gives the run order (round intentorder).
+      frame.kind !== "plan.order.set"
     ) {
       return;
     }

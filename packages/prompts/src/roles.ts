@@ -133,6 +133,9 @@ export const ROLE_TOOLS = {
     // A side-quest for the operator (findings loop F8b): the main agent's alone.
     "propose_intent",
     "close_draft",
+    // What starts next, and taking back what need not start (round intentorder).
+    "set_intent_order",
+    "withdraw_intent",
     "record_round_disposition",
     "resolve_planner_note",
     "ask_operator",

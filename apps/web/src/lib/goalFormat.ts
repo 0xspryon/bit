@@ -1137,7 +1137,7 @@ export const notRunnableBecause = (
       ? "You declined it; Reopen it to run it."
       : "You rejected it; Reopen it to run it.";
   if (intent.status === "closed_by_planner")
-    return "The planner closed it, citing attempts that answer it; reopen it to run it.";
+    return "The planner closed it, giving its reason; reopen it to run it.";
   if (intent.status === "proposed")
     return "It waits for your approval before it can run.";
   // Run is offered only on a running goal, so a goal that has never started — paused until

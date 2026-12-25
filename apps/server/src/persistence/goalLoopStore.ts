@@ -22,9 +22,17 @@
  * the operator approved or reopened since is waiting to run again. Read from the intent's
  * own history: the last of its `intent.*` events that opened it or left it open decides.
  *
- * Every read here is one statement. The one write — a planner's stop — is one transaction
- * with its event, and does no harness work: the supervisor delivers the stop message first
- * and records only once it has.
+ * ## The run order (round intentorder)
+ *
+ * `dispatchableIntents` answers in the order a goal's waiting intents start: what its pause
+ * held, then the intents its planner's saved list names, in list order, then the rest oldest
+ * first. It is the one place that order is worked out: dispatch, the briefing, the planner's
+ * and the goal agent's `list_intents` and the operator's screens all read it here.
+ *
+ * Every read here is one statement. A planner's stop is one transaction with its event, and
+ * does no harness work: the supervisor delivers the stop message first and records only once
+ * it has. The saved list itself is written beside `closeDraft` in `store.ts`
+ * (`setIntentOrder`), with a round's authority and its receipt.
  */
 import { Clock, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
@@ -164,6 +172,64 @@ export class PlannerStopRefused extends Schema.TaggedError<PlannerStopRefused>()
   }
 }
 
+/** An open intent the loop would start, at its place in its goal's run order. */
+export interface WaitingIntent {
+  readonly intentId: string;
+  readonly createdAt: number;
+  /**
+   * The turn it stands for under the target's shared cap: its age, or the turn it got in a
+   * swap with another intent of its goal (`intents.turn_at`).
+   */
+  readonly turnAt: number;
+  /** Where it resumes from, for one its goal's pause held. */
+  readonly resume: PauseHeld | undefined;
+}
+
+/** The list a goal's planner saved last, less what no longer waits. */
+export interface StoredIntentOrder {
+  /** The listed ids still waiting to start or for the operator's approval, in list order. */
+  readonly intentIds: readonly string[];
+  /** The ones among them that are proposed: each takes its place once approved. */
+  readonly awaitingApproval: readonly string[];
+  readonly reason: string;
+  readonly roundId: string;
+  /** The round's number among its goal's rounds. */
+  readonly roundNumber: number;
+  readonly savedAt: number;
+}
+
+const IdList = Schema.fromJsonString(Schema.Array(Schema.String));
+
+/** A saved list's ids; a list that does not parse orders nothing. */
+const orderedIds = (stored: string | null | undefined): readonly string[] => {
+  if (stored === null || stored === undefined) return [];
+  const decoded = Schema.decodeUnknownOption(IdList)(stored);
+  return decoded._tag === "Some" ? decoded.value : [];
+};
+
+/**
+ * One goal's waiting intents in the order they start: what the pause held, then the listed
+ * ones in list order, then the rest. `waiting` is oldest first, which is the order within
+ * the first and the last group.
+ */
+export const inRunOrder = (
+  waiting: readonly WaitingIntent[],
+  listed: readonly string[],
+): readonly WaitingIntent[] => {
+  const place = new Map(listed.map((intentId, at) => [intentId, at]));
+  const held = waiting.filter((each) => each.resume !== undefined);
+  const fresh = waiting.filter((each) => each.resume === undefined);
+  return [
+    ...held,
+    ...fresh
+      .filter((each) => place.has(each.intentId))
+      .sort(
+        (a, b) => (place.get(a.intentId) ?? 0) - (place.get(b.intentId) ?? 0),
+      ),
+    ...fresh.filter((each) => !place.has(each.intentId)),
+  ];
+};
+
 /** What is in flight under one goal. */
 export interface GoalWorkInFlight {
   /** Intents whose chain holds them: an attempt running, or a handoff being written. */
@@ -298,8 +364,9 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
   const NOT_PARKED = sql.literal(`NOT ${INTENT_WORKER_PARKED_SQL}`);
 
   /**
-   * The open intents of a goal the loop may start, oldest first: open, and not left open
-   * by their own chain since they were last added, approved or reopened.
+   * The open intents of a goal the loop may start, in the order it starts them
+   * ({@link inRunOrder}): open, and not left open by their own chain since they were last
+   * added, approved or reopened.
    */
   const dispatchableIntents = Effect.fn("ObservationStore.dispatchableIntents")(
     function* (goalId: string) {
@@ -307,10 +374,16 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
         sql<{
           id: string;
           created_at: number;
+          turn_at: number | null;
           last_kind: string | null;
           last_payload: string | null;
-        }>`SELECT id, created_at, last_kind, last_payload FROM (
+          listed: string | null;
+        }>`SELECT id, created_at, turn_at, last_kind, last_payload,
+            (SELECT intent_ids FROM intent_orders
+              WHERE goal_id = ${goalId}) AS listed
+          FROM (
             SELECT intents.id AS id, intents.created_at AS created_at,
+              intents.turn_at AS turn_at,
               (SELECT events.kind FROM events
                 WHERE events.subject_id = intents.id
                   AND events.kind IN ${sql.in(LEAVE_KINDS)}
@@ -326,16 +399,91 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
                 'intent.chain.no_result', ${TRIAGE_HOLD_KIND})
           ORDER BY created_at, id`,
       );
-      return rows.map((row) => ({
-        intentId: row.id,
-        createdAt: Number(row.created_at),
-        resume:
-          row.last_kind === "intent.chain.wound_down"
-            ? pauseHeldOf(row.last_payload)
-            : undefined,
-      }));
+      return inRunOrder(
+        rows.map((row) => ({
+          intentId: row.id,
+          createdAt: Number(row.created_at),
+          turnAt: Number(row.turn_at ?? row.created_at),
+          resume:
+            row.last_kind === "intent.chain.wound_down"
+              ? pauseHeldOf(row.last_payload)
+              : undefined,
+        })),
+        orderedIds(rows[0]?.listed),
+      );
     },
   );
+
+  /**
+   * A goal's waiting intents in the order they start, and the order its planner set for
+   * them: `undefined` when none is saved, or none it lists waits or is proposed any more.
+   */
+  const runOrder = Effect.fn("ObservationStore.runOrder")(function* (
+    goalId: string,
+  ) {
+    const waiting = yield* dispatchableIntents(goalId);
+    const rows = yield* query(
+      sql<{
+        intent_ids: string;
+        reason: string;
+        round_id: string;
+        round_number: number;
+        saved_at: number;
+      }>`SELECT intent_orders.intent_ids AS intent_ids,
+            intent_orders.reason AS reason, intent_orders.round_id AS round_id,
+            intent_orders.saved_at AS saved_at,
+            (SELECT COUNT(*) FROM planner_rounds AS earlier
+              WHERE earlier.goal_id = own.goal_id
+                AND (earlier.started_at < own.started_at
+                  OR (earlier.started_at = own.started_at
+                    AND earlier.id <= own.id))) AS round_number
+          FROM intent_orders INNER JOIN planner_rounds AS own
+            ON own.id = intent_orders.round_id
+          WHERE intent_orders.goal_id = ${goalId}`,
+    );
+    const row = rows[0];
+    if (row === undefined) return { waiting, order: undefined };
+    const proposed = new Set(
+      (yield* query(
+        sql<{
+          id: string;
+        }>`SELECT id FROM intents WHERE goal_id = ${goalId} AND status = 'proposed'`,
+      )).map((each) => each.id),
+    );
+    const starts = new Set(waiting.map((each) => each.intentId));
+    const intentIds = orderedIds(row.intent_ids).filter(
+      (intentId) => starts.has(intentId) || proposed.has(intentId),
+    );
+    const order: StoredIntentOrder | undefined =
+      intentIds.length === 0
+        ? undefined
+        : {
+            intentIds,
+            awaitingApproval: intentIds.filter((id) => proposed.has(id)),
+            reason: row.reason,
+            roundId: row.round_id,
+            roundNumber: Number(row.round_number),
+            savedAt: Number(row.saved_at),
+          };
+    return { waiting, order };
+  });
+
+  /**
+   * Two intents of a goal swap turns (`intents.turn_at`): the one that started takes the turn
+   * it used, and the one that turn stood for takes the started one's (round intentorder). Both
+   * or neither: the started one may come back to the line, given back by a pause or a restart.
+   */
+  const swapTurns = Effect.fn("ObservationStore.swapTurns")(function* (
+    started: { readonly intentId: string; readonly turnAt: number },
+    waits: { readonly intentId: string; readonly turnAt: number },
+  ) {
+    yield* query(
+      sql`UPDATE intents
+          SET turn_at = CASE id WHEN ${started.intentId} THEN ${started.turnAt}
+                                ELSE ${waits.turnAt} END
+          WHERE id IN (${started.intentId}, ${waits.intentId})`,
+    );
+  });
 
   /**
    * Where an open intent the pause held resumes from (slice 6d): the attempt and the chain
@@ -864,6 +1012,8 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
     saveTargetRunLimit,
     claimedIntents,
     dispatchableIntents,
+    runOrder,
+    swapTurns,
     pauseHeld,
     workInFlight,
     runningGoals,

@@ -47,21 +47,21 @@ How this goal ends:
 
 ## Intents already under this goal (3)
 
-- [open] int-list — nothing is working it; the operator may run it
+- [open, runs_next: 1] int-list — nothing is working it; the operator may run it
   Does the invoice list honour ?account=?
   nodes: shop.test:8080
 
-- [open] int-export — nothing is working it; the operator may run it
+- [open, runs_next: 2] int-export — nothing is working it; the operator may run it
   Does the export honour ?account=?
 
-- [open] int-paging — nothing is working it; the operator may run it
+- [open, runs_next: 3] int-paging — nothing is working it; the operator may run it
   Does paging past page 3 leak rows?
 
 ## Finding intents (6)
 
 Each is a claim checked against markers declared up front; read_intent(intent_id) gives its markers, its workers' results and its observations.
 
-- int-f-open · open — GET /invoices/{id} returns any invoice whose id is sent. · built on int-list
+- int-f-open · open, runs_next: 4 — GET /invoices/{id} returns any invoice whose id is sent. · built on int-list
 - int-f-absent · not confirmed · markers absent · 2 workers — PATCH /invoices/{id} edits another account's draft. · built on int-list, int-export
 - int-f-inconclusive · inconclusive · rate-limited · 1 worker — DELETE /exports/{id} removes another account's export. · built on int-export
 - int-f-confirmed · confirmed — The X-Account header overrides the token on /reports/summary. · confirmed by obs_000007_att-int-f-confirmed-1 → F-1, report behind; F-2, withdrawn by the operator · built on int-list
@@ -74,7 +74,7 @@ Each is a claim checked against markers declared up front; read_intent(intent_id
 
 Each is one statement about the target a worker checked; read_intent(intent_id) gives the check. A confirmed statement is told to no agent by itself: only the operator writes a fact.
 
-- int-c-open · open — The host answers 429 above 20 requests a second.
+- int-c-open · open, runs_next: 5 — The host answers 429 above 20 requests a second.
 - int-c-confirmed · confirmed — Invoice totals are stored in cents.
 - int-c-not · checked: not confirmed · 1 worker — The rate limit is counted per bearer token, not per address.
 

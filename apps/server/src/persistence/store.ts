@@ -210,6 +210,7 @@ import { INTENT_WORKER_PARKED_SQL } from "./parked";
 import { BIT_WORKER_SKILLS } from "../skills/catalogue";
 import { makeReportOperations, type ReportOperations } from "./reportStore";
 import {
+  TRIAGE_HOLD_KIND,
   makeTriageOperations,
   type StoredTriage,
   type TriageOperations,
@@ -233,6 +234,8 @@ import {
   type WorkerChainOperations,
 } from "./workerChainStore";
 import {
+  CHAIN_LEFT_OPEN_KINDS,
+  LEAVE_KINDS,
   isInFlight,
   makeGoalLoopOperations,
   type GoalLoopOperations,
@@ -1672,6 +1675,51 @@ export interface CloseDraftInput {
   readonly attemptIds: readonly string[];
   readonly conditions: string;
   readonly reason: string;
+}
+
+/** What saving a goal's run order needs (round intentorder): the whole list, first to start first. */
+export interface SetIntentOrderInput {
+  readonly operationId: string;
+  readonly intentIds: readonly string[];
+  /** One reason for the list. */
+  readonly reason: string;
+}
+
+/** What a saved run order came to, read in the transaction that saved it. */
+export interface SetIntentOrderResult {
+  /** Every waiting intent of the goal in the order they start, the unlisted ones included. */
+  readonly runOrder: readonly {
+    readonly intentId: string;
+    readonly listed: boolean;
+  }[];
+  /** Listed ones the operator has not approved yet: each takes its place once approved. */
+  readonly awaitingApproval: readonly string[];
+  /** Listed ones that do not wait to start: left out of the saved list, each with why. */
+  readonly skipped: readonly {
+    readonly intentId: string;
+    readonly why: string;
+  }[];
+  readonly replayed: boolean;
+}
+
+/** {@link SetIntentOrderResult} as its receipt stores it. */
+const SetIntentOrderReceipt = Schema.Struct({
+  runOrder: Schema.Array(
+    Schema.Struct({ intentId: Schema.String, listed: Schema.Boolean }),
+  ),
+  awaitingApproval: Schema.Array(Schema.String),
+  skipped: Schema.Array(
+    Schema.Struct({ intentId: Schema.String, why: Schema.String }),
+  ),
+});
+
+/** What withdrawing a waiting intent needs (round intentorder). */
+export interface WithdrawIntentInput {
+  readonly operationId: string;
+  readonly intentId: string;
+  readonly reason: string;
+  /** The attempts whose results answer it or make it pointless; may be empty. */
+  readonly attemptIds: readonly string[];
 }
 
 /** A round's identity plus the write-authority epoch a credential must carry. */
@@ -8624,6 +8672,29 @@ const makeStore = Effect.fnUntraced(function* () {
       Effect.mapError(asDatabaseError("transaction")),
     );
 
+  /** Refuses a closing citation that is not an attempt under the round's goal. */
+  const citedUnderGoal = Effect.fnUntraced(function* (
+    planner: RoundCaller,
+    attemptIds: readonly string[],
+    answered: string,
+  ) {
+    for (const attemptId of attemptIds) {
+      const found = yield* sql<{
+        goal_id: string;
+      }>`SELECT intents.goal_id AS goal_id
+          FROM attempts INNER JOIN intents ON intents.id = attempts.intent_id
+         WHERE attempts.id = ${attemptId}`.pipe(
+        Effect.mapError(asDatabaseError("transaction")),
+      );
+      if (found[0]?.goal_id !== planner.goalId) {
+        return yield* new ChainWriteRefused({
+          reason: "citation",
+          detail: `'${attemptId}' is not an attempt under this goal; cite the attempts whose observations answer ${answered}`,
+        });
+      }
+    }
+  });
+
   const closeDraft = Effect.fn("ObservationStore.closeDraft")(function* (
     caller: CallerContext,
     input: CloseDraftInput,
@@ -8668,21 +8739,7 @@ const makeStore = Effect.fnUntraced(function* () {
                 "closing a draft cites the attempts already in the graph that answer it; name at least one attempt id (list_intents and list_observations show them)",
             });
           }
-          for (const attemptId of input.attemptIds) {
-            const found = yield* sql<{
-              goal_id: string;
-            }>`SELECT intents.goal_id AS goal_id
-                FROM attempts INNER JOIN intents ON intents.id = attempts.intent_id
-               WHERE attempts.id = ${attemptId}`.pipe(
-              Effect.mapError(asDatabaseError("transaction")),
-            );
-            if (found[0]?.goal_id !== planner.goalId) {
-              return yield* new ChainWriteRefused({
-                reason: "citation",
-                detail: `'${attemptId}' is not an attempt under this goal; cite the attempts whose observations answer the draft`,
-              });
-            }
-          }
+          yield* citedUnderGoal(planner, input.attemptIds, "the draft");
           const now = yield* Clock.currentTimeMillis;
           const closure: IntentClosure = {
             roundId: planner.roundId,
@@ -8755,6 +8812,361 @@ const makeStore = Effect.fnUntraced(function* () {
       );
   });
 
+  /**
+   * What a round's order or withdrawal has to know about one intent (round intentorder):
+   * whose it is, where it stands, and whether the operator put it there.
+   */
+  const intentStanding = Effect.fnUntraced(function* (intentId: string) {
+    const rows = yield* sql<{
+      goal_id: string;
+      target_id: string;
+      status: string;
+      claimed_by_attempt_id: string | null;
+      question: string;
+      promotion: string | null;
+      last_kind: string | null;
+      operator_moved: number;
+    }>`SELECT goal_id, target_id, status, claimed_by_attempt_id, question, promotion,
+          (SELECT events.kind FROM events
+            WHERE events.subject_id = intents.id
+              AND events.kind IN ${sql.in(LEAVE_KINDS)}
+            ORDER BY events.sequence DESC LIMIT 1) AS last_kind,
+          EXISTS (SELECT 1 FROM events
+            WHERE events.subject_id = intents.id
+              AND events.kind IN ('intent.approved', 'intent.reopened'))
+            AS operator_moved
+        FROM intents WHERE id = ${intentId}`.pipe(
+      Effect.mapError(asDatabaseError("transaction")),
+    );
+    return rows[0];
+  });
+
+  /**
+   * Why an intent does not wait to start, in words both `set_intent_order`'s skipped list
+   * and `withdraw_intent`'s refusal use; `undefined` when it does wait. A `proposed` one is
+   * the caller's to tell apart: a list may name it, a withdrawal may not.
+   */
+  const whyNotWaiting = (standing: {
+    readonly status: string;
+    readonly claimed_by_attempt_id: string | null;
+    readonly last_kind: string | null;
+  }): string | undefined => {
+    if (standing.status === "claimed")
+      return `it already started: attempt ${standing.claimed_by_attempt_id ?? "(unrecorded)"} holds it`;
+    if (standing.status.startsWith("completed_"))
+      return `it already ended ${standing.status}`;
+    if (standing.status === "rejected") return "the operator rejected it";
+    if (standing.status === "closed_by_planner")
+      return "a planner round already closed it";
+    if (standing.status !== "open") return `its status is ${standing.status}`;
+    if (standing.last_kind === TRIAGE_HOLD_KIND)
+      return "a positive recorded under it waits for triage, which decides what becomes of it";
+    if (CHAIN_LEFT_OPEN_KINDS.some((kind) => kind === standing.last_kind))
+      return "its workers ended without an outcome, and it waits for the operator to resume it";
+    return undefined;
+  };
+
+  /** Refuses a write about a goal's waiting work once the goal has ended. */
+  const goalStillOpen = Effect.fnUntraced(function* (
+    planner: RoundCaller,
+    write: string,
+  ) {
+    const goal = yield* goalAuthorityRow(planner.goalId).pipe(
+      Effect.mapError(lift("goals", planner.goalId)),
+    );
+    if (Option.isSome(goal) && !goalIsOpen(goal.value.status))
+      return yield* new RoundIntentRefused({
+        reason: "goal_ended",
+        roundId: planner.roundId,
+        duplicateOf: null,
+        detail: `goal ${planner.goalId} is ${goal.value.status}: nothing starts under it any more, so there is nothing to ${write}. Nothing was recorded; you can still record your disposition`,
+      });
+  });
+
+  const setIntentOrder = Effect.fn("ObservationStore.setIntentOrder")(
+    function* (caller: CallerContext, input: SetIntentOrderInput) {
+      const planner = yield* roundCallerOrFail(
+        caller,
+        "order a goal's intents",
+      );
+      const key = `${planner.callerScope}:set_intent_order:${input.operationId}`;
+      const requestHash = hashRequest(planner, input);
+      return yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const existing = yield* findReceipt(key).pipe(
+              Effect.mapError(lift("command_receipts", key)),
+            );
+            if (Option.isSome(existing)) {
+              if (existing.value.request_hash !== requestHash) {
+                return yield* new MutationError({
+                  reason: "conflict",
+                  detail: `operation ${input.operationId} was already used with different input; use a new operation_id for a new order`,
+                });
+              }
+              const stored = yield* Schema.decodeUnknownEffect(
+                Schema.fromJsonString(SetIntentOrderReceipt),
+              )(existing.value.result).pipe(
+                Effect.mapError(lift("command_receipts", key)),
+              );
+              return {
+                ...stored,
+                replayed: true,
+              } satisfies SetIntentOrderResult;
+            }
+            yield* checkRoundAuthority(planner);
+            yield* goalStillOpen(planner, "order");
+
+            const standings = new Map<
+              string,
+              Effect.Success<ReturnType<typeof intentStanding>>
+            >();
+            for (const intentId of new Set(input.intentIds))
+              standings.set(intentId, yield* intentStanding(intentId));
+            // Another goal's intent reads as an unknown one: a planner is told nothing about
+            // work that is not its goal's.
+            const unknown = [...standings].flatMap(([intentId, standing]) =>
+              standing === undefined ||
+              standing.goal_id !== planner.goalId ||
+              standing.target_id !== planner.targetId
+                ? [intentId]
+                : [],
+            );
+            const twice = [
+              ...new Set(
+                input.intentIds.filter(
+                  (intentId, at) => input.intentIds.indexOf(intentId) !== at,
+                ),
+              ),
+            ];
+            if (unknown.length > 0 || twice.length > 0) {
+              const quoted = (ids: readonly string[]) =>
+                ids.map((intentId) => `'${intentId}'`).join(", ");
+              return yield* new ChainWriteRefused({
+                reason: unknown.length > 0 ? "unknown_intent" : "invalid",
+                detail: [
+                  ...(unknown.length === 0
+                    ? []
+                    : [
+                        `intent_ids names ${quoted(unknown)}, no intent of this goal (list_intents gives the ids)`,
+                      ]),
+                  ...(twice.length === 0
+                    ? []
+                    : [`intent_ids lists ${quoted(twice)} more than once`]),
+                  "nothing was saved and the last order stands",
+                ].join("; "),
+              });
+            }
+
+            const skipped: { intentId: string; why: string }[] = [];
+            const awaitingApproval: string[] = [];
+            const saved: string[] = [];
+            for (const [intentId, standing] of standings) {
+              if (standing === undefined) continue;
+              if (standing.status === "proposed") {
+                awaitingApproval.push(intentId);
+                saved.push(intentId);
+                continue;
+              }
+              const why = whyNotWaiting(standing);
+              if (why === undefined) saved.push(intentId);
+              else skipped.push({ intentId, why });
+            }
+
+            const now = yield* Clock.currentTimeMillis;
+            // The goal's latest list wins whole. One that names nothing is no list at all.
+            yield* (
+              saved.length === 0
+                ? sql`DELETE FROM intent_orders WHERE goal_id = ${planner.goalId}`
+                : sql`INSERT INTO intent_orders (goal_id, intent_ids, reason, round_id, saved_at)
+                    VALUES (${planner.goalId}, ${JSON.stringify(saved)}, ${input.reason},
+                            ${planner.roundId}, ${now})
+                    ON CONFLICT (goal_id) DO UPDATE SET
+                      intent_ids = excluded.intent_ids, reason = excluded.reason,
+                      round_id = excluded.round_id, saved_at = excluded.saved_at`
+            ).pipe(Effect.mapError(asDatabaseError("transaction")));
+            const listed = new Set(saved);
+            const result = {
+              runOrder: (yield* goalLoopOperations.dispatchableIntents(
+                planner.goalId,
+              )).map(({ intentId }) => ({
+                intentId,
+                listed: listed.has(intentId),
+              })),
+              awaitingApproval,
+              skipped,
+            };
+            yield* sql`INSERT INTO command_receipts (
+                  key, caller_scope, operation, operation_id, request_hash, result,
+                  created_at
+                ) VALUES (
+                  ${key}, ${planner.callerScope}, 'set_intent_order', ${input.operationId},
+                  ${requestHash}, ${JSON.stringify(result)}, ${now}
+                )`.pipe(Effect.mapError(asDatabaseError("transaction")));
+            yield* appendEvent({
+              kind: "plan.order.set",
+              targetId: planner.targetId,
+              callerScope: planner.callerScope,
+              intentId: null,
+              attemptId: null,
+              operation: "set_intent_order",
+              operationId: input.operationId,
+              subjectId: planner.goalId,
+              payload: {
+                goalId: planner.goalId,
+                roundId: planner.roundId,
+                intentIds: saved,
+                reason: input.reason,
+              },
+              recordedAt: now,
+            });
+            return {
+              ...result,
+              replayed: false,
+            } satisfies SetIntentOrderResult;
+          }),
+        )
+        .pipe(
+          Effect.mapError((error) =>
+            error._tag === "SqlError"
+              ? asDatabaseError("transaction")(error)
+              : error,
+          ),
+        );
+    },
+  );
+
+  const withdrawIntent = Effect.fn("ObservationStore.withdrawIntent")(
+    function* (caller: CallerContext, input: WithdrawIntentInput) {
+      const planner = yield* roundCallerOrFail(caller, "withdraw an intent");
+      const key = `${planner.callerScope}:withdraw_intent:${input.operationId}`;
+      const requestHash = hashRequest(planner, input);
+      const { intentId } = input;
+      return yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const existing = yield* findReceipt(key).pipe(
+              Effect.mapError(lift("command_receipts", key)),
+            );
+            if (Option.isSome(existing)) {
+              if (existing.value.request_hash !== requestHash) {
+                return yield* new MutationError({
+                  reason: "conflict",
+                  detail: `operation ${input.operationId} was already used with different input; use a new operation_id for another withdrawal`,
+                });
+              }
+              return { intentId, replayed: true };
+            }
+            yield* checkRoundAuthority(planner);
+            yield* goalStillOpen(planner, "withdraw");
+            const standing = yield* intentStanding(intentId);
+            if (
+              standing === undefined ||
+              standing.goal_id !== planner.goalId ||
+              standing.target_id !== planner.targetId
+            )
+              return yield* new ChainWriteRefused({
+                reason: "unknown_intent",
+                detail: `'${intentId}' is no intent of this goal (list_intents gives the ids). Nothing was withdrawn`,
+              });
+            const notWaiting = (why: string, instead: string) =>
+              new ChainWriteRefused({
+                reason: "not_waiting",
+                detail: `intent ${intentId} was not withdrawn: ${why}. ${instead}`,
+              });
+            if (standing.status === "proposed")
+              return yield* notWaiting(
+                "it is proposed, and whether it runs is the operator's decision",
+                "Leave it to them; you may still give it a place with set_intent_order, which it takes once approved",
+              );
+            const why = whyNotWaiting(standing);
+            if (why !== undefined)
+              return yield* notWaiting(
+                why,
+                standing.status === "claimed"
+                  ? "Only an intent that has not started can be withdrawn. Stopping a running worker is the butler's decision, in a round's first stage; otherwise leave it, and its result reaches a later round"
+                  : standing.status === "open"
+                    ? "Leave it as it is: nothing starts it meanwhile"
+                    : "There is nothing left to withdraw",
+              );
+            if (standing.last_kind === "intent.chain.wound_down")
+              return yield* notWaiting(
+                "a worker began it before the goal was paused, and bit resumes that work first",
+                "Leave it, and its result reaches a later round",
+              );
+            // No promotion: no planner round decided on it — the operator added it, in the
+            // app or through the goal's own chat (what the intents page says "You" for).
+            if (standing.promotion === null || standing.operator_moved === 1)
+              return yield* new ChainWriteRefused({
+                reason: "operators_intent",
+                detail: `intent ${intentId} was not withdrawn: the operator ${standing.promotion === null ? "added" : "approved or reopened"} it, so withdrawing it is not a planner's decision. If it should run after the others, put it last with set_intent_order`,
+              });
+            yield* citedUnderGoal(
+              planner,
+              input.attemptIds,
+              "this intent or make it pointless",
+            );
+            const now = yield* Clock.currentTimeMillis;
+            const closure: IntentClosure = {
+              roundId: planner.roundId,
+              attemptIds: input.attemptIds,
+              conditions: "",
+              reason: input.reason,
+              closedAt: now,
+            };
+            // Conditional on `open`, as a claim's own update is: whichever of the two is
+            // written first, the other finds the intent no longer open.
+            const taken = yield* sql<{ id: string }>`UPDATE intents
+                SET status = 'closed_by_planner', closure = ${JSON.stringify(closure)}
+                WHERE id = ${intentId} AND status = 'open'
+                RETURNING id`.pipe(
+              Effect.mapError(asDatabaseError("transaction")),
+            );
+            if (taken.length === 0)
+              return yield* notWaiting(
+                "it started while this was written",
+                "Leave it, and its result reaches a later round",
+              );
+            yield* sql`INSERT INTO command_receipts (
+                  key, caller_scope, operation, operation_id, request_hash, result,
+                  created_at
+                ) VALUES (
+                  ${key}, ${planner.callerScope}, 'withdraw_intent', ${input.operationId},
+                  ${requestHash}, ${JSON.stringify({ intentId })}, ${now}
+                )`.pipe(Effect.mapError(asDatabaseError("transaction")));
+            yield* appendEvent({
+              kind: "intent.closed_by_planner",
+              targetId: planner.targetId,
+              callerScope: planner.callerScope,
+              intentId: null,
+              attemptId: null,
+              operation: "withdraw_intent",
+              operationId: input.operationId,
+              subjectId: intentId,
+              payload: {
+                intentId,
+                goalId: planner.goalId,
+                roundId: planner.roundId,
+                withdrawn: true,
+                question: standing.question,
+                attemptIds: input.attemptIds,
+                reason: input.reason,
+              },
+              recordedAt: now,
+            });
+            return { intentId, replayed: false };
+          }),
+        )
+        .pipe(
+          Effect.mapError((error) =>
+            error._tag === "SqlError"
+              ? asDatabaseError("transaction")(error)
+              : error,
+          ),
+        );
+    },
+  );
+
   /** The operator's two moves on an intent the planner decided about: reopen and approve. */
   const operatorIntentMove = (
     host: HostContext,
@@ -8796,7 +9208,7 @@ const makeStore = Effect.fnUntraced(function* () {
           // and the attempt rows); the live columns are cleared so it reads as open.
           yield* sql`UPDATE intents
               SET status = 'open', rejection = NULL, completed_at = NULL,
-                  chain_next = NULL
+                  chain_next = NULL, turn_at = NULL
               WHERE id = ${intentId} AND status = ${found.status}`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
           );
@@ -10161,7 +10573,9 @@ const makeStore = Effect.fnUntraced(function* () {
                   ? "it was rejected, and a rejected intent is not run until it is reopened"
                   : found.status === "proposed"
                     ? "it is only proposed, and a proposal is not run until it is approved"
-                    : `its status is ${found.status}`;
+                    : found.status === "closed_by_planner"
+                      ? "a planner round closed it; Reopen it to run it"
+                      : `its status is ${found.status}`;
         return yield* new ClaimRefused({
           reason: "not_open",
           intentId,
@@ -11356,7 +11770,9 @@ const makeStore = Effect.fnUntraced(function* () {
    * reaches zero and no addressing observation landed, the question is open again
    * (DECISIONS.md §17). An intent with no attempt at all reports `attempts_total = 0`,
    * and the caller reads that as "nothing has been dispatched yet" rather than as
-   * "everything finished" — see `scheduleOf` in the briefing.
+   * "everything finished" — see `scheduleOf` in the briefing. One a planner round withdrew
+   * before any attempt (round intentorder) is left out: it will not be dispatched, and
+   * listed here it would hold its question as taken on for ever.
    */
   const selectSchedulesForIntent = SqlSchema.findAll({
     Request: Schema.String,
@@ -11383,6 +11799,7 @@ const makeStore = Effect.fnUntraced(function* () {
           LEFT JOIN attempts ON attempts.intent_id = declaring.id
           WHERE raising.intent_id = ${intentId}
           GROUP BY declaring.id, declaring.addresses_dimension, declaring.question
+          HAVING NOT (declaring.status = 'closed_by_planner' AND COUNT(attempts.id) = 0)
           ORDER BY declaring.created_at, declaring.id`,
   });
 
@@ -12155,6 +12572,7 @@ const makeStore = Effect.fnUntraced(function* () {
           LEFT JOIN attempts ON attempts.intent_id = declaring.id
           WHERE raisingIntent.goal_id = ${goalId}
           GROUP BY declaring.id, declaring.addresses_dimension, declaring.question
+          HAVING NOT (declaring.status = 'closed_by_planner' AND COUNT(attempts.id) = 0)
           ORDER BY declaring.created_at, declaring.id`,
   });
 
@@ -16640,6 +17058,8 @@ const makeStore = Effect.fnUntraced(function* () {
     ...compactionOperations,
     ...goalSessionOperations,
     closeDraft,
+    setIntentOrder,
+    withdrawIntent,
     reopenIntent,
     approveIntent,
     counts,
@@ -16960,6 +17380,40 @@ export class ObservationStore extends Context.Service<
       ) => Effect.Effect<
         { readonly intentId: string; readonly replayed: boolean },
         MutationError | ChainWriteRefused | DatabaseError | StoredRowError
+      >;
+      /**
+       * Saves the order a goal's waiting intents start in, as the main agent (round
+       * intentorder): the whole list, replacing the last one; an empty list clears it.
+       * Refuses ids that are no intent of the goal and ids listed twice; skips, and says so,
+       * one that no longer waits. Receipt-keyed on the operation id.
+       */
+      readonly setIntentOrder: (
+        caller: CallerContext,
+        input: SetIntentOrderInput,
+      ) => Effect.Effect<
+        SetIntentOrderResult,
+        | MutationError
+        | ChainWriteRefused
+        | RoundIntentRefused
+        | DatabaseError
+        | StoredRowError
+      >;
+      /**
+       * Withdraws an open intent that waits to start, as the main agent (round intentorder):
+       * it becomes `closed_by_planner` with the reason. One transaction that either finds it
+       * open or refuses, so an intent is started or withdrawn, never both; the operator can
+       * reopen it. Receipt-keyed on the operation id.
+       */
+      readonly withdrawIntent: (
+        caller: CallerContext,
+        input: WithdrawIntentInput,
+      ) => Effect.Effect<
+        { readonly intentId: string; readonly replayed: boolean },
+        | MutationError
+        | ChainWriteRefused
+        | RoundIntentRefused
+        | DatabaseError
+        | StoredRowError
       >;
       /** Reopens an intent the planner closed, as the operator: it becomes `open`. */
       readonly reopenIntent: (

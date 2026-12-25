@@ -288,6 +288,11 @@ export const LIVE_ITEM_KINDS = [
   "plan.note.sent",
   "plan.note.resolved",
   /**
+   * The order a goal's waiting intents start in was set (round intentorder). A reader that
+   * shows the goal's intents re-reads them: each one's place comes from the server.
+   */
+  "plan.order.set",
+  /**
    * A target's facts moved (findings loop F2; F2 review 1, L1): the operator wrote, edited
    * or retired one. One item per Event-log entry of that kind, in words. A reader that
    * shows the Facts page re-reads the facts when one arrives. What agents saved and the

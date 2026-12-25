@@ -169,6 +169,27 @@ describe("the detail chips", () => {
     expect(
       chipsOf("observation.triage.started", { citedRequests: 1 }, none),
     ).toEqual(["1 cited request"]);
+    // Round intentorder: the order's size and why, a cleared one, and a withdrawal.
+    expect(
+      chipsOf(
+        "plan.order.set",
+        { intentIds: ["i-1", "i-2"], reason: "The admin route first." },
+        none,
+      ),
+    ).toEqual(["2 intents", "The admin route first."]);
+    expect(
+      chipsOf("plan.order.set", { intentIds: [], reason: "All alike." }, none),
+    ).toEqual(["cleared", "All alike."]);
+    expect(
+      chipsOf(
+        "intent.closed_by_planner",
+        { withdrawn: true, reason: "att-1 answered it." },
+        none,
+      ),
+    ).toEqual(["withdrawn before it started", "att-1 answered it."]);
+    expect(
+      chipsOf("intent.closed_by_planner", { reason: "att-1 has it." }, none),
+    ).toEqual(["att-1 has it."]);
   });
 
   test("no 'via end_attempt' and nothing for a kind the table leaves out; a long value is cut", () => {

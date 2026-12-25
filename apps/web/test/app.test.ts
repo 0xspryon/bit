@@ -1716,6 +1716,27 @@ describe("the goal briefing", () => {
     expect(app.goalBriefingState).toBe("idle");
   });
 
+  test("a round that closes, withdraws or orders intents has the open briefing read again (round intentorder)", async () => {
+    const [, fake] = await onGoal();
+    fake.watch.send(liveCursor({ sequence: 1, caughtUp: true }));
+    await settle();
+    for (const [at, kind] of ["intent.chain", "plan.order.set"].entries()) {
+      const before = fake.countOf("goalBriefing");
+      fake.watch.send(
+        liveItem({
+          id: `record:evt-${kind}`,
+          kind,
+          goalId: "goal_1",
+          sequence: 2 + at,
+        }),
+      );
+      await settle();
+      expect(`${kind} ${String(fake.countOf("goalBriefing") - before)}`).toBe(
+        `${kind} 1`,
+      );
+    }
+  });
+
   test("over the ceiling keeps both numbers and no briefing at all", async () => {
     const { app, fake } = open();
     fake.onTargets = () => ok([targetSummary({ id: "acme-corp" })]);

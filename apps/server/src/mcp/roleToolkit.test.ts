@@ -145,6 +145,15 @@ describe("steering and stopping a worker are the butler's alone (surface tree ST
       );
   });
 
+  test("the order waiting intents start in, and withdrawing one, are the main agent's alone (round intentorder)", () => {
+    for (const tool of ["set_intent_order", "withdraw_intent"])
+      expect(
+        Object.entries(ROLE_TOOLS)
+          .filter(([, tools]) => (tools as readonly string[]).includes(tool))
+          .map(([role]) => role),
+      ).toEqual(["main"]);
+  });
+
   test("each retired tool's sentence is for a tool its role no longer lists, and says whose duty it is now or what replaces it", () => {
     for (const [role, tools] of Object.entries(RETIRED_ROLE_TOOLS)) {
       for (const [tool, sentence] of Object.entries(tools ?? {})) {

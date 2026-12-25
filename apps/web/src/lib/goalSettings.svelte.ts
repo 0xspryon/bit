@@ -29,6 +29,8 @@ export interface GoalSettingsHost {
   readonly serverUrl: string;
   readonly viewTargetId: string;
   signOut(reason: "expired"): void;
+  /** A goal's settings were saved from here. */
+  goalSaved(goalId: string): void;
 }
 
 /** A refusal the form shows under its bar. `stale` offers Reload. */
@@ -382,6 +384,7 @@ export class GoalSettingsState {
     if (this.#host.viewTargetId !== targetId || this.goalId !== goalId) return;
     this.goal = value;
     this.goalState = "ready";
+    this.#host.goalSaved(goalId);
   }
 
   /** Puts away a refusal or a saved line: the operator edited again. */

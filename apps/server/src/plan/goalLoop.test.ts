@@ -29,6 +29,7 @@ import { Deferred, Effect, Layer, PubSub, type Scope } from "effect";
 import { TestClock } from "effect/testing";
 
 import { FleetStore } from "../persistence/fleet";
+import { inRunOrder } from "../persistence/goalLoopStore";
 import { TargetStores } from "../persistence/targetStores";
 import { RunSupervisor, type RunInput } from "../run/supervisor";
 import { LoopSignals, type LoopSignal } from "../run/steering";
@@ -53,6 +54,8 @@ interface FakeIntent {
   pauseHeld?: { readonly resumeFrom: string; readonly workerIndex: number };
   /** When it was added, across the target's goals; its place in its goal's list if unset. */
   createdAt?: number;
+  /** The turn it got in a swap (`intents.turn_at`), when it is not its age. */
+  turnAt?: number;
   /**
    * Its worker is parked on a report (findings loop F6c): claimed, nothing of it runs, and
    * it holds no place under "Run at most".
@@ -67,6 +70,8 @@ interface FakeGoal {
   planAutomatically: boolean;
   maxConcurrent: number;
   intents: FakeIntent[];
+  /** The list its planner saved last (round intentorder); absent: none. */
+  order?: readonly string[];
 }
 
 /** What a start does: run, or be refused with a reason; optionally parked until released. */
@@ -150,20 +155,33 @@ const makeWorld = (
       ),
     dispatchableIntents: (goalId: string) =>
       Effect.sync(() =>
-        (goals[goalId]?.intents ?? [])
-          .filter(
-            (intent) =>
-              intent.status === "open" && intent.leftOpenByChain !== true,
-          )
-          .map((intent, index) => ({
-            intentId: intent.intentId,
-            createdAt: intent.createdAt ?? index,
-            resume:
-              intent.pauseHeld === undefined
-                ? undefined
-                : { ...intent.pauseHeld, woundDown: true },
-          })),
+        // The store's own run order over this world's rows.
+        inRunOrder(
+          (goals[goalId]?.intents ?? [])
+            .filter(
+              (intent) =>
+                intent.status === "open" && intent.leftOpenByChain !== true,
+            )
+            .map((intent, index) => ({
+              intentId: intent.intentId,
+              createdAt: intent.createdAt ?? index,
+              turnAt: intent.turnAt ?? intent.createdAt ?? index,
+              resume:
+                intent.pauseHeld === undefined
+                  ? undefined
+                  : { ...intent.pauseHeld, woundDown: true },
+            })),
+          goals[goalId]?.order ?? [],
+        ),
       ),
+    swapTurns: (...swapped: readonly { intentId: string; turnAt: number }[]) =>
+      Effect.sync(() => {
+        for (const goal of Object.values(goals))
+          for (const intent of goal.intents)
+            for (const each of swapped)
+              if (intent.intentId === each.intentId)
+                intent.turnAt = each.turnAt;
+      }),
     runningGoals: () =>
       Effect.sync(() =>
         Object.entries(goals)
@@ -1186,6 +1204,227 @@ describe("Run at most (whole target) and the dispatch checks (goal port W1)", ()
 });
 
 /* ── Triggers the B1 review found untested ──────────────────────────────────── */
+
+describe("the planner's order of a goal's waiting intents (round intentorder)", () => {
+  const open = (intentId: string, createdAt: number): FakeIntent => ({
+    intentId,
+    status: "open",
+    createdAt,
+  });
+  const startedIds = (world: World) =>
+    world.started.map((each) => each.intentId);
+  /** Starts the loop, then ends whatever runs, one run at a time, until nothing starts. */
+  const runAll = (world: World) =>
+    withLoop(world, ({ loop, signal }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        yield* settle;
+        while (world.active.length > 0)
+          yield* signal(runEnds(world, world.active[0]?.intentId ?? ""));
+      }),
+    );
+
+  test("listed ones start in list order, then the rest oldest first; an id that no longer waits is passed over", async () => {
+    const world = makeWorld({
+      g1: goal({
+        order: ["gone", "a4", "a2"],
+        intents: [open("a1", 1), open("a2", 2), open("a3", 3), open("a4", 4)],
+      }),
+    });
+    await runAll(world);
+    expect(startedIds(world)).toEqual(["a4", "a2", "a1", "a3"]);
+  });
+
+  test("what a pause held resumes before anything the list names", async () => {
+    const world = makeWorld({
+      g1: goal({
+        order: ["a2"],
+        intents: [
+          open("a1", 1),
+          open("a2", 2),
+          {
+            ...open("a3", 3),
+            pauseHeld: { resumeFrom: "att-0", workerIndex: 0 },
+          },
+        ],
+      }),
+    });
+    await runAll(world);
+    expect(world.resumed.map((each) => each.intentId)).toEqual(["a3"]);
+    expect(startedIds(world)).toEqual(["a2", "a1"]);
+  });
+
+  test("the order is read again at each check: one saved while an intent runs decides the next start, and a running round holds nothing back", async () => {
+    const world = makeWorld({
+      g1: goal({
+        intents: [open("a1", 1), open("a2", 2), open("a3", 3)],
+      }),
+    });
+    await withLoop(world, ({ loop, signal }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        yield* settle;
+        expect(startedIds(world)).toEqual(["a1"]);
+        world.running.push({ roundId: "rnd-planning", goalId: "g1" });
+        const g1 = world.goals["g1"];
+        if (g1 !== undefined) g1.order = ["a3"];
+        yield* signal(runEnds(world, "a1"));
+        expect(startedIds(world)).toEqual(["a1", "a3"]);
+      }),
+    );
+  });
+
+  test("a listed intent whose start is refused does not block the ones behind it", async () => {
+    const world = makeWorld({
+      g1: goal({
+        order: ["a3", "a2"],
+        intents: [open("a1", 1), open("a2", 2), open("a3", 3)],
+      }),
+    });
+    world.startScript.set("a3", {
+      _tag: "refuse",
+      reason: "harness_not_ready",
+      detail: "Claude Code is down",
+    });
+    await withLoop(world, ({ loop }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        yield* settle;
+        expect(startedIds(world)).toEqual(["a3", "a2"]);
+        expect(world.active.map((run) => run.intentId)).toEqual(["a2"]);
+      }),
+    );
+  });
+
+  test("a list moves a goal's own intents only: the target's slots go round its goals as they would with no list", async () => {
+    const twoGoals = (order?: readonly string[]) =>
+      makeWorld(
+        {
+          g1: goal({
+            maxConcurrent: 5,
+            intents: [open("a1", 1), open("a2", 4), open("a3", 6)],
+            ...(order === undefined ? {} : { order }),
+          }),
+          g2: goal({
+            maxConcurrent: 5,
+            intents: [open("b1", 2), open("b2", 3), open("b3", 5)],
+          }),
+        },
+        { targetMax: 1 },
+      );
+    const plain = twoGoals();
+    await runAll(plain);
+    expect(startedIds(plain)).toEqual(["a1", "b1", "b2", "a2", "b3", "a3"]);
+    // g1's oldest intent ordered last: it takes g1's last turn, and g1 no more turns.
+    const listed = twoGoals(["a3", "a2", "a1"]);
+    await runAll(listed);
+    expect(startedIds(listed)).toEqual(["a3", "b1", "b2", "a2", "b3", "a1"]);
+  });
+
+  test("within one check that starts several, each goal keeps its own turns too, under both caps", async () => {
+    const world = makeWorld(
+      {
+        g1: goal({
+          maxConcurrent: 2,
+          order: ["a3", "a2"],
+          intents: [open("a1", 1), open("a2", 4), open("a3", 6)],
+        }),
+        g2: goal({
+          maxConcurrent: 1,
+          intents: [open("b1", 2), open("b2", 3)],
+        }),
+      },
+      { targetMax: 3 },
+    );
+    await withLoop(world, ({ loop }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        yield* settle;
+        expect(startedIds(world)).toEqual(["a3", "b1", "a2"]);
+        // a1 waits on g1's one turn left, the youngest of the three.
+        expect(world.goals["g1"]?.intents[0]?.turnAt).toBe(6);
+      }),
+    );
+  });
+
+  /** Which goal each start went to: `a1` and `a3` are the same goal's. */
+  const goalsOf = (ids: readonly string[]) => ids.map((id) => id.charAt(0));
+
+  test("two starts of a goal in one check use its two oldest turns, and no turn of a later check (review 1, M1)", async () => {
+    const twoGoals = (order?: readonly string[]) =>
+      makeWorld(
+        {
+          g1: goal({
+            maxConcurrent: 2,
+            intents: [open("a1", 1), open("a2", 2), open("a3", 6)],
+            ...(order === undefined ? {} : { order }),
+          }),
+          g2: goal({
+            maxConcurrent: 2,
+            intents: [open("b1", 3), open("b2", 4), open("b3", 5)],
+          }),
+        },
+        { targetMax: 2 },
+      );
+    const plain = twoGoals();
+    await runAll(plain);
+    expect(startedIds(plain)).toEqual(["a1", "a2", "b1", "b2", "b3", "a3"]);
+    const listed = twoGoals(["a3", "a1", "a2"]);
+    await runAll(listed);
+    expect(startedIds(listed)).toEqual(["a3", "a1", "b1", "b2", "b3", "a2"]);
+  });
+
+  test("a listed intent given back by a pause keeps the turn it used, so its goal keeps its place (review 1, M1)", async () => {
+    const run = async (order?: readonly string[]) => {
+      const world = makeWorld(
+        {
+          g1: goal({
+            intents: [open("a1", 1), open("a2", 6)],
+            ...(order === undefined ? {} : { order }),
+          }),
+          g2: goal({
+            intents: [open("b1", 2), open("b2", 3), open("b3", 4)],
+          }),
+        },
+        { targetMax: 1 },
+      );
+      /** The starts and the resumes, in the one order they came. */
+      const went: string[] = [];
+      await withLoop(world, ({ loop, signal }) =>
+        Effect.gen(function* () {
+          yield* loop.begin;
+          yield* settle;
+          const [first] = world.active.splice(0, 1);
+          const given = world.goals["g1"]?.intents.find(
+            (each) => each.intentId === first?.intentId,
+          );
+          if (first === undefined || given === undefined)
+            throw new Error("nothing of g1 ran");
+          went.push(first.intentId);
+          given.status = "open";
+          given.pauseHeld = { resumeFrom: first.attemptId, workerIndex: 0 };
+          yield* signal({
+            _tag: "runEnded",
+            targetId: TARGET,
+            goalId: "g1",
+            intentId: first.intentId,
+          } as unknown as LoopSignal);
+          while (world.active.length > 0) {
+            const next = world.active[0]?.intentId ?? "";
+            went.push(next);
+            yield* signal(runEnds(world, next));
+          }
+        }),
+      );
+      return went;
+    };
+    const plain = await run();
+    expect(plain).toEqual(["a1", "a1", "b1", "b2", "b3", "a2"]);
+    const listed = await run(["a2"]);
+    expect(listed).toEqual(["a2", "a2", "b1", "b2", "b3", "a1"]);
+    expect(goalsOf(listed)).toEqual(goalsOf(plain));
+  });
+});
 
 describe("triggers kept and dropped (goal port W1, B1 review test gaps)", () => {
   test("triggers whose round lost the race to an operator's Plan next are kept, and start one round after it", async () => {

@@ -33,6 +33,7 @@
   import IntentAsides from "./IntentAsides.svelte";
   import IntentDetails from "./IntentDetails.svelte";
   import IntentDialogs from "./IntentDialogs.svelte";
+  import IntentRunOrder from "./IntentRunOrder.svelte";
   import IntentStatusMark from "./IntentStatusMark.svelte";
   import MenuButton, { type MenuItem } from "./MenuButton.svelte";
   import OpenAsPage from "./OpenAsPage.svelte";
@@ -491,6 +492,10 @@
       {/if}
     </p>
   {:else}
+    {#if app.intentRunOrder !== undefined && paged.rows.some((intent) => intent.runsNext !== undefined)}
+      <!-- Once, above the rows that say their places (round intentorder). -->
+      <IntentRunOrder order={app.intentRunOrder} />
+    {/if}
     <div class="scroller">
       <table class="table">
         <colgroup>

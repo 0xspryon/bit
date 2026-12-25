@@ -214,10 +214,12 @@ CREATE TABLE import_sessions ( import_id TEXT PRIMARY KEY, target_id TEXT NOT NU
 CREATE TABLE intent_anchors ( intent_id TEXT NOT NULL REFERENCES intents(id), observation_id TEXT NOT NULL REFERENCES observations(id), position INTEGER NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (intent_id, observation_id), CHECK (position >= 0) )
 ## table intent_nodes (on intent_nodes)
 CREATE TABLE intent_nodes ( intent_id TEXT NOT NULL REFERENCES intents(id), node_id TEXT NOT NULL REFERENCES surface_nodes(id), position INTEGER NOT NULL, PRIMARY KEY (intent_id, node_id) )
+## table intent_orders (on intent_orders)
+CREATE TABLE intent_orders ( goal_id TEXT PRIMARY KEY REFERENCES goals(id), intent_ids TEXT NOT NULL, reason TEXT NOT NULL, round_id TEXT NOT NULL REFERENCES planner_rounds(id), saved_at INTEGER NOT NULL )
 ## table intent_skills (on intent_skills)
 CREATE TABLE intent_skills ( intent_id TEXT NOT NULL REFERENCES intents(id), position INTEGER NOT NULL, skill_name TEXT NOT NULL CHECK (length(skill_name) > 0), PRIMARY KEY (intent_id, position), UNIQUE (intent_id, skill_name) )
 ## table intents (on intents)
-CREATE TABLE intents ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, question TEXT NOT NULL, created_at INTEGER NOT NULL, addresses_dimension TEXT REFERENCES observation_dimensions(id), status TEXT NOT NULL DEFAULT 'open', claimed_by_attempt_id TEXT, suggested_instance_id TEXT, suggested_model TEXT, suggested_model_options TEXT , promotion TEXT, workers TEXT, closure TEXT, rejection TEXT, suggested_workers TEXT, chain_run INTEGER NOT NULL DEFAULT 0, chain_next INTEGER, completed_at INTEGER, kind TEXT NOT NULL DEFAULT 'exploration' CHECK (kind IN ('exploration', 'finding', 'fact_check', 'verification')), statement TEXT, fact_id TEXT REFERENCES facts(id))
+CREATE TABLE intents ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, question TEXT NOT NULL, created_at INTEGER NOT NULL, addresses_dimension TEXT REFERENCES observation_dimensions(id), status TEXT NOT NULL DEFAULT 'open', claimed_by_attempt_id TEXT, suggested_instance_id TEXT, suggested_model TEXT, suggested_model_options TEXT , promotion TEXT, workers TEXT, closure TEXT, rejection TEXT, suggested_workers TEXT, chain_run INTEGER NOT NULL DEFAULT 0, chain_next INTEGER, completed_at INTEGER, kind TEXT NOT NULL DEFAULT 'exploration' CHECK (kind IN ('exploration', 'finding', 'fact_check', 'verification')), statement TEXT, fact_id TEXT REFERENCES facts(id), turn_at INTEGER)
 ## table observation_assets (on observation_assets)
 CREATE TABLE observation_assets ( observation_id TEXT NOT NULL REFERENCES observations(id), asset_id TEXT NOT NULL REFERENCES assets(id), relation TEXT NOT NULL CHECK (relation IN ('tested', 'used')), created_at INTEGER NOT NULL, position INTEGER, PRIMARY KEY (observation_id, asset_id, relation) )
 ## table observation_dimension_links (on observation_dimension_links)
@@ -721,6 +723,12 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   intent_id TEXT notnull=1 default=- pk=1
   node_id TEXT notnull=1 default=- pk=2
   position INTEGER notnull=1 default=- pk=0
+## columns intent_orders
+  goal_id TEXT notnull=0 default=- pk=1
+  intent_ids TEXT notnull=1 default=- pk=0
+  reason TEXT notnull=1 default=- pk=0
+  round_id TEXT notnull=1 default=- pk=0
+  saved_at INTEGER notnull=1 default=- pk=0
 ## columns intent_skills
   intent_id TEXT notnull=1 default=- pk=1
   position INTEGER notnull=1 default=- pk=2
@@ -747,6 +755,7 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   suggested_model_options TEXT notnull=0 default=- pk=0
   suggested_workers TEXT notnull=0 default=- pk=0
   target_id TEXT notnull=1 default=- pk=0
+  turn_at INTEGER notnull=0 default=- pk=0
   workers TEXT notnull=0 default=- pk=0
 ## columns observation_assets
   asset_id TEXT notnull=1 default=- pk=2
@@ -1297,6 +1306,10 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   index sqlite_autoindex_intent_nodes_1 unique=1 origin=pk partial=0 cols=intent_id/asc/BINARY/key|node_id/asc/BINARY/key|rowid/asc/BINARY/incl
   fk intent_id -> intents.id update=NO ACTION delete=NO ACTION match=NONE
   fk node_id -> surface_nodes.id update=NO ACTION delete=NO ACTION match=NONE
+## structure intent_orders
+  index sqlite_autoindex_intent_orders_1 unique=1 origin=pk partial=0 cols=goal_id/asc/BINARY/key|rowid/asc/BINARY/incl
+  fk goal_id -> goals.id update=NO ACTION delete=NO ACTION match=NONE
+  fk round_id -> planner_rounds.id update=NO ACTION delete=NO ACTION match=NONE
 ## structure intent_skills
   index sqlite_autoindex_intent_skills_1 unique=1 origin=pk partial=0 cols=intent_id/asc/BINARY/key|position/asc/BINARY/key|rowid/asc/BINARY/incl
   index sqlite_autoindex_intent_skills_2 unique=1 origin=u partial=0 cols=intent_id/asc/BINARY/key|skill_name/asc/BINARY/key|rowid/asc/BINARY/incl

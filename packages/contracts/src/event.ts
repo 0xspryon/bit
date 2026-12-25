@@ -209,6 +209,12 @@ export const EventKind = Schema.Literals([
   "plan.question.dismissed",
   "plan.note.sent",
   "plan.note.resolved",
+  /**
+   * The order a goal's waiting intents start in, as a round's main agent set it with
+   * `set_intent_order` (round intentorder): the subject is the goal, the payload the whole
+   * list and its reason. An empty list cleared it.
+   */
+  "plan.order.set",
   /*
    * The scope, authored and labelled.
    *

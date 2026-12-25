@@ -14,7 +14,8 @@
  * the drafts below", to read its task with `bit_read_task` (goal port slice F fix 1): the
  * record reaches a stage through that tool now, not its first message. The round's golden
  * files and the challenger's also say that an intent's question and a draft point one way
- * (fuq, R1-L5).
+ * (fuq, R1-L5). The round's golden files, and the main agent's as a chain stage, have the
+ * section on the order waiting intents start in added (round intentorder).
  */
 import { describe, expect, test } from "bun:test";
 

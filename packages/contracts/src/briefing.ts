@@ -480,6 +480,20 @@ export const GoalBriefing = Schema.Struct({
   preparedAtSequence: Schema.Number,
   /** Every intent under the goal, oldest first, including completed and rejected ones. */
   intents: Schema.Array(GoalBriefingIntent),
+  /**
+   * The order the goal's waiting intents start in (round intentorder), and the round that
+   * set it last with its reason — both null when no round has: oldest first then. Absent
+   * when fewer than two wait and no order is saved, and in a challenger's text.
+   */
+  runOrder: Schema.optionalKey(
+    Schema.Struct({
+      intentIds: Schema.Array(Schema.String),
+      /** Listed ones not approved yet: each takes its place once the operator approves it. */
+      awaitingApproval: Schema.Array(Schema.String),
+      roundNumber: Schema.NullOr(Schema.Int),
+      reason: Schema.NullOr(Schema.String),
+    }),
+  ),
   /** Every observation of the goal as the briefing names it, ascending by sequence. */
   index: Schema.Array(BriefedObservation),
   /**

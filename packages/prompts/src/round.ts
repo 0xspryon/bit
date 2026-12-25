@@ -384,6 +384,15 @@ this goal while you plan: one line an intent. Do not promote the same work again
 read_attempt(attempt_id) reads one in detail. You do not steer or stop a worker: that
 is the butler's work, the stage that runs before the challengers.
 
+THE ORDER THEY START IN
+
+bit starts waiting intents by itself, often one at a time; runs_next in the briefing is
+each one's place, oldest first until a round sets an order. Before you record the
+disposition, when more than one waits and the places are not what you would run next, set
+them with set_intent_order: first the one that most advances the objective from what is
+known now. Withdraw a waiting intent with withdraw_intent only when a result has answered
+it or made it pointless; one that is merely less interesting goes last in the order.
+
 ${MAIN_CONSTRAINTS_RULE}`),
   block("worker_files"),
   block("worker_skills"),

@@ -212,6 +212,57 @@ describe("closed by planner (A9 H4d2)", () => {
     expect(text(root)).not.toContain("Workers");
   });
 
+  /** Withdrawn while it waited (round intentorder): the round's promotion stays its own. */
+  const WITHDRAWN = intentView({
+    ...CLOSED,
+    promotion: {
+      ...(CLOSED.promotion as NonNullable<IntentView["promotion"]>),
+      note: "Worth one worker.",
+    },
+    closure: {
+      roundId: "rnd_4",
+      attemptIds: [],
+      conditions: "",
+      reason: "Attempt 7 showed the summary takes the account from the token.",
+      closedAt: AT,
+    },
+  });
+  const ROUND_4 = [planRoundView({ roundId: "rnd_4", number: 4 })];
+
+  test("a withdrawn intent says it never started, by which round and why, and cites nothing (round intentorder)", async () => {
+    const { app } = await open({}, ROUND_4, WITHDRAWN);
+    app.intentExpanded = "int_2";
+    await settle();
+    const box = details("int_2")?.querySelector(".box.closed") ?? null;
+    expect(text(box)).toBe(
+      "Closed by planner · withdrawn before it started “Attempt 7 showed the summary takes the account from the token.” — Main agent, round 4. This is the planner's call, not a test result of this intent. Reopen makes it eligible, so a worker tests it. Reopen",
+    );
+    expect(text(details("int_2"))).not.toContain("Cited attempts");
+    // The note it was created with is still its own.
+    expect(
+      text(details("int_2")?.querySelector(".generated") ?? null),
+    ).toContain("Worth one worker.");
+  });
+
+  test("a withdrawn intent that cites an attempt lists it, with no word of conditions tested", async () => {
+    const { app } = await open({}, ROUND_4, {
+      ...WITHDRAWN,
+      closure: {
+        ...(WITHDRAWN.closure as NonNullable<IntentView["closure"]>),
+        attemptIds: ["att_7"],
+      },
+    });
+    app.intentExpanded = "int_2";
+    await settle();
+    const root = details("int_2");
+    expect(text(root?.querySelector(".box.closed") ?? null)).toContain(
+      "Closed by planner · withdrawn before it started · cites 1 attempt",
+    );
+    expect(root?.querySelectorAll("li.cited")).toHaveLength(1);
+    expect(text(root)).toContain("Cited attempts");
+    expect(text(root)).not.toContain("and the conditions they tested");
+  });
+
   test("Reopen in the box reopens it", async () => {
     const { app, fake } = await open();
     app.intentExpanded = "int_2";

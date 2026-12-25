@@ -63,7 +63,7 @@ const EpochMillis = Schema.Finite.annotate({
  *   completes when its last worker ends. Each speaks to the intent's thesis under the
  *   conditions tested, never more: a negative is not "not vulnerable" (DECISIONS.md §4).
  * - `closed_by_planner` — a planner round's main agent closed the draft citing attempts that
- *   already answer it. Not a test result.
+ *   already answer it, or withdrew the open intent before it started. Not a test result.
  * - `rejected` — the operator decided it must not be tested, with a reason. Not a result.
  *
  * `answered` and `abandoned` (before slice 5a) were migrated: an answered intent's outcome
@@ -140,21 +140,30 @@ export const IntentWorker = Schema.Struct({
 export type IntentWorker = typeof IntentWorker.Type;
 
 /**
- * Why the main agent closed a draft instead of promoting it (`closed_by_planner`).
+ * Why the main agent closed a draft instead of promoting it, or withdrew an open intent
+ * before it started (`closed_by_planner`).
  *
  * **Never a test result.** The attempts it cites tested the draft's thesis already; this is
  * the main agent's judgement that they answer it, credited to it, and the operator can
- * reopen the intent.
+ * reopen the intent. A withdrawal may cite no attempt ({@link isWithdrawal}).
  */
 export const IntentClosure = Schema.Struct({
   roundId: Schema.String,
   attemptIds: Schema.Array(Schema.String),
-  /** The conditions those attempts tested under, in the main agent's words. */
+  /**
+   * The conditions those attempts tested under, in the main agent's words. Empty for a
+   * withdrawn intent, and never for a closed draft.
+   */
   conditions: Schema.String,
   reason: Schema.String,
   closedAt: EpochMillis,
 });
 export type IntentClosure = typeof IntentClosure.Type;
+
+/** Whether the closure withdrew an open intent, rather than closing a draft (`close_draft`). */
+export const isWithdrawal = (closure: {
+  readonly conditions: string;
+}): boolean => closure.conditions === "";
 
 /** How a promoted intent came out of its round (goal-loop slice 4a). */
 export const IntentPromotion = Schema.Struct({
@@ -809,6 +818,18 @@ export const IntentCapacityWait = Schema.Literals([
 ]);
 export type IntentCapacityWait = typeof IntentCapacityWait.Type;
 
+/**
+ * Why a goal's waiting intents start in the order they do (round intentorder): the main
+ * agent's reason for the list it saved last, and the round it saved it in.
+ */
+export const IntentRunOrder = Schema.Struct({
+  roundId: Schema.String,
+  /** The round's number in its goal. */
+  roundNumber: Schema.Int,
+  reason: Schema.String,
+});
+export type IntentRunOrder = typeof IntentRunOrder.Type;
+
 /** One declared marker with the result its newest reporting attempt gave it. */
 export const IntentMarkerView = Schema.Struct({
   ...IntentMarker.fields,
@@ -911,6 +932,13 @@ export const IntentView = Schema.Struct({
    * one the loop would start. Only the goal's intent list carries it.
    */
   waiting: Schema.optionalKey(IntentCapacityWait),
+  /**
+   * An Open intent's place among those Plan automatically starts for this goal, in the order
+   * it starts them (round intentorder): 1 is next. Absent for any other intent, while the
+   * goal does not run, and with Plan automatically off. Only the goal's intent list carries
+   * it.
+   */
+  runsNext: Schema.optionalKey(Schema.Int),
   /**
    * An Open intent Plan automatically leaves to the operator (goal port G1, D1 review L3):
    * its chain stopped or paused it — the operator stopped its worker, or its start — so the

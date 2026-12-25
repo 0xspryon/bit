@@ -435,6 +435,29 @@ describe("projecting the record", () => {
     expect(item.body).toBe("Probe the account limiter.");
   });
 
+  test("a run order set is an item of its own: how many and why, and a cleared one says what holds then (round intentorder)", () => {
+    const item = (intentIds: readonly string[]) =>
+      projectEvent(
+        event({
+          kind: "plan.order.set",
+          attemptId: null,
+          intentId: null,
+          subjectId: "goal-1",
+          payload: { intentIds, reason: "The admin route decides the rest." },
+        }),
+      );
+    expect(item(["i-1", "i-2"])).toMatchObject({
+      kind: "plan.order.set",
+      headline: "Run order set",
+      body: "The main agent set which 2 waiting intents start first: The admin route decides the rest.",
+      attemptId: null,
+    });
+    expect(item([])).toMatchObject({
+      headline: "Run order cleared",
+      body: "The main agent cleared the order: waiting intents start oldest first. The admin route decides the rest.",
+    });
+  });
+
   test("a voided result check is an item of its own, never the triager's dismissal '1 of 3' (F5 review 2, N2)", () => {
     const reason =
       "Not checked to its end: the positive observation this result rested on was dismissed by the operator while the result was with the triager (5012 is alice's own export.)";

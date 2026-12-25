@@ -6,10 +6,12 @@ import type { IntentAttemptView } from "@bit/contracts";
 import {
   attemptInShort,
   closedInRound,
+  closureWords,
   generatedIn,
   holderOf,
   observationLabel,
   observationNumber,
+  placeWords,
   promotionNote,
 } from "../src/lib/intentText";
 import { AT, intentView } from "./fakeServer";
@@ -91,6 +93,39 @@ describe("the round behind it", () => {
     expect(promotionNote(closed)).toBe("");
     expect(promotionNote({ ...closed, status: "open" })).toBe(
       "Already answered.",
+    );
+  });
+});
+
+describe("the run order and a withdrawal in words (round intentorder)", () => {
+  test("Next, then 2nd, 3rd, 4th; the teens are all th", () => {
+    expect([1, 2, 3, 4, 11, 12, 13, 21, 22, 103, 111].map(placeWords)).toEqual([
+      "Next",
+      "2nd in line",
+      "3rd in line",
+      "4th in line",
+      "11th in line",
+      "12th in line",
+      "13th in line",
+      "21st in line",
+      "22nd in line",
+      "103rd in line",
+      "111th in line",
+    ]);
+  });
+  test("a closed draft cites its attempts; a withdrawn intent did not start, and cites some only when it does", () => {
+    const closure = (conditions: string, attemptIds: string[]) =>
+      closureWords({
+        roundId: "rnd_4",
+        attemptIds,
+        conditions,
+        reason: "Answered.",
+        closedAt: AT,
+      });
+    expect(closure("alice, lab", ["a", "b"])).toBe("cites 2 attempts");
+    expect(closure("", [])).toBe("withdrawn before it started");
+    expect(closure("", ["a"])).toBe(
+      "withdrawn before it started · cites 1 attempt",
     );
   });
 });

@@ -370,6 +370,23 @@ describe("the Planner tab's words (F8b fix 1, RV-L4)", () => {
         }),
       ),
     ).toBe("Proposed as a side-quest · declined");
+    // Withdrawn while it waited (round intentorder), citing nothing; reopened, it is open.
+    const withdrawn = {
+      closure: {
+        roundId: "rnd_4",
+        attemptIds: [],
+        conditions: "",
+        reason: "Attempt 7 answered it.",
+        closedAt: AT,
+      },
+      sideQuest: undefined,
+    };
+    expect(
+      promotedChip(intentView({ ...withdrawn, status: "closed_by_planner" })),
+    ).toBe("Closed by planner · withdrawn");
+    expect(
+      promotedChip(intentView({ ...withdrawn, status: "open" })),
+    ).not.toContain("withdrawn");
     // Any other promoted intent keeps its words.
     expect(
       promotedChip(

@@ -10,6 +10,7 @@
    * The way back is the title bar's Intents crumb, to the tab as it was left. The goal's
    * screen keys it by intent: what is folded or typed for one is never another's.
    */
+  import { isWithdrawal } from "@bit/contracts";
   import { tick, untrack } from "svelte";
 
   import type { App } from "../app.svelte";
@@ -23,6 +24,7 @@
   import IntentHistory from "../components/IntentHistory.svelte";
   import IntentMarkers from "../components/IntentMarkers.svelte";
   import IntentObservationRows from "../components/IntentObservationRows.svelte";
+  import IntentRunOrder from "../components/IntentRunOrder.svelte";
   import IntentStateBox from "../components/IntentStateBox.svelte";
   import IntentStatusMark from "../components/IntentStatusMark.svelte";
   import IntentWaiting from "../components/IntentWaiting.svelte";
@@ -269,6 +271,10 @@
             {#if outcome !== null}<p class="outcome" data-outcome>
                 {outcome}
               </p>{/if}
+            {#if intent.runsNext !== undefined && app.intentRunOrder !== undefined}
+              <!-- Why it is next, or not yet (round intentorder). -->
+              <IntentRunOrder order={app.intentRunOrder} />
+            {/if}
           </div>
           {#if acts.length > 0}
             <div class="actions" role="group" aria-label="Intent actions">
@@ -318,7 +324,9 @@
             <RecordSection
               title="Cited attempts"
               count={intent.closure?.attemptIds.length}
-              note="and the conditions they tested"
+              note={intent.closure !== null && isWithdrawal(intent.closure)
+                ? undefined
+                : "and the conditions they tested"}
               data-part="cited"
             >
               <IntentCited {app} {intent} now={clock.now} page />

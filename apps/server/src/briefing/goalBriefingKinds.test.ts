@@ -37,6 +37,7 @@ import {
   operatorScope,
   type AttemptCaller,
 } from "../persistence/store";
+import { TRIAGE_HOLD_KIND } from "../persistence/triageStore";
 import { buildGoalBriefing } from "./goalBriefing";
 
 const directory = mkdtempSync(join(tmpdir(), "bit-goal-briefing-kinds-"));
@@ -398,6 +399,12 @@ const fixture = (store: Store) =>
       cause: "proxy_unreachable",
       reason: "the proxy's tools failed",
     });
+    // As its chain leaves it (the supervisor's endChain): it waits for no worker.
+    yield* store.recordChainEvent({
+      intentId: "int-f-pending",
+      kind: TRIAGE_HOLD_KIND,
+      payload: { triages: [begun.triageId] },
+    });
 
     yield* finding(
       "int-f-withdrawn",
@@ -526,7 +533,7 @@ describe("the planner's brief folds each intent kind to its line (findings loop 
     const findings = section(prepared.rendered, "## Finding intents (6)");
     const line = (id: string) =>
       findings.split("\n").find((each) => each.startsWith(`- ${id} `)) ?? "";
-    expect(line("int-f-open")).toContain("· open —");
+    expect(line("int-f-open")).toMatch(/· open, runs_next: \d+ —/);
     expect(line("int-f-absent")).toContain(
       "· not confirmed · markers absent · 2 workers —",
     );
@@ -573,7 +580,7 @@ describe("the planner's brief folds each intent kind to its line (findings loop 
     expect(checks).toContain(
       "- int-c-not · checked: not confirmed · 1 worker — The rate limit is counted per bearer token, not per address.",
     );
-    expect(checks).toContain("- int-c-open · open —");
+    expect(checks).toContain("- int-c-open · open, runs_next: 5 —");
   });
 
   test("the exploration sections list exploration intents only; a verification intent has no line", async () => {

@@ -101,6 +101,8 @@ import {
   ReadObservationArgs,
   ReadObservationOutcome,
   intentList,
+  RUN_ORDER_FIELDS,
+  RUN_ORDER_LINES,
   listReadableObservations,
   openQuestionList,
   readGoalObservation,
@@ -870,6 +872,7 @@ export const GoalIntentWire = Schema.Struct({
   worker_skills: Schema.Array(Schema.String),
   /** The surface-tree nodes it names, by path as the tree stands now (surface tree ST2). */
   nodes: Schema.Array(Schema.String),
+  ...RUN_ORDER_FIELDS.entry,
   /** A side-quest (findings loop F8b): the main agent's why. Absent for any other intent. */
   side_quest_why: Schema.optionalKey(Schema.String),
   /** A declined proposal's reason from the operator (F8b). Absent otherwise. */
@@ -880,6 +883,7 @@ export const ListIntentsArgs = Schema.Struct(INTENT_PAGE_ARGS);
 
 export const ListIntentsOutcome = Schema.Struct({
   goal_id: Schema.String,
+  ...RUN_ORDER_FIELDS.answer,
   /** Oldest first. */
   intents: Schema.Array(GoalIntentWire),
   ...PAGE_FIELDS,
@@ -902,6 +906,10 @@ export const ListIntents = Tool.make("list_intents", {
     "",
     "This is live, including intents a round added in the last second. It is how you",
     "tell the operator what the planner actually committed to after you steered it.",
+    "",
+    ...RUN_ORDER_LINES,
+    "A round's main agent sets the order: you cannot, so steer it when the operator wants",
+    "another one next.",
     "",
     "You cannot create one of these. If something is missing, steer the planner.",
     "",

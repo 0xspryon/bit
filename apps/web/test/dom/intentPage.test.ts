@@ -12,6 +12,7 @@ import { compile } from "svelte/compiler";
 import type {
   GoalObservationView,
   IntentAttemptView,
+  IntentRunOrder,
   IntentView,
 } from "@bit/contracts";
 import { RunRefused } from "@bit/contracts";
@@ -25,6 +26,7 @@ import {
   AT,
   FakeServer,
   attemptNarration,
+  goalSettingsView,
   goalView,
   intentView,
   liveCursor,
@@ -1050,6 +1052,136 @@ describe("the live record", () => {
         .querySelector("[data-attempt=att_1] .fold")
         ?.getAttribute("aria-expanded"),
     ).toBe("false");
+  });
+
+  /** The run order as the server answers it, for the live tests below (round intentorder). */
+  const withOrder = (
+    records: Records,
+    held: { order?: IntentRunOrder | undefined },
+  ) => ({
+    onIntents: () =>
+      ok({
+        intents: [...records.intents],
+        ...(held.order === undefined ? {} : { runOrder: held.order }),
+      }),
+  });
+  const ORDER: IntentRunOrder = {
+    roundId: "rnd_4",
+    roundNumber: 4,
+    reason: "The export decides the other two.",
+  };
+
+  test("its place and the order's reason reach an open page when a round sets an order, and a withdrawal when it is one (round intentorder)", async () => {
+    const held: { order?: IntentRunOrder | undefined } = {};
+    const { fake, records } = await show({ status: "open", runsNext: 2 });
+    fake.onIntents = withOrder(records, held).onIntents;
+    expect(text(".page [data-place]")).toBe("2nd in line");
+    expect(has(".page [data-run-order]")).toBe(false);
+
+    records.intents = [A({ status: "open", runsNext: 1 }), B];
+    held.order = ORDER;
+    fake.watch.send(liveCursor({ sequence: 1, caughtUp: true }));
+    fake.watch.send(
+      liveItem({ kind: "plan.order.set", goalId: "goal_1", sequence: 2 }),
+    );
+    await settle();
+    await settle();
+    expect(text(".page [data-place]")).toBe("Next");
+    expect(all("[data-run-order]")).toEqual([
+      "Order set in round 4 · The export decides the other two.",
+    ]);
+
+    // Another intent's order says nothing on the page of one that has no place in it.
+    records.intents = [A({ status: "proposed" }), B];
+    fake.watch.send(
+      liveItem({
+        id: "record:evt-2b",
+        kind: "plan.order.set",
+        goalId: "goal_1",
+        sequence: 3,
+      }),
+    );
+    await settle();
+    await settle();
+    expect(has("[data-run-order]")).toBe(false);
+
+    // Withdrawn: the record a closed draft writes too.
+    records.intents = [
+      A({
+        status: "closed_by_planner",
+        closure: {
+          roundId: "rnd_4",
+          attemptIds: [],
+          conditions: "",
+          reason: "The export answered it.",
+          closedAt: AT,
+        },
+      }),
+      B,
+    ];
+    held.order = undefined;
+    fake.watch.send(
+      liveItem({
+        id: "record:evt-3",
+        kind: "intent.chain",
+        goalId: "goal_1",
+        sequence: 4,
+      }),
+    );
+    await settle();
+    await settle();
+    expect(text(".page")).toContain(
+      "Closed by planner · withdrawn before it started",
+    );
+    expect(has(".page [data-place]")).toBe(false);
+    expect(has("[data-run-order]")).toBe(false);
+  });
+
+  test("a pause takes the places away, and so does Plan automatically saved off (round intentorder)", async () => {
+    const { app, fake, records } = await show({ status: "open", runsNext: 1 });
+    expect(text(".page [data-place]")).toBe("Next");
+    fake.watch.send(liveCursor({ sequence: 1, caughtUp: true }));
+    records.intents = [A({ status: "open" }), B];
+    fake.watch.send(
+      liveItem({
+        kind: "record.other",
+        goalId: "goal_1",
+        goalStatus: { goalId: "goal_1", status: "paused" },
+        sequence: 2,
+      }),
+    );
+    await settle();
+    await settle();
+    expect(has(".page [data-place]")).toBe(false);
+
+    // Saving this goal's settings leaves no record: the save itself reads them again.
+    records.intents = [A({ status: "open", runsNext: 1 }), B];
+    app.goalSettings.goalId = "goal_1";
+    expect(await app.goalSettings.saveGoal(goalSettingsView({}).settings)).toBe(
+      true,
+    );
+    await settle();
+    expect(text(".page [data-place]")).toBe("Next");
+  });
+
+  test("after a gap in the feed the places and the order are the server's again (round intentorder)", async () => {
+    const held: { order?: IntentRunOrder | undefined } = {};
+    const { fake, clock, records } = await show({
+      status: "open",
+      runsNext: 2,
+    });
+    fake.onIntents = withOrder(records, held).onIntents;
+    fake.watch.close({ _tag: "failed", detail: "Failed to fetch" });
+    await settle();
+    records.intents = [A({ status: "open", runsNext: 1 }), B];
+    held.order = ORDER;
+    clock.fire();
+    await settle();
+    fake.watch.send(liveCursor({ sequence: 9, caughtUp: true }));
+    await settle();
+    await settle();
+    expect(text(".page [data-place]")).toBe("Next");
+    expect(text(".page [data-run-order]")).toContain("round 4");
   });
 
   test("after a gap in the feed the page is read again, its observations and rounds too", async () => {

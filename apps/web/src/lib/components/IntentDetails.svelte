@@ -10,6 +10,7 @@
   import {
     TRIAGE_CAUSE_LABELS,
     citedRequestWords,
+    isWithdrawal,
     type IntentView,
   } from "@bit/contracts";
 
@@ -118,7 +119,11 @@
 
   {#if intent.status === "closed_by_planner" && (intent.closure?.attemptIds ?? []).length > 0}
     <section class="block">
-      <h3>Cited attempts · and the conditions they tested</h3>
+      <h3>
+        Cited attempts{intent.closure !== null && isWithdrawal(intent.closure)
+          ? ""
+          : " · and the conditions they tested"}
+      </h3>
       <IntentCited {app} {intent} now={clock.now} />
     </section>
   {/if}

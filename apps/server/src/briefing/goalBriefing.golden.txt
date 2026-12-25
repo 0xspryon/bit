@@ -26,15 +26,15 @@ WHAT CHANGED SINCE ROUND 1 BEGAN
 
 ## Intents already under this goal (3)
 
-- [open] intent-coupon — nothing is working it; the operator may run it
+- [open, runs_next: 1] intent-coupon — nothing is working it; the operator may run it
   Can a used coupon be applied again?
   nodes: shop.test:8080
 
-- [open] intent-orders — nothing is working it; the operator may run it
+- [open, runs_next: 2] intent-orders — nothing is working it; the operator may run it
   Can one customer read another customer's order?
   nodes: shop.test:8080
 
-- [open] intent-cart — nothing is working it; the operator may run it
+- [open, runs_next: 3] intent-cart — nothing is working it; the operator may run it
   Does the cart trust a client-sent total?
   anchored to: obs_000004_attempt-intent-orders
   nodes: POST shop.test:8080/cart

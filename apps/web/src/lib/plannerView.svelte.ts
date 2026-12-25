@@ -12,6 +12,7 @@ import {
   catalogueEntryOf,
   isDeclinedProposal,
   isSideQuest,
+  isWithdrawal,
   roundStoppedByServer,
   roundTriggerWords,
   stageNotNeeded,
@@ -394,6 +395,13 @@ export const roundShape = (round: PlanRoundView): string => {
  * proposed, not promoted: it says so, waiting for you while it waits.
  */
 export const promotedChip = (intent: IntentView): string => {
+  if (
+    intent.status === "closed_by_planner" &&
+    intent.closure !== null &&
+    isWithdrawal(intent.closure)
+  )
+    // Why is said under the question: a long chip squeezes it (review 1, L2).
+    return "Closed by planner · withdrawn";
   if (intent.status === "closed_by_planner")
     return `Closed by planner · cites attempt${intent.closure?.attemptIds.length === 1 ? "" : "s"} ${intent.closure?.attemptIds.join(", ") ?? ""}`;
   if (isSideQuest(intent))

@@ -740,6 +740,132 @@ describe("buildGoalBriefing", () => {
 
 /* ── Running now (goal-loop slice 5a) ─────────────────────────────────────────── */
 
+/* ── The order waiting intents start in (round intentorder) ───────────────────── */
+
+describe("the run order in the goal briefing (round intentorder)", () => {
+  const ROUND = "rnd-order";
+  const round = {
+    _tag: "round" as const,
+    callerScope: `${TARGET}/${ROUND}`,
+    targetId: TARGET,
+    goalId: GOAL,
+    roundId: ROUND,
+    roundFence: 0,
+  };
+  const REASON = "Billing decides whether the coupon matters at all.";
+  const seeded = (store: Store) =>
+    Effect.gen(function* () {
+      yield* store.openRound(HOST, {
+        goalId: GOAL,
+        roundId: ROUND,
+        budget: 9,
+        harnessInstanceId: null,
+        providerId: null,
+        modelId: null,
+        harnessSessionId: null,
+      });
+      for (const [intentId, proposed] of [
+        ["i-a", false],
+        ["i-b", false],
+        ["i-p", true],
+      ] as const)
+        yield* store.addRoundIntent(
+          round,
+          {
+            operationId: `op-${intentId}`,
+            goalId: GOAL,
+            intentId,
+            question: `Does ${intentId} hold?`,
+            anchorObservationIds: [],
+            addressesDimension: null,
+          },
+          {
+            draftId: null,
+            note: null,
+            needsApproval: proposed,
+            approvalReason: proposed ? "It changes stock." : null,
+            workerStages: [],
+          },
+        );
+    });
+  const line = (rendered: string, id: string) =>
+    rendered
+      .split("\n")
+      .find((each) => each.startsWith("- [") && each.includes(`] ${id} `)) ??
+    "";
+
+  test("waiting intents carry their place, oldest first with no line above them; a saved order is one line with its round, reason and the proposed ones", async () => {
+    const { before, after, short, challenger } = await withGoal((store) =>
+      Effect.gen(function* () {
+        yield* seeded(store);
+        const before = yield* buildGoalBriefing(GOAL);
+        yield* store.setIntentOrder(round, {
+          operationId: "op-order",
+          intentIds: ["i-b", "i-p"],
+          reason: REASON,
+        });
+        const after = yield* buildGoalBriefing(GOAL, undefined, {
+          challengerOpening: "You are a challenger.",
+        });
+        const short = yield* buildGoalBriefing(GOAL, after.rendered.length - 1);
+        return {
+          before,
+          after,
+          short: short.rendered,
+          challenger: after.challengerRendered ?? "",
+        };
+      }),
+    );
+    expect(line(before.rendered, "i-a")).toContain("[open, runs_next: 1]");
+    expect(line(before.rendered, "i-b")).toContain("[open, runs_next: 2]");
+    expect(line(before.rendered, "i-p")).not.toContain("runs_next");
+    expect(before.rendered).not.toContain("set the order they start in");
+
+    expect(line(after.rendered, "i-b")).toContain("[open, runs_next: 1]");
+    expect(line(after.rendered, "i-a")).toContain("[open, runs_next: 2]");
+    expect(line(after.rendered, "i-p")).toContain("[proposed]");
+    const said = after.rendered
+      .split("\n")
+      .filter((each) => each.includes("set the order they start in"));
+    expect(said).toEqual([
+      `Round 1 set the order they start in: ${REASON} Listed too, and taking its place once approved: i-p.`,
+    ]);
+
+    // The short form a long briefing falls back to says the same.
+    expect(short).toContain("- i-b · exploration · open, runs_next: 1 · ");
+    expect(short).toContain(said[0] ?? "no line");
+
+    // A challenger orders nothing, and is told no order.
+    expect(line(challenger, "i-a")).toContain("[open]");
+    expect(challenger).not.toContain("runs_next");
+    expect(challenger).not.toContain(REASON);
+  });
+
+  test("one waiting intent and no order say nothing of an order; a withdrawn one says so with its round and reason", async () => {
+    const { rendered } = await withGoal((store) =>
+      Effect.gen(function* () {
+        yield* seeded(store);
+        yield* store.withdrawIntent(round, {
+          operationId: "op-withdraw",
+          intentId: "i-a",
+          reason: "The export answered the coupon question already.",
+          attemptIds: [],
+        });
+        return yield* buildGoalBriefing(GOAL);
+      }),
+    );
+    expect(rendered).not.toContain("runs_next");
+    // Listed once, under Closed by planner, and no longer among the waiting ones.
+    expect(line(rendered, "i-a")).toBe("");
+    expect(rendered).toContain("Withdrawn in round 1 before it started");
+    expect(rendered).toContain(
+      "The export answered the coupon question already.",
+    );
+    // No attempt was cited, so none is named.
+    expect(rendered).not.toContain("citing attempts");
+  });
+});
+
 describe("asset links in the goal briefing (goal port G1)", () => {
   test("an observation's block names the assets it tested and used; the untested-endpoints hint lists in-scope endpoints no observation of the goal tested, and shrinks as they are", async () => {
     const read = await withGoal((store) =>

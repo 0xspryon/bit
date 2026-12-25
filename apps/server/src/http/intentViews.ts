@@ -14,6 +14,7 @@ import { TRIAGE_HOLD_KIND } from "../persistence/triageStore";
 import { holdsIntent, triageView } from "./triageViews";
 import {
   type IntentCapacityWait,
+  type IntentRunOrder,
   deriveIntentOutcome,
   type IntentAttemptView,
   type IntentHistoryEntry,
@@ -341,7 +342,7 @@ export const historyLine = (
       return {
         at,
         who: "planner",
-        text: `Closed it instead of promoting it${number === null ? "" : ` in round ${String(number)}`}.`,
+        text: `${field(payload, "withdrawn") === true ? "Withdrew it before it started" : "Closed it instead of promoting it"}${number === null ? "" : ` in round ${String(number)}`}.`,
       };
     }
     case "intent.handoff": {
@@ -772,6 +773,37 @@ const resultOf = (
         ? "inconclusive"
         : "negative";
 };
+
+/**
+ * Each waiting intent's place in the order Plan automatically starts them, 1 for the next,
+ * and the round that set that order (round intentorder): `runOrder`, which dispatch starts
+ * them by. Only while the goal runs with Plan automatically on; empty otherwise, where no
+ * Open intent starts by itself.
+ */
+export const intentPlaces = (store: Store, goalId: string) =>
+  Effect.gen(function* () {
+    const none = { places: new Map<string, number>(), order: undefined };
+    const goal = yield* store.loadGoal(goalId);
+    if (goal === undefined || goal.status !== "running") return none;
+    const { settings } = yield* store.goalSettings(goalId);
+    if (!settings.planAutomatically) return none;
+    const { waiting, order } = yield* store.runOrder(goalId);
+    const listed = new Set(order?.intentIds ?? []);
+    return {
+      places: new Map(
+        waiting.map((intent, at) => [intent.intentId, at + 1] as const),
+      ),
+      // The reason stands beside the places: not while only a proposed one is listed.
+      order:
+        order !== undefined && waiting.some((each) => listed.has(each.intentId))
+          ? ({
+              roundId: order.roundId,
+              roundNumber: order.roundNumber,
+              reason: order.reason,
+            } satisfies IntentRunOrder)
+          : undefined,
+    };
+  });
 
 /**
  * Which of a goal's Open intents wait only for room under a cap (goal port D1, W1 review N2):
