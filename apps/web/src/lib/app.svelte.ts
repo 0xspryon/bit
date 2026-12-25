@@ -245,6 +245,14 @@ export const ASSETS_REFRESH_MS = 600;
 /** How long a failed planner-channels read waits before it is tried again (slice 4b L3). */
 export const PLANNER_CHANNELS_RETRY_MS = 5_000;
 
+/**
+ * How long the goal chat waits before it asks again after a chat another request is still
+ * opening (round chatquestion: the page was reloaded while it opened, or another tab opens
+ * it), and how often it asks before it says so and gives the box back.
+ */
+export const GOAL_CHAT_OPENING_RETRY_MS = 2_000;
+export const GOAL_CHAT_OPENING_TRIES = 30;
+
 /** The browser's IANA zone, which the server groups ended sessions into days by. */
 const browserTimeZone = (): string => {
   try {
@@ -1606,6 +1614,69 @@ export class App {
         this.goalSessions.length === 0 &&
         this.goalSessionAccepted === ""),
   );
+
+  /**
+   * The planner question a goal nobody has talked to yet waits on (round chatquestion): the
+   * oldest open one, while the goal has no goal-agent session at all. The Chat tab's dot
+   * asks for it, and a chat that does not exist cannot show it, so the empty chat does.
+   * From the last good reads: a later one failing does not take the question off the screen.
+   */
+  goalChatlessQuestion = $derived.by(() => {
+    if (
+      this.openGoalId === "" ||
+      this.goalSessionsGoalId !== this.openGoalId ||
+      this.goalSessions.length > 0 ||
+      this.goalSessionAccepted !== ""
+    )
+      return undefined;
+    const goal = this.openGoalView;
+    if (goal === undefined || !goalIsOpen(goal.status)) return undefined;
+    if (this.plannerChannels?.goalId !== this.openGoalId) return undefined;
+    return this.plannerChannels.questions
+      .filter((question) => question.state === "open")
+      .toSorted((a, b) => a.number - b.number)[0];
+  });
+
+  /**
+   * The goal's first chat being opened on a planner question, or why it could not be
+   * (`refused`, in the server's words); `undefined` when neither. Kept by itself, not read
+   * off the question's own busy mark and sentence: those are Reopen's and Dismiss's too, and
+   * the session may be listed before the request that opens it has answered.
+   */
+  goalChatOpening = $state.raw<
+    | {
+        readonly questionId: string;
+        readonly question: string;
+        readonly refused: string;
+      }
+    | undefined
+  >(undefined);
+  #goalChatOpeningRetry: (() => void) | undefined;
+  /** Whether that request is still out: the chat says so, and Send waits for it. */
+  goalChatIsOpening = $derived(
+    this.goalChatOpening !== undefined && this.goalChatOpening.refused === "",
+  );
+
+  /**
+   * The question the empty Chat tab opens the goal's first chat on by itself
+   * ({@link openChatOnPlannerQuestion}): {@link goalChatlessQuestion}, when the goal's
+   * sessions and questions are both read as they stand now, nothing is being opened, and
+   * this question's chat was not already refused. A link to a session the goal does not have
+   * says so instead.
+   */
+  goalChatOpensOn = $derived.by(() => {
+    const question = this.goalChatlessQuestion;
+    if (
+      question === undefined ||
+      this.goalSessionsDetail !== "" ||
+      this.plannerChannelsStale ||
+      this.goalSessionMissing ||
+      this.goalChatIsOpening ||
+      this.goalChatOpening?.questionId === question.questionId
+    )
+      return undefined;
+    return question;
+  });
 
   /** {@link goalSessionPick} while it is still staged for the chat on screen. */
   goalSessionPickStaged = $derived(
@@ -3175,10 +3246,17 @@ export class App {
     this.plannerQuestionDetail = {};
     this.plannerQuestionBusy = [];
     this.plannerQuestionAnswered = "";
+    this.goalChatOpening = undefined;
+    this.#goalChatOpeningRetry?.();
+    this.#goalChatOpeningRetry = undefined;
   }
 
-  /** The chat's own half: what one session's transcript and composer hold (slice 6a). */
-  #clearGoalChat() {
+  /**
+   * The chat's own half: what one session's transcript and composer hold (slice 6a).
+   * `keepDraft` leaves the words and files in the box: the goal's first chat opened by
+   * itself around them (round chatquestion).
+   */
+  #clearGoalChat(keepDraft = false) {
     this.#goalConversationVisit += 1;
     this.goalConversation = undefined;
     this.goalConversationGoalId = "";
@@ -3186,14 +3264,14 @@ export class App {
     this.goalConversationDetail = "";
     this.goalConversationFloor = undefined;
     this.goalConversationThrough = 0;
-    this.goalMessage = "";
+    if (!keepDraft) this.goalMessage = "";
     this.goalSending = false;
     this.goalSendDetail = "";
     this.goalSessionNote = "";
     this.goalAgentRuntime = undefined;
     this.goalTurns = [];
     this.goalSessionPick = undefined;
-    this.goalFiles.clear();
+    if (!keepDraft) this.goalFiles.clear();
     this.goalQuestion = undefined;
     this.goalQuestionBusy = false;
     this.goalQuestionRefusal = undefined;
@@ -5169,8 +5247,16 @@ export class App {
    * goal chat, opening one if none is open (V2(slice 6): a new session per Answer). The page
    * goes to Chat, where the agent works the answer out with the operator and confirms it in
    * the dock; nothing is answered until the agent records it.
+   *
+   * `fromChat` is the empty Chat tab doing it by itself ({@link openChatOnPlannerQuestion}):
+   * it moves nobody who has gone to another tab since, and `tries` counts how often it has
+   * asked after a chat another request is opening.
    */
-  async answerPlannerQuestion(questionId: string) {
+  async answerPlannerQuestion(
+    questionId: string,
+    fromChat = false,
+    tries = 0,
+  ): Promise<void> {
     const targetId = this.viewTargetId;
     const goalId = this.openGoalId;
     if (targetId === "" || goalId === "") return;
@@ -5180,6 +5266,20 @@ export class App {
     );
     this.plannerQuestionBusy = [...this.plannerQuestionBusy, questionId];
     this.#plannerQuestionSays(questionId, "");
+    // The goal's first chat: the Chat tab says it is being opened, whoever asked for it.
+    const opening =
+      fromChat || this.goalChatlessQuestion !== undefined
+        ? { questionId, question: question?.question ?? "", refused: "" }
+        : undefined;
+    this.goalChatOpening = opening;
+    // False once the goal was left, or another Answer took the chat over.
+    const current = () =>
+      opening !== undefined && this.goalChatOpening === opening;
+    const refuse = (detail: string) => {
+      this.#plannerQuestionSays(questionId, detail);
+      if (opening !== undefined && current())
+        this.goalChatOpening = { ...opening, refused: detail };
+    };
     const after = this.#activityHighWater() ?? 0;
     const call = await this.client.answerPlannerQuestion(
       this.serverUrl,
@@ -5193,8 +5293,7 @@ export class App {
     this.#agentSessionsMoved(targetId);
     if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
     if (call._tag === "Unreachable") {
-      this.#plannerQuestionSays(
-        questionId,
+      refuse(
         "No server answered at this address, so the goal agent was not asked.",
       );
       return;
@@ -5204,15 +5303,36 @@ export class App {
         this.signOut("expired");
         return;
       }
-      this.#plannerQuestionSays(
-        questionId,
-        this.#refusalText(call.error, "The goal agent was not asked."),
+      const detail = this.#refusalText(
+        call.error,
+        "The goal agent was not asked.",
       );
+      // Not a refusal to the Chat tab: the chat it wants is already being opened, by this
+      // page before a reload or by another tab.
+      if (
+        fromChat &&
+        "reason" in call.error &&
+        call.error.reason === "already_sent"
+      ) {
+        if (opening !== undefined && current())
+          await this.#goalChatOpenedElsewhere(goalId, opening, detail, tries);
+        return;
+      }
+      refuse(detail);
       void this.loadPlannerChannels(goalId);
       return;
     }
+    if (fromChat && !current()) {
+      // The goal was left and opened again meanwhile: what is on screen now is another
+      // visit's, so the session is listed and nothing of that visit's is cleared.
+      void this.loadGoalSessions(goalId);
+      void this.loadGoalConversation(goalId);
+      return;
+    }
+    this.goalChatOpening = undefined;
     // Answer opens a NEW goal-agent session (slice 6a): the chat moves onto it.
-    this.#clearGoalChat();
+    // Words still in the goal's empty chat stay in it, unless they are being sent already.
+    this.#clearGoalChat(opening !== undefined && !this.goalSending);
     this.goalNewSession = false;
     this.goalSessionId = call.value.goalSessionId;
     this.goalSessionAccepted = call.value.goalSessionId;
@@ -5241,7 +5361,59 @@ export class App {
     if (call.value.conversation !== "continued") {
       void this.loadGoalConversation(goalId);
     }
-    this.showGoalTab("chat");
+    if (!fromChat) this.showGoalTab("chat");
+  }
+
+  /**
+   * Opens the goal's first chat on the planner question it waits on, as Answer does: on the
+   * goal's own goal-agent settings (round chatquestion). Not over a message being written, a
+   * file attached or a harness picked for the session: those are the operator opening it
+   * their own way, and the question goes to the agent with their message.
+   */
+  openChatOnPlannerQuestion(): void {
+    const question = this.goalChatOpensOn;
+    if (
+      question === undefined ||
+      this.goalSending ||
+      this.goalMessage.trim() !== "" ||
+      this.goalFiles.items.length > 0 ||
+      this.goalSessionPickStaged !== undefined
+    )
+      return;
+    void this.answerPlannerQuestion(question.questionId, true);
+  }
+
+  /**
+   * The goal's first chat is being opened by another request: shown once the goal lists it.
+   * Until then the server is asked again every {@link GOAL_CHAT_OPENING_RETRY_MS} — it opens
+   * the chat itself if that other request failed — and after
+   * {@link GOAL_CHAT_OPENING_TRIES} the server's sentence is said and the box is given back.
+   */
+  async #goalChatOpenedElsewhere(
+    goalId: string,
+    opening: NonNullable<App["goalChatOpening"]>,
+    detail: string,
+    tries: number,
+  ): Promise<void> {
+    await this.loadGoalSessions(goalId);
+    if (this.goalChatOpening !== opening) return;
+    if (this.goalSessions.length > 0) {
+      this.goalChatOpening = undefined;
+      this.goalNewSession = false;
+      void this.loadGoalConversation(goalId);
+      return;
+    }
+    if (tries >= GOAL_CHAT_OPENING_TRIES) {
+      this.goalChatOpening = { ...opening, refused: detail };
+      return;
+    }
+    this.#goalChatOpeningRetry = this.countdown.after(
+      GOAL_CHAT_OPENING_RETRY_MS,
+      () => {
+        if (this.goalChatOpening === opening)
+          void this.answerPlannerQuestion(opening.questionId, true, tries + 1);
+      },
+    );
   }
 
   /** Reopen on an answered planner question (H1e): open again, its answer kept. */
