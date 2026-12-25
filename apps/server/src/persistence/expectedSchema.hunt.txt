@@ -26,6 +26,12 @@ CREATE INDEX command_receipts_scope_idx ON command_receipts(caller_scope)
 CREATE INDEX constraints_by_node ON constraints (node_id)
 ## index constraints_by_target (on constraints)
 CREATE INDEX constraints_by_target ON constraints (target_id, status)
+## index context_relationships_from_context (on context_relationships)
+CREATE UNIQUE INDEX context_relationships_from_context ON context_relationships (from_context_id, to_context_id, kind) WHERE from_context_id IS NOT NULL
+## index context_relationships_from_node (on context_relationships)
+CREATE UNIQUE INDEX context_relationships_from_node ON context_relationships (from_node_id, to_context_id, kind) WHERE from_node_id IS NOT NULL
+## index context_relationships_to (on context_relationships)
+CREATE INDEX context_relationships_to ON context_relationships (to_context_id)
 ## index draft_suggestions_draft_idx (on draft_suggestions)
 CREATE INDEX draft_suggestions_draft_idx ON draft_suggestions(draft_id, created_at)
 ## index events_kind_idx (on events)
@@ -34,6 +40,16 @@ CREATE INDEX events_kind_idx ON events(kind)
 CREATE UNIQUE INDEX events_sequence_idx ON events(sequence)
 ## index events_subject_idx (on events)
 CREATE INDEX events_subject_idx ON events(subject_id, sequence)
+## index execution_contexts_by_target (on execution_contexts)
+CREATE INDEX execution_contexts_by_target ON execution_contexts (target_id)
+## index execution_contexts_by_vantage_context (on execution_contexts)
+CREATE INDEX execution_contexts_by_vantage_context ON execution_contexts (vantage_context_id)
+## index execution_contexts_by_vantage_node (on execution_contexts)
+CREATE INDEX execution_contexts_by_vantage_node ON execution_contexts (vantage_node_id)
+## index execution_contexts_context_address (on execution_contexts)
+CREATE UNIQUE INDEX execution_contexts_context_address ON execution_contexts (vantage_context_id, address) WHERE vantage_context_id IS NOT NULL AND address IS NOT NULL
+## index execution_contexts_node_address (on execution_contexts)
+CREATE UNIQUE INDEX execution_contexts_node_address ON execution_contexts (vantage_node_id, address) WHERE vantage_node_id IS NOT NULL AND address IS NOT NULL
 ## index facts_by_node (on facts)
 CREATE INDEX facts_by_node ON facts (node_id)
 ## index facts_by_target (on facts)
@@ -108,6 +124,10 @@ CREATE INDEX planner_questions_goal_idx ON planner_questions(goal_id, state)
 CREATE INDEX planner_questions_round_idx ON planner_questions(round_id)
 ## index planner_rounds_goal_idx (on planner_rounds)
 CREATE INDEX planner_rounds_goal_idx ON planner_rounds(goal_id, status)
+## index relationship_evidence_by_asset (on relationship_evidence)
+CREATE INDEX relationship_evidence_by_asset ON relationship_evidence (asset_id)
+## index relationship_evidence_by_relationship (on relationship_evidence)
+CREATE INDEX relationship_evidence_by_relationship ON relationship_evidence (relationship_id)
 ## index report_submissions_by_intent (on report_submissions)
 CREATE INDEX report_submissions_by_intent ON report_submissions (intent_id, created_at)
 ## index report_submissions_by_session (on report_submissions)
@@ -174,6 +194,8 @@ CREATE TABLE constraint_evidence ( constraint_id TEXT NOT NULL REFERENCES constr
 CREATE TABLE constraint_revisions ( target_id TEXT PRIMARY KEY, revision INTEGER NOT NULL CHECK (revision > 0) )
 ## table constraints (on constraints)
 CREATE TABLE constraints ( id TEXT PRIMARY KEY, target_id TEXT NOT NULL, node_id TEXT REFERENCES surface_nodes(id), kind TEXT NOT NULL CHECK (kind IN ('behavioural', 'policy')), rule TEXT NOT NULL CHECK (length(rule) > 0), why TEXT, status TEXT NOT NULL CHECK (status IN ('pending', 'operator_review', 'approved', 'rejected', 'retired')), created_by TEXT NOT NULL CHECK (created_by IN ('operator', 'worker')), goal_id TEXT, intent_id TEXT, attempt_id TEXT, caller_scope TEXT, operation_id TEXT, remark TEXT, duplicate_of TEXT, decided_by TEXT CHECK (decided_by IS NULL OR decided_by IN ('operator', 'butler')), reject_reason TEXT, created_at INTEGER NOT NULL, decided_at INTEGER, edited_at INTEGER, retired_at INTEGER, node_path TEXT, sent_by TEXT CHECK (sent_by IS NULL OR sent_by IN ('butler', 'goal_end')), CHECK ((created_by = 'worker') = (attempt_id IS NOT NULL)) )
+## table context_relationships (on context_relationships)
+CREATE TABLE context_relationships ( id TEXT PRIMARY KEY, target_id TEXT NOT NULL, kind TEXT NOT NULL, from_node_id TEXT REFERENCES surface_nodes(id), from_context_id TEXT REFERENCES execution_contexts(id), to_context_id TEXT NOT NULL REFERENCES execution_contexts(id), created_at INTEGER NOT NULL, CHECK ((from_node_id IS NULL) <> (from_context_id IS NULL)) )
 ## table conversation_turns (on conversation_turns)
 CREATE TABLE conversation_turns ( harness_session_id TEXT PRIMARY KEY CHECK (length(harness_session_id) > 0), target_id TEXT NOT NULL, opened_at INTEGER NOT NULL )
 ## table draft_suggestions (on draft_suggestions)
@@ -182,6 +204,8 @@ CREATE TABLE draft_suggestions ( id TEXT PRIMARY KEY, draft_id TEXT NOT NULL REF
 CREATE TABLE "effect_sql_migrations" ( migration_id integer PRIMARY KEY NOT NULL, created_at datetime NOT NULL DEFAULT current_timestamp, name VARCHAR(255) NOT NULL )
 ## table events (on events)
 CREATE TABLE events ( id TEXT PRIMARY KEY, sequence INTEGER NOT NULL, target_id TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, caller_scope TEXT, intent_id TEXT REFERENCES intents(id), attempt_id TEXT REFERENCES attempts(id), operation TEXT NOT NULL, operation_id TEXT, subject_id TEXT NOT NULL, recorded_at INTEGER NOT NULL )
+## table execution_contexts (on execution_contexts)
+CREATE TABLE execution_contexts ( id TEXT PRIMARY KEY, target_id TEXT NOT NULL, kind TEXT NOT NULL, vantage_node_id TEXT REFERENCES surface_nodes(id), vantage_context_id TEXT REFERENCES execution_contexts(id), name TEXT NOT NULL CHECK (length(name) > 0), address TEXT CHECK (address IS NULL OR length(address) > 0), created_by_observation_id TEXT NOT NULL REFERENCES observations(id), created_at INTEGER NOT NULL, CHECK ((vantage_node_id IS NULL) <> (vantage_context_id IS NULL)), CHECK (kind <> 'file_server' OR address IS NULL) )
 ## table fact_history (on fact_history)
 CREATE TABLE fact_history ( fact_id TEXT NOT NULL REFERENCES facts(id), revision INTEGER NOT NULL CHECK (revision > 0), body TEXT CHECK (body IS NULL OR length(body) > 0), at INTEGER NOT NULL, node_id TEXT, contradicted_by TEXT, contradicted_reason TEXT, PRIMARY KEY (fact_id, revision) )
 ## table fact_revisions (on fact_revisions)
@@ -248,6 +272,8 @@ CREATE TABLE planner_question_answers ( id TEXT PRIMARY KEY, question_id TEXT NO
 CREATE TABLE planner_questions ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, number INTEGER NOT NULL CHECK (number >= 1), round_id TEXT NOT NULL REFERENCES planner_rounds(id), stage INTEGER NOT NULL CHECK (stage >= 1), caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0), operation_id TEXT NOT NULL CHECK (length(operation_id) > 0), question TEXT NOT NULL CHECK (length(question) > 0), suggested_answers TEXT NOT NULL DEFAULT '[]', why TEXT NOT NULL, intent_ids TEXT NOT NULL DEFAULT '[]', state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'answered', 'withdrawn')), asked_at INTEGER NOT NULL, UNIQUE (goal_id, number) )
 ## table planner_rounds (on planner_rounds)
 CREATE TABLE planner_rounds ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, status TEXT NOT NULL, write_fence INTEGER NOT NULL DEFAULT 0, harness_session_id TEXT, harness_instance_id TEXT, provider_id TEXT, model_id TEXT, started_at_sequence INTEGER NOT NULL, budget INTEGER NOT NULL, disposition TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, disposition_rationale TEXT , chain TEXT, nothing_new INTEGER CHECK (nothing_new IN (0, 1)), nothing_new_streak INTEGER NOT NULL DEFAULT 0, ended_at_sequence INTEGER, started_by TEXT CHECK (started_by IS NULL OR started_by IN ('plan_next', 'goal_agent', 'heartbeat', 'intent_completed')), started_for TEXT, nothing_new_in_flight INTEGER NOT NULL DEFAULT 0 CHECK (nothing_new_in_flight IN (0, 1)), briefed_at_sequence INTEGER, briefed_at INTEGER, wind_down_at INTEGER, wind_down_why TEXT CHECK (wind_down_why IS NULL OR wind_down_why IN ('paused', 'ended', 'completed')), wind_down_message TEXT, force_stopped_at INTEGER)
+## table relationship_evidence (on relationship_evidence)
+CREATE TABLE relationship_evidence ( relationship_id TEXT NOT NULL REFERENCES context_relationships(id), observation_id TEXT NOT NULL REFERENCES observations(id), position INTEGER NOT NULL, shows TEXT NOT NULL, resource TEXT CHECK (resource IS NULL OR length(resource) > 0), address TEXT CHECK (address IS NULL OR length(address) > 0), asset_id TEXT REFERENCES assets(id), withdrawn_at INTEGER, withdrawn_reason TEXT, PRIMARY KEY (observation_id, position), CHECK ((withdrawn_at IS NULL) = (withdrawn_reason IS NULL)) )
 ## table report_runs (on report_runs)
 CREATE TABLE report_runs ( id TEXT PRIMARY KEY, report_id TEXT NOT NULL REFERENCES report_submissions(id), target_id TEXT NOT NULL, stage TEXT NOT NULL CHECK (stage IN ('triage', 'review')), number INTEGER NOT NULL CHECK (number > 0), trigger TEXT NOT NULL CHECK (trigger IN ('submit', 'retry', 'restart', 'operator')), definition_id TEXT, harness_session_id TEXT, harness_instance_id TEXT, driver TEXT, provider_id TEXT, model_id TEXT, model TEXT, thinking TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, verdict TEXT CHECK (verdict IS NULL OR verdict IN ('valid', 'dismissed', 'couldnt_check', 'accepted', 'returned')), cause TEXT, reason TEXT, permissions TEXT CHECK (permissions IS NULL OR permissions IN ('full', 'preapproved', 'reads')), UNIQUE (report_id, stage, number) )
 ## table report_submissions (on report_submissions)
@@ -520,6 +546,14 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   status TEXT notnull=1 default=- pk=0
   target_id TEXT notnull=1 default=- pk=0
   why TEXT notnull=0 default=- pk=0
+## columns context_relationships
+  created_at INTEGER notnull=1 default=- pk=0
+  from_context_id TEXT notnull=0 default=- pk=0
+  from_node_id TEXT notnull=0 default=- pk=0
+  id TEXT notnull=0 default=- pk=1
+  kind TEXT notnull=1 default=- pk=0
+  target_id TEXT notnull=1 default=- pk=0
+  to_context_id TEXT notnull=1 default=- pk=0
 ## columns conversation_turns
   harness_session_id TEXT notnull=0 default=- pk=1
   opened_at INTEGER notnull=1 default=- pk=0
@@ -548,6 +582,16 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   sequence INTEGER notnull=1 default=- pk=0
   subject_id TEXT notnull=1 default=- pk=0
   target_id TEXT notnull=1 default=- pk=0
+## columns execution_contexts
+  address TEXT notnull=0 default=- pk=0
+  created_at INTEGER notnull=1 default=- pk=0
+  created_by_observation_id TEXT notnull=1 default=- pk=0
+  id TEXT notnull=0 default=- pk=1
+  kind TEXT notnull=1 default=- pk=0
+  name TEXT notnull=1 default=- pk=0
+  target_id TEXT notnull=1 default=- pk=0
+  vantage_context_id TEXT notnull=0 default=- pk=0
+  vantage_node_id TEXT notnull=0 default=- pk=0
 ## columns fact_history
   at INTEGER notnull=1 default=- pk=0
   body TEXT notnull=0 default=- pk=0
@@ -933,6 +977,16 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   wind_down_message TEXT notnull=0 default=- pk=0
   wind_down_why TEXT notnull=0 default=- pk=0
   write_fence INTEGER notnull=1 default=0 pk=0
+## columns relationship_evidence
+  address TEXT notnull=0 default=- pk=0
+  asset_id TEXT notnull=0 default=- pk=0
+  observation_id TEXT notnull=1 default=- pk=1
+  position INTEGER notnull=1 default=- pk=2
+  relationship_id TEXT notnull=1 default=- pk=0
+  resource TEXT notnull=0 default=- pk=0
+  shows TEXT notnull=1 default=- pk=0
+  withdrawn_at INTEGER notnull=0 default=- pk=0
+  withdrawn_reason TEXT notnull=0 default=- pk=0
 ## columns report_runs
   cause TEXT notnull=0 default=- pk=0
   definition_id TEXT notnull=0 default=- pk=0
@@ -1222,6 +1276,14 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   index constraints_by_target unique=0 origin=c partial=0 cols=target_id/asc/BINARY/key|status/asc/BINARY/key|rowid/asc/BINARY/incl
   index sqlite_autoindex_constraints_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
   fk node_id -> surface_nodes.id update=NO ACTION delete=NO ACTION match=NONE
+## structure context_relationships
+  index context_relationships_from_context unique=1 origin=c partial=1 cols=from_context_id/asc/BINARY/key|to_context_id/asc/BINARY/key|kind/asc/BINARY/key|rowid/asc/BINARY/incl
+  index context_relationships_from_node unique=1 origin=c partial=1 cols=from_node_id/asc/BINARY/key|to_context_id/asc/BINARY/key|kind/asc/BINARY/key|rowid/asc/BINARY/incl
+  index context_relationships_to unique=0 origin=c partial=0 cols=to_context_id/asc/BINARY/key|rowid/asc/BINARY/incl
+  index sqlite_autoindex_context_relationships_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
+  fk from_context_id -> execution_contexts.id update=NO ACTION delete=NO ACTION match=NONE
+  fk to_context_id -> execution_contexts.id update=NO ACTION delete=NO ACTION match=NONE
+  fk from_node_id -> surface_nodes.id update=NO ACTION delete=NO ACTION match=NONE
 ## structure conversation_turns
   index sqlite_autoindex_conversation_turns_1 unique=1 origin=pk partial=0 cols=harness_session_id/asc/BINARY/key|rowid/asc/BINARY/incl
 ## structure draft_suggestions
@@ -1236,6 +1298,16 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   index sqlite_autoindex_events_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
   fk attempt_id -> attempts.id update=NO ACTION delete=NO ACTION match=NONE
   fk intent_id -> intents.id update=NO ACTION delete=NO ACTION match=NONE
+## structure execution_contexts
+  index execution_contexts_by_target unique=0 origin=c partial=0 cols=target_id/asc/BINARY/key|rowid/asc/BINARY/incl
+  index execution_contexts_by_vantage_context unique=0 origin=c partial=0 cols=vantage_context_id/asc/BINARY/key|rowid/asc/BINARY/incl
+  index execution_contexts_by_vantage_node unique=0 origin=c partial=0 cols=vantage_node_id/asc/BINARY/key|rowid/asc/BINARY/incl
+  index execution_contexts_context_address unique=1 origin=c partial=1 cols=vantage_context_id/asc/BINARY/key|address/asc/BINARY/key|rowid/asc/BINARY/incl
+  index execution_contexts_node_address unique=1 origin=c partial=1 cols=vantage_node_id/asc/BINARY/key|address/asc/BINARY/key|rowid/asc/BINARY/incl
+  index sqlite_autoindex_execution_contexts_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
+  fk vantage_context_id -> execution_contexts.id update=NO ACTION delete=NO ACTION match=NONE
+  fk created_by_observation_id -> observations.id update=NO ACTION delete=NO ACTION match=NONE
+  fk vantage_node_id -> surface_nodes.id update=NO ACTION delete=NO ACTION match=NONE
 ## structure fact_history
   index sqlite_autoindex_fact_history_1 unique=1 origin=pk partial=0 cols=fact_id/asc/BINARY/key|revision/asc/BINARY/key|rowid/asc/BINARY/incl
   fk fact_id -> facts.id update=NO ACTION delete=NO ACTION match=NONE
@@ -1401,6 +1473,13 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   index planner_rounds_goal_idx unique=0 origin=c partial=0 cols=goal_id/asc/BINARY/key|status/asc/BINARY/key|rowid/asc/BINARY/incl
   index sqlite_autoindex_planner_rounds_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
   fk goal_id -> goals.id update=NO ACTION delete=NO ACTION match=NONE
+## structure relationship_evidence
+  index relationship_evidence_by_asset unique=0 origin=c partial=0 cols=asset_id/asc/BINARY/key|rowid/asc/BINARY/incl
+  index relationship_evidence_by_relationship unique=0 origin=c partial=0 cols=relationship_id/asc/BINARY/key|rowid/asc/BINARY/incl
+  index sqlite_autoindex_relationship_evidence_1 unique=1 origin=pk partial=0 cols=observation_id/asc/BINARY/key|position/asc/BINARY/key|rowid/asc/BINARY/incl
+  fk asset_id -> assets.id update=NO ACTION delete=NO ACTION match=NONE
+  fk relationship_id -> context_relationships.id update=NO ACTION delete=NO ACTION match=NONE
+  fk observation_id -> observations.id update=NO ACTION delete=NO ACTION match=NONE
 ## structure report_runs
   index sqlite_autoindex_report_runs_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
   index sqlite_autoindex_report_runs_2 unique=1 origin=u partial=0 cols=report_id/asc/BINARY/key|stage/asc/BINARY/key|number/asc/BINARY/key|rowid/asc/BINARY/incl

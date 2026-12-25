@@ -51,6 +51,13 @@
  * {@link SurfaceOperations.surfaceStructure} is the tree as one goal sees it. All three read
  * the tree: an `asset.recorded` event's `node` is a record of what a write did, not of where
  * anything is now.
+ *
+ * ## Ways in to execution contexts (round contexts1)
+ *
+ * A node may be the way in to a context, and a host the place one is seen from
+ * (`contextStore.ts`). Both hold the node against a prune. A merge moves the ways in to the
+ * surviving node (`relationshipsFollow`); a split and a gRPC declaration move the evidence
+ * that came through the asset they move (`moveEvidence`).
  */
 import {
   INFERRED_TEMPLATE_KEY,
@@ -79,7 +86,7 @@ import { SqlClient, SqlSchema } from "effect/sql";
 
 import type { ConstraintChange, ConstraintNotice } from "./constraintStore";
 import type { FactChange } from "./factStore";
-import { prefixed } from "./identifier";
+import { newRelationshipId, prefixed } from "./identifier";
 import { DatabaseError, asDatabaseError } from "./sql";
 
 /**
@@ -531,6 +538,8 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
    * rule can still bind someone. A retired or rejected one does not hold it. `facts`
    * counts the approved facts on it (surface tree ST4), which hold it the same way. `intents`
    * is how many intents name it, which does not keep a node — see {@link pruneUp}.
+   * `contexts` counts the ways in from it and the contexts seen from it (round contexts1),
+   * whatever became of their evidence: both name the node, and neither has another place.
    */
   const selectNodeLoad = SqlSchema.findOne({
     Request: Schema.String,
@@ -542,6 +551,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
       facts: Schema.Int,
       intents: Schema.Int,
       dimensions: Schema.Int,
+      contexts: Schema.Int,
     }),
     execute: (nodeId) =>
       sql`SELECT
@@ -556,7 +566,10 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
                 AND status = 'approved') AS facts,
             (SELECT COUNT(*) FROM intent_nodes WHERE node_id = ${nodeId}) AS intents,
             (SELECT COUNT(*) FROM observation_dimensions WHERE node_id = ${nodeId})
-              AS dimensions`,
+              AS dimensions,
+            (SELECT COUNT(*) FROM context_relationships WHERE from_node_id = ${nodeId})
+              + (SELECT COUNT(*) FROM execution_contexts
+                  WHERE vantage_node_id = ${nodeId}) AS contexts`,
   });
 
   /**
@@ -1061,6 +1074,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
    * still be there when the next asset lands under it. A retired or rejected one on a node
    * that goes keeps the node's path and loses the reference (ST3c, L5). An approved fact
    * holds its node the same way (surface tree ST4); a retired one loses the reference.
+   * So does a way in to an execution context, and a host one is seen from (contexts1).
    */
   const pruneUp = Effect.fnUntraced(function* (start: string | null) {
     let nodeId = start;
@@ -1074,7 +1088,8 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
           load.observations +
           load.constraints +
           load.facts +
-          load.dimensions >
+          load.dimensions +
+          load.contexts >
         0
       )
         return;
@@ -1136,6 +1151,156 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
       sql`UPDATE observation_placements SET node_id = ${to}
            WHERE asset_id = ${assetId} AND node_id = ${from}`,
     );
+  });
+
+  /** The relationships from one node (round contexts1): what a way in there reaches. */
+  const selectRelationshipsFrom = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: Schema.Struct({
+      id: Schema.String,
+      kind: Schema.String,
+      to_context_id: Schema.String,
+    }),
+    execute: (nodeId) =>
+      sql`SELECT id, kind, to_context_id FROM context_relationships
+           WHERE from_node_id = ${nodeId} ORDER BY created_at, id`,
+  });
+
+  /**
+   * Moves the ways in from a folded node to the one that survives (round contexts1). Where
+   * that one already reaches the same context, the evidence joins its relationship and the
+   * empty one goes. The contexts themselves are never merged by this.
+   */
+  const relationshipsFollow = Effect.fnUntraced(function* (
+    from: string,
+    to: string,
+  ) {
+    const there = yield* inTx(selectRelationshipsFrom(to));
+    for (const own of yield* inTx(selectRelationshipsFrom(from))) {
+      const twin = there.find(
+        (each) =>
+          each.to_context_id === own.to_context_id && each.kind === own.kind,
+      );
+      if (twin === undefined) {
+        yield* inTx(
+          sql`UPDATE context_relationships SET from_node_id = ${to} WHERE id = ${own.id}`,
+        );
+        continue;
+      }
+      yield* inTx(
+        sql`UPDATE relationship_evidence SET relationship_id = ${twin.id}
+             WHERE relationship_id = ${own.id}`,
+      );
+      yield* inTx(sql`DELETE FROM context_relationships WHERE id = ${own.id}`);
+    }
+  });
+
+  /**
+   * Moves what one asset's evidence says of one node to another (round contexts1): the ways
+   * in from `from` that rest on this asset link now start at `to`. A relationship that rests
+   * on this asset alone moves whole and keeps its id; one that rests on others too is
+   * divided, and `to` gets its own. Either joins the one `to` already has to that context.
+   */
+  const moveEvidence = Effect.fnUntraced(function* (
+    assetId: string,
+    from: string,
+    to: string,
+  ) {
+    if (from === to) return;
+    for (const own of yield* inTx(selectRelationshipsFrom(from))) {
+      const parts = yield* inTx(
+        sql<{ moving: number; staying: number }>`SELECT
+              COALESCE(SUM(asset_id IS ${assetId}), 0) AS moving,
+              COALESCE(SUM(asset_id IS NOT ${assetId}), 0) AS staying
+            FROM relationship_evidence WHERE relationship_id = ${own.id}`,
+      );
+      if (Number(parts[0]?.moving ?? 0) === 0) continue;
+      const whole = Number(parts[0]?.staying ?? 0) === 0;
+      const twin = (yield* inTx(selectRelationshipsFrom(to))).find(
+        (each) =>
+          each.to_context_id === own.to_context_id && each.kind === own.kind,
+      );
+      if (twin === undefined && whole) {
+        yield* inTx(
+          sql`UPDATE context_relationships SET from_node_id = ${to} WHERE id = ${own.id}`,
+        );
+        continue;
+      }
+      const relationshipId = twin?.id ?? newRelationshipId();
+      if (twin === undefined)
+        yield* inTx(sql`INSERT INTO context_relationships
+            (id, target_id, kind, from_node_id, to_context_id, created_at)
+          SELECT ${relationshipId}, target_id, kind, ${to}, to_context_id, created_at
+            FROM context_relationships WHERE id = ${own.id}`);
+      yield* inTx(
+        sql`UPDATE relationship_evidence SET relationship_id = ${relationshipId}
+             WHERE relationship_id = ${own.id} AND asset_id = ${assetId}`,
+      );
+      if (whole)
+        yield* inTx(
+          sql`DELETE FROM context_relationships WHERE id = ${own.id}`,
+        );
+    }
+  });
+
+  /** The nodes one asset's evidence has a way in from (round contexts1). */
+  const selectEvidenceNodes = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: Schema.Struct({ node_id: Schema.String }),
+    execute: (assetId) =>
+      sql`SELECT DISTINCT r.from_node_id AS node_id
+            FROM relationship_evidence e
+            JOIN context_relationships r ON r.id = e.relationship_id
+           WHERE e.asset_id = ${assetId} AND r.from_node_id IS NOT NULL`,
+  });
+
+  /** From the host down to a node, the node included: for a write, with no tree loaded. */
+  const nodeChain = Effect.fnUntraced(function* (nodeId: string) {
+    const chain: NodeRow[] = [];
+    let next: string | null = nodeId;
+    while (next !== null) {
+      const node: Option.Option<NodeRow> = yield* inTx(selectNode(next));
+      if (Option.isNone(node)) break;
+      chain.unshift(node.value);
+      next = node.value.parent_id;
+    }
+    return chain;
+  });
+
+  /**
+   * Takes one asset's evidence with it to the gRPC method it turned out to be (round
+   * contexts1), in the caller's transaction. A way in still above the method stays: the
+   * host, the gateway's prefix, a cookie on the host. One on the endpoint, or on a path
+   * segment that was really the service's or the method's name, is the method now; one on a
+   * member of the endpoint is that member of the method.
+   */
+  const evidenceFollowsDeclared = Effect.fnUntraced(function* (input: {
+    readonly targetId: string;
+    readonly assetId: string;
+    readonly from: string;
+    readonly to: string;
+    readonly at: number;
+  }) {
+    const old = (yield* nodeChain(input.from)).map((node) => node.id);
+    const kept = new Set((yield* nodeChain(input.to)).map((node) => node.id));
+    for (const { node_id } of yield* inTx(selectEvidenceNodes(input.assetId))) {
+      if (kept.has(node_id)) continue;
+      const chain = yield* nodeChain(node_id);
+      const at = chain.findIndex((node) => node.id === input.from);
+      if (at === -1 && !old.includes(node_id)) continue;
+      let to = input.to;
+      for (const member of at === -1 ? [] : chain.slice(at + 1))
+        to = yield* ensureNode({
+          targetId: input.targetId,
+          parentId: to,
+          level: member.level,
+          key: member.key,
+          protocol: "grpc",
+          inferred: false,
+          at: input.at,
+        });
+      yield* moveEvidence(input.assetId, node_id, to);
+    }
   });
 
   /** The running attempts of a target whose intent names one node or a node below it. */
@@ -1339,17 +1504,8 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
   });
 
   /** A node's path, read up its parents: for a write, which has no tree loaded. */
-  const nodePath = Effect.fnUntraced(function* (nodeId: string) {
-    const chain: NodeRow[] = [];
-    let next: string | null = nodeId;
-    while (next !== null) {
-      const node: Option.Option<NodeRow> = yield* inTx(selectNode(next));
-      if (Option.isNone(node)) break;
-      chain.unshift(node.value);
-      next = node.value.parent_id;
-    }
-    return surfaceNodePath(chain);
-  });
+  const nodePath = (nodeId: string) =>
+    Effect.map(nodeChain(nodeId), surfaceNodePath);
 
   /**
    * Why one declared operation contradicts where its asset already hangs, or undefined.
@@ -1529,6 +1685,13 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
                WHERE asset_id = ${assetId}`,
         );
         yield* moveObservationRows(assetId, own.id, methodNodeId);
+        yield* evidenceFollowsDeclared({
+          targetId,
+          assetId,
+          from: own.id,
+          to: methodNodeId,
+          at,
+        });
         // An intent on the endpoint follows it to the method it turned out to be. Where
         // the endpoint's node still holds another asset — a template two orders hang
         // on, one of them now a gRPC method — the intent is about that one too: it
@@ -2941,6 +3104,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
       );
       // Its facts, as its rules: the place was renamed (surface tree ST4).
       yield* factsFollow(from, into);
+      yield* relationshipsFollow(from, into);
       // The rules under it move with it; where the other has its own, that one stands.
       yield* inTx(
         sql`UPDATE OR IGNORE surface_segment_rules SET parent_id = ${into}
@@ -3460,6 +3624,21 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
                   asset.assetId,
                   row.node_id,
                   yield* mirror(declared, copy),
+                );
+              }
+              // Its evidence (round contexts1), from the template itself down: a way in named
+              // on `/orders/{id}` through this asset is on `/orders/2024` now. One above the
+              // template, or on the host's own members, is where it was.
+              for (const row of yield* inTx(
+                selectEvidenceNodes(asset.assetId),
+              )) {
+                const chain = tree.chainOf(row.node_id);
+                const at = chain.findIndex((node) => node.id === template.id);
+                if (at === -1) continue;
+                yield* moveEvidence(
+                  asset.assetId,
+                  row.node_id,
+                  yield* mirror(chain.slice(at + 1), literalId),
                 );
               }
             }

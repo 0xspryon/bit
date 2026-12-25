@@ -21,6 +21,7 @@ export * from "./triage";
 export * from "./observation";
 export * from "./briefing";
 export * from "./asset";
+export * from "./executionContext";
 export * from "./surface";
 export * from "./surfaceGraph";
 export * from "./scope";

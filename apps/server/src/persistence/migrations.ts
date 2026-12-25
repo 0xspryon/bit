@@ -4023,6 +4023,83 @@ const intentOrder = statements(
 );
 
 /**
+ * `0064`: **execution contexts** (round contexts1; the design of 2026-12-25): what was
+ * reached through an in-scope asset.
+ *
+ * - `execution_contexts` — one service or file server, seen from one vantage: a host node or
+ *   another context. Its identity is the vantage and the address, where one is known, hence
+ *   the two partial unique indexes; without an address nothing here tells two apart.
+ * - `context_relationships` — one way in: a surface node, or a context, that reaches one.
+ * - `relationship_evidence` — one observation's part in a relationship, by its place in that
+ *   observation. `address` is the one this observation gave, in the stored form. `asset_id`
+ *   is the asset link its way in came from, which is what lets a split or a gRPC declaration
+ *   take the evidence with the asset it moves; null when the way in is a context.
+ *
+ * The word lists (`kind`, `shows`) are the contract's (`executionContext.ts`) and have no
+ * CHECK, so a later kind needs no rebuilt table. `context_permissions` is step 4's.
+ */
+const executionContexts = statements(
+  `CREATE TABLE execution_contexts (
+     id TEXT PRIMARY KEY,
+     target_id TEXT NOT NULL,
+     kind TEXT NOT NULL,
+     vantage_node_id TEXT REFERENCES surface_nodes(id),
+     vantage_context_id TEXT REFERENCES execution_contexts(id),
+     name TEXT NOT NULL CHECK (length(name) > 0),
+     address TEXT CHECK (address IS NULL OR length(address) > 0),
+     created_by_observation_id TEXT NOT NULL REFERENCES observations(id),
+     created_at INTEGER NOT NULL,
+     CHECK ((vantage_node_id IS NULL) <> (vantage_context_id IS NULL)),
+     CHECK (kind <> 'file_server' OR address IS NULL)
+   )`,
+  `CREATE INDEX execution_contexts_by_target ON execution_contexts (target_id)`,
+  `CREATE INDEX execution_contexts_by_vantage_node
+     ON execution_contexts (vantage_node_id)`,
+  `CREATE INDEX execution_contexts_by_vantage_context
+     ON execution_contexts (vantage_context_id)`,
+  `CREATE UNIQUE INDEX execution_contexts_node_address
+     ON execution_contexts (vantage_node_id, address)
+     WHERE vantage_node_id IS NOT NULL AND address IS NOT NULL`,
+  `CREATE UNIQUE INDEX execution_contexts_context_address
+     ON execution_contexts (vantage_context_id, address)
+     WHERE vantage_context_id IS NOT NULL AND address IS NOT NULL`,
+  `CREATE TABLE context_relationships (
+     id TEXT PRIMARY KEY,
+     target_id TEXT NOT NULL,
+     kind TEXT NOT NULL,
+     from_node_id TEXT REFERENCES surface_nodes(id),
+     from_context_id TEXT REFERENCES execution_contexts(id),
+     to_context_id TEXT NOT NULL REFERENCES execution_contexts(id),
+     created_at INTEGER NOT NULL,
+     CHECK ((from_node_id IS NULL) <> (from_context_id IS NULL))
+   )`,
+  `CREATE UNIQUE INDEX context_relationships_from_node
+     ON context_relationships (from_node_id, to_context_id, kind)
+     WHERE from_node_id IS NOT NULL`,
+  `CREATE UNIQUE INDEX context_relationships_from_context
+     ON context_relationships (from_context_id, to_context_id, kind)
+     WHERE from_context_id IS NOT NULL`,
+  `CREATE INDEX context_relationships_to ON context_relationships (to_context_id)`,
+  `CREATE TABLE relationship_evidence (
+     relationship_id TEXT NOT NULL REFERENCES context_relationships(id),
+     observation_id TEXT NOT NULL REFERENCES observations(id),
+     position INTEGER NOT NULL,
+     shows TEXT NOT NULL,
+     resource TEXT CHECK (resource IS NULL OR length(resource) > 0),
+     address TEXT CHECK (address IS NULL OR length(address) > 0),
+     asset_id TEXT REFERENCES assets(id),
+     withdrawn_at INTEGER,
+     withdrawn_reason TEXT,
+     PRIMARY KEY (observation_id, position),
+     CHECK ((withdrawn_at IS NULL) = (withdrawn_reason IS NULL))
+   )`,
+  `CREATE INDEX relationship_evidence_by_relationship
+     ON relationship_evidence (relationship_id)`,
+  `CREATE INDEX relationship_evidence_by_asset
+     ON relationship_evidence (asset_id)`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -4104,6 +4181,7 @@ export const MIGRATIONS: Record<
   "0061_observation_placements": observationPlacements,
   "0062_goal_definition": goalDefinition,
   "0063_intent_order": intentOrder,
+  "0064_execution_contexts": executionContexts,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

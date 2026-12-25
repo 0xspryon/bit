@@ -174,6 +174,10 @@ export const newImportId = (): string => prefixed("imp");
 export const newGoalSessionId = (): string => prefixed("gas");
 /** A critical action a goal-agent session asks the operator to approve (slice 6a). */
 export const newCriticalActionId = (): string => prefixed("cra");
+/** A service or file server reached through an in-scope asset (round contexts1). */
+export const newContextId = (): string => prefixed("ctx");
+/** One way in to such a context. */
+export const newRelationshipId = (): string => prefixed("rel");
 
 /**
  * Resets the process-local clock and counter.

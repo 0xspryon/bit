@@ -125,6 +125,10 @@ export const OperationProtocol = Schema.Literals([
 ]);
 export type OperationProtocol = typeof OperationProtocol.Type;
 
+/** What a tool that takes an asset's URL says of a traversal (`traversalRefusalOf`). */
+export const TRAVERSAL_URL_RULE =
+  "A path with a .. segment, encoded or not, is refused: give the endpoint it was sent to, with one ordinary value for the whole payload (/api/users/7, not /api/users/../../admin).";
+
 /** What the `operation` parameter of `record_asset` and of an asset link says. */
 export const ASSET_OPERATION_DESCRIPTION =
   "The API operation this request carried, when the URL does not show it. Leave it out (or null) for a plain HTTP endpoint: its operation is its method and path. graphql: the schema coordinate of the field selected, like Query.orders or Mutation.refundOrder (not the client's operation name). grpc (also gRPC-web and Connect): the request path without a gateway's prefix, /package.Service/Method. jsonrpc: the body's method alone, like orders.refund. mcp: tools/call <tool name>, prompts/get <prompt name>, or resources/read <uri template> — the template every such resource shares, not the one resource you read: resources/read order://{id} is right, resources/read order://201 is wrong. One operation per entry: a request that carried two is listed twice, once with each.";
