@@ -8,15 +8,21 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 
+import { PlannerQuestionRefused } from "@bit/contracts";
 import type {
   GoalPlannerChannelsView,
+  GoalSessionView,
   GoalView,
   PendingQuestion,
   PlannerNoteView,
   PlanRoundView,
 } from "@bit/contracts";
 
-import { App } from "../../src/lib/app.svelte";
+import {
+  App,
+  GOAL_CHAT_OPENING_RETRY_MS,
+  GOAL_CHAT_OPENING_TRIES,
+} from "../../src/lib/app.svelte";
 import TitleBar from "../../src/lib/components/TitleBar.svelte";
 import Target from "../../src/lib/screens/Target.svelte";
 import { FakeCountdown } from "../fakeCountdown";
@@ -24,11 +30,13 @@ import {
   FakeServer,
   goalConversationView,
   goalNeeds,
+  goalTurnAccepted,
   goalView,
   intentView,
   liveItem,
   ok,
   planRoundView,
+  refused,
   replayItem,
   runningRound,
   unreachable,
@@ -197,6 +205,23 @@ const DOCKED: PendingQuestion = {
   importId: null,
 };
 
+const goalSessionView = (over: Partial<GoalSessionView>): GoalSessionView => ({
+  goalSessionId: "goal_1",
+  goalId: "goal_1",
+  title: null,
+  state: "idle",
+  live: true,
+  harnessSessionId: "ses_goal",
+  harnessInstanceId: "claude-code",
+  model: "claude-haiku-4-5",
+  openedAt: AT,
+  lastActiveAt: AT,
+  endedAt: null,
+  pendingCritical: 0,
+  fullAccess: true,
+  ...over,
+});
+
 const openGoal = async (
   tab: "overview" | "planner" | "chat",
   over: {
@@ -204,6 +229,7 @@ const openGoal = async (
     readonly channels?: GoalPlannerChannelsView;
     readonly rounds?: readonly PlanRoundView[];
     readonly conversation?: Parameters<typeof goalConversationView>[0];
+    readonly sessions?: readonly GoalSessionView[];
   } = {},
 ): Promise<{ app: App; fake: FakeServer }> => {
   const goal =
@@ -225,6 +251,15 @@ const openGoal = async (
       ],
     });
   fake.onPlannerChannels = () => ok(over.channels ?? CHANNELS);
+  fake.onGoalSessions = (_b, _targetId, goalId) =>
+    ok({
+      goalId,
+      // A goal with a conversation to read has the session it is in.
+      sessions: [
+        ...(over.sessions ??
+          (over.conversation === undefined ? [] : [goalSessionView({})])),
+      ],
+    });
   fake.onGoalRounds = () => ok({ rounds: [...(over.rounds ?? [ROUND])] });
   fake.onGoalConversation = (_b, targetId, goalId) =>
     ok(goalConversationView({ targetId, goalId, ...over.conversation }));
@@ -823,6 +858,390 @@ describe("the goal chat (H2e)", () => {
     });
     await settle();
     expect(app.goalMessage).toBe("");
+  });
+});
+
+describe("a planner question on a goal nobody has talked to yet (round chatquestion)", () => {
+  const QUESTION =
+    "The planner asks: “Is account B a test account that workers may change?”";
+  const ONE: GoalPlannerChannelsView = {
+    ...CHANNELS,
+    questions: [CHANNELS.questions[0]!],
+  };
+  const TWO: GoalPlannerChannelsView = {
+    ...CHANNELS,
+    questions: [
+      {
+        ...CHANNELS.questions[0]!,
+        questionId: "pq_3",
+        number: 3,
+        question: "May workers create a second tenant?",
+      },
+      CHANNELS.questions[0]!,
+    ],
+  };
+  const calls = (fake: FakeServer, method: string) =>
+    fake.calls.filter((call) => call.method === method);
+  /** The questions the server was asked to open a chat on. */
+  const asked = (fake: FakeServer) =>
+    calls(fake, "answerPlannerQuestion").map((call) => call.args[3]);
+  const box = () => {
+    const found = document.querySelector<HTMLTextAreaElement>("#goal-message");
+    if (found === null) throw new Error("no message box");
+    return found;
+  };
+  const sendDisabled = () =>
+    document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Send to the goal agent"]',
+    )?.disabled;
+  const notice = () =>
+    [...document.querySelectorAll(".goal-chat .notice")]
+      .map((each) => `${each.getAttribute("role") ?? ""}|${text(each)}`)
+      .join("\n");
+  /** The server holds the request until `accept`, as opening a session takes seconds. */
+  const held = (fake: FakeServer, goalSessionId = "gas_answer") => {
+    const waiting: (() => void)[] = [];
+    fake.onAnswerPlannerQuestion = (_b, targetId, goalId) =>
+      new Promise((resolve) => {
+        waiting.push(() =>
+          resolve(
+            ok(
+              goalTurnAccepted({
+                targetId,
+                goalId,
+                goalSessionId,
+                conversation: "opened",
+              }),
+            ),
+          ),
+        );
+      }) as never;
+    return async (which = 0) => {
+      fake.onGoalSessions = (_b, _targetId, goalId) =>
+        ok({ goalId, sessions: [goalSessionView({ goalSessionId })] });
+      waiting[which]?.();
+      await settle();
+      await settle();
+    };
+  };
+  const alreadySent = (fake: FakeServer) => {
+    fake.onAnswerPlannerQuestion = () =>
+      refused(
+        new PlannerQuestionRefused({
+          questionId: "pq_2",
+          reason: "already_sent",
+          detail: "Answer for planner question #2 was already sent.",
+        }),
+      );
+  };
+  const retries = (app: App) =>
+    (app.countdown as FakeCountdown).live.filter(
+      (each) => each.ms === GOAL_CHAT_OPENING_RETRY_MS,
+    );
+
+  test("opening Chat opens the goal's chat on the oldest one, once", async () => {
+    const { app, fake } = await openGoal("overview", { channels: TWO });
+    expect(asked(fake)).toEqual([]);
+    const accept = held(fake);
+    app.showGoalTab("chat");
+    await settle();
+    expect(asked(fake)).toEqual(["pq_2"]);
+    expect(text()).toContain(`${QUESTION} Opening the goal chat to answer it…`);
+    expect(notice()).toBe("");
+    // Not again from another visit to the tab, or from a read that lands meanwhile.
+    app.showGoalTab("overview");
+    await settle();
+    app.showGoalTab("chat");
+    await app.loadPlannerChannels("goal_1");
+    await app.loadGoalSessions("goal_1");
+    await settle();
+    expect(asked(fake)).toEqual(["pq_2"]);
+    await accept();
+    expect(asked(fake)).toEqual(["pq_2"]);
+    expect(app.goalChatSession).toBe("gas_answer");
+    expect(text()).toContain(
+      "bit asked the goal agent to answer the planner's question #2",
+    );
+    expect(text()).not.toContain("Opening the goal chat");
+  });
+
+  test("words written while it opens stay in the box, and Send waits", async () => {
+    const { app, fake } = await openGoal("overview");
+    const accept = held(fake);
+    app.showGoalTab("chat");
+    await settle();
+    expect(box().disabled).toBe(false);
+    box().value = "It is a test account.";
+    box().dispatchEvent(new Event("input", { bubbles: true }));
+    app.goalFiles.add([new File(["notes"], "notes.txt")]);
+    await settle();
+    expect(sendDisabled()).toBe(true);
+    // The session is listed before the request that opens it has answered.
+    fake.onGoalSessions = (_b, _targetId, goalId) =>
+      ok({
+        goalId,
+        sessions: [goalSessionView({ goalSessionId: "gas_answer" })],
+      });
+    await app.loadGoalSessions("goal_1");
+    await settle();
+    expect(sendDisabled()).toBe(true);
+    await accept();
+    expect(app.goalChatSession).toBe("gas_answer");
+    expect(box().value).toBe("It is a test account.");
+    expect(app.goalFiles.items.map((item) => item.file.name)).toEqual([
+      "notes.txt",
+    ]);
+    expect(sendDisabled()).toBe(false);
+  });
+
+  test("leaving Chat while it opens is not undone", async () => {
+    const { app, fake } = await openGoal("overview");
+    const accept = held(fake);
+    app.showGoalTab("chat");
+    await settle();
+    app.showGoalTab("intents");
+    await accept();
+    expect(app.openGoalTab).toBe("intents");
+    // The chat it opened is there on the way back, and no second one is opened.
+    app.showGoalTab("chat");
+    await settle();
+    expect(app.goalChatSession).toBe("gas_answer");
+    expect(asked(fake)).toEqual(["pq_2"]);
+  });
+
+  test("a goal left and opened again while it opens keeps what is written and sent there", async () => {
+    const { app, fake } = await openGoal("overview");
+    const accept = held(fake);
+    app.showGoalTab("chat");
+    await settle();
+    app.openGoal("goal_1", "overview");
+    await settle();
+    app.goalMessage = "Look at the export route";
+    app.showGoalTab("chat");
+    await settle();
+    expect(asked(fake)).toEqual(["pq_2"]);
+    await app.sendGoalMessage();
+    app.goalMessage = "And the import route";
+    const session = app.goalChatSession;
+    await accept();
+    expect(app.goalChatSession).toBe(session);
+    expect(app.goalChatSession).not.toBe("gas_answer");
+    expect(app.goalTurns.map((turn) => turn.text)).toEqual([
+      "Look at the export route",
+    ]);
+    expect(app.goalMessage).toBe("And the import route");
+  });
+
+  test("a refusal is said with the question, not tried again by itself, and the box works", async () => {
+    const { app, fake } = await openGoal("overview", { channels: ONE });
+    fake.onAnswerPlannerQuestion = () => unreachable("down");
+    app.showGoalTab("chat");
+    await settle();
+    await settle();
+    const said = `status|${QUESTION} Reply here to answer it.\nalert|The goal chat could not be opened on this question: No server answered at this address, so the goal agent was not asked.`;
+    expect(asked(fake)).toEqual(["pq_2"]);
+    expect(notice()).toBe(said);
+    app.showGoalTab("overview");
+    await settle();
+    app.showGoalTab("chat");
+    await app.loadPlannerChannels("goal_1");
+    await settle();
+    expect(asked(fake)).toEqual(["pq_2"]);
+    // Reads that fail with it leave the question and the reason where they are.
+    fake.onPlannerChannels = () => unreachable("down");
+    fake.onGoalSessions = () => unreachable("down");
+    await app.loadPlannerChannels("goal_1");
+    await app.loadGoalSessions("goal_1");
+    await settle();
+    expect(notice()).toBe(said);
+    // A plain reply opens the chat, and takes the notice away.
+    box().value = "It is a test account.";
+    box().dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(sendDisabled()).toBe(false);
+    await app.sendGoalMessage();
+    await settle();
+    expect(calls(fake, "sendGoalMessage").map((call) => call.args[3])).toEqual([
+      "It is a test account.",
+    ]);
+    expect(notice()).not.toContain("The planner asks");
+    expect(asked(fake)).toEqual(["pq_2"]);
+  });
+
+  test("a refused Dismiss is not told as a chat that would not open", async () => {
+    const { app, fake } = await openGoal("overview");
+    fake.onDismissPlannerQuestion = () => unreachable("down");
+    await app.dismissPlannerQuestion("pq_2");
+    expect(app.plannerQuestionDetail["pq_2"]).not.toBe("");
+    app.showGoalTab("chat");
+    await settle();
+    expect(asked(fake)).toEqual(["pq_2"]);
+  });
+
+  test("not over a message being written, which the question is said above", async () => {
+    const { app, fake } = await openGoal("overview");
+    app.goalMessage = "Look at the export route";
+    app.showGoalTab("chat");
+    await settle();
+    expect(asked(fake)).toEqual([]);
+    expect(box().value).toBe("Look at the export route");
+    expect(notice()).toBe(`status|${QUESTION} Reply here to answer it.`);
+    // Nor in the middle of writing it again.
+    box().value = "";
+    box().dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(asked(fake)).toEqual([]);
+  });
+
+  test("not over files attached, or a harness picked for the session", async () => {
+    const files = await openGoal("overview");
+    files.app.goalFiles.add([new File(["notes"], "notes.txt")]);
+    files.app.showGoalTab("chat");
+    await settle();
+    expect(asked(files.fake)).toEqual([]);
+    expect(files.app.goalFiles.items).toHaveLength(1);
+
+    const picked = await openGoal("overview");
+    picked.app.stageGoalSessionPick({
+      instanceId: "pi",
+      model: "gpt-5.6-luna",
+      modelOptions: [],
+    });
+    picked.app.showGoalTab("chat");
+    await settle();
+    expect(asked(picked.fake)).toEqual([]);
+    expect(picked.app.goalSessionPickStaged?.instanceId).toBe("pi");
+  });
+
+  test("not under the model dialog; it opens once that is closed with nothing picked", async () => {
+    const { app, fake } = await openGoal("chat", {
+      channels: { ...CHANNELS, questions: [] },
+    });
+    click(
+      document.querySelector<HTMLElement>(
+        `button[aria-label^="This session's harness, model and thinking"]`,
+      )!,
+    );
+    await settle();
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+    fake.onPlannerChannels = () => ok(CHANNELS);
+    await app.loadPlannerChannels("goal_1");
+    await settle();
+    expect(asked(fake)).toEqual([]);
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+    click(button("Cancel"));
+    await settle();
+    expect(asked(fake)).toEqual(["pq_2"]);
+  });
+
+  test("not on a goal with a session, an ended one included, nor on an ended goal", async () => {
+    for (const state of ["idle", "ended"] as const) {
+      const talked = await openGoal("overview", {
+        sessions: [goalSessionView({ state })],
+      });
+      talked.app.showGoalTab("chat");
+      await settle();
+      expect(asked(talked.fake)).toEqual([]);
+      expect(notice()).not.toContain("The planner asks");
+    }
+    const ended = await openGoal("overview", {
+      goal: goalView({ goalId: "goal_1", status: "ended" }),
+    });
+    ended.app.showGoalTab("chat");
+    await settle();
+    expect(asked(ended.fake)).toEqual([]);
+  });
+
+  test("not while the sessions or the questions could not be read; once both were, it opens", async () => {
+    const { app, fake } = await openGoal("overview");
+    fake.onGoalSessions = () => unreachable("down");
+    await app.loadGoalSessions("goal_1");
+    app.showGoalTab("chat");
+    await settle();
+    expect(asked(fake)).toEqual([]);
+    fake.onPlannerChannels = () => unreachable("down");
+    await app.loadPlannerChannels("goal_1");
+    fake.onGoalSessions = (_b, _targetId, goalId) =>
+      ok({ goalId, sessions: [] });
+    await app.loadGoalSessions("goal_1");
+    await settle();
+    expect(asked(fake)).toEqual([]);
+    fake.onPlannerChannels = () => ok(CHANNELS);
+    await app.loadPlannerChannels("goal_1");
+    await settle();
+    expect(asked(fake)).toEqual(["pq_2"]);
+  });
+
+  test("a question that arrives while the empty Chat is on screen opens it", async () => {
+    const { app, fake } = await openGoal("chat", {
+      channels: { ...CHANNELS, questions: [] },
+    });
+    expect(asked(fake)).toEqual([]);
+    fake.onPlannerChannels = () => ok(CHANNELS);
+    await app.loadPlannerChannels("goal_1");
+    await settle();
+    expect(asked(fake)).toEqual(["pq_2"]);
+  });
+
+  test("a chat another request is opening is waited for and shown, not refused or opened twice", async () => {
+    const { app, fake } = await openGoal("overview");
+    alreadySent(fake);
+    app.showGoalTab("chat");
+    await settle();
+    expect(text()).toContain("Opening the goal chat to answer it…");
+    expect(notice()).toBe("");
+    expect(retries(app)).toHaveLength(1);
+    fake.onGoalSessions = (_b, _targetId, goalId) =>
+      ok({
+        goalId,
+        sessions: [goalSessionView({ goalSessionId: "gas_other" })],
+      });
+    const reads = calls(fake, "goalConversation").length;
+    retries(app)[0]?.fire();
+    await settle();
+    await settle();
+    expect(app.goalChatSession).toBe("gas_other");
+    expect(calls(fake, "goalConversation").length).toBe(reads + 1);
+    expect(text()).not.toContain("Opening the goal chat");
+    expect(retries(app)).toHaveLength(0);
+  });
+
+  test("a chat that never opens elsewhere is given up on, and leaving the goal stops asking", async () => {
+    const { app, fake } = await openGoal("overview", { channels: ONE });
+    alreadySent(fake);
+    app.showGoalTab("chat");
+    await settle();
+    for (let n = 0; n < GOAL_CHAT_OPENING_TRIES; n += 1) {
+      expect(retries(app)).toHaveLength(1);
+      retries(app)[0]?.fire();
+      await settle();
+    }
+    expect(retries(app)).toHaveLength(0);
+    expect(asked(fake)).toHaveLength(GOAL_CHAT_OPENING_TRIES + 1);
+    expect(notice()).toContain("was already sent.");
+
+    const left = await openGoal("overview");
+    alreadySent(left.fake);
+    left.app.showGoalTab("chat");
+    await settle();
+    expect(retries(left.app)).toHaveLength(1);
+    left.app.closeGoal();
+    expect(retries(left.app)).toHaveLength(0);
+  });
+
+  test("Answer on Overview says it is opening in Chat too, where no second one starts", async () => {
+    const { app, fake } = await openGoal("overview", { channels: TWO });
+    const accept = held(fake);
+    click(byLabel("Answer question 3"));
+    app.showGoalTab("chat");
+    await settle();
+    expect(asked(fake)).toEqual(["pq_3"]);
+    expect(text()).toContain(
+      "The planner asks: “May workers create a second tenant?” Opening the goal chat",
+    );
+    await accept();
+    expect(app.goalChatSession).toBe("gas_answer");
+    expect(asked(fake)).toEqual(["pq_3"]);
   });
 });
 

@@ -496,6 +496,9 @@ const plannerRecordingStarts = Layer.effect(
   ),
 ).pipe(Layer.provide(PlanSupervisor.unavailable));
 
+/** Holds the next message of bit's back as an open that takes its time (round chatquestion). */
+let bitMessageHeld: Promise<void> | undefined;
+
 /**
  * `GoalConversations.unavailable`, with each `close` recorded — and a message of bit's
  * (Answer's brief) accepted and recorded rather than refused, so the route can be read.
@@ -507,26 +510,29 @@ const conversationsRecordingClose = Layer.effect(
       ...base,
       send: (input) =>
         input.bitMessage === true
-          ? Effect.sync(() => {
-              bitMessagesSent.push({
-                goalId: input.goalId,
-                text: input.text,
-                newSession: input.newSession === true,
-              });
-              return {
-                targetId: input.targetId,
-                goalId: input.goalId,
-                goalSessionId: `gas_test_${input.goalId}`,
-                harnessSessionId: "ses_goal_test",
-                instanceId: "stub",
-                providerId: "stub",
-                modelId: "stub",
-                conversation: "opened" as const,
-                priorUnavailable: false,
-                note: "",
-                acceptedAt: Date.now(),
-              };
-            })
+          ? Effect.map(
+              Effect.promise(async () => bitMessageHeld),
+              () => {
+                bitMessagesSent.push({
+                  goalId: input.goalId,
+                  text: input.text,
+                  newSession: input.newSession === true,
+                });
+                return {
+                  targetId: input.targetId,
+                  goalId: input.goalId,
+                  goalSessionId: `gas_test_${input.goalId}`,
+                  harnessSessionId: "ses_goal_test",
+                  instanceId: "stub",
+                  providerId: "stub",
+                  modelId: "stub",
+                  conversation: "opened" as const,
+                  priorUnavailable: false,
+                  note: "",
+                  acceptedAt: Date.now(),
+                };
+              },
+            )
           : Effect.suspend(() => {
               if (input.newSession === true)
                 newSessionsAsked.push({
@@ -749,9 +755,11 @@ const call = (
     readonly method?: string;
     readonly body?: unknown;
     readonly bearer?: string | undefined;
+    readonly signal?: AbortSignal;
   },
 ) =>
   fetch(`${api}${path}`, {
+    ...(options?.signal === undefined ? {} : { signal: options.signal }),
     method: options?.method ?? "GET",
     headers: {
       "content-type": "application/json",
@@ -766,7 +774,11 @@ const call = (
 
 const signedIn = (
   path: string,
-  options?: { readonly method?: string; readonly body?: unknown },
+  options?: {
+    readonly method?: string;
+    readonly body?: unknown;
+    readonly signal?: AbortSignal;
+  },
 ) => call(path, { ...options, bearer: token });
 
 /** `{ status, body }`, so a test can assert both without two awaits. */
@@ -7111,6 +7123,42 @@ describe("a goal's planner questions and notes (goal-loop slice 4b)", () => {
     );
     const twice = await read(await signedIn(path, { method: "POST" }));
     expect(twice.body).toMatchObject({ reason: "already_sent" });
+  });
+
+  test("a page that goes away while Answer opens the session does not cut the open; the next Answer is told it was sent (round chatquestion)", async () => {
+    const { goalId, questionId } = await seeded();
+    const path = `/targets/${targetId}/goals/${goalId}/planner-questions/${questionId}/answer`;
+    const before = bitMessagesSent.length;
+    let release = () => {};
+    bitMessageHeld = new Promise((resolve) => {
+      release = () => {
+        bitMessageHeld = undefined;
+        resolve();
+      };
+    });
+    const page = new AbortController();
+    const gone = signedIn(path, { method: "POST", signal: page.signal }).then(
+      () => "answered",
+      () => "gone",
+    );
+    // Asked once the first request has claimed the question: refused while it opens.
+    const until = Date.now() + 4_000;
+    const claimed = async () =>
+      (await read(await signedIn(path, { method: "POST" }))).status === 409;
+    await Bun.sleep(100);
+    expect(await claimed()).toBe(true);
+    page.abort();
+    expect(await gone).toBe("gone");
+    await Bun.sleep(100);
+    // The page as it comes back: still being opened, not opened a second time.
+    expect(await claimed()).toBe(true);
+    release();
+    while (bitMessagesSent.length === before && Date.now() < until)
+      await Bun.sleep(10);
+    expect(bitMessagesSent.slice(before).map((each) => each.goalId)).toEqual([
+      goalId,
+    ]);
+    expect(await claimed()).toBe(true);
   });
 
   test("Answer refuses an unknown question, and Reopen refuses one that is not answered", async () => {

@@ -22,6 +22,7 @@
    * this tab sent is this tab's until the harness's copy brings it back (`chat.ts`).
    */
   import { goalIsOpen } from "@bit/contracts";
+  import { untrack } from "svelte";
 
   import AgentPill from "./AgentPill.svelte";
   import Button from "./Button.svelte";
@@ -108,9 +109,45 @@
         },
   );
 
+  /** Whether the model pill's dialog is open: a harness is being picked for the session. */
+  let picking = $state(false);
+  /*
+   * A planner question waiting on a goal nobody has talked to yet (round chatquestion): the
+   * tab's dot led here, so the chat opens on it. Untracked, so clearing a draft to write it
+   * again does not open the chat under it.
+   */
+  $effect(() => {
+    if (app.goalChatOpensOn !== undefined && !picking)
+      untrack(() => app.openChatOnPlannerQuestion());
+  });
+  /** That question, said above the box while no chat is being opened on it, and why not. */
+  let waitingQuestion = $derived.by<readonly ComposerNotice[]>(() => {
+    const question = app.goalChatlessQuestion;
+    if (question === undefined || app.goalChatIsOpening) return [];
+    const opening = app.goalChatOpening;
+    return [
+      {
+        key: "planner-question",
+        text: `The planner asks: “${question.question}” Reply here to answer it.`,
+        tone: "status",
+      },
+      ...(opening?.questionId === question.questionId
+        ? [
+            {
+              key: "planner-question-refused",
+              text: `The goal chat could not be opened on this question: ${opening.refused}`,
+              tone: "alert",
+              kind: "refusal",
+            } as const,
+          ]
+        : []),
+    ];
+  });
+
   /** The short lines above the box: a refusal, the server's note on a send, the goal's state. */
   let notices = $derived.by<readonly ComposerNotice[]>(() => {
     const out: ComposerNotice[] = [];
+    out.push(...waitingQuestion);
     if (app.goalSendDetail !== "")
       out.push({
         key: "send",
@@ -185,9 +222,12 @@
         app.goalMessage = value;
       },
       files: app.goalFiles,
-      sending: app.goalSending,
+      // The box takes words while the chat opens, and they stay in it; Send waits.
+      sending: app.goalSending || app.goalChatIsOpening,
       blocked: false,
-      placeholder: "Message the goal agent…",
+      placeholder: app.goalChatIsOpening
+        ? "Opening the goal chat…"
+        : "Message the goal agent…",
       send: () => void app.sendGoalMessage(),
       notices,
     };
@@ -226,6 +266,8 @@
       return "Goal conversation";
     },
     get empty() {
+      if (app.goalChatOpening !== undefined && app.goalChatIsOpening)
+        return `The planner asks: “${app.goalChatOpening.question}” Opening the goal chat to answer it…`;
       return app.goalNewSession
         ? "A new session starts empty, but the goal agent still has the goal, its intents and the briefing; only the conversation is fresh."
         : "Nobody has talked to this goal's agent yet. Say what you want investigated; it reads, steers and passes ideas to the planner, and it never drafts intents itself.";
@@ -313,7 +355,7 @@
 <div class="goal-chat">
   <!-- H2's bar: the session picker and its + (H2b), the context meter at the right. -->
   <div class="session-bar">
-    <GoalSessionPicker {app} />
+    <GoalSessionPicker {app} disabled={app.goalChatIsOpening} />
     <span class="spacer"></span>
     <ContextMeter
       meter={app.goalContextMeter}
@@ -332,7 +374,7 @@
         title="The goal agent this chat runs as. bit chooses it by role — the target's only goal-role definition, or the one named goal-agent — so it cannot be changed here."
       />
       <!-- A9 H2c: the session's harness › model › thinking (fix 1). -->
-      <GoalModelPicker {app} />
+      <GoalModelPicker {app} bind:open={picking} />
     {/snippet}
     {#snippet controls()}
       {#if app.goalAwaiting && question === undefined}

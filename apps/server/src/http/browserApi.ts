@@ -140,6 +140,7 @@ import {
 import {
   Context,
   Effect,
+  Fiber,
   Layer,
   Redacted,
   Schema,
@@ -2101,6 +2102,9 @@ const fleetHandlers = HttpApiBuilder.group(
       string,
       { sessionId: string | undefined; readonly reopens: number }
     >();
+    // This group's own scope, which lasts as long as the server's routes do: what Answer
+    // opens is not the request's to cut short (round chatquestion).
+    const groupScope = yield* Effect.scope;
     // The scope importer, in the same place and for the same reason as the supervisors
     // above: it holds every live import's fiber, scope and credential, and a second
     // instance built inside the router's own memo map would mint importer credentials into
@@ -6093,7 +6097,13 @@ const fleetHandlers = HttpApiBuilder.group(
           readonly reopens: number;
         } = { sessionId: undefined, reopens };
         answerBriefs.set(key, claim);
-        const accepted = yield* conversations
+        /*
+         * Opened in the server's scope and only awaited here. A page reloaded or closed while
+         * its Answer was out interrupted this handler, which cut the open between the
+         * session's row and its first message: the goal was left with a session nothing was
+         * ever said in, and the question in no chat at all.
+         */
+        const opening = yield* conversations
           .send({
             targetId: row.targetId,
             goalId: params.goalId,
@@ -6122,8 +6132,9 @@ const fleetHandlers = HttpApiBuilder.group(
                 }
               }),
             ),
+            Effect.forkIn(groupScope),
           );
-        return accepted;
+        return yield* Fiber.join(opening);
       }),
 
       /** Reopen on an answered planner question (H1e): open again, its answer kept. */
