@@ -1,10 +1,11 @@
 <script lang="ts">
   /**
-   * The open goal's intents, as A9 H4–H4g draw them (bug-forge C1): a toolbar — search, the
-   * status filter as a dropdown, New intent at its right — a table kept to what is scanned
-   * (the question in mono with its anchor and dimension, the status with its mark, the
-   * attempt count, one ⋯ actions menu per row), and a footer with the range and Rows per
-   * page. A row's chevron opens its details under it ({@link IntentDetails}).
+   * The open goal's intents in four groups (round intentgroups, A22): what needs the operator
+   * first, with its decision buttons on the row; what runs; what is up next, in its order;
+   * and Finished, folded, its results counted in its heading. A group with no row is left
+   * out. Above them the toolbar: search, the status filter, how many match, New intent. Only
+   * Finished has pages, and only while it is open. A row is {@link IntentRow}; its chevron
+   * opens its details under it.
    *
    * **An intent is a direction, not a job.** Running it starts an *attempt*; the attempt is
    * where the harness, the model and the outcome are recorded, and its conversation is the
@@ -16,8 +17,10 @@
    * a claimed one; Reopen on a settled one. "Run this intent" opens the Run dialog
    * ({@link RunDialog}), where the operator confirms the harness, model and thinking.
    *
-   * **Approve and Reopen** (goal-loop slice 4a) take the item they were picked from away with
-   * the status that offered it, so focus goes back to the row's menu, never the page.
+   * **A row that was approved or declined here stays where it was**, as one quiet line, until
+   * the operator acts on another row or leaves the tab. The rows are one keyed list across the
+   * groups, so a row that moves takes its open card and anything typed in it along; focus
+   * goes with it, never to the page.
    */
   import { tick, untrack } from "svelte";
 
@@ -29,33 +32,23 @@
   } from "@bit/contracts";
 
   import Button from "./Button.svelte";
-  import IntentActionIcon from "./IntentActionIcon.svelte";
-  import IntentAsides from "./IntentAsides.svelte";
-  import IntentDetails from "./IntentDetails.svelte";
   import IntentDialogs from "./IntentDialogs.svelte";
+  import IntentRow from "./IntentRow.svelte";
   import IntentRunOrder from "./IntentRunOrder.svelte";
   import IntentStatusMark from "./IntentStatusMark.svelte";
   import MenuButton, { type MenuItem } from "./MenuButton.svelte";
-  import OpenAsPage from "./OpenAsPage.svelte";
   import {
     INTENT_STATUS_FILTER,
-    anchorShort,
     dimensionShort,
     intentFilterLabel,
     intentActions,
     pageOf,
     withReason,
-    intentKindChip,
-    sideQuestMark,
-    intentKindStatusLabel,
-    intentNotConfirmed,
-    type IntentAction,
   } from "../goalFormat";
   import {
     IconAngleDown,
     IconAngleLeft,
     IconAngleRight,
-    IconEllipsisH,
     IconFilter,
     IconPlus,
     IconSearch,
@@ -63,9 +56,17 @@
   import {
     actOnIntent,
     focusAfterStop,
-    intentActs,
-    intentPlace,
+    type RowActionId,
   } from "../intentActs.svelte";
+  import {
+    INTENT_GROUPS,
+    finishedResults,
+    groupIntents,
+    intentGroupLabel,
+    intentGroupOf,
+    type IntentGroup,
+    type SettledRow,
+  } from "../intentGroups";
   import { ATTEMPT_FOCUS_MS, type App } from "../app.svelte";
 
   let { app }: { app: App } = $props();
@@ -76,15 +77,23 @@
   /** The page sizes the footer offers (H4). */
   const PAGE_SIZES = [25, 50, 100] as const;
 
-  /** After Approve or Reopen, focus is back on the row's menu (M1). */
-  const focusRow = (intentId: string): void => {
-    const row = document.querySelector<HTMLElement>(
+  const rowOf = (intentId: string): HTMLElement | null =>
+    document.querySelector<HTMLElement>(
       `tr[data-intent="${CSS.escape(intentId)}"]`,
     );
+
+  /**
+   * Focus on the row's menu, or its question, when the control pressed is gone with what
+   * offered it (M1); a row folded away with Finished leaves it to that heading.
+   */
+  const focusRow = (intentId: string): void => {
+    const row = rowOf(intentId);
     (
       row?.querySelector<HTMLElement>(".row-menu") ??
-      row?.querySelector<HTMLElement>("button.expand")
-    )?.focus();
+      row?.querySelector<HTMLElement>("button.expand") ??
+      document.getElementById("intents-finished-toggle") ??
+      document.getElementById("intents-heading")
+    )?.focus({ preventScroll: true });
   };
 
   focusAfterStop(
@@ -99,8 +108,8 @@
 
   /**
    * An intent opened from elsewhere — Overview's Recent intent changes (slice 5b), an asset's
-   * observation link, Agent sessions' worker row (bug-forge 7): the page that holds its row
-   * is shown, the row scrolled to and its question button focused — never the page.
+   * observation link, Agent sessions' worker row (bug-forge 7): Finished opens on the
+   * page that holds it, the row scrolled to and its question button focused — never the page.
    */
   $effect(() => {
     const want = app.intentShown;
@@ -145,10 +154,9 @@
       app.intentStatusFilter = "all";
       app.intentSearch = "";
     }
-    const at = untrack(() =>
-      filtered.findIndex((each) => each.intentId === want.intentId),
-    );
-    if (at >= 0) app.intentListPage = Math.floor(at / app.intentListPageSize);
+    untrack(() => {
+      showFinished(want.intentId, true);
+    });
     void tick().then(() => {
       const row = document.querySelector<HTMLElement>(
         `tr[data-intent="${CSS.escape(want.intentId)}"]`,
@@ -224,7 +232,7 @@
   };
 
   let goal = $derived(app.openGoalView);
-  /** The rows the filter and the search leave, in the server's order. */
+  /** The intents the filter and the search leave, in the server's order. */
   let filtered = $derived(
     app.intents.filter((intent) => {
       if (
@@ -246,9 +254,199 @@
       );
     }),
   );
-  let paged = $derived(
-    pageOf(filtered, app.intentListPage, app.intentListPageSize),
+  let goalEnded = $derived(goal !== undefined && !goalIsOpen(goal.status));
+  let filtering = $derived(
+    app.intentStatusFilter !== "all" || app.intentSearch.trim() !== "",
   );
+
+  /** The row that was just approved or declined, and the height it had. */
+  let held = $state<(SettledRow & { readonly height: number }) | undefined>();
+  let heldIntent = $derived(
+    held === undefined
+      ? undefined
+      : app.intents.find((each) => each.intentId === held?.intentId),
+  );
+  let decided = $derived(
+    heldIntent !== undefined && heldIntent.status !== "proposed",
+  );
+  // Decline… was cancelled, or refused and put away: nothing was decided.
+  $effect(() => {
+    if (held === undefined || app.intentDialog !== null) return;
+    if (app.intentMovingId === "" && !decided) held = undefined;
+  });
+
+  /** Every intent of the goal by group, and those the filter leaves, the held row always. */
+  let groups = $derived(groupIntents(app.intents, held));
+  let shown = $derived(
+    filtering
+      ? groupIntents(
+          app.intents.filter(
+            (each) => each === heldIntent || filtered.includes(each),
+          ),
+          held,
+        )
+      : groups,
+  );
+  /** How many a heading counts: the decided row is no longer one of its group's. */
+  const countOf = (group: IntentGroup, rows: readonly IntentView[]): number =>
+    rows.length - (decided && held?.group === group ? 1 : 0);
+
+  /**
+   * A match in Finished opens it, and clearing the filter closes it again unless the operator
+   * had opened it; while filtering, its heading still folds it.
+   */
+  let foldedInFilter = $state(false);
+  $effect(() => {
+    if (!filtering) foldedInFilter = false;
+  });
+  let finishedOpen = $derived(
+    filtering ? !foldedInFilter : app.intentsFinishedOpen,
+  );
+  const toggleFinished = (): void => {
+    const open = !finishedOpen;
+    app.intentsFinishedOpen = open;
+    foldedInFilter = !open;
+    // An unfolded row goes with it, so the group opens again as a list.
+    if (
+      !open &&
+      groups.finished.some((each) => each.intentId === app.intentExpanded)
+    )
+      app.intentExpanded = "";
+  };
+  /**
+   * Opens Finished on the page that holds an intent, when that is where it is. Where a filter
+   * holds it open already it stays so only when the intent was `asked` for from elsewhere.
+   */
+  const showFinished = (intentId: string, asked = false): void => {
+    const at = shown.finished.findIndex((each) => each.intentId === intentId);
+    if (at < 0) return;
+    if (!finishedOpen || asked) app.intentsFinishedOpen = true;
+    foldedInFilter = false;
+    app.intentListPage = Math.floor(at / app.intentListPageSize);
+  };
+  // An unfolded intent that ends while it is read stays in sight, in its new group.
+  let expandedEnded = $derived(
+    groups.finished.some((each) => each.intentId === app.intentExpanded)
+      ? app.intentExpanded
+      : "",
+  );
+  $effect(() => {
+    const intentId = expandedEnded;
+    if (intentId !== "") untrack(() => showFinished(intentId));
+  });
+  let paged = $derived(
+    pageOf(shown.finished, app.intentListPage, app.intentListPageSize),
+  );
+
+  /** The table as one list: each group's heading, then its rows. */
+  type Line =
+    | {
+        readonly key: string;
+        readonly group: IntentGroup;
+        readonly count: number;
+        readonly of: number;
+      }
+    | { readonly key: string; readonly intent: IntentView };
+  let lines = $derived(
+    INTENT_GROUPS.flatMap((group): readonly Line[] => {
+      const rows = shown[group];
+      if (rows.length === 0) return [];
+      const visible =
+        group !== "finished" ? rows : finishedOpen ? paged.rows : [];
+      return [
+        {
+          key: `group:${group}`,
+          group,
+          count: countOf(group, rows),
+          of: countOf(group, groups[group]),
+        },
+        ...visible.map((intent) => ({ key: intent.intentId, intent })),
+      ];
+    }),
+  );
+
+  /**
+   * A row that moves — decided, started, ended, put in another order — loses the focus it had:
+   * the browser drops it from an element that is taken out of its place. It is given back to
+   * the same control, or to the row's menu when that control is gone.
+   */
+  $effect.pre(() => {
+    void lines;
+    const had = document.activeElement;
+    const row = had?.closest<HTMLElement>("[data-intent], [data-intent-part]");
+    const intentId = row?.dataset["intent"] ?? row?.dataset["intentPart"];
+    if (!(had instanceof HTMLElement) || intentId === undefined) return;
+    void tick().then(() => {
+      if (had.isConnected) {
+        if (document.activeElement !== had && onPage())
+          had.focus({ preventScroll: true });
+      }
+      if (onPage()) focusRow(intentId);
+    });
+  });
+  const onPage = (): boolean =>
+    document.activeElement === null || document.activeElement === document.body;
+
+  /** Lets the decided row go to its group, folded. */
+  const release = (): void => {
+    if (decided && held?.intentId === app.intentExpanded)
+      app.intentExpanded = "";
+    held = undefined;
+  };
+  // A decision on another row's card, or a dialog opened from it, is an action too.
+  $effect(() => {
+    if (!decided || held === undefined) return;
+    const others = [app.intentMovingId, app.intentDialog?.intentId ?? ""];
+    if (
+      app.triage.busy !== "" ||
+      app.reports.busy !== "" ||
+      others.some((each) => each !== "" && each !== held?.intentId)
+    )
+      untrack(release);
+  });
+
+  /**
+   * One action on a row. It is what ends the quiet line of the row decided before it; an
+   * answer to a proposal leaves one of its own.
+   */
+  const act = async (
+    intent: IntentView,
+    action: RowActionId,
+    subjectId = "",
+  ): Promise<void> => {
+    const intentId = intent.intentId;
+    release();
+    held =
+      intent.status === "proposed" &&
+      (action === "approve" || action === "reject")
+        ? {
+            intentId,
+            group: intentGroupOf(intent),
+            since: intent.needsYou?.[0]?.since ?? 0,
+            height: rowOf(intentId)?.offsetHeight ?? 0,
+          }
+        : undefined;
+    if (action === "retriage") await app.triage.retriage(subjectId);
+    else if (action === "rerun") await app.reports.decide(subjectId, "rerun");
+    else {
+      await actOnIntent(app, intent, action, () => {
+        focusRow(intentId);
+      });
+      return;
+    }
+    await tick();
+    if (onPage()) focusRow(intentId);
+  };
+  // Declined in the dialog: its opener is gone from the row, so focus comes to the row.
+  $effect(() => {
+    if (app.intentDialog !== null || !decided || heldIntent === undefined)
+      return;
+    const { intentId } = heldIntent;
+    void tick().then(() => {
+      if (onPage()) focusRow(intentId);
+    });
+  });
+
   // Open, running or paused: a paused goal takes new intents too (bug-forge 5).
   let goalActive = $derived(goal !== undefined && goalIsOpen(goal.status));
   /** The dimensions the open goal's observations left untested, flattened for a `<select>`. */
@@ -304,6 +502,19 @@
   );
 </script>
 
+{#snippet heading(line: {
+  readonly group: IntentGroup;
+  readonly count: number;
+  readonly of: number;
+})}
+  <span class="group-name">{intentGroupLabel(line.group, goalEnded)}</span>
+  <span class="group-count mono" data-group-count
+    >{filtering
+      ? `${String(line.count)} of ${String(line.of)}`
+      : line.count}</span
+  >
+{/snippet}
+
 <section aria-labelledby="intents-heading" class="intents">
   <h2 id="intents-heading" class="sr-only" tabindex="-1">Intents</h2>
 
@@ -341,6 +552,11 @@
         {/if}
       {/snippet}
     </MenuButton>
+    <span class="matches" role="status"
+      >{filtering && app.intents.length > 0
+        ? `${String(filtered.length)} of ${String(app.intents.length)} ${app.intents.length === 1 ? "intent" : "intents"}`
+        : ""}</span
+    >
     <span class="grow"></span>
     {#if goalActive}
       <!-- Running and paused alike (bug-forge 5): an intent added while paused waits. -->
@@ -492,235 +708,146 @@
       {/if}
     </p>
   {:else}
-    {#if app.intentRunOrder !== undefined && paged.rows.some((intent) => intent.runsNext !== undefined)}
-      <!-- Once, above the rows that say their places (round intentorder). -->
-      <IntentRunOrder order={app.intentRunOrder} />
-    {/if}
     <div class="scroller">
-      <table class="table">
+      <!-- The roles are spelled out: at tablet width the rows are laid out as a grid, and a
+           browser then forgets that they are a table's. -->
+      <!-- svelte-ignore a11y_no_redundant_roles -->
+      <table class="table" role="table" aria-labelledby="intents-heading">
         <colgroup>
           <col />
           <col class="col-status" />
           <col class="col-attempts" />
           <col class="col-actions" />
         </colgroup>
-        <thead>
-          <tr>
-            <th scope="col">Intent</th>
-            <th scope="col">Status</th>
-            <th scope="col">Attempts</th>
-            <th scope="col"><span class="sr-only">Actions</span></th>
+        <thead role="rowgroup">
+          <tr role="row">
+            <th role="columnheader" scope="col">Intent</th>
+            <th role="columnheader" scope="col">Status</th>
+            <th role="columnheader" scope="col">Attempts</th>
+            <th role="columnheader" scope="col"
+              ><span class="sr-only">Actions</span></th
+            >
           </tr>
         </thead>
-        <tbody>
-          {#each paged.rows as intent (intent.intentId)}
-            {@const open = app.intentExpanded === intent.intentId}
-            {@const actions = intentActs(app, intent)}
-            <tr
-              class={[
-                "row",
-                open && "open",
-                app.runIntentId === intent.intentId && "aimed",
-              ]}
-              data-intent={intent.intentId}
-            >
-              <td class="intent">
-                <button
-                  type="button"
-                  class="expand"
-                  aria-expanded={open}
-                  aria-controls="intent-details-{intent.intentId}"
-                  onclick={() =>
-                    (app.intentExpanded = open ? "" : intent.intentId)}
-                >
-                  <span class="chevron" aria-hidden="true"
-                    ><IconAngleRight width="11" height="11" /></span
-                  >
-                  <span class="text">
-                    <span class="question mono" title={intent.question}
-                      >{intent.question}</span
-                    >
-                    <span class="anchor">
-                      <!-- Two parts side by side (ST2 review 1, L4): what the line says of
-                           the intent, cut by an ellipsis where it does not fit, and the
-                           first node it names in a slot of its own that the cut never
-                           takes. As the last words of one cut line it was never visible at
-                           768 px. -->
-                      <span class="anchor-words">
-                        <!-- Its kind at a glance (findings loop F5, A9b K1): a word chip on
-                           the second line; an exploration intent, the default, has none. -->
-                        {#if intentKindChip(intent) !== undefined}<span
-                            class="kind-chip"
-                            data-kind={intent.kind}
-                            >{intentKindChip(intent)}</span
-                          >{" "}{/if}<!-- A side-quest (findings loop F8b): "by the planner ·
-                           side-quest", its why on hover. -->{#if sideQuestMark(intent) !== undefined}<span
-                            class="kind-chip side-quest-chip"
-                            data-side-quest
-                            title={`Proposed by the planner as outside this goal's objective: ${sideQuestMark(intent)?.why ?? ""}`}
-                            >side-quest</span
-                          >{" "}{/if}<!-- A lead a finding intent took up comes first: at tablet
-                           width the line is cut, and this must not be what is lost. -->{#if (intent.usedBy ?? []).length > 0}<span
-                            class="used-by mono"
-                            data-used-by
-                            title={`A finding intent builds on it: ${(intent.usedBy ?? []).join(", ")}`}
-                            >→ {(intent.usedBy ?? []).length === 1
-                              ? "1 finding intent"
-                              : `${String((intent.usedBy ?? []).length)} finding intents`}</span
-                          >{" · "}{/if}{#if intent.kind === "finding"}built on {(
-                            intent.linkedIntents ?? []
-                          ).length === 1
-                            ? "1 intent"
-                            : `${String((intent.linkedIntents ?? []).length)} intents`}{:else if intent.kind === "fact_check" && intent.statement !== undefined}<span
-                            title={intent.statement}>{intent.statement}</span
-                          >{:else if intent.anchoredTo.length === 0}top-level
-                          direction{:else}<span
-                            class="mono"
-                            title={intent.anchoredTo.join(", ")}
-                            >{[
-                              ...new Set(intent.anchoredTo.map(anchorShort)),
-                            ].join(", ")}</span
-                          >{/if}{#if intent.addressesDimension !== null}{@const about =
-                            dimensionAbout(
-                              intent.addressesDimension,
-                            )}{" · "}<span
-                            class="dimension"
-                            title={intent.addressesDimension}
-                            >{dimensionWords(intent.addressesDimension)}</span
-                          >{#if about !== undefined}{" · about "}<span
-                              class="dimension-about mono"
-                              title={about}>{about}</span
-                            >{/if}{/if}</span
-                      >{#if intent.nodes.length > 0}<span
-                          class="anchor-node mono"
-                          data-intent-nodes
-                          title={intent.nodes.join("\n")}
-                          ><span class="node-first">{intent.nodes[0]}</span
-                          >{#if intent.nodes.length > 1}<span class="node-more"
-                              >{` +${String(intent.nodes.length - 1)}`}</span
-                            >{/if}</span
-                        >{/if}
-                    </span>
-                  </span>
-                </button>
-              </td>
-              <td class="status-cell">
-                <!-- In its kind's own words (findings loop F5, A9b K4): a finding intent
-                     that did not confirm is "Not confirmed" with ∅, never "Negative". -->
-                <IntentStatusMark
-                  status={intent.status}
-                  words={intentKindStatusLabel(intent)}
-                  notConfirmed={intentNotConfirmed(intent)}
-                  parked={intent.parked !== undefined}
-                />
-                <IntentAsides {app} {intent} />
-              </td>
-              <td class="num">{intent.attempts}</td>
-              <td class="actions-cell">
-                <div class="cell-actions">
-                  <OpenAsPage {app} place={intentPlace(app, intent.intentId)} />
-                  {#if actions.length > 0}
-                    <MenuButton
-                      label="Intent actions"
-                      title={`Intent actions: ${intent.question}`}
-                      triggerClass="row-menu"
-                      align="end"
-                      width={240}
-                      items={actions}
-                      onpick={(id) =>
-                        void actOnIntent(app, intent, id as IntentAction, () =>
-                          focusRow(intent.intentId),
-                        )}
-                    >
-                      {#snippet trigger()}
-                        <IconEllipsisH width="15" height="15" />
-                      {/snippet}
-                      {#snippet icon(item)}
-                        <IntentActionIcon action={item.id as IntentAction} />
-                      {/snippet}
-                    </MenuButton>
+        <tbody role="rowgroup">
+          {#each lines as line (line.key)}
+            {#if "intent" in line}
+              <IntentRow
+                {app}
+                intent={line.intent}
+                decided={decided && held?.intentId === line.intent.intentId
+                  ? held
+                  : undefined}
+                {dimensionWords}
+                {dimensionAbout}
+                onact={(intent, action, subjectId) =>
+                  void act(intent, action, subjectId)}
+              />
+            {:else}
+              <tr role="row" class="group" data-intent-group={line.group}>
+                <th role="rowheader" scope="colgroup" colspan="4">
+                  {#if line.group === "finished"}
+                    <div class="group-head">
+                      <h3>
+                        <button
+                          type="button"
+                          id="intents-finished-toggle"
+                          class="fold"
+                          aria-expanded={finishedOpen}
+                          onclick={toggleFinished}
+                        >
+                          <span class="chevron" aria-hidden="true"
+                            ><IconAngleRight width="11" height="11" /></span
+                          >
+                          {@render heading(line)}
+                        </button>
+                      </h3>
+                      <ul class="results" aria-label="Finished, by result">
+                        {#each finishedResults(shown.finished) as result (result.label)}
+                          <li data-result={result.label}>
+                            <IntentStatusMark
+                              status={result.status}
+                              words={result.label}
+                            />
+                            <span class="mono">{result.count}</span>
+                          </li>
+                        {/each}
+                      </ul>
+                    </div>
+                  {:else}
+                    <h3>{@render heading(line)}</h3>
+                    {#if line.group === "up_next" && app.intentRunOrder !== undefined && shown.up_next.some((intent) => intent.runsNext !== undefined)}
+                      <!-- Once, above the rows that say their places (round intentorder). -->
+                      <div class="order">
+                        <IntentRunOrder order={app.intentRunOrder} />
+                      </div>
+                    {/if}
                   {/if}
-                </div>
-              </td>
-            </tr>
-            {#if open}
-              <tr class="details-row">
-                <td colspan="4">
-                  <IntentDetails
-                    {app}
-                    {intent}
-                    id="intent-details-{intent.intentId}"
-                  />
-                </td>
-              </tr>
-            {/if}
-            {#if app.intentMoveDetailId === intent.intentId && app.intentMoveDetail !== ""}
-              <tr>
-                <td colspan="4">
-                  <p class="error" role="alert">{app.intentMoveDetail}</p>
-                </td>
+                </th>
               </tr>
             {/if}
           {/each}
         </tbody>
       </table>
-      {#if filtered.length === 0}
-        <p class="hint empty" role="status">No intent matches this filter.</p>
+      {#if lines.length === 0}
+        <p class="hint empty">No intent matches this filter.</p>
       {/if}
     </div>
 
-    <div class="footer">
-      <span class="range mono" role="status">{paged.range}</span>
-      <span class="grow"></span>
-      <span class="rows-label" id="intents-rows-label">Rows per page</span>
-      <MenuButton
-        label="Rows per page"
-        triggerClass="page-size"
-        align="end"
-        width={96}
-        items={PAGE_SIZES.map((size) => ({
-          id: String(size),
-          label: String(size),
-          current: size === app.intentListPageSize,
-        }))}
-        onpick={(id) => {
-          app.intentListPageSize = Number(id);
-          app.intentListPage = 0;
-        }}
-      >
-        {#snippet trigger()}
-          <span>{app.intentListPageSize}</span>
-          <IconAngleDown width="10" height="10" aria-hidden="true" />
-        {/snippet}
-      </MenuButton>
-      <nav class="pager" aria-label="Intent pages">
-        <button
-          type="button"
-          class="page-step"
-          aria-label="Previous page"
-          disabled={paged.page === 0}
-          onclick={() => (app.intentListPage = paged.page - 1)}
-          ><IconAngleLeft width="12" height="12" /></button
+    {#if finishedOpen && shown.finished.length > PAGE_SIZES[0]}
+      <div class="footer">
+        <span class="range mono" role="status">{paged.range}</span>
+        <span class="grow"></span>
+        <span class="rows-label" id="intents-rows-label">Rows per page</span>
+        <MenuButton
+          label="Rows per page"
+          triggerClass="page-size"
+          align="end"
+          width={96}
+          items={PAGE_SIZES.map((size) => ({
+            id: String(size),
+            label: String(size),
+            current: size === app.intentListPageSize,
+          }))}
+          onpick={(id) => {
+            app.intentListPageSize = Number(id);
+            app.intentListPage = 0;
+          }}
         >
-        {#each Array.from({ length: paged.pages }, (_, index) => index) as index (index)}
+          {#snippet trigger()}
+            <span>{app.intentListPageSize}</span>
+            <IconAngleDown width="10" height="10" aria-hidden="true" />
+          {/snippet}
+        </MenuButton>
+        <nav class="pager" aria-label="Pages of finished intents">
           <button
             type="button"
-            class={["page-number", index === paged.page && "current"]}
-            aria-current={index === paged.page ? "page" : undefined}
-            aria-label="Page {index + 1}"
-            onclick={() => (app.intentListPage = index)}>{index + 1}</button
+            class="page-step"
+            aria-label="Previous page"
+            disabled={paged.page === 0}
+            onclick={() => (app.intentListPage = paged.page - 1)}
+            ><IconAngleLeft width="12" height="12" /></button
           >
-        {/each}
-        <button
-          type="button"
-          class="page-step"
-          aria-label="Next page"
-          disabled={paged.page >= paged.pages - 1}
-          onclick={() => (app.intentListPage = paged.page + 1)}
-          ><IconAngleRight width="12" height="12" /></button
-        >
-      </nav>
-    </div>
+          {#each Array.from({ length: paged.pages }, (_, index) => index) as index (index)}
+            <button
+              type="button"
+              class={["page-number", index === paged.page && "current"]}
+              aria-current={index === paged.page ? "page" : undefined}
+              aria-label="Page {index + 1}"
+              onclick={() => (app.intentListPage = index)}>{index + 1}</button
+            >
+          {/each}
+          <button
+            type="button"
+            class="page-step"
+            aria-label="Next page"
+            disabled={paged.page >= paged.pages - 1}
+            onclick={() => (app.intentListPage = paged.page + 1)}
+            ><IconAngleRight width="12" height="12" /></button
+          >
+        </nav>
+      </div>
+    {/if}
   {/if}
 
   <IntentDialogs {app} />
@@ -930,18 +1057,21 @@
     gap: 8px;
   }
 
-  /* H4's table: grid columns 1fr · 200 · 72 (84 here) · 56 (92 with A20's page link), rows at least 58px. */
-  /* The table scrolls under its header row; the footer stays at the tab's foot (H4). */
+  .matches {
+    color: var(--text-muted);
+    font: 400 12px/16px var(--font-sans);
+    white-space: nowrap;
+  }
+
+  /*
+   * A22's table: grid columns 1fr · 200 · 84 · 92. ("ATTEMPTS", about 58px at 11px with the
+   * tracking, needs 84 beside 12px padding each side.) It scrolls under its header row; the
+   * footer stays at the tab's foot.
+   */
   .scroller {
     flex: 1;
     min-height: 0;
     overflow: auto;
-  }
-  thead th {
-    position: sticky;
-    top: 0;
-    z-index: 1;
-    background: var(--bg-base);
   }
   .table {
     width: 100%;
@@ -951,11 +1081,6 @@
   .col-status {
     width: 200px;
   }
-  /*
-   * H4 draws this column 72px, which its uppercase header ("ATTEMPTS", about 58px at 11px
-   * with the tracking) does not fit inside 12px padding each side: 84px keeps it whole
-   * (bug-forge C1 fix 2, nit).
-   */
   .col-attempts {
     width: 84px;
   }
@@ -963,234 +1088,126 @@
     width: 92px;
   }
   thead th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
     height: 32px;
     padding: 0 12px;
     border-bottom: 1px solid var(--border-base);
+    background: var(--bg-base);
     color: var(--text-faint);
     font: 500 11px/16px var(--font-sans);
     letter-spacing: 0.04em;
     text-align: left;
     text-transform: uppercase;
   }
-  td {
-    padding: 0;
+  .group > th {
+    padding: 16px 12px 8px;
     border-bottom: 1px solid var(--border-muted);
-    vertical-align: middle;
+    text-align: left;
+    font-weight: 400;
   }
-  tr.row > td {
-    height: 58px;
+  h3 {
+    margin: 0;
+    color: var(--text-muted);
+    font: 600 11px/16px var(--font-sans);
   }
-  /* Scrolled to, a row stops under the sticky header row rather than behind it. */
-  tr.row {
-    scroll-margin-top: 33px;
+  .group-name {
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
   }
-  tr.row:hover > td,
-  tr.row.open > td {
-    background: var(--overlay-hover);
+  [data-intent-group="needs_you"] .group-name,
+  [data-intent-group="needs_you"] .group-count {
+    color: var(--state-fg-warning);
   }
-  tr.row.aimed > td:first-child {
-    box-shadow: inset 3px 0 0 var(--border-focus);
+  .group-count {
+    margin-left: 6px;
+    color: var(--text-faint);
+    font-weight: 400;
   }
-  .expand {
+  .order {
+    max-width: 760px;
+    margin-top: 4px;
+  }
+  .group-head {
     display: flex;
-    gap: 8px;
-    box-sizing: border-box;
-    width: 100%;
-    min-width: 0;
-    padding: 9px 12px;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 20px;
+  }
+  .fold {
+    display: inline-flex;
+    align-items: center;
+    margin: -6px -8px;
+    padding: 6px 8px;
     border: 0;
+    border-radius: 4px;
     background: none;
     color: inherit;
-    text-align: left;
+    font: inherit;
     cursor: pointer;
   }
-  .expand:focus-visible {
+  .fold:hover {
+    background: var(--overlay-hover);
+  }
+  .fold:focus-visible {
     outline: 2px solid var(--border-focus);
     outline-offset: -2px;
-    border-radius: 4px;
   }
   .chevron {
     display: inline-flex;
-    flex: none;
-    padding-top: 4px;
+    margin-right: 8px;
     color: var(--icon-faint);
     transition: transform 120ms ease;
   }
-  .expand[aria-expanded="true"] .chevron {
+  .fold[aria-expanded="true"] .chevron {
     transform: rotate(90deg);
   }
-  /* A container, so the second line can tell a narrow column from a wide one (L4). */
-  .text {
+  .results {
     display: flex;
-    flex: 1;
-    flex-direction: column;
-    gap: 3px;
-    min-width: 0;
-    container-type: inline-size;
-  }
-  .question {
-    overflow: hidden;
-    color: var(--text-base);
-    font: 400 13px/19px var(--font-mono);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .anchor {
-    display: flex;
-    align-items: baseline;
-    min-width: 0;
-    color: var(--text-faint);
-    font: 400 11px/16px var(--font-sans);
-    white-space: nowrap;
-  }
-  /* What is said of the intent gives way first: it shrinks to nothing before the node does. */
-  .anchor-words {
-    flex: 0 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  /* The first node it names (ST2 review 1, L4): at most two thirds of the line, never
-     shrunk away, and its "+N" outside the path's own ellipsis. */
-  .anchor-node {
-    display: flex;
-    flex: 0 0 auto;
-    max-width: 66%;
-    min-width: 0;
-  }
-  .anchor-node::before {
-    flex: none;
-    margin: 0 0.45em;
-    content: "·";
-  }
-  .node-first {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .node-more {
-    flex: none;
-    white-space: pre;
-  }
-  /*
-   * A narrow column — 768 px with the rail open leaves about 90 px, a dozen characters —
-   * holds no path beside the words. There the node takes lines of its own under them and
-   * wraps, up to three, so a first path of some thirty-five characters is whole on screen
-   * without a hover, and the row grows by those lines. A longer one ends in an ellipsis;
-   * the expanded Nodes line has every path in full.
-   */
-  @container (max-width: 260px) {
-    /* The question wraps too: on one line it would be a word and a half. */
-    .question {
-      display: -webkit-box;
-      overflow-wrap: anywhere;
-      white-space: normal;
-      -webkit-box-orient: vertical;
-      -webkit-line-clamp: 3;
-      line-clamp: 3;
-    }
-    .anchor {
-      flex-wrap: wrap;
-    }
-    .anchor-words {
-      flex-basis: 100%;
-    }
-    .anchor-node {
-      display: -webkit-box;
-      flex-basis: 100%;
-      max-width: 100%;
-      overflow: hidden;
-      overflow-wrap: anywhere;
-      white-space: normal;
-      -webkit-box-orient: vertical;
-      -webkit-line-clamp: 3;
-      line-clamp: 3;
-    }
-    .anchor-node::before {
-      display: none;
-    }
-    .node-first,
-    .node-more {
-      display: inline;
-      overflow: visible;
-      white-space: normal;
-    }
-  }
-  /* The kind as a word chip on the second line (A9b K1): quiet, and never colour alone. */
-  .kind-chip {
-    display: inline-block;
-    margin-right: 2px;
-    padding: 0 5px;
-    border: 1px solid var(--border-base);
-    border-radius: 4px;
-    color: var(--text-muted);
-    font: 500 10px/14px var(--font-sans);
-    letter-spacing: 0.02em;
-    vertical-align: 1px;
-  }
-  /* A side-quest's chip (findings loop F8b): dashed, as a proposal's status mark is. */
-  .side-quest-chip {
-    border-style: dashed;
-  }
-  .used-by {
-    color: var(--text-muted);
-  }
-  .status-cell {
-    padding: 0 12px;
-  }
-  .num {
-    padding: 0 12px;
-    color: var(--text-muted);
-    font: 400 12px/16px var(--font-mono);
-  }
-  .actions-cell {
-    padding: 0 8px 0 12px;
-  }
-  /* A tablet with the rail open: the status wraps, so that the question can be told. */
-  @media (max-width: 900px) {
-    .col-status {
-      width: 136px;
-    }
-    .status-cell :global(.status) {
-      white-space: normal;
-    }
-    .col-actions {
-      width: 80px;
-    }
-    .actions-cell {
-      padding-left: 8px;
-    }
-  }
-  /* Open as page, then the menu, whose place is kept where a row has none. */
-  .cell-actions {
-    display: grid;
-    grid-template-columns: 26px 30px;
-    gap: 6px;
-    align-items: center;
-    justify-content: end;
-  }
-  .details-row > td {
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    margin: 0;
     padding: 0;
-    background: var(--bg-deep);
+    list-style: none;
   }
-  :global(.row-menu) {
+  .results li {
     display: inline-flex;
     align-items: center;
-    justify-content: center;
-    box-sizing: border-box;
-    width: 30px;
-    height: 30px;
-    border: 1px solid transparent;
-    border-radius: 6px;
-    background: none;
-    color: var(--icon-muted);
-    cursor: pointer;
+    gap: 5px;
+    color: var(--text-base);
+    font: 400 12px/16px var(--font-mono);
   }
-  :global(.row-menu:hover),
-  :global(.row-menu[aria-expanded="true"]) {
-    border-color: var(--border-strong);
-    background: var(--bg-layer-02);
-    color: var(--icon-base);
+  .results :global(.status) {
+    gap: 5px;
+    color: var(--text-muted);
+    font-weight: 400;
+  }
+  /*
+   * A tablet: no Attempts column, no header row, and each row is a grid of its own
+   * ({@link IntentRow}), its buttons under the question.
+   */
+  @media (max-width: 900px) {
+    .table,
+    .table > tbody,
+    .group,
+    .group > th {
+      display: block;
+    }
+    .table > colgroup {
+      display: none;
+    }
+    .table > thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+    }
+    .fold {
+      min-height: 44px;
+      margin-block: -14px;
+    }
   }
 
   /* H4's footer: the range, Rows per page and the pager. */

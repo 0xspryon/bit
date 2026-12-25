@@ -47,14 +47,7 @@
   let reason = $state("");
   let busy = $derived(app.triage.busy === triage.triageId);
   let refusal = $derived(app.triage.refusals[triage.triageId] ?? "");
-  /** The run the operator's Re-triage started, as a count of the claim's runs. */
-  let asked = $derived(app.triage.started[triage.triageId]);
-  /** A check of it is running: the triager still has it, or the operator just asked again. */
-  let checking = $derived(
-    triage.status === "running" ||
-      triage.runs.some((run) => run.endedAt === null) ||
-      asked !== undefined,
-  );
+  let checking = $derived(app.triage.checking(triage));
   /** A result is named as the result: the observation it rests on was checked (L1). */
   let isResult = $derived(triage.subject === "result");
   let label = $derived(
@@ -64,15 +57,6 @@
         ? observationLabel(triage.observationId)
         : (triage.observationId ?? triage.triageId),
   );
-  $effect(() => {
-    // The page re-read it with the run that click started finished: "Checking…" goes.
-    if (
-      asked !== undefined &&
-      triage.runs.length >= asked &&
-      triage.runs.every((run) => run.endedAt !== null)
-    )
-      app.triage.settled(triage.triageId);
-  });
 </script>
 
 <section

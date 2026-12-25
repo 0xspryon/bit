@@ -943,7 +943,9 @@ export class App {
       // Plan automatically decides which Open intents have a place in line (round
       // intentorder), and a save of it leaves no record a live frame could say it by.
       goalSaved: (goalId: string) => {
-        if (app.openGoalId === goalId) void app.loadIntents(goalId);
+        if (app.openGoalId !== goalId) return;
+        void app.loadIntents(goalId);
+        void app.refreshGoal(goalId);
       },
     }))(this),
   );
@@ -1764,6 +1766,8 @@ export class App {
   /** The table's page (0-based) and page size: the tab comes back as it was left. */
   intentListPage = $state(0);
   intentListPageSize = $state(25);
+  /** Whether the operator opened the table's Finished group; its rows are what has pages. */
+  intentsFinishedOpen = $state(false);
   /** The goal {@link intentListPage} is a page of. */
   #intentListGoal = "";
   /**
@@ -3708,7 +3712,10 @@ export class App {
     if (this.openGoalId !== goalId) this.#closeTranscript();
     this.openGoalId = goalId;
     this.openGoalTab = tab;
-    if (this.#intentListGoal !== goalId) this.intentListPage = 0;
+    if (this.#intentListGoal !== goalId) {
+      this.intentListPage = 0;
+      this.intentsFinishedOpen = false;
+    }
     this.#intentListGoal = goalId;
     this.goalEndOpen = false;
     this.goalEndStatus = "completed_met";
@@ -5398,7 +5405,7 @@ export class App {
       // that session's next message, and only under that session (slice 6b).
       if (call.value.notice !== undefined)
         this.goalAnswerNotice = { session, text: call.value.notice };
-      // A critical action answered (slice 6a): Needs your attention and the picker's dot
+      // A critical action answered (slice 6a): Needs you and the picker's dot
       // move with it.
       if (question.tag === "critical") {
         void this.loadGoalSessions(goalId);
@@ -6301,6 +6308,7 @@ export class App {
         intent.intentId === intentId ? { ...call.value } : intent,
       );
       void this.refreshTarget(targetId);
+      void this.refreshGoal(goalId);
     } finally {
       this.intentMovingId = "";
     }
@@ -7743,7 +7751,7 @@ export class App {
         }
       }
       // A session's dock moved (a critical action asked or answered, slice 6a): the
-      // picker's dot and the goal's Needs your attention follow.
+      // picker's dot and the goal's Needs you follow.
       if (frame.goalId !== null && frame.goalId === this.openGoalId) {
         void this.loadGoalSessions(frame.goalId);
         void this.refreshGoal(frame.goalId);
@@ -7893,7 +7901,11 @@ export class App {
       frame.origin === "record" &&
       (frame.kind === "run.started" ||
         frame.kind === "run.settled" ||
-        frame.kind.startsWith("intent."));
+        // What makes a goal need the operator, or no longer (round intentgroups).
+        frame.goalStatus !== undefined ||
+        ["intent.", "triage.", "report.", "plan.question."].some((part) =>
+          frame.kind.startsWith(part),
+        ));
     if (!recorded && !this.#savedGoalEdit(frame)) return;
     if (this.#goalsRefresh !== undefined) return;
     this.#goalsRefresh = this.countdown.after(GOALS_REFRESH_MS, () => {

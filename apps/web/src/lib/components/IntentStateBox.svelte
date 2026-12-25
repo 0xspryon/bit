@@ -57,8 +57,8 @@
       The planner proposed it as outside this goal's objective: {sideQuest.why}
     </p>
     <p>
-      Approve it {page ? "above" : "from the row's actions"} and it opens in this
-      goal; Decline it with a reason if it should not be tested here.
+      Approve it {page ? "above" : "in its row"} and it opens in this goal; Decline
+      it with a reason if it should not be tested here.
     </p>
   </div>
 {:else if intent.status === "proposed"}
@@ -68,8 +68,7 @@
       {intent.promotion?.approvalReason ??
         "The goal asks for approval on every new intent."} Approve it {page
         ? "above"
-        : "from the row's actions"} and the loop runs it; Decline it if it should
-      not be tested.
+        : "in its row"} and the loop runs it; Decline it if it should not be tested.
     </p>
   </div>
 {:else if intent.status === "rejected" && intent.rejection !== null}

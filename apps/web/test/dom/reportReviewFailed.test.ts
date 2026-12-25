@@ -15,10 +15,17 @@ import type { IntentView, ReportReviewFailedView } from "@bit/contracts";
 
 import { App } from "../../src/lib/app.svelte";
 import { clockLabel } from "../../src/lib/chatShell";
-import { attentionLine } from "../../src/lib/goalFormat";
+import { needsYouParts } from "../../src/lib/goalFormat";
 import Target from "../../src/lib/screens/Target.svelte";
 import { FakeCountdown } from "../fakeCountdown";
-import { FakeServer, goalView, intentView, ok, refused } from "../fakeServer";
+import {
+  FakeServer,
+  goalNeeds,
+  goalView,
+  intentView,
+  ok,
+  refused,
+} from "../fakeServer";
 import { click, mountInto, settle, type Mounted } from "./dom";
 
 let mounted: Mounted[] = [];
@@ -84,6 +91,9 @@ const waitingWith = (report: ReportReviewFailedView): IntentView =>
     status: "claimed",
     attempts: 1,
     reportsWaiting: [report],
+    needsYou: [
+      { kind: "report_waiting", subjectId: report.reportId, since: AT },
+    ],
     reports: [
       {
         reportId: report.reportId,
@@ -102,6 +112,9 @@ const waitingWith = (report: ReportReviewFailedView): IntentView =>
   });
 
 const WAITING: IntentView = waitingWith(REPORT);
+/** The status cell of its row: what failed, how, and since when. */
+const waits = (): string =>
+  text(document.querySelector("tr[data-intent] .status-part"));
 
 const openGoal = async (
   setup: (fake: FakeServer) => void = () => undefined,
@@ -111,8 +124,7 @@ const openGoal = async (
   const goal = goalView({
     goalId: "goal_1",
     status: "running",
-    attention: { needed: true, reasons: ["reports_waiting"] },
-    reportsWaiting: 1,
+    attention: goalNeeds({ report_waiting: 1 }, 1),
     counts: { ...goalView().counts, intents: 1 },
   });
   fake.onGoals = () => ok({ goals: [goal] });
@@ -220,8 +232,8 @@ describe("a report whose review failed (findings loop F6b-1)", () => {
     ).toBe(
       `The reviewer's session ended without a verdict 6 times, the last 3 at ${clockLabel(AT + 200_000)}, ${clockLabel(AT + 220_000)} and ${clockLabel(AT + 240_000)}. The report is as Worker 1 submitted it at ${clockLabel(AT + 30_000)}; no claim was checked.`,
     );
-    expect(text(document.querySelector("[data-report-waiting]") ?? null)).toBe(
-      "review failed · reviewer gave no verdict 6 times · waiting for you",
+    expect(waits()).toStartWith(
+      "Review failed reviewer gave no verdict 6 times · ",
     );
   });
 
@@ -240,8 +252,8 @@ describe("a report whose review failed (findings loop F6b-1)", () => {
     expect(text(card()?.querySelector('[data-part="cause"]') ?? null)).toBe(
       "Could not be reviewed: the reviewer could not be started, so nothing checked it. Fix what the line below names and Re-run the review, or decide yourself.",
     );
-    expect(text(document.querySelector("[data-report-waiting]") ?? null)).toBe(
-      "review failed · reviewer could not be started · waiting for you",
+    expect(waits()).toStartWith(
+      "Review failed reviewer could not be started · ",
     );
     // Its record under the attempt says no run of it ever started.
     expect(
@@ -277,29 +289,25 @@ describe("a report whose review failed (findings loop F6b-1)", () => {
         .map((each) => text(each))
         .join(" | "),
     ).toBe("Re-run triage | Accept | Return…");
-    expect(text(document.querySelector("[data-report-waiting]") ?? null)).toBe(
-      "triage failed · triager could not check · waiting for you",
-    );
+    expect(waits()).toStartWith("Triage failed triager could not check · ");
   });
 
   test("its row and the goal's Intents tab say it waits for you; the attention line counts it as a report", async () => {
     await openGoal();
-    expect(text(document.querySelector("[data-report-waiting]") ?? null)).toBe(
-      "review failed · reviewer gave no verdict 3 times · waiting for you",
+    expect(waits()).toStartWith(
+      "Review failed reviewer gave no verdict 3 times · ",
     );
     const tab = document.querySelector(".count.waiting");
     expect(text(tab)).toBe("1");
-    expect(tab?.getAttribute("title")).toBe(
-      "1 report waiting for you: nothing else moves it",
-    );
+    expect(tab?.getAttribute("title")).toBe("1 needs you");
     expect(
-      attentionLine({
-        openPlannerQuestions: 0,
-        triagePending: 1,
-        reportsWaiting: 2,
-      }),
+      needsYouParts(
+        goalView({
+          attention: goalNeeds({ triage_pending: 1, report_waiting: 2 }, 2),
+        }),
+      ),
     ).toBe(
-      "Needs your attention · 1 positive waiting for triage · 2 reports whose review failed",
+      "1 positive the triager could not check · 2 reports whose review failed",
     );
   });
 

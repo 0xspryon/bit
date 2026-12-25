@@ -35,11 +35,23 @@ export class TriageState {
   refusals = $state<Record<string, string>>({});
   /**
    * A check the operator just started, by claim id, as the number of runs the claim then had
-   * — the new one counted. "Checking…" holds until the page has re-read the claim with that
-   * run ended (or decided): a re-read that still shows the claim as it was before the click
-   * does not end it.
+   * — the new one counted.
    */
   started = $state<Record<string, number>>({});
+
+  /**
+   * Whether a check of a claim is running: the triager still has it, or the operator just
+   * asked again. That holds until the page has re-read the claim with the run ended (or
+   * decided): a re-read that still shows the claim as it was before the click does not end it.
+   */
+  checking(triage: Pick<TriageView, "triageId" | "status" | "runs">): boolean {
+    const asked = this.started[triage.triageId];
+    return (
+      triage.status === "running" ||
+      triage.runs.some((run) => run.endedAt === null) ||
+      (asked !== undefined && triage.runs.length < asked)
+    );
+  }
 
   /** One check session as it was last read, and why a read failed. */
   session = $state<TriageSessionView | undefined>(undefined);
@@ -124,14 +136,6 @@ export class TriageState {
         "The positive could not be dismissed.",
       )) !== undefined
     );
-  }
-
-  /** A check the page has re-read as finished: its "Checking…" goes. */
-  settled(triageId: string): void {
-    if (this.started[triageId] === undefined) return;
-    const rest = { ...this.started };
-    delete rest[triageId];
-    this.started = rest;
   }
 
   /** Reads one check session; a late answer for another run is dropped. */

@@ -206,6 +206,7 @@ const open = async (): Promise<{ app: App }> => {
   app.openTarget("acme-corp");
   await settle();
   app.openGoal("goal_1", "intents");
+  app.intentsFinishedOpen = true;
   await settle();
   mounted.push(mountInto(Target, { app }));
   await settle();
