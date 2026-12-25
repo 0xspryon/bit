@@ -287,7 +287,7 @@
   .panel.settings {
     padding-bottom: 0;
   }
-  /* The Planner tab is the whole body: its round list runs full height (A9 H3). */
+  /* The Planner tab is the whole body: it lays out and scrolls its own round. */
   .panel.flush {
     display: flex;
     padding: 0;
