@@ -453,7 +453,7 @@ describe("the Goals list follows the record", () => {
         id: "record:e1",
         sequence: 1,
         kind: "goal.paused",
-        goalStatus: "paused",
+        goalStatus: { goalId: "goal_1", status: "paused" },
       }),
     );
     await settle();

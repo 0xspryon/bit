@@ -426,12 +426,12 @@
             height: rowOf(intentId)?.offsetHeight ?? 0,
           }
         : undefined;
-    const triage = intent.triagePending?.find(
-      (each) => each.triageId === subjectId,
-    );
-    if (action === "retriage" && triage !== undefined)
-      await app.triage.retriage(triage);
-    else if (action === "rerun") await app.reports.decide(subjectId, "rerun");
+    if (action === "retriage") {
+      const triage = intent.triagePending?.find(
+        (each) => each.triageId === subjectId,
+      );
+      if (triage !== undefined) await app.triage.retriage(triage);
+    } else if (action === "rerun") await app.reports.decide(subjectId, "rerun");
     else {
       await actOnIntent(app, intent, action, () => {
         focusRow(intentId);
