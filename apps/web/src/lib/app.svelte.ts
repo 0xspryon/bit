@@ -1303,9 +1303,18 @@ export class App {
    * page for another goal. {@link planRoundsTotal} is how many the goal has.
    */
   planRoundsLimit = $state(PLAN_ROUNDS_PAGE);
+  /**
+   * The round open on the goal's Planner tab (round plannerdrop), in its address as
+   * `?round=`. It is held until the operator opens another: a new round never takes over.
+   * "" until the tab has opened the newest one, and for another goal.
+   */
+  openRoundId = $state("");
   planRoundsTotal = $state(0);
+  /** The last read of the rounds asked for, and the one the list on screen came from. */
+  #planRoundsRead = 0;
+  #planRoundsShown = 0;
   planRoundsState = $state<GoalsState>("idle");
-  /** The server's own words when the rounds could not be read. */
+  /** The server's own words when the rounds could not be read; kept until a read lands. */
   planRoundsDetail = $state("");
 
   /**
@@ -3132,6 +3141,7 @@ export class App {
   #clearPlanRounds() {
     this.planRounds = [];
     this.planRoundsGoalId = "";
+    this.openRoundId = "";
     this.planRoundsState = "idle";
     this.planRoundsDetail = "";
     this.planStarting = false;
@@ -4749,6 +4759,11 @@ export class App {
    * the view already names, and an answer for a goal or target the operator has since left
    * is dropped. The list is kept while it reloads *if it is this goal's*, so a refresh
    * after a round settles does not blank what is on screen.
+   *
+   * **It reads on until it has the open round** (round plannerdrop): a link may name one
+   * older than the newest page, and a new round pushes the page's oldest off it. An answer
+   * to a read older than the list on screen is dropped, so a round just placed by Plan next
+   * does not vanish and come back.
    */
   async loadPlanRounds(goalId: string) {
     const targetId = this.viewTargetId;
@@ -4759,17 +4774,37 @@ export class App {
       this.planRoundsGoalId = goalId;
       this.planRoundsLimit = PLAN_ROUNDS_PAGE;
       this.planRoundsTotal = 0;
+      this.planRoundsDetail = "";
     }
     this.planRoundsState = "loading";
-    this.planRoundsDetail = "";
+    this.#planRoundsRead += 1;
+    const read = this.#planRoundsRead;
 
-    const call = await this.client.goalRounds(
-      this.serverUrl,
-      targetId,
-      goalId,
-      this.planRoundsLimit,
-    );
-    if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
+    let call: Awaited<ReturnType<ServerClient["goalRounds"]>>;
+    for (;;) {
+      const limit = this.planRoundsLimit;
+      call = await this.client.goalRounds(
+        this.serverUrl,
+        targetId,
+        goalId,
+        limit,
+      );
+      if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
+      if (read < this.#planRoundsShown) return;
+      if (
+        call._tag !== "Ok" ||
+        this.openRoundId === "" ||
+        call.value.rounds.length < limit ||
+        call.value.rounds.length >= (call.value.total ?? 0) ||
+        call.value.rounds.some((round) => round.roundId === this.openRoundId)
+      )
+        break;
+      this.planRoundsLimit = Math.max(
+        this.planRoundsLimit,
+        limit + PLAN_ROUNDS_PAGE,
+      );
+    }
+    this.#planRoundsShown = read;
 
     if (call._tag === "Unreachable") {
       this.planRoundsState = "failed";
@@ -4788,7 +4823,11 @@ export class App {
       );
       return;
     }
+    // A round started since Plan next was refused: the refusal is no longer about anything.
+    if (call.value.rounds[0]?.roundId !== this.planRounds[0]?.roundId)
+      this.#clearPlanRefusal();
     this.planRounds = call.value.rounds.map((round) => ({ ...round }));
+    this.planRoundsDetail = "";
     this.planRoundsTotal = call.value.total ?? call.value.rounds.length;
     this.planLoopRefusal =
       call.value.loopRefusal === undefined
@@ -4801,9 +4840,30 @@ export class App {
   }
 
   /** One more page of older rounds on the Planner tab (goal port G2, G1 review L4). */
-  showOlderRounds() {
+  showOlderRounds(): Promise<void> {
     this.planRoundsLimit += PLAN_ROUNDS_PAGE;
-    void this.loadPlanRounds(this.openGoalId);
+    return this.loadPlanRounds(this.openGoalId);
+  }
+
+  /**
+   * Opens one of the open goal's rounds on its Planner tab (round plannerdrop). One the list
+   * does not hold — a link's, or an entry Back returned to — is read for.
+   */
+  openRound(roundId: string) {
+    if (this.openRoundId === roundId) return;
+    this.openRoundId = roundId;
+    if (
+      this.planRoundsGoalId === this.openGoalId &&
+      this.planRoundsTotal > this.planRounds.length &&
+      !this.planRounds.some((round) => round.roundId === roundId)
+    )
+      void this.loadPlanRounds(this.openGoalId);
+  }
+
+  #clearPlanRefusal() {
+    this.planDetail = "";
+    this.planRefusalSize = undefined;
+    this.planRefusalCeiling = undefined;
   }
 
   /**
@@ -4935,6 +4995,9 @@ export class App {
       steers: [],
       notes: [],
     };
+    // A read asked before this round started does not know it.
+    this.#planRoundsRead += 1;
+    this.#planRoundsShown = this.#planRoundsRead;
     this.planRoundsGoalId = started.goalId;
     this.planRounds = [
       placed,
