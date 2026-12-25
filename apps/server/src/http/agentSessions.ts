@@ -84,7 +84,7 @@ export const WORKER_SESSIONS_LISTED = 1_000;
  * What a goal row's `waiting` says when its goal needs the operator and no question is docked:
  * A8's one generic line. What exactly it needs is on the goal's page.
  */
-export const GOAL_ATTENTION_WORDS = "Needs your attention";
+export const GOAL_ATTENTION_WORDS = "Needs you";
 
 /** What `unionAgentSessions` needs from the four reads and from this process's registries. */
 export interface AgentSessionSources {

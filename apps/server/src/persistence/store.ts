@@ -98,6 +98,7 @@ import {
   type GoalEdit,
   WORKER_DEFINITION_ID,
   type GoalAttention,
+  NeedsYouKind,
   type IntentStatusCounts,
   IntentClosure,
   IntentPromotion,
@@ -206,6 +207,7 @@ import {
   makeConstraintOperations,
   type ConstraintOperations,
 } from "./constraintStore";
+import { NeedsYouColumn, type StoredNeedsYou, needsYouSql } from "./needsYou";
 import { INTENT_WORKER_PARKED_SQL } from "./parked";
 import { BIT_WORKER_SKILLS } from "../skills/catalogue";
 import { makeReportOperations, type ReportOperations } from "./reportStore";
@@ -1283,16 +1285,8 @@ export interface StoredGoal {
   readonly pinned: boolean;
   /** See {@link goalAttention}: derived here, read everywhere else. */
   readonly attention: GoalAttention;
-  /** Planner questions waiting on the operator (goal-loop slice 4b). */
-  readonly openPlannerQuestions: number;
-  /** Critical actions waiting on the operator in its goal-agent sessions (slice 6a). */
-  readonly pendingCriticalActions: number;
-  /** Positives of the goal whose triage is pending (findings loop F4). */
-  readonly triagePending: number;
-  /** Reports of the goal whose review failed: the operator's to decide (findings loop F6b-1). */
-  readonly reportsWaiting: number;
-  /** Side-quests of the goal still proposed: the operator's to approve or decline (F8b). */
-  readonly sideQuestsWaiting: number;
+  /** What the count is made of, one entry per thing to decide, longest wait first. */
+  readonly needsYou: readonly StoredNeedsYou[];
   /**
    * Of the goal's `rejected` intents, those the operator declined while they were proposed
    * (F8b fix 2, RV2-N3): the Goals list says "declined" for them, as the Intents tab does.
@@ -1326,68 +1320,32 @@ export interface StoredWindDown {
 }
 
 /**
- * Whether a goal waits on the operator, and why. **The one derivation**: the Goals list, the
- * goal header, the Chat tab's dot and Agent sessions' Needs you all read
- * {@link StoredGoal.attention}, which is this, and nothing derives it again.
- *
- * It is on when more than half of the goal's open intents — `proposed`, `open` or `claimed`,
- * the ones not yet settled — are `proposed` and so await the operator's approval. Approvals
- * count only on a **running** goal (A8: "a running goal can also be waiting on you"): a paused
- * goal starts nothing, and an ended one never will. A side-quest is not one of them, on
- * either side of the count: it is not the goal's own work.
- *
- * It is also on, on a running or a **paused** goal (bug-forge B fix 1, settled), while any of
- * these waits on the operator — each is the operator's to answer whether the goal runs or not:
- *
- * - a **planner question** (goal-loop slice 4b): a round's main agent asked with
- *   `ask_operator` and nobody has answered yet;
- * - a **critical action** a goal-agent session asked for (slice 6a);
- * - a **positive whose triage is pending** (findings loop F4);
- * - a **side-quest still proposed** (findings loop F8b fix 1, RV-M2), whatever its share of
- *   the goal's intents: nothing but the operator moves it — the planner does not — so a
- *   single one beside many open intents still asks.
- *
- * A side-quest still proposed asks on an **ended** goal too (F8b fix 2, RV2-M1), and it is the
- * only thing that does: the planner ends goals on its own (`objective_met`, the not-met
- * streak), often in the round that saw the side-quest, and 0046's rule is that what an ended
- * goal leaves undecided is the operator's to be told of. There only Decline is possible —
- * nothing is run under an ended goal — and the words say so (`attentionLine`).
+ * Whether a goal needs the operator, why and how much. **The one derivation**: the Goals
+ * list, the goal picker, the goal's tabs and Agent sessions all read
+ * {@link StoredGoal.attention}, which is this over {@link StoredGoal.needsYou}. The rule of
+ * what waits is `needsYou.ts`'s, and what is counted is on the contract's `GoalAttention`.
  */
 export const goalAttention = (
-  status: GoalStatus,
-  counts: IntentStatusCounts,
-  openPlannerQuestions = 0,
-  pendingCriticalActions = 0,
-  /** Positives whose triage is pending (findings loop F4): the operator's to settle. */
-  triagePending = 0,
-  /** Side-quests still proposed (findings loop F8b fix 1): the operator's to answer. */
-  sideQuestsWaiting = 0,
-  /** Reports whose review failed (findings loop F6b-1): the operator's to decide. */
-  reportsWaiting = 0,
-): GoalAttention => {
-  if (status !== "running" && status !== "paused")
-    return sideQuestsWaiting > 0
-      ? { needed: true, reasons: ["side_quests"] }
-      : { needed: false, reasons: [] };
-  const reasons: GoalAttention["reasons"][number][] = [];
-  const proposed = counts.proposed - sideQuestsWaiting;
-  const open = proposed + counts.open + counts.claimed;
-  if (status === "running" && open > 0 && proposed * 2 > open)
-    reasons.push("approvals");
-  if (openPlannerQuestions > 0) reasons.push("planner_questions");
-  // A critical action a goal-agent session asked for (slice 6a), until it is answered.
-  if (pendingCriticalActions > 0) reasons.push("critical_actions");
-  // A positive the triager could not check (findings loop F4): bit does not retry on its
-  // own, so this is the only thing that surfaces it, running or paused.
-  if (triagePending > 0) reasons.push("triage_pending");
-  // A report whose review failed (findings loop F6b-1): bit retried it three times and
-  // stopped; Re-run, Accept or Return is the operator's, running or paused.
-  if (reportsWaiting > 0) reasons.push("reports_waiting");
-  // A side-quest waiting for the operator (F8b fix 1, RV-M2), running or paused; an ended
-  // goal's is raised above (fix 2, RV2-M1).
-  if (sideQuestsWaiting > 0) reasons.push("side_quests");
-  return { needed: reasons.length > 0, reasons };
-};
+  waiting: readonly StoredNeedsYou[],
+): GoalAttention => ({
+  needed: waiting.length > 0,
+  count: waiting.length,
+  intents: new Set(
+    waiting.flatMap((each) => (each.intentId === null ? [] : [each.intentId])),
+  ).size,
+  reasons: NeedsYouKind.literals.flatMap((kind) => {
+    const count = waiting.filter((each) => each.kind === kind).length;
+    return count === 0 ? [] : [{ kind, count }];
+  }),
+});
+
+/** Longest wait first; equal times keep one order. */
+const byLongestWait = (
+  waiting: readonly StoredNeedsYou[],
+): readonly StoredNeedsYou[] =>
+  [...waiting].sort(
+    (a, b) => a.since - b.since || a.subjectId.localeCompare(b.subjectId),
+  );
 
 /**
  * An intent's advisory suggestion for how to run it, as stored.
@@ -2436,11 +2394,7 @@ const GoalRow = Schema.Struct({
   negative_count: Schema.Int,
   rejected_count: Schema.Int,
   closed_count: Schema.Int,
-  open_questions_count: Schema.Int,
-  pending_critical_count: Schema.Int,
-  triage_pending_count: Schema.Int,
-  report_failed_count: Schema.Int,
-  side_quest_count: Schema.Int,
+  needs_you: NeedsYouColumn,
   declined_count: Schema.Int,
   unknown_outcome_count: Schema.Int,
   pinned: Schema.Int,
@@ -2502,21 +2456,7 @@ const goalSelect = `SELECT goals.id AS id, goals.target_id AS target_id,
        AND intents.status = 'rejected') AS rejected_count,
     (SELECT COUNT(*) FROM intents WHERE intents.goal_id = goals.id
        AND intents.status = 'closed_by_planner') AS closed_count,
-    (SELECT COUNT(*) FROM planner_questions WHERE planner_questions.goal_id = goals.id
-       AND planner_questions.state = 'open') AS open_questions_count,
-    (SELECT COUNT(*) FROM goal_critical_actions WHERE goal_critical_actions.goal_id = goals.id
-       AND goal_critical_actions.state = 'pending') AS pending_critical_count,
-    (SELECT COUNT(*) FROM observation_triage
-       INNER JOIN intents AS held ON held.id = observation_triage.intent_id
-      WHERE held.goal_id = goals.id
-        AND observation_triage.status = 'pending') AS triage_pending_count,
-    (SELECT COUNT(*) FROM report_submissions
-      WHERE report_submissions.goal_id = goals.id
-        AND report_submissions.state = 'review_failed') AS report_failed_count,
-    (SELECT COUNT(*) FROM intents WHERE intents.goal_id = goals.id
-       AND intents.status = 'proposed'
-       AND json_extract(intents.promotion, '$.approvalBy') = 'side_quest'
-    ) AS side_quest_count,
+    ${needsYouSql("goals.id")} AS needs_you,
     (SELECT COUNT(*) FROM intents WHERE intents.goal_id = goals.id
        AND intents.status = 'rejected'
        AND json_extract(intents.rejection, '$.from') = 'proposed'
@@ -2602,20 +2542,8 @@ const goalStatusFacts = (row: typeof GoalRow.Type) => {
   return {
     intentStatus,
     pinned: row.pinned === 1,
-    attention: goalAttention(
-      row.status,
-      intentStatus,
-      row.open_questions_count,
-      row.pending_critical_count,
-      row.triage_pending_count,
-      row.side_quest_count,
-      row.report_failed_count,
-    ),
-    openPlannerQuestions: row.open_questions_count,
-    pendingCriticalActions: row.pending_critical_count,
-    triagePending: row.triage_pending_count,
-    reportsWaiting: row.report_failed_count,
-    sideQuestsWaiting: row.side_quest_count,
+    attention: goalAttention(row.needs_you),
+    needsYou: byLongestWait(row.needs_you),
     proposalsDeclined: row.declined_count,
     unknownOutcomes: row.unknown_outcome_count,
     updatedAt: row.updated_at,
@@ -13943,14 +13871,8 @@ const makeStore = Effect.fnUntraced(function* () {
     goal_session_id: Schema.String,
     goal_id: Schema.String,
     title: Schema.String,
-    proposed_count: Schema.Int,
-    open_count: Schema.Int,
-    claimed_count: Schema.Int,
-    open_questions_count: Schema.Int,
-    /** The goal's side-quests still proposed (F8b fix 1). */
-    side_quest_count: Schema.Int,
-    /** The goal's critical actions waiting on the operator, every session's. */
-    goal_critical_count: Schema.Int,
+    /** What waits on the operator in the whole goal, every session's critical actions with it. */
+    needs_you: NeedsYouColumn,
     /** This session's own. */
     session_critical_count: Schema.Int,
     harness_session_id: Schema.String,
@@ -13972,21 +13894,7 @@ const makeStore = Effect.fnUntraced(function* () {
     Result: GoalSessionListRow,
     execute: (targetId) =>
       sql`SELECT s.id AS goal_session_id, s.goal_id AS goal_id, g.title AS title,
-                 (SELECT COUNT(*) FROM intents WHERE intents.goal_id = g.id
-                    AND intents.status = 'proposed') AS proposed_count,
-                 (SELECT COUNT(*) FROM intents WHERE intents.goal_id = g.id
-                    AND intents.status = 'open') AS open_count,
-                 (SELECT COUNT(*) FROM intents WHERE intents.goal_id = g.id
-                    AND intents.status = 'claimed') AS claimed_count,
-                 (SELECT COUNT(*) FROM planner_questions
-                   WHERE planner_questions.goal_id = g.id
-                     AND planner_questions.state = 'open') AS open_questions_count,
-                 (SELECT COUNT(*) FROM intents WHERE intents.goal_id = g.id
-                    AND intents.status = 'proposed'
-                    AND json_extract(intents.promotion, '$.approvalBy') = 'side_quest'
-                 ) AS side_quest_count,
-                 (SELECT COUNT(*) FROM goal_critical_actions c
-                   WHERE c.goal_id = g.id AND c.state = 'pending') AS goal_critical_count,
+                 ${sql.literal(needsYouSql("g.id"))} AS needs_you,
                  (SELECT COUNT(*) FROM goal_critical_actions c
                    WHERE c.goal_session_id = s.id AND c.state = 'pending')
                    AS session_critical_count,
@@ -14027,26 +13935,8 @@ const makeStore = Effect.fnUntraced(function* () {
       goalStatus: row.status,
       pendingCritical: row.session_critical_count,
       // The one derivation ({@link goalAttention}), so Agent sessions' Needs you agrees
-      // with the Goals list and the goal header. An unknown status needs nothing.
-      attention: Schema.is(GoalStatus)(row.status)
-        ? goalAttention(
-            row.status,
-            {
-              proposed: row.proposed_count,
-              open: row.open_count,
-              claimed: row.claimed_count,
-              completedPositive: 0,
-              completedInconclusive: 0,
-              completedNegative: 0,
-              closedByPlanner: 0,
-              rejected: 0,
-            },
-            row.open_questions_count,
-            row.goal_critical_count,
-            0,
-            row.side_quest_count,
-          )
-        : { needed: false, reasons: [] },
+      // with the Goals list and the goal's own marks.
+      attention: goalAttention(row.needs_you),
     }));
   });
 

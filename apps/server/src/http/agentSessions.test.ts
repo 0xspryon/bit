@@ -117,7 +117,7 @@ describe("a goal conversation", () => {
     ).rows;
     const byId = Object.fromEntries(rows.map((row) => [row.subjectId, row]));
     expect(byId["g-quiet"]?.waiting).toBeNull();
-    expect(byId["g-needs"]?.waiting).toBe("Needs your attention");
+    expect(byId["g-needs"]?.waiting).toBe("Needs you");
   });
 
   test("a live goal conversation has no outcome and nothing to carry on", () => {

@@ -41,7 +41,7 @@ import { SqlClient } from "effect/sql";
 import { roundChainOf } from "./chainStore";
 import { SettingsConflict } from "./goalSettingsStore";
 import { sqliteLayer } from "./sql";
-import { ObservationStore, goalAttention } from "./store";
+import { ObservationStore } from "./store";
 
 type Store = ObservationStore["Service"];
 
@@ -377,153 +377,6 @@ describe("the target's event log", () => {
 });
 
 describe("the list's facts", () => {
-  test("needs attention is more than half of the open intents proposed, and only on a running goal", () => {
-    const counts = (proposed: number, open: number, claimed: number) => ({
-      proposed,
-      open,
-      claimed,
-      completedPositive: 4,
-      completedInconclusive: 0,
-      completedNegative: 0,
-      closedByPlanner: 0,
-      rejected: 4,
-    });
-    const needed = (
-      status: Parameters<typeof goalAttention>[0],
-      c: ReturnType<typeof counts>,
-    ) => goalAttention(status, c).needed;
-    expect(needed("running", counts(0, 0, 0))).toBe(false);
-    expect(needed("running", counts(1, 1, 0))).toBe(false);
-    expect(needed("running", counts(2, 1, 0))).toBe(true);
-    expect(goalAttention("running", counts(2, 1, 0)).reasons).toEqual([
-      "approvals",
-    ]);
-    expect(needed("running", counts(2, 1, 1))).toBe(false);
-    expect(needed("paused", counts(3, 0, 0))).toBe(false);
-    expect(needed("completed_met", counts(3, 0, 0))).toBe(false);
-    expect(needed("ended", counts(3, 0, 0))).toBe(false);
-  });
-
-  test("the one derivation's three reasons (bug-forge B, decision 5): approvals, an open planner question, a pending critical action — each alone, all at once, and none off an ended goal", () => {
-    const quiet = {
-      proposed: 0,
-      open: 1,
-      claimed: 0,
-      completedPositive: 0,
-      completedInconclusive: 0,
-      completedNegative: 0,
-      closedByPlanner: 0,
-      rejected: 0,
-    };
-    expect(goalAttention("running", quiet)).toEqual({
-      needed: false,
-      reasons: [],
-    });
-    expect(goalAttention("running", quiet, 1, 0)).toEqual({
-      needed: true,
-      reasons: ["planner_questions"],
-    });
-    expect(goalAttention("running", quiet, 0, 2)).toEqual({
-      needed: true,
-      reasons: ["critical_actions"],
-    });
-    expect(
-      goalAttention("running", { ...quiet, proposed: 3 }, 1, 1).reasons,
-    ).toEqual(["approvals", "planner_questions", "critical_actions"]);
-    for (const status of ["ended", "completed_met"] as const)
-      expect(goalAttention(status, { ...quiet, proposed: 3 }, 1, 1)).toEqual({
-        needed: false,
-        reasons: [],
-      });
-  });
-
-  test("a side-quest waiting raises side_quests whatever its share, on a running or a paused goal, and is not counted as an approval (F8b fix 1, RV-M2)", () => {
-    const counts = {
-      proposed: 1,
-      open: 3,
-      claimed: 1,
-      completedPositive: 0,
-      completedInconclusive: 0,
-      completedNegative: 0,
-      closedByPlanner: 0,
-      rejected: 0,
-    };
-    for (const status of ["running", "paused"] as const)
-      expect(goalAttention(status, counts, 0, 0, 0, 1)).toEqual({
-        needed: true,
-        reasons: ["side_quests"],
-      });
-    // Two side-quests and one approval-held intent beside one open: the side-quests are
-    // not the goal's own work, so one held of two open is not more than half.
-    expect(
-      goalAttention(
-        "running",
-        { ...counts, proposed: 3, open: 1, claimed: 0 },
-        0,
-        0,
-        0,
-        2,
-      ).reasons,
-    ).toEqual(["side_quests"]);
-  });
-
-  test("an ended goal's side-quest still waiting raises side_quests, and only that (F8b fix 2, RV2-M1)", () => {
-    const counts = {
-      proposed: 2,
-      open: 1,
-      claimed: 0,
-      completedPositive: 0,
-      completedInconclusive: 0,
-      completedNegative: 0,
-      closedByPlanner: 0,
-      rejected: 0,
-    };
-    for (const status of [
-      "ended",
-      "completed_met",
-      "completed_not_met",
-    ] as const) {
-      // Approvals, a planner question, a critical action, a pending triage: none asks there.
-      expect(goalAttention(status, counts, 1, 1, 1, 1)).toEqual({
-        needed: true,
-        reasons: ["side_quests"],
-      });
-      expect(goalAttention(status, counts, 1, 1, 1, 0)).toEqual({
-        needed: false,
-        reasons: [],
-      });
-    }
-  });
-
-  test("a paused goal needs attention for an open planner question or a pending critical action, never for approvals (bug-forge B fix 1, settled)", () => {
-    const waiting = {
-      proposed: 3,
-      open: 1,
-      claimed: 0,
-      completedPositive: 0,
-      completedInconclusive: 0,
-      completedNegative: 0,
-      closedByPlanner: 0,
-      rejected: 0,
-    };
-    expect(goalAttention("paused", waiting)).toEqual({
-      needed: false,
-      reasons: [],
-    });
-    expect(goalAttention("paused", waiting, 1, 0)).toEqual({
-      needed: true,
-      reasons: ["planner_questions"],
-    });
-    expect(goalAttention("paused", waiting, 0, 1)).toEqual({
-      needed: true,
-      reasons: ["critical_actions"],
-    });
-    expect(goalAttention("paused", waiting, 2, 1).reasons).toEqual([
-      "planner_questions",
-      "critical_actions",
-    ]);
-  });
-
   test("a goal row carries its intents by status, its attention, its pin and when it last moved", async () => {
     const outcome = await withStore(newDatabasePath(), (store) =>
       Effect.gen(function* () {
@@ -550,7 +403,7 @@ describe("the list's facts", () => {
       closedByPlanner: 0,
       rejected: 0,
     });
-    expect(outcome.before?.attention.needed).toBe(true);
+    expect(outcome.before?.attention.count).toBe(2);
     expect(outcome.before?.pinned).toBe(false);
     expect(outcome.before?.updatedAt).toBe(9000000000000);
     expect(outcome.pinned).toBe(true);

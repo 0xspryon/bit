@@ -544,8 +544,9 @@ describe("planner questions", () => {
       questions_remaining: 1,
     });
     const goal = await read((store) => store.loadGoal(GOAL));
-    expect(goal?.openPlannerQuestions).toBe(1);
-    expect(goal?.attention.reasons).toContain("planner_questions");
+    expect(goal?.attention.reasons).toEqual([
+      { kind: "planner_question", count: 1 },
+    ]);
   });
 
   test("a duplicate of an open question is refused, naming it", async () => {
@@ -735,8 +736,9 @@ describe("Dismiss on a planner question (round uata, UAT item 4)", () => {
     expect(JSON.stringify(settled)).toContain("question_not_open");
     expect((await second())?.state).toBe("open");
     const goal = await read((store) => store.loadGoal(GOAL));
-    expect(goal?.openPlannerQuestions).toBe(1);
-    expect(goal?.attention.reasons).toContain("planner_questions");
+    expect(goal?.attention.reasons).toEqual([
+      { kind: "planner_question", count: 1 },
+    ]);
   });
 
   test("an open one is withdrawn with no answer recorded: the goal no longer needs attention for it, and the briefing lists it as dismissed, not to be asked again", async () => {
@@ -747,8 +749,7 @@ describe("Dismiss on a planner question (round uata, UAT item 4)", () => {
     expect(after?.state).toBe("withdrawn");
     expect(after?.answer).toBeNull();
     const goal = await read((store) => store.loadGoal(GOAL));
-    expect(goal?.openPlannerQuestions).toBe(0);
-    expect(goal?.attention.reasons).not.toContain("planner_questions");
+    expect(goal?.attention.reasons).toEqual([]);
     const briefing = await read((store) =>
       buildGoalBriefing(GOAL).pipe(
         Effect.provideService(ObservationStore, store),

@@ -684,6 +684,73 @@ describe("an intent's workers run one after another", () => {
     }
   });
 
+  // Round intentgroups: an ended goal still says "Needs you" for a pending triage, so the
+  // server has to take the decision there.
+  for (const decision of ["valid", "dismissed"] as const)
+    test(`a held positive decided ${decision} after its goal ended: the decision is taken, the intent settles, nothing new runs, and the goal needs nobody any more`, async () => {
+      const world = newWorld();
+      try {
+        const intentId = await seed(world, 1);
+        const started = await world.run(
+          Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+        );
+        const triageId = await pendingPositive(world, started.attemptId);
+        await release(world, started.harnessSessionId);
+        await until(
+          () => intentOf(world, intentId),
+          (intent) => intent?.status === "open",
+        );
+        await onStore(world, (store) =>
+          store.endGoal(
+            { callerScope: `${TARGET}/operator`, targetId: TARGET },
+            {
+              operationId: "op-end",
+              goalId: "goal-1",
+              status: "ended",
+              endedBy: "operator",
+              reason: "",
+            },
+          ),
+        );
+        const attention = async () =>
+          (await onStore(world, (store) => store.loadGoal("goal-1")))
+            ?.attention;
+        expect(await attention()).toMatchObject({
+          intents: 1,
+          reasons: [{ kind: "triage_pending", count: 1 }],
+        });
+        // Re-triage is taken too: it is logged, and a check would start.
+        await onStore(world, (store) =>
+          store.recordRetriageRequested(triageId),
+        );
+        await onStore(world, (store) =>
+          store.resolvePendingTriage(
+            triageId,
+            decision === "valid"
+              ? { status: "valid", decidedBy: "operator", reason: null }
+              : {
+                  status: "dismissed",
+                  decidedBy: "operator",
+                  reason: "The invoice is public.",
+                },
+          ),
+        );
+        await afterTriage(world, intentId);
+        const done = await until(
+          () => intentOf(world, intentId),
+          (intent) => intent?.status !== "claimed",
+        );
+        expect(done?.status).toBe(
+          decision === "valid" ? "completed_positive" : "open",
+        );
+        expect(await attemptsOf(world, intentId)).toHaveLength(1);
+        expect(world.fake.created).toEqual([started.harnessSessionId]);
+        expect(await attention()).toMatchObject({ needed: false, count: 0 });
+      } finally {
+        await world.runtime.dispose();
+      }
+    });
+
   test("a held positive dismissed later reopens the intent for the next worker, whose handoff names the dismissal and its reason (F4)", async () => {
     const world = newWorld();
     try {

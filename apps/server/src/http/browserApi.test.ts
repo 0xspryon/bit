@@ -4312,7 +4312,7 @@ describe("a target's goals", () => {
       status: "paused",
       startedAt: null,
       pinned: false,
-      attention: { needed: false, reasons: [] },
+      attention: { needed: false, count: 0, intents: 0, reasons: [] },
     });
     expect(created.body["name"]).toBeUndefined();
   });
@@ -5298,11 +5298,7 @@ describe("what a goal refusal is allowed to claim", () => {
     intentCount: 0,
     attemptCount: 0,
     observationCount: 0,
-    openPlannerQuestions: 0,
-    pendingCriticalActions: 0,
-    triagePending: 0,
-    reportsWaiting: 0,
-    sideQuestsWaiting: 0,
+    needsYou: [],
     proposalsDeclined: 0,
     unknownOutcomes: 0,
     intentStatus: {
@@ -5316,7 +5312,7 @@ describe("what a goal refusal is allowed to claim", () => {
       rejected: 0,
     },
     pinned: false,
-    attention: { needed: false, reasons: [] },
+    attention: { needed: false, count: 0, intents: 0, reasons: [] },
     updatedAt: 1,
   });
   const storeHolding = (goal: StoredGoal | undefined) => ({
@@ -7033,9 +7029,12 @@ describe("a goal's planner questions and notes (goal-loop slice 4b)", () => {
       await signedIn(`/targets/${targetId}/goals/${goalId}`),
     );
     expect(goal.body).toMatchObject({
-      openPlannerQuestions: 1,
-      pendingCriticalActions: 0,
-      attention: { needed: true, reasons: ["planner_questions"] },
+      attention: {
+        needed: true,
+        count: 1,
+        intents: 0,
+        reasons: [{ kind: "planner_question", count: 1 }],
+      },
     });
   });
 
@@ -7152,7 +7151,9 @@ describe("a goal's planner questions and notes (goal-loop slice 4b)", () => {
     const answeredGoal = await read(
       await signedIn(`/targets/${targetId}/goals/${goalId}`),
     );
-    expect(answeredGoal.body).toMatchObject({ openPlannerQuestions: 0 });
+    expect(answeredGoal.body).toMatchObject({
+      attention: { count: 0, reasons: [] },
+    });
     const notOpen = await read(
       await signedIn(
         `/targets/${targetId}/goals/${goalId}/planner-questions/${questionId}/answer`,
@@ -7212,10 +7213,7 @@ describe("a goal's planner questions and notes (goal-loop slice 4b)", () => {
     const goal = await read(
       await signedIn(`/targets/${targetId}/goals/${goalId}`),
     );
-    expect(goal.body).toMatchObject({ openPlannerQuestions: 0 });
-    expect(
-      (goal.body["attention"] as { reasons: string[] }).reasons,
-    ).not.toContain("planner_questions");
+    expect(goal.body).toMatchObject({ attention: { count: 0, reasons: [] } });
 
     const again = await read(
       await signedIn(`${path}/dismiss`, { method: "POST" }),
@@ -10884,10 +10882,10 @@ describe("a positive's triage, for the operator (findings loop F4)", () => {
     const goal = await read(
       await signedIn(`/targets/${targetId}/goals/${goalId}`),
     );
-    expect(goal.body["triagePending"]).toBe(1);
-    expect((goal.body["attention"] as { reasons: string[] }).reasons).toContain(
-      "triage_pending",
-    );
+    expect(goal.body["attention"]).toMatchObject({
+      intents: 1,
+      reasons: [{ kind: "triage_pending", count: 1 }],
+    });
 
     expect(await observationsOf(targetId, goalId)).toMatchObject([
       {
@@ -10938,10 +10936,7 @@ describe("a positive's triage, for the operator (findings loop F4)", () => {
     const settledGoal = await read(
       await signedIn(`/targets/${targetId}/goals/${goalId}`),
     );
-    expect(settledGoal.body["triagePending"] ?? 0).toBe(0);
-    expect(
-      (settledGoal.body["attention"] as { reasons: string[] }).reasons,
-    ).not.toContain("triage_pending");
+    expect(settledGoal.body["attention"]).toMatchObject({ reasons: [] });
 
     // Decided once: a second decision is refused, whatever it is.
     for (const action of ["mark-valid", "retriage"] as const) {
@@ -11244,11 +11239,12 @@ describe("a report whose review failed, for the operator (findings loop F6b-1)",
     const goal = await read(
       await signedIn(`/targets/${targetId}/goals/${goalId}`),
     );
-    expect(goal.body["reportsWaiting"]).toBe(1);
-    expect(goal.body["triagePending"] ?? 0).toBe(0);
-    expect((goal.body["attention"] as { reasons: string[] }).reasons).toEqual([
-      "reports_waiting",
-    ]);
+    expect(goal.body["attention"]).toEqual({
+      needed: true,
+      count: 1,
+      intents: 1,
+      reasons: [{ kind: "report_waiting", count: 1 }],
+    });
 
     const decided = await read(
       await signedIn(`/targets/${targetId}/reports/rpt_http/decision`, {

@@ -233,8 +233,7 @@ describe("the goal sessions of a target", () => {
   });
 
   // F8b fix 2, RV2-L3: Agent sessions' Needs you reads the goal's side-quests too. One
-  // side-quest beside three open intents is a quarter of what is unsettled, below the half
-  // that "approvals" asks for, so only the side-quest count can raise it.
+  // side-quest beside three open intents: nothing else of the goal waits.
   test("a goal session's attention counts the goal's side-quests waiting, as the Goals list does", async () => {
     const host = {
       callerScope: operatorScope("target-1"),
@@ -305,9 +304,16 @@ describe("the goal sessions of a target", () => {
         };
       }),
     );
-    expect(outcome.goal?.sideQuestsWaiting).toBe(1);
     expect(outcome.list.map((row) => [row.goalId, row.attention])).toEqual([
-      ["goal-sq", { needed: true, reasons: ["side_quests"] }],
+      [
+        "goal-sq",
+        {
+          needed: true,
+          count: 1,
+          intents: 1,
+          reasons: [{ kind: "side_quest", count: 1 }],
+        },
+      ],
     ]);
     // The one derivation: the session row says what the goal says.
     expect(outcome.list[0]?.attention).toEqual(outcome.goal?.attention);

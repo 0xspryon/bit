@@ -165,12 +165,7 @@ import {
 } from "./folders";
 import { BrowserSessions } from "./browserSessions";
 import { errorTunnelRoutes } from "./errorTunnel";
-import {
-  capacityWaits,
-  intentPlaces,
-  intentViewsOf,
-  pausedForOperator,
-} from "./intentViews";
+import { capacityWaits, intentPlaces, intentViewsOf } from "./intentViews";
 import {
   pageAgentSessions,
   unionAgentSessions,
@@ -1038,17 +1033,7 @@ export const goalViewOf = (
     observations: goal.observationCount,
   },
   intentStatus: goal.intentStatus,
-  openPlannerQuestions: goal.openPlannerQuestions,
-  pendingCriticalActions: goal.pendingCriticalActions,
   unknownOutcomes: goal.unknownOutcomes,
-  // Positives only the operator moves (findings loop F4): the Intents tab's waiting count.
-  ...(goal.triagePending > 0 ? { triagePending: goal.triagePending } : {}),
-  // Reports whose review failed (findings loop F6b-1): counted with them.
-  ...(goal.reportsWaiting > 0 ? { reportsWaiting: goal.reportsWaiting } : {}),
-  // Side-quests only the operator moves (findings loop F8b fix 1).
-  ...(goal.sideQuestsWaiting > 0
-    ? { sideQuestsWaiting: goal.sideQuestsWaiting }
-    : {}),
   // Proposals the operator declined (F8b fix 2): the Goals list's "declined".
   ...(goal.proposalsDeclined > 0
     ? { proposalsDeclined: goal.proposalsDeclined }
@@ -5248,8 +5233,6 @@ const fleetHandlers = HttpApiBuilder.group(
               row.targetId,
               params.goalId,
             );
-            // An Open intent the loop leaves to the operator says so too (goal port G1, L3).
-            const paused = yield* pausedForOperator(store, params.goalId);
             // Its place in the order the loop starts them (round intentorder).
             const { places, order } = yield* intentPlaces(store, params.goalId);
             const intents = views.map((view): IntentView => {
@@ -5260,9 +5243,6 @@ const fleetHandlers = HttpApiBuilder.group(
                 ...view,
                 ...(waiting === undefined ? {} : { waiting }),
                 ...(runsNext === undefined ? {} : { runsNext }),
-                ...(paused.has(view.intentId)
-                  ? { pausedForYou: true as const }
-                  : {}),
               };
             });
             return {

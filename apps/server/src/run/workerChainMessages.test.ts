@@ -510,11 +510,11 @@ describe("critical actions: a critical message waits for Approve once, a stop fo
           store.pendingCriticalActions({ goalId: "goal-1" }),
         ),
       ).toHaveLength(1);
-      // It is what puts Needs your attention on the goal until it is answered.
+      // It is what puts Needs you on the goal until it is answered.
       expect(
         (await onStore(world, (store) => store.loadGoal("goal-1")))?.attention
           .reasons,
-      ).toContain("critical_actions");
+      ).toContainEqual({ kind: "critical_action", count: 1 });
 
       // Read-only instead: nothing sent, the agent told it must not ask for a write.
       const readOnly = await answer(
@@ -629,11 +629,12 @@ describe("critical actions: a critical message waits for Approve once, a stop fo
       );
       expect(twice._tag).toBe("Failure");
       expect(workerPrompts(world, started.harnessSessionId)).toHaveLength(1);
-      // Answered: nothing is pending, and Needs your attention has moved off.
+      // Answered: nothing is pending, and Needs you has moved off.
       expect(
-        (await onStore(world, (store) => store.loadGoal("goal-1")))?.attention
-          .reasons,
-      ).not.toContain("critical_actions");
+        (
+          await onStore(world, (store) => store.loadGoal("goal-1"))
+        )?.attention.reasons.map((each) => each.kind),
+      ).not.toContain("critical_action");
     } finally {
       await world.runtime.dispose();
     }
@@ -812,9 +813,10 @@ describe("critical actions: a critical message waits for Approve once, a stop fo
       );
       expect(withdrawn?.outcome).toContain("attempt settled");
       expect(
-        (await onStore(world, (store) => store.loadGoal("goal-1")))?.attention
-          .reasons ?? [],
-      ).not.toContain("critical_actions");
+        (
+          await onStore(world, (store) => store.loadGoal("goal-1"))
+        )?.attention.reasons.map((each) => each.kind) ?? [],
+      ).not.toContain("critical_action");
       await until(
         async () => told.length,
         (count) => count > 0,

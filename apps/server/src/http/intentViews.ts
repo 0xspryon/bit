@@ -44,6 +44,7 @@ import {
   handOffAskedAt,
   type AttemptCompactions,
 } from "../persistence/compactionStore";
+import type { StoredNeedsYou } from "../persistence/needsYou";
 import { windDownEndOfRow } from "../persistence/windDownStore";
 import { goalAgentStopAction } from "../plan/criticalQuestion";
 import {
@@ -882,28 +883,6 @@ const wakeHeldOf = (
   });
 
 /**
- * Which of a goal's Open intents Plan automatically leaves to the operator (goal port G1, D1
- * review L3): open, but not ones the loop would start (`dispatchableIntents`) — their chain
- * paused them, or ran nothing, or ended with no result. Only while the goal runs with Plan
- * automatically on; empty otherwise, where no Open intent starts by itself.
- */
-export const pausedForOperator = (store: Store, goalId: string) =>
-  Effect.gen(function* () {
-    const paused = new Set<string>();
-    const goal = yield* store.loadGoal(goalId);
-    if (goal === undefined || goal.status !== "running") return paused;
-    const { settings } = yield* store.goalSettings(goalId);
-    if (!settings.planAutomatically) return paused;
-    const dispatchable = new Set(
-      (yield* store.dispatchableIntents(goalId)).map((each) => each.intentId),
-    );
-    for (const intent of yield* store.intentsForGoal(goalId))
-      if (intent.status === "open" && !dispatchable.has(intent.intentId))
-        paused.add(intent.intentId);
-    return paused;
-  });
-
-/**
  * An attempt's compactions as its page and `read_attempt` say them (findings loop PC): how
  * many times its harness compacted its session, the two goal settings it was started under,
  * and when bit's request to hand off **reached its session** — the time of the compaction
@@ -935,6 +914,8 @@ export const intentViewsOf = (store: Store, intents: readonly StoredIntent[]) =>
     const defaults = new Map<string, Parameters<typeof effectiveChain>[1]>();
     const roundNumbers = new Map<string, number>();
     const ended = new Set<string>();
+    /** What waits on the operator under each goal, longest wait first (round intentgroups). */
+    const needsYou = new Map<string, readonly StoredNeedsYou[]>();
     /*
      * Each goal's reports, and those whose review failed (findings loop F6b-2; F6b-1
      * review 1, n1): read once per goal, not once per intent.
@@ -968,6 +949,8 @@ export const intentViewsOf = (store: Store, intents: readonly StoredIntent[]) =>
         loaded.value.status !== "paused"
       )
         ended.add(goalId);
+      if (Option.isSome(loaded) && loaded.value !== undefined)
+        needsYou.set(goalId, loaded.value.needsYou);
       const settings = yield* Effect.option(store.goalSettings(goalId));
       if (Option.isSome(settings))
         defaults.set(goalId, settings.value.settings.defaultWorker);
@@ -1004,6 +987,9 @@ export const intentViewsOf = (store: Store, intents: readonly StoredIntent[]) =>
             (report) => report.intentId === intent.intentId,
           ),
           wakes: wakes.get(intent.goalId) ?? [],
+          needsYou: (needsYou.get(intent.goalId) ?? []).filter(
+            (each) => each.intentId === intent.intentId,
+          ),
         }),
       );
     }
@@ -1027,6 +1013,8 @@ const intentViewOf = (
     readonly reviewFailed?: readonly ReportReviewFailedView[] | undefined;
     /** The verdicts bit owed or owes on its goal's reports (findings loop F6c). */
     readonly wakes?: readonly ReportWake[] | undefined;
+    /** What of it waits on the operator, longest wait first (round intentgroups). */
+    readonly needsYou: readonly StoredNeedsYou[];
   },
 ) =>
   Effect.gen(function* () {
@@ -1556,6 +1544,15 @@ const intentViewOf = (
         ? {}
         : { triagePending: unchecked.map(triageView) }),
       ...(reportsWaiting.length === 0 ? {} : { reportsWaiting }),
+      ...(goal.needsYou.length === 0
+        ? {}
+        : {
+            needsYou: goal.needsYou.map(({ kind, subjectId, since }) => ({
+              kind,
+              subjectId,
+              since,
+            })),
+          }),
       ...(reports.length === 0 ? {} : { reports }),
       ...(parked === undefined ? {} : { parked }),
       ...(intent.status === "open" &&
