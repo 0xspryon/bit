@@ -195,7 +195,8 @@ export interface AssetIdentityRefusal {
  *
  * **The endpoint rule.** `METHOD scheme://host:port/path`, method upper-cased, scheme
  * lowercased, port explicit, path as `URL` normalised it — which resolves `.` and `..`
- * and fixes percent-encoding, so one path cannot have two spellings.
+ * and fixes percent-encoding, so one path cannot have two spellings. What an agent sends
+ * with a `..` in its path is refused first ({@link traversalRefusalOf}).
  *
  * **Query and fragment are excluded, and this is the decision most likely to bite.**
  * Including a query string mints one asset per parameter value, which turns an inventory

@@ -2092,18 +2092,19 @@ describe("recording an asset", () => {
           CALLER,
           assetInput({ operationId: "p3", url: `${HOST}login`, method: "GET" }),
         );
-        // `URL` resolves `..` and percent-encoding, so one path cannot have two
-        // spellings — that much normalisation is safe and is all there is.
-        const traversed = yield* store.recordAsset(
+        // `URL` resolves `.` and percent-encoding, so one path cannot have two
+        // spellings — that much normalisation is safe and is all there is. A `..` never
+        // gets that far: it is refused (`traversal.test.ts`).
+        const respelled = yield* store.recordAsset(
           CALLER,
-          assetInput({ operationId: "p4", url: `${HOST}x/../login` }),
+          assetInput({ operationId: "p4", url: `${HOST}./%2e/login` }),
         );
-        return { bare, slashed, other, traversed };
+        return { bare, slashed, other, respelled };
       }),
     );
     expect(outcome.slashed.assetId).not.toBe(outcome.bare.assetId);
     expect(outcome.other.assetId).not.toBe(outcome.bare.assetId);
-    expect(outcome.traversed.assetId).toBe(outcome.bare.assetId);
+    expect(outcome.respelled.assetId).toBe(outcome.bare.assetId);
   });
 
   test("role is not part of identity, because role is a property of the test", async () => {
