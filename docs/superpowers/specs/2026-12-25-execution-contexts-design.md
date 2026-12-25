@@ -1,6 +1,6 @@
 # Execution contexts: services reached through an in-scope asset — design
 
-Date: 2026-12-25. Status: **draft, waiting for the operator's approval.**
+Date: 2026-12-25. Status: **approved by the operator.**
 Written against `develop` at `c2749ecd`.
 
 ## Why
@@ -42,7 +42,7 @@ to stall a run or invent an authorization.
 
 ## Non-goals
 
-- Building any kind other than `internal_service`. Databases, job queues, filesystems and browsers are later kinds.
+- Building any kind other than `internal_service` and `file_server`. Databases, job queues and browsers are later kinds.
 - Making agents look for SSRF or traversals. That is a worker skill, and separate work.
 - A network-level block. bit's scope is advisory (`contracts/scope.ts`) and this stays so.
 - Moving rows recorded before this. The print room's `127.0.0.1:4310` host row stays as it is.
@@ -63,16 +63,16 @@ The operator compared two proposals and decided on 2026-12-25.
 
 | Decision             | Options                                                                           | Chosen                                                                                                                                                                                                                               |
 | -------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| What to model        | Only internal services; or a general execution context                            | **General context**, with only internal services built now. It costs one `kind` column and avoids a redesign                                                                                                                         |
+| What to model        | Only internal services; or a general execution context                            | **General context**, with internal services and file servers built now. It costs one `kind` column and avoids a redesign                                                                                                             |
 | Where the link lives | An `affected` relation on the observation's asset links; or a relationship record | **Relationship record, with its status always worked out.** Asset links need a URL, which an unknown backend lacks, and cannot hold a failed test, a chain or a dismissed proof. It costs more tables and more care when nodes merge |
-| Permission           | A target default with decisions per service; or a recorded decision each time     | **Target default, `report_only`, with decisions per service.** Three options and no "ask": a run never waits for one                                                                                                                 |
-| Order                | Permission first; or identity first                                               | **Identity, evidence, graph, permission**, then later kinds. Runs keep stalling on these questions until the fourth step                                                                                                             |
+| Permission           | A target default with decisions per service; or a recorded decision each time     | **Target default, `report_only`, with decisions per service.** Three options and no "ask": a run never waits for one, and no agent asks about one                                                                                    |
+| Order                | Permission first; or identity first                                               | **Identity, evidence, graph, permission**, then later kinds. The default's rule is a fixed text, so agents get it in step 2 already                                                                                                  |
 
 ## The model
 
 | Thing                 | What it is                                                                                 |
 | --------------------- | ------------------------------------------------------------------------------------------ |
-| **Execution context** | Somewhere an operation runs on the target's side. Now always `internal_service`            |
+| **Execution context** | Somewhere an operation runs on the target's side: an `internal_service` or a `file_server` |
 | **Vantage**           | Where it is seen from: a host of the surface tree, or another context                      |
 | **Relationship**      | One way in: a surface node (or a context) that `reaches` a context                         |
 | **Evidence**          | One observation's part in a relationship: `suggests`, `reached`, `impact` or `not_reached` |
@@ -99,11 +99,17 @@ New tables, in new forward migrations. Columns are the shape, not the final SQL.
 
 The contract owns the `kind`, `shows` and `decision` lists and decodes every read through them.
 
+**Two kinds.** An `internal_service` is something else that answers: a backend, an admin panel, a print room. A
+`file_server` is the host's own files, read through the way in: a traversal or a `file://` fetch that returns
+`/etc/passwd`. Nothing else has to run there; the name says what the way in turns the host into. It never has an
+address, and what was read is its evidence's `resource`. Everything else here holds for both alike.
+
 ### Identity
 
 1. **Address known:** a context is its vantage and its address. The address is `host:port`, through `normaliseHost`
    and the scheme's default port as assets are; `localhost` is stored as `127.0.0.1`. `::1` stays separate.
-2. **Address unknown:** a context is its way in. The first record through a node creates it.
+2. **Address unknown,** as a file server's always is: a context is its way in. The first record through a node creates
+   it.
 3. **When it is not clear which one is meant, the worker says.** If the way in already reaches a context, and the call
    gives neither its id nor an address already known there, the call is refused once with the list. The worker sends
    it again with one of the ids, or with `context: "new"`. So two backends behind one endpoint stay two. Workers get
@@ -149,6 +155,7 @@ evidence reads "recorded by another goal". The whole-target view takes every goa
 "connections": [{
   "via": "POST lab.example:443/api/previews",
   "context": null,
+  "kind": "internal_service",
   "name": "print room",
   "address": "http://127.0.0.1:4310",
   "shows": "impact",
@@ -158,7 +165,9 @@ evidence reads "recorded by another goal". The whole-target view takes every goa
 
 - `via`: a node this call's `assets` allow, by the rule `node` already follows, or a `ctx_…` id for a service reached
   through another service.
-- `context`: the id of a known context, `"new"`, or null. `name` is required for a new one.
+- `context`: the id of a known context, `"new"`, or null. `kind` and `name` are required for a new one, and `kind` never
+  changes. An `address` on a `file_server` is refused.
+- `resource`: what was reached there: `GET /tags/{id}` on a service, `/etc/passwd` on a file server.
 - `shows`: `suggests` (something points to it), `reached` (a response came from it), `impact` (harm shown there; it
   implies reached), `not_reached` (this way in did not get there).
 
@@ -191,7 +200,8 @@ importer, which makes assets the same way.
 - **A traversal payload.** A URL whose raw path has a `..` segment is refused, before `URL` resolves it: plain,
   percent-encoded once or twice, with an encoded or back slash, or with a path parameter (`..;`). The answer: list the
   endpoint with an ordinary value, keep the payload in the case and the cited request, and put what was reached in
-  `connections`. A `..` in a query or body is not touched.
+  `connections`: a `file_server` when it returned the host's files, an `internal_service` only when something else
+  answered, and nothing when the server only resolved the path itself. A `..` in a query or body is not touched.
 - **An uncovered loopback address.** `127.0.0.0/8`, `localhost` and `::1` are refused when the target has something in
   scope and this address is not covered. A target with nothing in scope, or one whose lab really runs on loopback and
   says so in its scope, is unchanged. The answer: this is the target's own loopback, so record it in `connections`.
@@ -199,8 +209,8 @@ importer, which makes assets the same way.
 
 ## What agents read
 
-- **Briefing** (planner stages and the goal agent), read again for each stage: a section "Services behind in-scope
-  hosts", one line per context: id, name, address, ways in, status, impact, resources, observation ids, and from step
+- **Briefing** (planner stages and the goal agent), read again for each stage: a section "Reached through in-scope
+  hosts", one line per context: id, kind, name, address, ways in, status, impact, resources, observation ids, and from step
   4 the permission.
 - **Worker's task:** the same lines for the hosts its intent's nodes are on.
 - **`read_surface`:** the same lines under the host it lists, counted apart from nodes.
@@ -221,12 +231,14 @@ change; contexts have a count and a filter of their own.
 ▼ host  lab-…bugforge.io:443                 in scope        19 assets
     POST /api/previews
     GET  /shop/out
-  ▼ Internal services (2)
-      print room   127.0.0.1:4310            observed   impact demonstrated   read-only
+  ▼ Reached through this host (3)
+      print room   internal service   127.0.0.1:4310    observed   impact demonstrated   read only
         via POST /api/previews
-        ▶ Internal services (1)
-      backend      address unknown           suspected  impact unknown        report only
+        ▶ Reached through this service (1)
+      backend      internal service   address unknown   suspected  impact unknown        report only
         via GET /api/users/{id}
+      app files    file server                          observed   impact demonstrated   report only
+        via GET /download/{name}
 ```
 
 The context's panel shows the ways in, each with its status and observations (dismissed and withdrawn ones struck
@@ -246,25 +258,31 @@ There are three options, the same ones for the target and for a single context. 
 `report_only`.** A context follows the target until it is given an option of its own, and keeps that one when the
 target's changes.
 
-| Option          | Agents may                                                               |
-| --------------- | ------------------------------------------------------------------------ |
-| **read_only**   | Read through the recorded way in, as far as an intent needs              |
-| **report_only** | Prove that the in-scope bug reaches it, and report that. Nothing further |
-| **excluded**    | Send nothing towards it, also not to prove it                            |
+| Option          | Agents may                                                                       |
+| --------------- | -------------------------------------------------------------------------------- |
+| **read_only**   | Read through the recorded way in, as far as an intent needs                      |
+| **report_only** | Prove that the in-scope bug reaches it and how, and report that. Nothing further |
+| **excluded**    | Send nothing towards it, also not to prove it                                    |
 
-- **Proving** means as few harmless requests as the proof needs. Every intent about the in-scope bug may do it: a
-  finding intent, a verification or a report repeats the proof without asking again.
+- **Proving** means as few harmless requests as the proof needs: one answer from a service, one harmless file from a
+  file server. Every intent about the in-scope bug may do it: a finding intent, a verification or a report repeats
+  the proof without asking again.
 - **Exclusion wins.** A context the operator's scope excludes, by entry or by label, is excluded whatever its own
   decision says. One the scope puts in lifts the limits above, but the way in stays the only route.
 - **In a chain the strictest decision holds.** If A is excluded or report-only, B behind it is too, whatever B's own
   says.
 - **Beyond `read_only`,** under every option: changing data there, scanning ports or addresses, using credentials
-  found there, and a service that seems to belong to someone else, such as a cloud or SaaS provider. These stay off
-  until the operator agrees to the one case; the planner asks with `ask_operator`, as today.
+  found there, and a service that seems to belong to someone else, such as a cloud or SaaS provider. These are off, and
+  **no agent asks the operator for them**: bit runs by itself, so the planner notes what it left out and plans other
+  work.
+- **The operator may still allow one case, unasked,** by telling the goal agent. It passes their words on as its
+  directive for the next round; the planner puts them in the intent's question, and the scope block says that an
+  operator's agreement quoted in the task holds for that task. Without that sentence the worker would read a yes in its
+  task and a no in its scope, which is how this began.
 - **Never** a request straight to the address.
-- **Nothing waits for a decision.** `report_only` is the whole answer until the operator raises it: there is no "ask"
-  option, no Needs you item and no planner question about raising it. The planner is told so and plans other work. The
-  graph and the goal agent's reads show each service with its option, so the operator sees what could be raised.
+- **Nothing waits for a decision, and nobody asks for one.** An option is the whole answer until the operator changes
+  it: there is no "ask" option, no Needs you item, and the planner is told not to use `ask_operator` about a context. The
+  graph and the goal agent's reads show each context with its option, so the operator sees what could be raised.
 - **The operator decides, in one of two ways:** a three-way control on the Scope page (the target) and on the context's
   panel, or by telling the goal agent.
 
@@ -281,9 +299,12 @@ then says what it set and for what, because the option holds for the whole targe
 
 **How it reaches each role**
 
-- **Planner stages, the butler and workers:** `renderScopeBlock` renders it inside the block that is already "highest
-  priority" and never truncated: the target's rule, then one line per context with an option of its own. A round reads
-  its scope once today and gives every stage the same text; each stage must read the current decision as it starts.
+- **From step 2,** before anything can be set: `renderScopeBlock` states the `report_only` rule for planner stages and
+  workers, as fixed text, with the sentence about an agreement quoted in the task. It is what every target has then.
+- **Planner stages, the butler and workers,** from step 4: `renderScopeBlock` renders the decisions inside the block
+  that is already "highest priority" and never truncated: the target's rule, then one line per context with an option of
+  its own. A round reads its scope once today and gives every stage the same text; each stage must read the current
+  decision as it starts.
 - **The goal agent** gets no scope block. Its `read_scope` returns the services and the decisions too, and a change
   comes ahead of its next message, as changed facts do.
 - **A running worker** is told by a bit message, as of a changed fact, when its intent names the node a context's chain
@@ -292,8 +313,8 @@ then says what it set and for what, because the option holds for the whole targe
 The sentence "Discovering a host outside the in-scope list does not grant authorization" stays, and says that it
 speaks of hosts an agent can reach itself.
 
-**With nothing in scope** there is no scope block today, on purpose. That stays while nothing was set. Once an option
-is set there, a block with only that part appears.
+**With nothing in scope** there is no scope block today, on purpose. That stays while nothing was set, in step 2 too.
+Once an option is set there, a block with only that part appears.
 
 The history gives the decision that held when an observation was recorded.
 
@@ -326,23 +347,26 @@ The easiest part to get wrong, so it is fixed here:
 
 Each is its own branch, review and merge into `develop`.
 
-| Step                     | Delivers                                                                                                 | Done when                                                                                                                                                 |
-| ------------------------ | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **1. Identity**          | Contexts and relationships in the store, the identity rules, merge, split and prune, the traversal check | The six identity rules hold against a real SQLite file; no traversal spelling creates an endpoint                                                         |
-| **2. Evidence**          | Evidence, `connections`, withdrawal in the store, the loopback check, `contextStateOf`, agent reads      | A worker records an SSRF and a traversal in one call each; losing the last proof reads "unproven" everywhere                                              |
-| **3. Graph and reports** | Subtree, panel with Withdraw, observation page, report brief                                             | The operator sees the way in, status and evidence from the graph, live and after a reconnect                                                              |
-| **4. Permission**        | The three options, their controls, the goal agent's tool, scope block, worker message                    | One decision reaches every stage and session that starts after it, the goal agent and a running worker; the goal agent can set one and no other agent can |
-| **5. Later**             | Other kinds; a reversible "same as" between contexts                                                     | Not planned until a real case needs it                                                                                                                    |
+| Step                     | Delivers                                                                                                                                               | Done when                                                                                                                                                                   |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **1. Identity**          | Contexts, relationships and their evidence in the store, the identity rules, merge, split and prune, the traversal check                               | The six identity rules hold against a real SQLite file; no traversal spelling creates an endpoint                                                                           |
+| **2. Evidence**          | `connections` on the tool and through triage, withdrawal in the store, the loopback check, `contextStateOf`, agent reads, the fixed `report_only` rule | A worker records an SSRF, a traversal to a backend and a file read in one call each; losing the last proof reads "unproven" everywhere; no planner question about a context |
+| **3. Graph and reports** | Subtree, panel with Withdraw, observation page, report brief                                                                                           | The operator sees the way in, status and evidence from the graph, live and after a reconnect                                                                                |
+| **4. Permission**        | The three options, their controls, the goal agent's tool, scope block, worker message                                                                  | One decision reaches every stage and session that starts after it, the goal agent and a running worker; the goal agent can set one and no other agent can                   |
+| **5. Later**             | Other kinds; a reversible "same as" between contexts                                                                                                   | Not planned until a real case needs it                                                                                                                                      |
 
-Between steps 2 and 4 agents see contexts under today's scope text, so the planner still asks. The stopgap is an
-approved fact on the whole target.
+The evidence table is made in step 1, because a split divides relationships by it. The traversal refusal names
+`connections` only from step 2, when the field exists.
+
+Between steps 2 and 4 every target is `report_only` and nothing can raise it.
 
 ## Checks
 
 - **Persistence:** every statement and migration against a real file, `0063` databases with data included; same
   address from two hosts; unknown then learned address; two workers racing; merge, split, gRPC declaration and prune
   with relationships; two services behind one way in; late dismissal and withdrawal; exact retry; a positive that
-  settles after the scope, the tree or a context changed.
+  settles after the scope, the tree or a context changed; one whose claim bit can store only bare (`bareClaim`), without
+  its connections.
 - **Contracts:** `contextStateOf` over every combination; the traversal spellings, with near misses (`/a..b`, `/v1..2`,
   a `..` in a query) accepted.
 - **Prompts:** golden tests per role; the scope block for each option, and with nothing in scope.
@@ -351,19 +375,21 @@ approved fact on the whole target.
 - **Web:** tablet width and up; live updates and reconnect.
 - **Live, on both harnesses:** a small lab with two hosts (`a.localhost`, `b.localhost`) that each reach their own
   service on the same loopback address, one SSRF behind a redirect, one encoded traversal to a backend with no address,
-  and one service reached through another. Measured: connections recorded right, requests sent to the loopback address
-  directly (must be 0), and extra `record_observation` calls against develop.
+  one that reads a file, and one service reached through another. Measured: connections recorded right, requests sent to the loopback address
+  directly (must be 0), planner questions about a context (must be 0), and extra `record_observation` calls against develop.
 
 ## Decided by the operator (2026-12-25)
 
-- The general execution-context model, building internal services first.
+- The general execution-context model, building internal services first, and file servers with them.
 - Relationship records, with the status always worked out from observations.
 - A target default for permission with decisions per service. The default is `report_only`; the only options are
   `read_only`, `report_only` and `excluded`, and there is no "ask".
 - The goal agent can set the permission too.
+- No agent asks the operator about a context. One case they allow by themselves reaches the worker in its task.
+- The default's rule reaches agents in step 2.
 - Identity, then evidence, then graph, then permission.
 
-## Decided in this design, for the operator to check
+## Decided in this design, approved with it
 
 1. `report_only` lets agents prove that the in-scope bug reaches the service, and repeat that proof for a finding.
 2. Nothing prompts the operator to raise a service: it shows on the graph and in the goal agent's reads.
