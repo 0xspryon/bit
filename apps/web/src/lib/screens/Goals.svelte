@@ -1192,6 +1192,8 @@
     color: var(--state-fg-warning);
     font: 400 12px/16px var(--font-sans);
   }
+  .state :global(svg),
+  .state .dot,
   .attention :global(svg) {
     flex: none;
   }

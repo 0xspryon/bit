@@ -1188,6 +1188,19 @@
    * ({@link IntentRow}), its buttons under the question.
    */
   @media (max-width: 900px) {
+    /* The search field keeps room for a word: how many match goes under the toolbar. */
+    .toolbar {
+      flex-wrap: wrap;
+    }
+    .search {
+      flex: 100 1 130px;
+      max-width: 300px;
+      min-width: 130px;
+    }
+    .matches:not(:empty) {
+      order: 1;
+      flex: 1 0 100%;
+    }
     .table,
     .table > tbody,
     .group,
