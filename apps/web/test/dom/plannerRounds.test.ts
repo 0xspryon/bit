@@ -7,7 +7,12 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 
-import { PlanRefused, type GoalView, type PlanRoundView } from "@bit/contracts";
+import {
+  PlanRefused,
+  type GoalView,
+  type PlanRoundView,
+  type RoundStageView,
+} from "@bit/contracts";
 
 import { App } from "../../src/lib/app.svelte";
 import { applyPlace, parsePath, pathOf, placeOf } from "../../src/lib/place";
@@ -67,8 +72,31 @@ const round = (
   over: Partial<PlanRoundView> = {},
 ): PlanRoundView =>
   planRoundView({ roundId: `rnd_${String(number)}`, number, ...over });
-const running = (number: number): PlanRoundView =>
-  round(number, { status: "running", endedAt: null });
+const running = (
+  number: number,
+  over: Partial<PlanRoundView> = {},
+): PlanRoundView =>
+  round(number, { status: "running", endedAt: null, ...over });
+const stage = (
+  number: number,
+  kind: RoundStageView["kind"],
+  status: RoundStageView["status"],
+): RoundStageView =>
+  ({
+    stage: number,
+    kind,
+    definitionId: kind,
+    brief: "",
+    status,
+    failure: null,
+    requested: { harness: null, model: null, thinking: null },
+    ran: null,
+    drafts: 0,
+    given: { drafts: 0, suggestions: 0 },
+    startedAt: 1,
+    endedAt: null,
+    harnessSessionId: null,
+  }) as unknown as RoundStageView;
 /** Rounds `from` down to `to`, newest first. */
 const span = (from: number, to: number): PlanRoundView[] =>
   Array.from({ length: from - to + 1 }, (_, index) => round(from - index));
@@ -293,6 +321,56 @@ describe("the open round is held, and in the address", () => {
     expect(app.openRoundId).toBe("");
   });
 
+  test("left on the newest round, the tab opens on what is newest on coming back", async () => {
+    const world = await open([round(14), round(13)]);
+    world.app.showGoalTab("intents");
+    await settled();
+    world.rounds = span(16, 13);
+    await reread(world);
+    world.app.showGoalTab("planner");
+    await settled();
+    expect(heading()).toContain("Round 16");
+    expect(address(world.app)).toBe(`${PLANNER}?round=rnd_16`);
+  });
+
+  test("another round starts on its own stage and panel", async () => {
+    const stages = [stage(1, "challenger", "done"), stage(2, "main", "done")];
+    await open([round(2, { stages }), round(1, { stages })]);
+    const chosen = () =>
+      [...document.querySelectorAll('[role="tab"][aria-selected="true"]')].map(
+        (each) => each.id,
+      );
+    const start = chosen();
+    click(document.getElementById("stage-step-1") as HTMLElement);
+    await settled();
+    click(document.getElementById("stage-tab-drafts") as HTMLElement);
+    await settled();
+    expect(chosen()).not.toEqual(start);
+    click(byLabel("Previous round"));
+    await settled();
+    expect(chosen()).toEqual(start);
+  });
+
+  test("the tab polls when only the round list knows of a running round", async () => {
+    const real = globalThis.setInterval;
+    const delays: unknown[] = [];
+    globalThis.setInterval = ((run: () => void, ms?: number) => {
+      delays.push(ms);
+      return real(run, ms);
+    }) as typeof setInterval;
+    try {
+      const world = await open([round(1)]);
+      world.fake.onRounds = () => ok([]);
+      delays.length = 0;
+      world.rounds = [running(2), round(1)];
+      await reread(world);
+      expect(world.app.openGoalRunningRound).toBeUndefined();
+      expect(delays).toContain(2500);
+    } finally {
+      globalThis.setInterval = real;
+    }
+  });
+
   test("Back and Forward between two rounds of the goal open them", async () => {
     const { app } = await open([round(3), round(2)]);
     void applyPlace(app, parsePath(`${PLANNER}?round=rnd_2`));
@@ -367,6 +445,133 @@ describe("the open round is held, and in the address", () => {
     late?.();
     await settled();
     expect(heading()).toBe("Round 15 running now");
+    expect(text(document.activeElement)).toBe(heading());
+  });
+
+  test("the round Plan next placed stays when an earlier read answers before the one after it", async () => {
+    const world = await open([round(14)]);
+    const { app, fake } = world;
+    const answers: (() => void)[] = [];
+    const before = [...world.rounds];
+    fake.goalRounds = () =>
+      new Promise((resolve) => {
+        const held = answers.length === 0 ? before : undefined;
+        answers.push(() => {
+          const rounds = held ?? world.rounds;
+          resolve(ok({ rounds, total: rounds.length }));
+        });
+      });
+    void app.loadPlanRounds("goal_1");
+    await settle();
+    fake.onPlan = (_b, targetId, goalId) => {
+      world.rounds = [running(15), ...world.rounds];
+      return ok(planRoundStarted({ targetId, goalId, roundId: "rnd_15" }));
+    };
+    click(byText("Plan next"));
+    await settled();
+    answers[0]?.();
+    await settled();
+    expect(heading()).toBe("Round 15 running now");
+  });
+
+  test("Plan next opens nothing on a tab that was left meanwhile", async () => {
+    const world = await open(span(5, 1), { path: `${PLANNER}?round=rnd_2` });
+    const { app, fake } = world;
+    const plan = fake.plan;
+    let answer: (() => void) | undefined;
+    fake.plan = (...args) =>
+      new Promise((resolve) => {
+        answer = () => {
+          void plan(...args).then(resolve);
+        };
+      });
+    fake.onPlan = (_b, targetId, goalId) => {
+      world.rounds = [running(6), ...world.rounds];
+      return ok(planRoundStarted({ targetId, goalId, roundId: "rnd_6" }));
+    };
+    click(byText("Plan next"));
+    await settled();
+    app.showGoalTab("intents");
+    await settled();
+    answer?.();
+    await settled();
+    expect(app.openRoundId).toBe("rnd_2");
+  });
+
+  test("Previous opens nothing when another round was opened while older ones were read", async () => {
+    const world = await open(span(60, 1), { path: `${PLANNER}?round=rnd_11` });
+    const read = world.fake.goalRounds;
+    let answer: (() => void) | undefined;
+    world.fake.goalRounds = (...args) =>
+      new Promise((resolve) => {
+        answer = () => {
+          void read(...args).then(resolve);
+        };
+      });
+    click(byLabel("Previous round"));
+    await settled();
+    world.app.openRound("rnd_40");
+    await settled();
+    answer?.();
+    await settled();
+    expect(heading()).toContain("Round 40");
+  });
+});
+
+describe("focus never falls to the page", () => {
+  const butler = (status: "running" | "done") =>
+    running(3, {
+      stages: [
+        stage(0, "butler", status),
+        stage(1, "main", status === "done" ? "running" : "waiting"),
+      ],
+    });
+  const cancel = () =>
+    [...document.querySelectorAll<HTMLElement>('[role="dialog"] button')].find(
+      (each) => text(each) === "Cancel",
+    ) as HTMLElement;
+
+  test("Cancel in Stop the butler? after the butler ended by itself", async () => {
+    const world = await open([butler("running"), round(2)]);
+    byLabel("Stop the butler of round 3").focus();
+    click(byLabel("Stop the butler of round 3"));
+    await settled();
+    world.rounds = [butler("done"), round(2)];
+    await reread(world);
+    click(cancel());
+    await settled();
+    expect(text(document.activeElement)).toBe(heading());
+  });
+
+  test("Stop butler, once it is stopped", async () => {
+    const world = await open([butler("running"), round(2)]);
+    world.fake.onStopButler = () => {
+      world.rounds = [butler("done"), round(2)];
+      return ok(world.rounds[0] as PlanRoundView);
+    };
+    click(byLabel("Stop the butler of round 3"));
+    await settled();
+    const confirm = [
+      ...document.querySelectorAll<HTMLElement>('[role="dialog"] button'),
+    ].at(-1);
+    confirm?.focus();
+    click(confirm as HTMLElement);
+    await settled();
+    expect(text(document.activeElement)).toBe(heading());
+  });
+
+  test("a challenger's Drafts tab when the chain moves on to the main agent", async () => {
+    const at = (first: "running" | "done") =>
+      running(3, {
+        stages: [
+          stage(1, "challenger", first),
+          stage(2, "main", first === "done" ? "running" : "waiting"),
+        ],
+      });
+    const world = await open([at("running"), round(2)]);
+    document.getElementById("stage-tab-drafts")?.focus();
+    world.rounds = [at("done"), round(2)];
+    await reread(world);
     expect(text(document.activeElement)).toBe(heading());
   });
 });

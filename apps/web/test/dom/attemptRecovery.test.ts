@@ -418,6 +418,50 @@ describe("the Goals list follows the record", () => {
     );
   });
 
+  test("the goal picker reads the goals again when it opens, and follows them while it is open", async () => {
+    const { app, fake, clock } = await open({ tab: "overview" });
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    const before = fake.countOf("goals");
+    // Closed, on a goal's page: another goal's change reads nothing.
+    fake.watch.send(
+      liveItem({ id: "record:e1", sequence: 1, kind: "intent.added" }),
+    );
+    await settle();
+    goalsTimer(clock)?.fire();
+    await settle();
+    expect(fake.countOf("goals")).toBe(before);
+    app.setGoalPicker(true);
+    await settle();
+    expect(fake.countOf("goals")).toBe(before + 1);
+    fake.watch.send(
+      liveItem({ id: "record:e2", sequence: 2, kind: "intent.added" }),
+    );
+    await settle();
+    goalsTimer(clock)?.fire();
+    await settle();
+    expect(fake.countOf("goals")).toBe(before + 2);
+  });
+
+  test("a goal's pause, resume or end is read on the list too", async () => {
+    const { fake, clock } = await open({ listOnly: true });
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    const before = fake.countOf("goals");
+    fake.watch.send(
+      liveItem({
+        id: "record:e1",
+        sequence: 1,
+        kind: "goal.paused",
+        goalStatus: "paused",
+      }),
+    );
+    await settle();
+    goalsTimer(clock)?.fire();
+    await settle();
+    expect(fake.countOf("goals")).toBe(before + 1);
+  });
+
   /** C1 review 3, L-b (bug-forge C2): an intent's record and a run settling each re-read the list. */
   for (const kind of [
     "intent.added",

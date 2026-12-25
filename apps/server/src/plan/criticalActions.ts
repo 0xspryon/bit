@@ -39,7 +39,7 @@
  * operator's choice reaches the session afterwards as a bit-only message
  * (`critical-action-answer`, whose shape keeps the agent's own text from passing for bit's
  * or the operator's). A tool call cannot wait on a person: bit's own listener closes a
- * connection idle for 60 s. The pending row is durable, so the dock and Needs your attention survive a reload;
+ * connection idle for 60 s. The pending row is durable, so the dock and Needs you survive a reload;
  * a restart withdraws it (its session is dormant and its tool call long answered), and the
  * session's resume note names it.
  *
@@ -947,7 +947,7 @@ const make = Effect.fnUntraced(function* () {
 
   /**
    * Withdraws every pending critical action about one attempt once it has settled (fix 1,
-   * Q3): the dock closes, Needs your attention clears, and the session gets one bit line
+   * Q3): the dock closes, Needs you clears, and the session gets one bit line
    * saying nothing was sent or stopped. Under each action's permit, so an answer in flight
    * finishes first — and one that claimed the action keeps it.
    */

@@ -636,6 +636,7 @@ export const unionAgentSessions = (
       // way first — goal port G1, D1 review L2), the crumb names the goal.
       subject: `Round ${String(stage.roundNumber)} · ${stage.role === "main" ? "main agent" : stage.role === "butler" ? "butler" : `challenger ${String(stage.stage)}`}`,
       subjectId: stage.goalId,
+      roundId: stage.roundId,
       round: stage.roundNumber,
       stageRole: stage.role,
       harnessInstanceId: stage.harnessInstanceId,

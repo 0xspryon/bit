@@ -339,6 +339,25 @@ describe("the decision buttons", () => {
     expect(focusedRow()).toBe("i-triage");
   });
 
+  test("a check that failed before it had a run ends the wait: Re-triage can be pressed again", async () => {
+    const { reread } = await openIntents([triaging]);
+    await press("i-triage", "Re-triage");
+    // As before the click: the check may still be on its way.
+    await reread([triaging]);
+    expect(buttons("i-triage")[0]?.disabled).toBe(true);
+    await reread([
+      {
+        ...triaging,
+        triagePending: (triaging.triagePending ?? []).map((each) => ({
+          ...each,
+          updatedAt: each.updatedAt + 1,
+        })),
+      },
+    ]);
+    expect(labels("i-triage")).toEqual(["Re-triage"]);
+    expect(buttons("i-triage")[0]?.disabled).toBe(false);
+  });
+
   test("a refused Re-triage says why under the row, and can be pressed again", async () => {
     const { fake } = await openIntents([triaging]);
     fake.onRetriage = () =>
@@ -396,6 +415,19 @@ describe("the decision buttons", () => {
     expect(labels("i")).toEqual(["Resume with Worker 1…"]);
     await press("i", "Resume with Worker 1…");
     expect(app.intentDialog?.kind).toBe("resume");
+  });
+
+  test("of several waits, the first that has a button gives the buttons", async () => {
+    await openIntents([
+      {
+        ...triaging,
+        needsYou: [
+          { kind: "report_waiting", subjectId: "rep_gone", since: NOW - MIN },
+          ...(triaging.needsYou ?? []),
+        ],
+      },
+    ]);
+    expect(labels("i-triage")).toEqual(["Re-triage"]);
   });
 });
 
@@ -649,6 +681,21 @@ describe("search and the status filter", () => {
     await settle();
     expect(lines()).toEqual([]);
     expect(text()).toContain("No intent matches this filter.");
+  });
+
+  test("a row just decided stays under a filter it no longer matches", async () => {
+    const { app, held } = await openIntents([
+      proposal("p", 5),
+      proposal("q", 4),
+    ]);
+    app.intentStatusFilter = "proposed";
+    await settle();
+    held.intents = [
+      { ...proposal("p", 5), status: "open", needsYou: [] },
+      proposal("q", 4),
+    ];
+    await press("p", "Approve");
+    expect(lines()).toEqual(["[Needs you 1 of 1]", "p", "q"]);
   });
 });
 

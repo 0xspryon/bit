@@ -8125,8 +8125,8 @@ export class App {
    * through {@link #refreshIntentsFor}. Also when a goal agent saved an edit of a goal, which
    * leaves no record: its tool result says so, as in {@link #refreshGoalStatusFor}.
    *
-   * Only the list on screen: a goal's own page re-reads its goal there, and a list nobody is
-   * looking at is read on entry ({@link toSection}). Debounced by {@link GOALS_REFRESH_MS}, and only once the
+   * Only what is on screen: a goal's own page re-reads its goal there, and a list or picker
+   * nobody is looking at is read when it opens ({@link toSection}, {@link setGoalPicker}). Debounced by {@link GOALS_REFRESH_MS}, and only once the
    * history has arrived, for {@link #refreshIntentsFor}'s reason.
    */
   #refreshGoalsListFor(targetId: string, frame: LiveItem) {
@@ -8337,14 +8337,21 @@ export class App {
     );
   }
 
-  /** Whether the open screen is `targetId`'s Goals list. */
+  /** Whether `targetId`'s goals are on screen: its Goals list, or the title bar's open picker. */
   #goalsListShown(targetId: string): boolean {
     return (
       this.screen === "target" &&
       this.viewTargetId === targetId &&
-      this.navItem === "goals" &&
-      this.openGoalId === ""
+      (this.goalPickerOpen ||
+        (this.navItem === "goals" && this.openGoalId === ""))
     );
+  }
+
+  /** The title bar's goal picker. Its rows say what needs you, so opening it reads them again. */
+  goalPickerOpen = $state(false);
+  setGoalPicker(open: boolean) {
+    if (open && !this.goalPickerOpen) void this.loadGoals(this.viewTargetId);
+    this.goalPickerOpen = open;
   }
 
   /**

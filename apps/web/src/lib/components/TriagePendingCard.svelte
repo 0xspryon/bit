@@ -175,7 +175,7 @@
             <Button
               size="sm"
               disabled={busy || checking}
-              onclick={() => void app.triage.retriage(triage.triageId)}
+              onclick={() => void app.triage.retriage(triage)}
               >{checking ? "Checking…" : "Re-triage"}</Button
             >
             <Button

@@ -461,6 +461,7 @@ describe("the Agent sessions list", () => {
           stageRow({
             key: "stage:rnd_1:2",
             sessionId: "ses_main",
+            roundId: "rnd_1",
             stageRole: "main",
             definition: "Planner main agent",
             fullAccess: true,
@@ -492,6 +493,10 @@ describe("the Agent sessions list", () => {
     expect(links).toHaveLength(2);
     expect(links[0]).toContain("Map auth");
     expect(links[0]).toContain("Round 2 · main agent");
+    // It opens its own round, not the newest one.
+    expect(document.querySelector(".rows a.row")?.getAttribute("href")).toBe(
+      "/t/acme-corp/goals/goal_1/planner?round=rnd_1",
+    );
     expect(links[0]).toContain("Planner main agent");
     expect(links[1]).toContain("Round 2 · challenger 1");
     expect(links[1]).toContain("Challenger");

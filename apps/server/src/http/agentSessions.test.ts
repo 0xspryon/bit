@@ -1147,6 +1147,7 @@ describe("each round's stage sessions (slice 6c §7, goal port D1)", () => {
         ],
       }),
     ).rows;
+    expect(rows[0]?.roundId).toBe("rnd_1");
     expect(
       rows.map((row) => [
         row.key,

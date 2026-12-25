@@ -34,22 +34,27 @@ export class TriageState {
   /** Why the last action on a claim was not taken, by claim id. */
   refusals = $state<Record<string, string>>({});
   /**
-   * A check the operator just started, by claim id, as the number of runs the claim then had
-   * — the new one counted.
+   * A check the operator just started, by claim id: how many runs the claim then had, the new
+   * one counted, and when the claim they pressed on had last changed.
    */
-  started = $state<Record<string, number>>({});
+  started = $state<Record<string, { runs: number; seen: number }>>({});
 
   /**
    * Whether a check of a claim is running: the triager still has it, or the operator just
    * asked again. That holds until the page has re-read the claim with the run ended (or
    * decided): a re-read that still shows the claim as it was before the click does not end it.
+   * A check that failed before it had a run leaves none, but the claim has changed since.
    */
-  checking(triage: Pick<TriageView, "triageId" | "status" | "runs">): boolean {
+  checking(
+    triage: Pick<TriageView, "triageId" | "status" | "runs" | "updatedAt">,
+  ): boolean {
     const asked = this.started[triage.triageId];
     return (
       triage.status === "running" ||
       triage.runs.some((run) => run.endedAt === null) ||
-      (asked !== undefined && triage.runs.length < asked)
+      (asked !== undefined &&
+        triage.runs.length < asked.runs &&
+        triage.updatedAt <= asked.seen)
     );
   }
 
@@ -98,7 +103,10 @@ export class TriageState {
     }
   }
 
-  async retriage(triageId: string): Promise<boolean> {
+  async retriage({
+    triageId,
+    updatedAt,
+  }: Pick<TriageView, "triageId" | "updatedAt">): Promise<boolean> {
     const now = await this.#act(
       triageId,
       (url, targetId) => this.#host.client.retriage(url, targetId, triageId),
@@ -109,9 +117,12 @@ export class TriageState {
     // the one after those listed.
     this.started = {
       ...this.started,
-      [triageId]: now.runs.some((run) => run.endedAt === null)
-        ? now.runs.length
-        : now.runs.length + 1,
+      [triageId]: {
+        runs: now.runs.some((run) => run.endedAt === null)
+          ? now.runs.length
+          : now.runs.length + 1,
+        seen: updatedAt,
+      },
     };
     return true;
   }

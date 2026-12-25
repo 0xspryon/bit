@@ -15,7 +15,8 @@
    *
    * **The open round is held** (round plannerdrop). It is `app.openRoundId`, in the address as
    * `?round=`: the newest when the tab is first opened, then only what the operator opens. A
-   * newer round that runs meanwhile is a button in the row.
+   * newer round that runs meanwhile is a button in the row. Leaving the tab on the newest
+   * round lets go of it, so that the tab opens on what is newest then.
    *
    * Worker stops are not stage output and have no row here yet: nothing stops a worker on
    * the planner's behalf until a later slice gives it that tool.
@@ -39,7 +40,7 @@
     stageNotNeeded,
     steerNotDeliveredWords,
   } from "@bit/contracts";
-  import { tick, untrack } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
 
   import {
     IconAngleLeft,
@@ -123,6 +124,10 @@
       app.openRoundId = "";
   });
 
+  onDestroy(() => {
+    if (app.openRoundId === rounds[0]?.roundId) app.openRoundId = "";
+  });
+
   let stages = $derived(selected?.stages ?? []);
   /**
    * Stop butler (ST3c, B): offered on the selected round while it runs here and its butler
@@ -140,8 +145,7 @@
   const stopButler = async (roundId: string): Promise<void> => {
     await app.stopButler(roundId);
     confirmButlerStop = "";
-    await tick();
-    if (document.activeElement === document.body) focusHeading();
+    await focusRescue();
   };
   let stage = $derived(
     stages.find((each) => each.stage === view.stage) ??
@@ -271,6 +275,12 @@
     else (planButton() ?? section)?.focus();
   };
 
+  /** Focus that fell to the page goes to the heading. */
+  const focusRescue = async (): Promise<void> => {
+    await tick();
+    if (document.activeElement === document.body) focusHeading();
+  };
+
   /** Opens a round from the row, with focus on its heading when the control is gone. */
   const openFromRow = async (roundId: string): Promise<void> => {
     app.openRound(roundId);
@@ -314,8 +324,6 @@
     void app.loadRunningRounds();
     await app.loadPlanRounds(app.openGoalId);
     retrying = false;
-    await tick();
-    if (document.activeElement === document.body) focusHeading();
   };
 
   /**
@@ -346,6 +354,7 @@
     void [
       newerRunning?.roundId,
       butlerRunning,
+      stage?.stage,
       inFlight?.roundId,
       goal?.status,
       unknown,
@@ -910,6 +919,8 @@
             onconfirm={() => void stopButler(roundId)}
             oncancel={() => {
               confirmButlerStop = "";
+              // Its button is gone when the butler ended meanwhile.
+              void focusRescue();
             }}
           >
             {#snippet body()}
