@@ -200,6 +200,11 @@ export type Place =
        * query string: `…/goals/<g>/chat?session=<id>`. Switching sessions replaces the entry.
        */
       readonly session?: string | undefined;
+      /**
+       * On the Planner tab, the round that is open (round plannerdrop), in the query string:
+       * `…/goals/<g>/planner?round=<id>`. Another round replaces the entry, as a session does.
+       */
+      readonly round?: string | undefined;
     }
   /**
    * One intent on its own page (A20, round intentpage): `/t/<id>/goals/<g>/intents/<i>`. Its
@@ -356,6 +361,8 @@ const OBSERVATION_PARAM = "observation";
 const ATTEMPT_PARAM = "attempt";
 /** The Chat tab's open goal-agent session (goal-loop slice 6a). */
 const SESSION_PARAM = "session";
+/** The Planner tab's open round (round plannerdrop). */
+const ROUND_PARAM = "round";
 /** The Surface graph's segment and its three parameters (SGP). */
 const SURFACE = "surface";
 const SURFACE_GOAL_PARAM = "goal";
@@ -472,6 +479,9 @@ export const placeOf = (app: App): Place => {
             : {}),
           ...(app.openGoalTab === "chat" && app.goalSessionId !== undefined
             ? { session: app.goalSessionId }
+            : {}),
+          ...(app.openGoalTab === "planner" && app.openRoundId !== ""
+            ? { round: app.openRoundId }
             : {}),
         };
   }
@@ -633,7 +643,11 @@ export const pathOf = (place: Place): string => {
                   place.session !== undefined &&
                   place.session !== ""
                 ? `?${SESSION_PARAM}=${encodeURIComponent(place.session)}`
-                : ""
+                : place.tab === "planner" &&
+                    place.round !== undefined &&
+                    place.round !== ""
+                  ? `?${ROUND_PARAM}=${encodeURIComponent(place.round)}`
+                  : ""
           }`;
     case "intent":
       return `${target}/goals/${segment(place.goalId)}/intents/${segment(place.intentId)}`;
@@ -780,6 +794,10 @@ export const parsePath = (path: string): Place => {
       tab === "chat"
         ? (new URLSearchParams(query).get(SESSION_PARAM) ?? "")
         : "";
+    const round =
+      tab === "planner"
+        ? (new URLSearchParams(query).get(ROUND_PARAM) ?? "")
+        : "";
     return {
       kind: "goal",
       targetId,
@@ -789,6 +807,7 @@ export const parsePath = (path: string): Place => {
       ...(observation === "" ? {} : { observation }),
       ...(attempt === "" ? {} : { attempt }),
       ...(session === "" ? {} : { session }),
+      ...(round === "" ? {} : { round }),
     };
   }
 
@@ -1073,6 +1092,7 @@ export const applyPlace = (app: App, place: Place): Promise<void> => {
           app.showIntent(place.intent, place.observation, place.attempt);
         if (place.session !== undefined && app.goalSessionId !== place.session)
           app.openGoalSession(place.session);
+        if (place.round !== undefined) app.openRound(place.round);
         return SETTLED;
       }
       app.toSection("goals");
@@ -1080,6 +1100,7 @@ export const applyPlace = (app: App, place: Place): Promise<void> => {
       // A link to one intent (slice 5b fix 1, L7): shown once the list is read.
       if (place.intent !== undefined)
         app.showIntent(place.intent, place.observation, place.attempt);
+      if (place.round !== undefined) app.openRound(place.round);
       /*
        * Opened at once and confirmed behind it (design D5). `openGoal` is optimistic — it
        * shows the row it has and lets the reads replace it — which is right for a click,

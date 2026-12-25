@@ -21,6 +21,7 @@ const FILES = [
   "screens/AgentSessions.svelte",
   "components/GoalSessionPicker.svelte",
   "components/PlannerTab.svelte",
+  "components/RoundPicker.svelte",
   "components/PlannerChannels.svelte",
   "components/SubagentChip.svelte",
   "components/SubagentCard.svelte",
@@ -137,11 +138,12 @@ describe("each running surface takes its colour from them", () => {
     ],
     // The planner's running round, stage and segment.
     [
-      "components/PlannerTab.svelte",
+      "components/RoundPicker.svelte",
       ".round-status.running",
       "var(--running-fg)",
     ],
-    ["components/PlannerTab.svelte", ".segment.running", "var(--running-fg)"],
+    ["components/RoundPicker.svelte", ".segment.running", "var(--running-fg)"],
+    ["components/PlannerTab.svelte", ".running-pill", "var(--running-fg)"],
     ["components/PlannerTab.svelte", ".glyph.running", "var(--running-fg)"],
     [
       "components/PlannerChannels.svelte",

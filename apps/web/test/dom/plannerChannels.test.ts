@@ -1255,7 +1255,7 @@ describe("the goal's question count", () => {
 });
 
 describe("Plan next under focus, disabled by a round started elsewhere (4c)", () => {
-  test("focus moves to the running round's entry, never the page", async () => {
+  test("focus moves to the running round's button, never the page, and the open round stays", async () => {
     const running = planRoundView({
       roundId: "rnd_9",
       number: 3,
@@ -1276,6 +1276,11 @@ describe("Plan next under focus, disabled by a round started elsewhere (4c)", ()
     await app.loadRunningRounds();
     await settle();
     await settle();
-    expect(document.activeElement?.getAttribute("data-round-id")).toBe("rnd_9");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe(
+      "Round 3 running, open it",
+    );
+    expect(text(document.querySelector(".picker .trigger"))).toContain(
+      "Round 2",
+    );
   });
 });
