@@ -45,7 +45,14 @@
   import ModelChip from "./ModelChip.svelte";
   import ModelSelector from "./ModelSelector.svelte";
 
-  let { app }: { app: App } = $props();
+  let {
+    app,
+    open = $bindable(false),
+  }: {
+    app: App;
+    /** Whether the dialog is open, for the chat: nothing opens a session under a pick. */
+    open?: boolean;
+  } = $props();
 
   /** The open session's row, unless the chat is a new session nothing has been said in. */
   let view = $derived(app.goalNewSession ? undefined : app.goalChatSessionView);
@@ -80,9 +87,12 @@
 
   /**
    * A session nothing has been said in, on a goal that still takes messages: its pill
-   * stages what the first message opens it on (round uata, UAT item 10).
+   * stages what the first message opens it on (round uata, UAT item 10). Held while bit
+   * opens it on a planner question (round chatquestion): that is on the goal's own pill.
    */
-  let fresh = $derived(app.goalChatFresh && goalOpen && !switchable);
+  let fresh = $derived(
+    app.goalChatFresh && goalOpen && !switchable && !app.goalChatIsOpening,
+  );
   /** What is staged for it, and the instance that names. */
   let pick = $derived(app.goalSessionPickStaged);
   let pickedInstance = $derived(
@@ -119,7 +129,6 @@
 
   /* ── The dialog: staged, then applied together ─────────────────────────────── */
 
-  let open = $state(false);
   let query = $state("");
   let trigger = $state<HTMLButtonElement | null>(null);
   let confirmButton = $state<HTMLButtonElement | null>(null);
