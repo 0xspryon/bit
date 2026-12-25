@@ -267,6 +267,8 @@ const STARTS_A_TURN: ReadonlySet<string> = new Set([
 /** One question an agent waits on, and since when. */
 interface HeldQuestion {
   readonly question: HarnessQuestion;
+  /** The harness session that asks: what a link to an importer's chat names. */
+  readonly harnessSessionId: string;
   readonly since: number;
 }
 
@@ -299,10 +301,13 @@ export class SessionActivities {
   record(
     subject: NarrationSubject,
     entry: HarnessNarration,
-    targetId = "",
+    of: { readonly targetId: string; readonly harnessSessionId: string } = {
+      targetId: "",
+      harnessSessionId: "",
+    },
   ): void {
     const key = activityKey(subject);
-    this.#question(key, entry, subject, targetId);
+    this.#question(key, entry, subject, of);
     const next = foldActivityState(this.#kept.get(key), entry);
     // Re-inserted, so it moves to the newest end.
     this.#kept.delete(key);
@@ -319,17 +324,18 @@ export class SessionActivities {
     key: string,
     entry: HarnessNarration,
     subject: NarrationSubject,
-    targetId: string,
+    of: { readonly targetId: string; readonly harnessSessionId: string },
   ): void {
     const detail = entry.detail;
     if (detail._tag === "question") {
       const held = this.#waiting.get(key) ?? {
-        targetId,
+        targetId: of.targetId,
         subject,
         questions: new Map<string, HeldQuestion>(),
       };
       held.questions.set(detail.question.questionId, {
         question: detail.question,
+        harnessSessionId: of.harnessSessionId,
         since: detail.question.askedAt ?? entry.at,
       });
       this.#waiting.set(key, held);

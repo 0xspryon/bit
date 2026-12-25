@@ -292,6 +292,7 @@ describe("the store", () => {
 
 describe("what a target's agents wait on (round needsyou)", () => {
   const CHAT = { _tag: "goal", goalId: "g", goalSessionId: "gs" } as const;
+  const SHOP = { targetId: "shop", harnessSessionId: "ses" };
   const asked = (at: number, questionId: string, askedAt?: number) =>
     entry(at, {
       _tag: "question",
@@ -319,26 +320,29 @@ describe("what a target's agents wait on (round needsyou)", () => {
 
   test("every question of a session, not only the newest, since it was asked; the target's own only", () => {
     const store = new SessionActivities();
-    store.record(CHAT, asked(9, "first", 5), "shop");
+    store.record(CHAT, asked(9, "first", 5), SHOP);
     // One with no time of its own waits since it was heard of.
-    store.record(CHAT, asked(12, "second"), "shop");
+    store.record(CHAT, asked(12, "second"), SHOP);
     store.record(
       { _tag: "import", importId: "i" },
       asked(20, "elsewhere", 20),
-      "other",
+      { targetId: "other", harnessSessionId: "ses" },
     );
     expect(waits(store)).toEqual([
       ["first", 5],
       ["second", 12],
     ]);
     expect(waits(store, "other")).toEqual([["elsewhere", 20]]);
-    expect(store.waitingOn("shop")[0]?.subject).toEqual(CHAT);
+    expect(store.waitingOn("shop")[0]).toMatchObject({
+      subject: CHAT,
+      harnessSessionId: "ses",
+    });
   });
 
   test("one settled goes and the other stays; a session let go takes all of its own", () => {
     const store = new SessionActivities();
-    store.record(CHAT, asked(1, "first", 1), "shop");
-    store.record(CHAT, asked(2, "second", 2), "shop");
+    store.record(CHAT, asked(1, "first", 1), SHOP);
+    store.record(CHAT, asked(2, "second", 2), SHOP);
     store.record(
       CHAT,
       entry(3, {
@@ -346,13 +350,13 @@ describe("what a target's agents wait on (round needsyou)", () => {
         questionId: "second",
         settled: "answered",
       }),
-      "shop",
+      SHOP,
     );
     expect(waits(store)).toEqual([["first", 1]]);
     store.record(
       CHAT,
       entry(4, { _tag: "connection", state: "closed", reason: "ended" }),
-      "shop",
+      SHOP,
     );
     expect(waits(store)).toEqual([]);
   });

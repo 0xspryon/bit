@@ -85,8 +85,8 @@ export const NeedsYouAgentItem = Schema.Struct({
   goalId: Schema.NullOr(Schema.String),
   /** The goal's chat session it is asked in; null for the importer. */
   goalSessionId: Schema.NullOr(Schema.String),
-  /** The import it is asked in; null for a goal agent. */
-  importId: Schema.NullOr(Schema.String),
+  /** The importer's session it is asked in, as its chat's address names it; null for a goal agent. */
+  importerSessionId: Schema.NullOr(Schema.String),
 });
 export type NeedsYouAgentItem = typeof NeedsYouAgentItem.Type;
 

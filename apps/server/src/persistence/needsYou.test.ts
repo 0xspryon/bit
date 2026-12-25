@@ -429,6 +429,7 @@ describe("the target's list (round needsyou)", () => {
   ): WaitingQuestion => ({
     subject,
     since,
+    harnessSessionId: "ses",
     question: {
       questionId,
       fields: ["Whole first question?", "And the second?"].map(
@@ -523,12 +524,12 @@ describe("the target's list (round needsyou)", () => {
       questions: ["Whole first question?", "And the second?"],
       goalId: "g",
       goalSessionId: "gs",
-      importId: null,
+      importerSessionId: null,
     });
     expect(item("agent_question:toolu_import")).toMatchObject({
       goalId: null,
       goalSessionId: null,
-      importId: "imp",
+      importerSessionId: "ses",
     });
     expect(item("planner_question:q-1")).toMatchObject({
       question: { question: "Which account?", state: "open" },

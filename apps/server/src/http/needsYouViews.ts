@@ -182,7 +182,8 @@ export const needsYouViewOf = Effect.fnUntraced(function* (
           questions: entry.asked.question.fields.map((field) => field.question),
           goalId: subject._tag === "goal" ? subject.goalId : null,
           goalSessionId: subject._tag === "goal" ? subject.goalSessionId : null,
-          importId: subject._tag === "import" ? subject.importId : null,
+          importerSessionId:
+            subject._tag === "import" ? entry.asked.harnessSessionId : null,
         });
         break;
       }

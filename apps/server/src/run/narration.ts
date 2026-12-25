@@ -308,7 +308,7 @@ export class RunNarrations extends Context.Service<
         publish: (item) =>
           Effect.suspend(() => {
             published += 1;
-            activities.record(item.subject, item.entry, item.targetId);
+            activities.record(item.subject, item.entry, item);
             const sent = PubSub.publish(pubsub, { ...item, id: published });
             /*
              * The next question, said again once one settles (slice 3 fix, M1). A chat docks
