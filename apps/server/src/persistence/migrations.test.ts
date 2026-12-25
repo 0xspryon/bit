@@ -356,10 +356,12 @@ describe("a fresh database", () => {
       "constraint_evidence",
       "constraint_revisions",
       "constraints",
+      "context_relationships",
       "conversation_turns",
       "draft_suggestions",
       "effect_sql_migrations",
       "events",
+      "execution_contexts",
       "fact_history",
       "fact_revisions",
       "facts",
@@ -393,6 +395,7 @@ describe("a fresh database", () => {
       "planner_question_answers",
       "planner_questions",
       "planner_rounds",
+      "relationship_evidence",
       "report_runs",
       "report_submissions",
       "report_wakes",
@@ -1540,6 +1543,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [61, "observation_placements"],
       [62, "goal_definition"],
       [63, "intent_order"],
+      [64, "execution_contexts"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -6606,6 +6610,141 @@ describe("0063: the order a goal's waiting intents start in (round intentorder)"
       "Success",
       "Failure",
     ]);
+    expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
+    expect(after.keys).toEqual([]);
+  });
+});
+
+describe("0064: execution contexts (round contexts1)", () => {
+  test("upgrading a 0063 database with assets, nodes and observations adds the three tables empty and changes nothing else; a context has one vantage, a relationship one way in, a withdrawal its reason", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 64,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    const held = (sql: SqlClient.SqlClient) =>
+      Effect.gen(function* () {
+        const tables = [
+          "assets",
+          "surface_nodes",
+          "surface_node_assets",
+          "observations",
+          "observation_nodes",
+        ];
+        return yield* Effect.forEach(
+          tables,
+          (table) => sql`SELECT * FROM ${sql(table)}`,
+        );
+      });
+    const old = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g', 't', 'Running', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at)
+          VALUES ('i', 'g', 't', 'Is it single use?', 2)`;
+        yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id,
+            provider_id, model_id, status, started_at)
+          VALUES ('a', 'i', 't', 'w', 'p', 'm', 'running', 3)`;
+        yield* sql`INSERT INTO observations (id, sequence, record_format, target_id,
+            intent_id, attempt_id, harness_session_id, worker_id, tested_claim, outcome,
+            interpretation, limitations, untested_dimensions, recorded_at, setup, cases)
+          VALUES ('o', 1, 'case_based', 't', 'i', 'a', 's', 'w', 'It holds.', 'positive',
+            'So.', '[]', '[]', 4, 'None.', '[]')`;
+        yield* sql`INSERT INTO assets (id, target_id, kind, identity, host, port, scheme,
+            method, path, first_seen_at)
+          VALUES ('as', 't', 'host', 'h:80', 'h', 80, NULL, NULL, NULL, 4)`;
+        yield* sql`INSERT INTO surface_nodes (id, target_id, parent_id, level, key,
+            protocol, created_at)
+          VALUES ('n', 't', NULL, 'host', 'h:80', NULL, 4)`;
+        yield* sql`INSERT INTO surface_node_assets (asset_id, node_id) VALUES ('as', 'n')`;
+        yield* sql`INSERT INTO observation_nodes (observation_id, node_id, relation,
+            position, asset_id) VALUES ('o', 'n', 'tested', 0, 'as')`;
+        return yield* held(sql);
+      }),
+    );
+    const applied = await runChain(path, migrationLoader);
+    expect(applied._tag).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const tag = (write: Effect.Effect<unknown, unknown>) =>
+          Effect.map(Effect.result(write), (result) => result._tag);
+        const context = (
+          id: string,
+          more: {
+            node?: string;
+            behind?: string;
+            kind?: string;
+            address?: string;
+          },
+        ) =>
+          tag(sql`INSERT INTO execution_contexts (id, target_id, kind, vantage_node_id,
+                vantage_context_id, name, address, created_by_observation_id, created_at)
+              VALUES (${id}, 't', ${more.kind ?? "internal_service"}, ${more.node ?? null},
+                ${more.behind ?? null}, 'x', ${more.address ?? null}, 'o', 5)`);
+        const way = (id: string, node: string | null, from: string | null) =>
+          tag(sql`INSERT INTO context_relationships (id, target_id, kind, from_node_id,
+                from_context_id, to_context_id, created_at)
+              VALUES (${id}, 't', 'reaches', ${node}, ${from}, 'c1', 5)`);
+        const empty = yield* Effect.forEach(
+          [
+            "execution_contexts",
+            "context_relationships",
+            "relationship_evidence",
+          ],
+          (table) => sql`SELECT * FROM ${sql(table)}`,
+        );
+        return {
+          empty,
+          same: yield* held(sql),
+          contexts: [
+            yield* context("c1", { node: "n", address: "1.1.1.1:80" }),
+            yield* context("c2", { behind: "c1", address: "1.1.1.1:80" }),
+            yield* context("unknown", { node: "n" }),
+            yield* context("unknown-too", { node: "n" }),
+          ],
+          refused: [
+            yield* context("none", {}),
+            yield* context("both", { node: "n", behind: "c1" }),
+            yield* context("twin", { node: "n", address: "1.1.1.1:80" }),
+            yield* context("behind", { behind: "c1", address: "1.1.1.1:80" }),
+            yield* context("files", {
+              node: "n",
+              kind: "file_server",
+              address: "1.1.1.1:81",
+            }),
+            yield* context("nowhere", { node: "nope" }),
+            yield* way("w0", null, null),
+          ],
+          ways: [
+            yield* way("w1", "n", null),
+            yield* way("w2", "n", null),
+            yield* way("w3", null, "c2"),
+            yield* way("w4", null, "c2"),
+          ],
+          evidence: [
+            yield* tag(sql`INSERT INTO relationship_evidence (relationship_id,
+                observation_id, position, shows) VALUES ('w1', 'o', 0, 'reached')`),
+            yield* tag(sql`UPDATE relationship_evidence SET withdrawn_at = 6`),
+            yield* tag(sql`DELETE FROM context_relationships WHERE id = 'w1'`),
+          ],
+          integrity: yield* sql<{
+            integrity_check: string;
+          }>`PRAGMA integrity_check`,
+          keys: yield* sql.unsafe("PRAGMA foreign_key_check"),
+        };
+      }),
+    );
+    expect(after.empty).toEqual([[], [], []]);
+    expect(after.same).toEqual(old);
+    expect(old.every((rows) => rows.length === 1)).toBe(true);
+    expect(after.contexts).toEqual(Array(4).fill("Success"));
+    expect(after.refused).toEqual(Array(7).fill("Failure"));
+    expect(after.ways).toEqual(["Success", "Failure", "Success", "Failure"]);
+    expect(after.evidence).toEqual(["Success", "Failure", "Failure"]);
     expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
     expect(after.keys).toEqual([]);
   });
