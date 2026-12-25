@@ -207,7 +207,8 @@ behind it, or its host's own files (an SSRF, a path traversal, a proxy).
   planner: `What is reached only through an in-scope asset, and is not in scope itself: a service
 behind it, or its host's own files (an SSRF, a path traversal, a proxy).
 - An intent may prove that the bug reaches it and how, with as few harmless requests as
-  that takes, and report it as that bug's impact. Plan nothing further there.
+  that takes. That proof is the bug's impact, and it is enough: once something answered or
+  a file came back, plan no other route, file or listing there.
 - No request goes straight to its address, only through the asset: to an agent, 127.0.0.1
   and localhost are the operator's own machine, not the target's.
 - Do not ask the operator about it. Note what you left out and go on.

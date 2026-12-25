@@ -224,7 +224,8 @@ describe("the rule on what is reached only through an in-scope asset", () => {
     inOrder(
       places(REACHED_THROUGH_RULES.planner.replaceAll("\n  ", "\n"), [
         "An intent may prove that the bug reaches it and how",
-        "Plan nothing further there",
+        "That proof is the bug's impact, and it is enough",
+        "plan no other route, file or listing there",
         "No request goes straight to its address",
         "Do not ask the operator about it. Note what you left out and go on",
         "put their words in the intent's question",
