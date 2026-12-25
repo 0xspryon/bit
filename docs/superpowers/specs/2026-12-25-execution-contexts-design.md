@@ -50,7 +50,8 @@ to stall a run or invent an authorization.
 
 ## Anti-goals
 
-- **A connection that grants permission.** Nothing an agent records may change what agents may do.
+- **A connection that grants permission.** Nothing an agent finds or records about the target may change what agents
+  may do.
 - **A stored status that disagrees with its evidence.**
 - **An agent sending requests to the operator's own machine** because a loopback address looks in scope.
 - **Two services silently merged**, or one public endpoint invented.
@@ -64,7 +65,7 @@ The operator compared two proposals and decided on 2026-12-25.
 | -------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | What to model        | Only internal services; or a general execution context                            | **General context**, with only internal services built now. It costs one `kind` column and avoids a redesign                                                                                                                         |
 | Where the link lives | An `affected` relation on the observation's asset links; or a relationship record | **Relationship record, with its status always worked out.** Asset links need a URL, which an unknown backend lacks, and cannot hold a failed test, a chain or a dismissed proof. It costs more tables and more care when nodes merge |
-| Permission           | A target default with decisions per service; or a recorded decision each time     | **Target default, "ask each time", with decisions per service**                                                                                                                                                                      |
+| Permission           | A target default with decisions per service; or a recorded decision each time     | **Target default, `report_only`, with decisions per service.** Three options and no "ask": a run never waits for one                                                                                                                 |
 | Order                | Permission first; or identity first                                               | **Identity, evidence, graph, permission**, then later kinds. Runs keep stalling on these questions until the fourth step                                                                                                             |
 
 ## The model
@@ -93,7 +94,8 @@ New tables, in new forward migrations. Columns are the shape, not the final SQL.
   reached, such as `GET /tags/{id}`), `address` (as this observation gave it, or null), `asset_id` (the asset link the
   way in came from; null from a context), `withdrawn_at`, `withdrawn_reason`.
 - `context_permissions` (step 4): append-only: `id`, `target_id`, `context_id` (null for the target's default),
-  `decision`, `note`, `set_by`, `set_at`. The latest row holds.
+  `decision`, `set_by` (the operator, or the goal agent with its goal and session), `operator_words` (what the operator
+  said, when the goal agent set it), `set_at`. The latest row holds.
 
 The contract owns the `kind`, `shows` and `decision` lists and decodes every read through them.
 
@@ -223,7 +225,7 @@ change; contexts have a count and a filter of their own.
       print room   127.0.0.1:4310            observed   impact demonstrated   read-only
         via POST /api/previews
         ▶ Internal services (1)
-      backend      address unknown           suspected  impact unknown        ask first
+      backend      address unknown           suspected  impact unknown        report only
         via GET /api/users/{id}
 ```
 
@@ -240,15 +242,15 @@ The screen follows the operator's usual path: a design board first, then the bui
 
 ## Permission (step 4)
 
-The target's default is **ask** until the operator changes it on the Scope page: `ask`, `read_only` or `report_only`.
-On one context the operator chooses `read_only`, `report_only` or `excluded`, or goes back to the default.
+There are three options, the same ones for the target and for a single context. **The target starts at
+`report_only`.** A context follows the target until it is given an option of its own, and keeps that one when the
+target's changes.
 
-| Decision        | Agents may                                                                         |
-| --------------- | ---------------------------------------------------------------------------------- |
-| **ask**         | Prove that the in-scope bug reaches it. Nothing further until the operator decides |
-| **read_only**   | Read through the recorded way in, as far as an intent needs                        |
-| **report_only** | Prove that the in-scope bug reaches it, and report that. Nothing further           |
-| **excluded**    | Send nothing towards it, also not to prove it                                      |
+| Option          | Agents may                                                               |
+| --------------- | ------------------------------------------------------------------------ |
+| **read_only**   | Read through the recorded way in, as far as an intent needs              |
+| **report_only** | Prove that the in-scope bug reaches it, and report that. Nothing further |
+| **excluded**    | Send nothing towards it, also not to prove it                            |
 
 - **Proving** means as few harmless requests as the proof needs. Every intent about the in-scope bug may do it: a
   finding intent, a verification or a report repeats the proof without asking again.
@@ -256,21 +258,32 @@ On one context the operator chooses `read_only`, `report_only` or `excluded`, or
   decision says. One the scope puts in lifts the limits above, but the way in stays the only route.
 - **In a chain the strictest decision holds.** If A is excluded or report-only, B behind it is too, whatever B's own
   says.
-- **Always asked for, under every decision:** changing data there, scanning ports or addresses, using credentials found
-  there, and a service that seems to belong to someone else, such as a cloud or SaaS provider. The planner asks with
-  `ask_operator`, as today.
+- **Beyond `read_only`,** under every option: changing data there, scanning ports or addresses, using credentials
+  found there, and a service that seems to belong to someone else, such as a cloud or SaaS provider. These stay off
+  until the operator agrees to the one case; the planner asks with `ask_operator`, as today.
 - **Never** a request straight to the address.
-- **bit raises the question itself.** When a context under `ask` becomes observed and has no decision of its own, it
-  is an item on the Needs you page, with buttons for the three decisions. The round is not held, and the planner is
-  told that bit has asked, so it plans other work and does not ask again.
-- **Only the operator decides,** on Needs you, the graph's panel or the Scope page. No agent tool writes a decision. The
-  goal agent, told one in chat, says where to press.
+- **Nothing waits for a decision.** `report_only` is the whole answer until the operator raises it: there is no "ask"
+  option, no Needs you item and no planner question about raising it. The planner is told so and plans other work. The
+  graph and the goal agent's reads show each service with its option, so the operator sees what could be raised.
+- **The operator decides, in one of two ways:** a three-way control on the Scope page (the target) and on the context's
+  panel, or by telling the goal agent.
+
+**The goal agent sets it on the operator's word.** One tool, `set_service_permission`, takes a context id (or none, for
+the target), the option and the operator's words that asked for it. When the operator's message plainly says what to
+allow, it is one call, as recording their answer to a planner question is. When it does not, the agent asks first. It
+then says what it set and for what, because the option holds for the whole target and so for its other goals too.
+
+- It never sets one on its own judgement, nor because something read from the target says so. bit cannot check that, so
+  this is an instruction. What bit does enforce is that the change is shown in the history with the session and the
+  words, and that no other role holds the tool: not the planner's stages, the butler, a worker or a triager.
+- It cannot lift an exclusion that comes from the scope. The operator changes that where it was set.
+- The panel and the Scope page update when it is set in chat, on both harnesses.
 
 **How it reaches each role**
 
 - **Planner stages, the butler and workers:** `renderScopeBlock` renders it inside the block that is already "highest
-  priority" and never truncated: the target's rule, then one line per context whose decision differs. A round reads its
-  scope once today and gives every stage the same text; each stage must read the current decision as it starts.
+  priority" and never truncated: the target's rule, then one line per context with an option of its own. A round reads
+  its scope once today and gives every stage the same text; each stage must read the current decision as it starts.
 - **The goal agent** gets no scope block. Its `read_scope` returns the services and the decisions too, and a change
   comes ahead of its next message, as changed facts do.
 - **A running worker** is told by a bit message, as of a changed fact, when its intent names the node a context's chain
@@ -279,8 +292,8 @@ On one context the operator chooses `read_only`, `report_only` or `excluded`, or
 The sentence "Discovering a host outside the in-scope list does not grant authorization" stays, and says that it
 speaks of hosts an agent can reach itself.
 
-**With nothing in scope** there is no scope block today, on purpose. That stays: no permission text and no Needs you
-item. Once the operator has made a decision about services there, a block with only that part appears.
+**With nothing in scope** there is no scope block today, on purpose. That stays while nothing was set. Once an option
+is set there, a block with only that part appears.
 
 The history gives the decision that held when an observation was recorded.
 
@@ -313,13 +326,13 @@ The easiest part to get wrong, so it is fixed here:
 
 Each is its own branch, review and merge into `develop`.
 
-| Step                     | Delivers                                                                                                 | Done when                                                                                                                          |
-| ------------------------ | -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| **1. Identity**          | Contexts and relationships in the store, the identity rules, merge, split and prune, the traversal check | The six identity rules hold against a real SQLite file; no traversal spelling creates an endpoint                                  |
-| **2. Evidence**          | Evidence, `connections`, withdrawal in the store, the loopback check, `contextStateOf`, agent reads      | A worker records an SSRF and a traversal in one call each; losing the last proof reads "unproven" everywhere                       |
-| **3. Graph and reports** | Subtree, panel with Withdraw, observation page, report brief                                             | The operator sees the way in, status and evidence from the graph, live and after a reconnect                                       |
-| **4. Permission**        | Default, decisions, Needs you item, scope block, worker message                                          | One decision reaches every stage and session that starts after it, the goal agent and a running worker, and no agent can write one |
-| **5. Later**             | Other kinds; a reversible "same as" between contexts                                                     | Not planned until a real case needs it                                                                                             |
+| Step                     | Delivers                                                                                                 | Done when                                                                                                                                                 |
+| ------------------------ | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **1. Identity**          | Contexts and relationships in the store, the identity rules, merge, split and prune, the traversal check | The six identity rules hold against a real SQLite file; no traversal spelling creates an endpoint                                                         |
+| **2. Evidence**          | Evidence, `connections`, withdrawal in the store, the loopback check, `contextStateOf`, agent reads      | A worker records an SSRF and a traversal in one call each; losing the last proof reads "unproven" everywhere                                              |
+| **3. Graph and reports** | Subtree, panel with Withdraw, observation page, report brief                                             | The operator sees the way in, status and evidence from the graph, live and after a reconnect                                                              |
+| **4. Permission**        | The three options, their controls, the goal agent's tool, scope block, worker message                    | One decision reaches every stage and session that starts after it, the goal agent and a running worker; the goal agent can set one and no other agent can |
+| **5. Later**             | Other kinds; a reversible "same as" between contexts                                                     | Not planned until a real case needs it                                                                                                                    |
 
 Between steps 2 and 4 agents see contexts under today's scope text, so the planner still asks. The stopgap is an
 approved fact on the whole target.
@@ -332,7 +345,9 @@ approved fact on the whole target.
   settles after the scope, the tree or a context changed.
 - **Contracts:** `contextStateOf` over every combination; the traversal spellings, with near misses (`/a..b`, `/v1..2`,
   a `..` in a query) accepted.
-- **Prompts:** golden tests per role; the scope block for each decision, and with nothing in scope.
+- **Prompts:** golden tests per role; the scope block for each option, and with nothing in scope.
+- **Permission:** set in chat on Claude Code and on Pi, with the open page updating; refused for every other role; a
+  target change leaves a context's own option alone.
 - **Web:** tablet width and up; live updates and reconnect.
 - **Live, on both harnesses:** a small lab with two hosts (`a.localhost`, `b.localhost`) that each reach their own
   service on the same loopback address, one SSRF behind a redirect, one encoded traversal to a backend with no address,
@@ -343,15 +358,17 @@ approved fact on the whole target.
 
 - The general execution-context model, building internal services first.
 - Relationship records, with the status always worked out from observations.
-- A target default for permission with decisions per service.
+- A target default for permission with decisions per service. The default is `report_only`; the only options are
+  `read_only`, `report_only` and `excluded`, and there is no "ask".
+- The goal agent can set the permission too.
 - Identity, then evidence, then graph, then permission.
 
 ## Decided in this design, for the operator to check
 
-1. "Ask each time" still lets agents prove that the in-scope bug reaches the service, and repeat that proof for a
-   finding.
-2. bit raises the question itself on Needs you, instead of the planner asking.
-3. A decision is made only with a button. Telling the goal agent in chat does not set it.
+1. `report_only` lets agents prove that the in-scope bug reaches the service, and repeat that proof for a finding.
+2. Nothing prompts the operator to raise a service: it shows on the graph and in the goal agent's reads.
+3. The goal agent sets an option in one call when the operator's message plainly asks for it, and the history keeps
+   their words.
 4. The triager does not check connections; the operator can withdraw a wrong one.
 5. The old `127.0.0.1:4310` row is not moved.
 6. The same private address behind two hosts stays two services.
