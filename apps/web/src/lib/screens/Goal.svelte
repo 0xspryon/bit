@@ -9,8 +9,9 @@
    * starts with the tabs; the full title is at the top of Overview.
    *
    * **The tabs carry their own signals** (H1's notes): a warning dot on Chat while the goal
-   * needs the operator — the server's one attention derivation — a dot on Planner while
-   * this process drives a round on it, and the intent count on Intents.
+   * holds something to answer, a dot on Planner while this process drives a round on it, and
+   * on Intents how many there are, then how many of them need the operator — both from the
+   * server's one attention derivation.
    *
    * Chat, Planner, Intents and Briefing mount the components the single-page goal screen
    * had, unchanged: they are redesigned in later slices, and nothing they did regresses by
@@ -29,8 +30,7 @@
   import Intent from "./Intent.svelte";
   import PlannerTab from "../components/PlannerTab.svelte";
   import RunDialog from "../components/RunDialog.svelte";
-  import { goalIsOpen } from "@bit/contracts";
-  import { attentionLine } from "../goalFormat";
+  import { needsYouParts } from "../goalFormat";
   import { GOAL_TABS, pathOf, type GoalTab } from "../place";
   import { routedInApp } from "../placeLink";
   import type { App } from "../app.svelte";
@@ -50,43 +50,14 @@
   };
 
   let running = $derived(goal?.status === "running");
-  /**
-   * The Chat tab's dot: what the goal chat is where to answer — approvals, a planner's
-   * question, a critical action. A positive waiting for triage (findings loop F4) and a
-   * side-quest waiting for you (F8b fix 1) are the Intents tab's: their count is there, in
-   * warning.
-   */
-  let attention = $derived(
-    goal?.attention.reasons.some(
-      (reason) =>
-        reason !== "triage_pending" &&
-        reason !== "reports_waiting" &&
-        reason !== "side_quests",
-    ) === true,
+  /** The Chat tab's dot: what is answered in the goal's chat. The rest is the intents'. */
+  let chatNeeds = $derived(
+    goal === undefined
+      ? ""
+      : needsYouParts(goal, ["planner_question", "critical_action"]),
   );
-  /** Positives waiting for triage and reports whose review failed (F6b-1): only you move them. */
-  let triageWaiting = $derived(
-    (goal?.triagePending ?? 0) + (goal?.reportsWaiting ?? 0),
-  );
-  let waitingTitle = $derived.by(() => {
-    const triage = goal?.triagePending ?? 0;
-    const reports = goal?.reportsWaiting ?? 0;
-    const them = triage + reports === 1 ? "it" : "them";
-    const parts = [
-      ...(triage > 0
-        ? [`${String(triage)} ${triage === 1 ? "positive" : "positives"}`]
-        : []),
-      ...(reports > 0
-        ? [`${String(reports)} ${reports === 1 ? "report" : "reports"}`]
-        : []),
-    ];
-    return reports === 0
-      ? `${String(triage)} ${triage === 1 ? "positive is" : "positives are"} waiting for triage: nothing else moves ${them}`
-      : `${parts.join(" and ")} waiting for you: nothing else moves ${them}`;
-  });
-  let sideQuestsWaiting = $derived(goal?.sideQuestsWaiting ?? 0);
-  /** An ended goal's side-quest can only be declined (F8b fix 2, RV2-N3). */
-  let goalOpen = $derived(goalIsOpen(goal?.status ?? "running"));
+  /** How many of the goal's intents need the operator, as the Intents tab's group counts. */
+  let intentsNeed = $derived(goal?.attention.intents ?? 0);
   let planning = $derived(running && app.openGoalRunningRound !== undefined);
   let intentCount = $derived(goal?.counts.intents ?? 0);
 
@@ -148,13 +119,11 @@
             }}
           >
             {LABELS[each]}
-            {#if each === "chat" && attention}
+            {#if each === "chat" && chatNeeds !== ""}
               <span
                 class="dot warning"
-                title={goal === undefined ? "" : attentionLine(goal)}
-                aria-label={goal === undefined
-                  ? "needs your attention"
-                  : attentionLine(goal).toLowerCase()}
+                title={`Needs you: ${chatNeeds}`}
+                aria-label={`needs you: ${chatNeeds}`}
               ></span>
             {:else if each === "planner" && planning}
               <span
@@ -166,28 +135,10 @@
               <span class="count" aria-label="{intentCount} intents"
                 >{intentCount}</span
               >
-              {#if sideQuestsWaiting > 0}
-                <!-- Side-quests the planner proposed (F8b fix 1): only you move them. -->
-                <span
-                  class="count waiting"
-                  title="{sideQuestsWaiting} {sideQuestsWaiting === 1
-                    ? 'side-quest is'
-                    : 'side-quests are'} waiting for you to {goalOpen
-                    ? 'approve or decline'
-                    : 'decline: the goal has ended, so nothing is run under it'}"
-                  aria-label="{sideQuestsWaiting} side-quest{sideQuestsWaiting ===
-                  1
-                    ? ''
-                    : 's'} waiting for you">{sideQuestsWaiting}</span
-                >
-              {/if}
-              {#if triageWaiting > 0}
-                <!-- Waiting for you (A9b K1b): positives only the operator can move. -->
-                <span
-                  class="count waiting"
-                  title={waitingTitle}
-                  aria-label="{triageWaiting} waiting for you"
-                  >{triageWaiting}</span
+              {#if intentsNeed > 0}
+                {@const words = `${String(intentsNeed)} ${intentsNeed === 1 ? "needs" : "need"} you`}
+                <span class="count waiting" title={words} aria-label={words}
+                  >{intentsNeed}</span
                 >
               {/if}
             {/if}
@@ -235,7 +186,7 @@
 </div>
 
 <style>
-  /* The waiting count beside the Intents tab's total, in warning (A9b K1b). */
+  /* How many need you, beside the Intents tab's total, in warning (A9b K1b). */
   .count.waiting {
     margin-left: 4px;
     color: var(--state-fg-warning);
@@ -336,7 +287,7 @@
   .panel.settings {
     padding-bottom: 0;
   }
-  /* The Planner tab is the whole body: its round list runs full height (A9 H3). */
+  /* The Planner tab is the whole body: it lays out and scrolls its own round. */
   .panel.flush {
     display: flex;
     padding: 0;

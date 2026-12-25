@@ -84,7 +84,7 @@ export const WORKER_SESSIONS_LISTED = 1_000;
  * What a goal row's `waiting` says when its goal needs the operator and no question is docked:
  * A8's one generic line. What exactly it needs is on the goal's page.
  */
-export const GOAL_ATTENTION_WORDS = "Needs your attention";
+export const GOAL_ATTENTION_WORDS = "Needs you";
 
 /** What `unionAgentSessions` needs from the four reads and from this process's registries. */
 export interface AgentSessionSources {
@@ -636,6 +636,7 @@ export const unionAgentSessions = (
       // way first — goal port G1, D1 review L2), the crumb names the goal.
       subject: `Round ${String(stage.roundNumber)} · ${stage.role === "main" ? "main agent" : stage.role === "butler" ? "butler" : `challenger ${String(stage.stage)}`}`,
       subjectId: stage.goalId,
+      roundId: stage.roundId,
       round: stage.roundNumber,
       stageRole: stage.role,
       harnessInstanceId: stage.harnessInstanceId,

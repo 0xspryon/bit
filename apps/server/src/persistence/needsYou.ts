@@ -1,0 +1,121 @@
+/**
+ * What waits on the operator, said once (round intentgroups).
+ *
+ * One row is **one thing to decide**: its kind, its goal, its intent when it is about one,
+ * the row it is about, and since when. Everything that says "Needs you" comes from these
+ * rows: a goal's count (`goalAttention`), each intent's own (`IntentView.needsYou`), Agent
+ * sessions. A list over the whole target is `StoredGoal.needsYou` of its goals.
+ *
+ * What makes a row, by the goal it is under:
+ *
+ * - on a **running or paused** goal: a proposed intent (since it was created), a planner
+ *   question, a critical action, an unfinished intent whose newest attempt's outcome is
+ *   unknown (since that attempt ended);
+ * - on a **running** goal with Plan automatically on: an Open intent its chain left to the
+ *   operator, which the loop does not start again. One whose outcome is unknown is that row
+ *   and not a second one: Run settles both;
+ * - on a goal in **any** state: a side-quest still proposed, a positive whose triage is
+ *   pending, a report whose review failed. The server takes the decision on those after the
+ *   goal has ended too (a side-quest's is Decline alone).
+ *
+ * A triage still running — a first check, or a Re-triage of a pending one — and a report
+ * still under review are bit's, and make no row.
+ */
+import { NeedsYouKind } from "@bit/contracts";
+import { Schema } from "effect";
+
+import { CHAIN_LEFT_OPEN_KINDS, LEAVE_KINDS } from "./goalLoopStore";
+import { INTENT_WORKER_PARKED_SQL } from "./parked";
+
+/** One thing the operator has to decide, as the store reads it. */
+export const StoredNeedsYou = Schema.Struct({
+  kind: NeedsYouKind,
+  /** The question, the action, the triage, the report, or the intent itself. */
+  subjectId: Schema.String,
+  /** Null for a planner question and a critical action: the goal's chat settles those. */
+  intentId: Schema.NullOr(Schema.String),
+  since: Schema.Finite,
+});
+export type StoredNeedsYou = typeof StoredNeedsYou.Type;
+
+const quoted = (words: readonly string[]): string =>
+  words.map((word) => `'${word}'`).join(", ");
+
+const NEWEST_ATTEMPT = `(SELECT latest.id FROM attempts AS latest
+    WHERE latest.intent_id = intents.id
+    ORDER BY latest.started_at DESC, latest.id DESC LIMIT 1)`;
+
+const OUTCOME_UNKNOWN = `intents.status IN ('open', 'claimed')
+    AND NOT ${INTENT_WORKER_PARKED_SQL}
+    AND EXISTS (SELECT 1 FROM attempts AS newest
+      WHERE newest.id = ${NEWEST_ATTEMPT} AND newest.status = 'uncertain')`;
+
+/**
+ * A goal's rows as a JSON array, for a `SELECT` list: `goal` is the outer statement's own
+ * column holding the goal's id. A constant of this code, never a value.
+ */
+export const needsYouSql = (goal: string): string => `(
+  SELECT json_group_array(json_object('kind', kind, 'subjectId', subject_id,
+           'intentId', intent_id, 'since', since))
+  FROM (
+    SELECT CASE WHEN json_extract(intents.promotion, '$.approvalBy') = 'side_quest'
+             THEN 'side_quest' ELSE 'approval' END AS kind,
+           intents.id AS subject_id, intents.id AS intent_id,
+           intents.created_at AS since
+      FROM intents INNER JOIN goals AS g ON g.id = intents.goal_id
+     WHERE intents.goal_id = ${goal} AND intents.status = 'proposed'
+       AND (g.status IN ('running', 'paused')
+            OR json_extract(intents.promotion, '$.approvalBy') = 'side_quest')
+    UNION ALL
+    SELECT 'triage_pending', observation_triage.id, intents.id,
+           observation_triage.updated_at
+      FROM observation_triage
+      INNER JOIN intents ON intents.id = observation_triage.intent_id
+     WHERE intents.goal_id = ${goal} AND observation_triage.status = 'pending'
+       AND NOT EXISTS (SELECT 1 FROM triage_runs
+         WHERE triage_runs.triage_id = observation_triage.id
+           AND triage_runs.ended_at IS NULL)
+    UNION ALL
+    SELECT 'report_waiting', report_submissions.id, report_submissions.intent_id,
+           report_submissions.updated_at
+      FROM report_submissions
+     WHERE report_submissions.goal_id = ${goal}
+       AND report_submissions.state = 'review_failed'
+    UNION ALL
+    SELECT 'outcome_unknown', intents.id, intents.id,
+           (SELECT COALESCE(attempts.ended_at, attempts.started_at) FROM attempts
+             WHERE attempts.id = ${NEWEST_ATTEMPT})
+      FROM intents INNER JOIN goals AS g ON g.id = intents.goal_id
+     WHERE intents.goal_id = ${goal} AND g.status IN ('running', 'paused')
+       AND ${OUTCOME_UNKNOWN}
+    UNION ALL
+    SELECT 'paused_for_you', intents.id, intents.id, events.recorded_at
+      FROM intents INNER JOIN goals AS g ON g.id = intents.goal_id
+      INNER JOIN events ON events.sequence = (
+        SELECT leave.sequence FROM events AS leave
+         WHERE leave.subject_id = intents.id AND leave.kind IN (${quoted(LEAVE_KINDS)})
+         ORDER BY leave.sequence DESC LIMIT 1)
+     WHERE intents.goal_id = ${goal} AND intents.status = 'open'
+       AND g.status = 'running'
+       AND json_extract(g.settings, '$.planAutomatically') = 1
+       AND events.kind IN (${quoted(CHAIN_LEFT_OPEN_KINDS)})
+       AND NOT (${OUTCOME_UNKNOWN})
+    UNION ALL
+    SELECT 'planner_question', planner_questions.id, NULL, planner_questions.asked_at
+      FROM planner_questions INNER JOIN goals AS g ON g.id = planner_questions.goal_id
+     WHERE planner_questions.goal_id = ${goal} AND planner_questions.state = 'open'
+       AND g.status IN ('running', 'paused')
+    UNION ALL
+    SELECT 'critical_action', goal_critical_actions.id, NULL,
+           goal_critical_actions.requested_at
+      FROM goal_critical_actions
+      INNER JOIN goals AS g ON g.id = goal_critical_actions.goal_id
+     WHERE goal_critical_actions.goal_id = ${goal}
+       AND goal_critical_actions.state = 'pending'
+       AND g.status IN ('running', 'paused')
+  ))`;
+
+/** The column {@link needsYouSql} answers. */
+export const NeedsYouColumn = Schema.fromJsonString(
+  Schema.Array(StoredNeedsYou),
+);

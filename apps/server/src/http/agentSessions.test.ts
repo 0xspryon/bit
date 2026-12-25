@@ -117,7 +117,7 @@ describe("a goal conversation", () => {
     ).rows;
     const byId = Object.fromEntries(rows.map((row) => [row.subjectId, row]));
     expect(byId["g-quiet"]?.waiting).toBeNull();
-    expect(byId["g-needs"]?.waiting).toBe("Needs your attention");
+    expect(byId["g-needs"]?.waiting).toBe("Needs you");
   });
 
   test("a live goal conversation has no outcome and nothing to carry on", () => {
@@ -1147,6 +1147,7 @@ describe("each round's stage sessions (slice 6c §7, goal port D1)", () => {
         ],
       }),
     ).rows;
+    expect(rows[0]?.roundId).toBe("rnd_1");
     expect(
       rows.map((row) => [
         row.key,

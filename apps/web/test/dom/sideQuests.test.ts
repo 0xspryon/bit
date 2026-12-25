@@ -14,11 +14,10 @@ import {
 } from "@bit/contracts";
 
 import { App } from "../../src/lib/app.svelte";
-import { attentionLine } from "../../src/lib/goalFormat";
 import { promotedChip } from "../../src/lib/plannerView.svelte";
 import Target from "../../src/lib/screens/Target.svelte";
 import { FakeCountdown } from "../fakeCountdown";
-import { FakeServer, goalView, intentView, ok } from "../fakeServer";
+import { FakeServer, goalNeeds, goalView, intentView, ok } from "../fakeServer";
 import { click, mountInto, press, settle, type Mounted } from "./dom";
 
 let mounted: Mounted[] = [];
@@ -64,6 +63,7 @@ const openIntents = async (
   app.openTarget("acme-corp");
   await settle();
   app.openGoal("goal_1", "intents");
+  app.intentsFinishedOpen = true;
   await settle();
   mounted.push(mountInto(Target, { app }));
   await settle();
@@ -219,16 +219,7 @@ describe("after the operator's answer", () => {
   });
 });
 
-describe("Needs your attention (F8b fix 1, RV-M2)", () => {
-  test("the attention line names the side-quests waiting for you, not a proposed count", () => {
-    expect(
-      attentionLine({ openPlannerQuestions: 0, sideQuestsWaiting: 1 }),
-    ).toBe("Needs your attention · 1 side-quest waiting for you");
-    expect(
-      attentionLine({ openPlannerQuestions: 1, sideQuestsWaiting: 2 }),
-    ).toBe("Needs your attention · 1 question · 2 side-quests waiting for you");
-  });
-
+describe("Needs you (F8b fix 1, RV-M2)", () => {
   /** The Goals list with one goal, as the server sends it; the text of that goal's row. */
   const goalsListRow = async (goal: GoalView): Promise<string> => {
     const fake = new FakeServer();
@@ -250,8 +241,7 @@ describe("Needs your attention (F8b fix 1, RV-M2)", () => {
     return text(row ?? null);
   };
   const waiting = {
-    attention: { needed: true, reasons: ["side_quests" as const] },
-    sideQuestsWaiting: 1,
+    attention: goalNeeds({ side_quest: 1 }, 1),
   };
 
   test("a running goal's row says a side-quest is waiting for you", async () => {
@@ -259,7 +249,7 @@ describe("Needs your attention (F8b fix 1, RV-M2)", () => {
       await goalsListRow(
         goalView({ goalId: "g_run", status: "running", ...waiting }),
       ),
-    ).toContain("Needs your attention · 1 side-quest waiting for you");
+    ).toContain("Needs you · 1: 1 side-quest to approve or decline");
   });
 
   test("a paused goal's row says so too", async () => {
@@ -267,7 +257,7 @@ describe("Needs your attention (F8b fix 1, RV-M2)", () => {
       await goalsListRow(
         goalView({ goalId: "g_pause", status: "paused", ...waiting }),
       ),
-    ).toContain("Needs your attention · 1 side-quest waiting for you");
+    ).toContain("Needs you · 1: 1 side-quest to approve or decline");
   });
 
   test("the Goals list counts a declined proposal as declined, apart from a rejected intent (fix 2, RV2-N3)", async () => {
@@ -286,24 +276,8 @@ describe("Needs your attention (F8b fix 1, RV-M2)", () => {
         goalView({ goalId: `g_${status}`, status, ...waiting }),
       );
       expect(row).toContain(status === "ended" ? "Ended" : "Met");
-      expect(row).toContain(
-        "Needs your attention · 1 side-quest waiting for you to decline",
-      );
+      expect(row).toContain("Needs you · 1: 1 side-quest to decline");
     }
-    expect(
-      attentionLine({
-        openPlannerQuestions: 0,
-        sideQuestsWaiting: 2,
-        status: "completed_not_met",
-      }),
-    ).toBe("Needs your attention · 2 side-quests waiting for you to decline");
-    expect(
-      attentionLine({
-        openPlannerQuestions: 0,
-        sideQuestsWaiting: 1,
-        status: "paused",
-      }),
-    ).toBe("Needs your attention · 1 side-quest waiting for you");
   });
 
   /** The goal's tab strip, the goal at `status` with one side-quest waiting. */
@@ -312,8 +286,7 @@ describe("Needs your attention (F8b fix 1, RV-M2)", () => {
     const goal = goalView({
       goalId: "goal_1",
       status,
-      attention: { needed: true, reasons: ["side_quests"] },
-      sideQuestsWaiting: 1,
+      attention: goalNeeds({ side_quest: 1 }, 1),
       counts: { intents: 1, attempts: 0, observations: 0 },
     });
     fake.onGoals = () => ok({ goals: [goal] });
@@ -325,6 +298,7 @@ describe("Needs your attention (F8b fix 1, RV-M2)", () => {
     app.openTarget("acme-corp");
     await settle();
     app.openGoal("goal_1", "intents");
+    app.intentsFinishedOpen = true;
     await settle();
     mounted.push(mountInto(Target, { app }));
     await settle();
@@ -335,22 +309,8 @@ describe("Needs your attention (F8b fix 1, RV-M2)", () => {
   test("on the goal, the Intents tab counts the side-quests waiting; the Chat tab has no dot for them", async () => {
     const intentsTab = await goalTabs("running");
     const count = intentsTab?.querySelector(".count.waiting");
-    expect(count?.getAttribute("aria-label")).toBe(
-      "1 side-quest waiting for you",
-    );
-    expect(count?.getAttribute("title")).toBe(
-      "1 side-quest is waiting for you to approve or decline",
-    );
+    expect(count?.getAttribute("aria-label")).toBe("1 needs you");
     expect(document.querySelector("#goal-tab-chat .dot")).toBeNull();
-  });
-
-  test("an ended goal's Intents tab count offers only decline (fix 2, RV2-N3)", async () => {
-    const count = (await goalTabs("completed_met"))?.querySelector(
-      ".count.waiting",
-    );
-    expect(count?.getAttribute("title")).toBe(
-      "1 side-quest is waiting for you to decline: the goal has ended, so nothing is run under it",
-    );
   });
 });
 

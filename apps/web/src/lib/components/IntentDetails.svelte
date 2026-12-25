@@ -113,7 +113,10 @@
        markers before and after a worker reported them, and what it builds on. -->
   <IntentKindBlock
     {intent}
-    onopen={(intentId) => (app.intentExpanded = intentId)}
+    onopen={(intentId) => {
+      // It may be on another page, in Finished, or under the filter: its row is brought up.
+      app.showIntent(intentId);
+    }}
   />
   <IntentWaiting {app} {intent} />
 

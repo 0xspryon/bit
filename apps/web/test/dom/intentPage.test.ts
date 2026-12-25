@@ -460,6 +460,8 @@ describe("what can be done, per status", () => {
         ...(goal === undefined ? {} : { status: goal }),
       };
       const { app } = await showAt(TAB, over);
+      app.intentsFinishedOpen = true;
+      await settle();
       const menu = "tr[data-intent=int_a] .row-menu";
       const offered: string[] = [];
       if (has(menu)) {

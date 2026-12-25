@@ -18,7 +18,7 @@
  * with a receipt (`UNIQUE (caller_scope, operation_id)`), and settled once — by the
  * operator's answer, a dismissal, the session ending, the attempt no longer running, or the
  * startup sweep. **A pending row is a fact the operator has to see**: it counts toward the
- * goal's Needs your attention (`store.ts`, `goalAttention`).
+ * goal's Needs you (`needsYou.ts`).
  *
  * **One claim per action** (fix 2, migration `0012`). An answer that does harness work —
  * Approve once delivers, Stop worker stops — first claims the pending row

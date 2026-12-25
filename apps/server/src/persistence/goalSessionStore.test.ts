@@ -283,7 +283,9 @@ describe("critical actions and goal-agent messages (slice 6a)", () => {
     expect(outcome.first.replayed).toBe(false);
     expect(outcome.retried.replayed).toBe(true);
     expect(outcome.retried.action.actionId).toBe("cra_1");
-    expect(outcome.attention?.reasons).toContain("critical_actions");
+    expect(outcome.attention?.reasons).toEqual([
+      { kind: "critical_action", count: 1 },
+    ]);
     expect(outcome.settled?.state).toBe("read_only");
     expect(outcome.settledTwice).toBeUndefined();
     expect(

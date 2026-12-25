@@ -43,7 +43,12 @@
     IconTheme,
     IconWarning,
   } from "../icons";
-  import { attentionLine, goalStatusLabel, goalTitle } from "../goalFormat";
+  import {
+    goalStatusLabel,
+    goalTitle,
+    needsYouLine,
+    needsYouParts,
+  } from "../goalFormat";
   import { navGlyphs } from "../navGlyphs";
   import { crumbMeter } from "../crumbMeter";
   import { modelNameIn, modelWithOptions } from "../modelNames";
@@ -66,7 +71,6 @@
   let targetQuery = $state("");
   let sectionOpen = $state(false);
   let sectionQuery = $state("");
-  let goalOpen = $state(false);
   let goalQuery = $state("");
   let sessionQuery = $state("");
 
@@ -229,7 +233,7 @@
   }
   /** Switches goal and lands on the same tab of the one picked (H1d). */
   function pickGoal(goalId: string) {
-    goalOpen = false;
+    app.goalPickerOpen = false;
     if (attemptShown || intentShown) {
       // From an attempt's page or an intent's, to the goal's intents: the tab it is listed on.
       if (goalId === app.openGoalId) app.showAllIntents();
@@ -679,7 +683,9 @@
           placeholder="Find goal…"
           title={goalName}
           width={560}
-          bind:open={goalOpen}
+          bind:open={
+            () => app.goalPickerOpen, (open) => app.setGoalPicker(open)
+          }
           bind:query={goalQuery}
           onenter={() => {
             const first = goalRows[0];
@@ -708,9 +714,9 @@
                   {goalTitle(row)}
                 </span>
                 {#if row.attention.needed}
-                  <span class="goal-state attention">
+                  <span class="goal-state attention" title={needsYouParts(row)}>
                     <IconWarning width="10" height="10" />
-                    {attentionLine(row)}
+                    {needsYouLine(row)}
                   </span>
                 {:else}
                   <span
@@ -739,7 +745,7 @@
             <button
               class="foot-item all-goals"
               onclick={() => {
-                goalOpen = false;
+                app.goalPickerOpen = false;
                 app.toSection("goals");
               }}
             >

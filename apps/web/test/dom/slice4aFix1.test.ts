@@ -174,7 +174,7 @@ describe("the Planner tab after fix 1", () => {
     click(byLabel("Stop round 2"));
     await settle();
     await settle();
-    expect(focused().startsWith("<h3")).toBe(true);
+    expect(document.activeElement?.closest("h3")).not.toBeNull();
     expect(text(document.activeElement)).toContain("Round 2");
   });
 
@@ -259,6 +259,8 @@ describe("Approve and Reopen on the Intents tab (M1, L8)", () => {
     app.openTarget("acme-corp");
     await settle();
     app.openGoal("goal_1", "intents");
+    // Finished is folded until it is opened (round intentgroups).
+    app.intentsFinishedOpen = true;
     await settle();
     mounted.push(mountInto(Target, { app }));
     await settle();
@@ -279,12 +281,19 @@ describe("Approve and Reopen on the Intents tab (M1, L8)", () => {
     await settle();
   };
 
-  test("Approve from the row's menu moves it and keeps focus on that row's menu (slice 5a)", async () => {
+  test("Approve on the row settles it and puts focus on that row's menu (slice 5a)", async () => {
     const question = "Does a second cart reuse SAVE10?";
     const { fake } = await openIntents(
-      intentView({ intentId: "int_1", question, status: "proposed" }),
+      intentView({
+        intentId: "int_1",
+        question,
+        status: "proposed",
+        needsYou: [{ kind: "approval", subjectId: "int_1", since: AT }],
+      }),
     );
-    await pick("Approve");
+    click(byLabel(`Approve: ${question}`));
+    await settle();
+    await settle();
     expect(fake.calls.some((each) => each.method === "approveIntent")).toBe(
       true,
     );
@@ -513,7 +522,7 @@ describe("fix round 2 on the Planner tab", () => {
     ]);
   });
 
-  test("Plan next puts focus on the new round's entry, never the page (L-a)", async () => {
+  test("Plan next opens the new round, with focus on its heading, never the page (L-a)", async () => {
     const fake = new FakeServer();
     const goal = goalView({ goalId: "goal_1", status: "running" });
     let planned = false;
@@ -556,6 +565,7 @@ describe("fix round 2 on the Planner tab", () => {
     await settle();
     expect(focused().startsWith("<button")).toBe(true);
     expect(text(document.activeElement)).toContain("Round 2");
-    expect(document.activeElement?.getAttribute("aria-current")).toBe("true");
+    expect(document.activeElement?.closest("h3")).not.toBeNull();
+    expect(app.openRoundId).toBe("rnd_new");
   });
 });

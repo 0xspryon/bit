@@ -38,6 +38,7 @@ import {
   MarkerResultValue,
 } from "./intentKind";
 
+import { NeedsYouKind } from "./goal";
 import { ModelPill } from "./goalSettings";
 import { ModelOptionSelection } from "./modelOption";
 import { ObservationAssetLink, ObservationOutcome } from "./observation";
@@ -940,13 +941,20 @@ export const IntentView = Schema.Struct({
    */
   runsNext: Schema.optionalKey(Schema.Int),
   /**
-   * An Open intent Plan automatically leaves to the operator (goal port G1, D1 review L3):
-   * its chain stopped or paused it — the operator stopped its worker, or its start — so the
-   * loop does not start it again; Run this intent does. Only while the goal runs with Plan
-   * automatically on, where the other Open intents start by themselves. Absent otherwise,
-   * and only the goal's intent list carries it.
+   * What of it waits on the operator, longest wait first (round intentgroups): the rows its
+   * goal's {@link GoalAttention} is counted from, so the two never disagree. `subjectId` is
+   * the triage's or the report's id, and the intent's own for the other kinds. Absent when
+   * nothing of it does.
    */
-  pausedForYou: Schema.optionalKey(Schema.Literal(true)),
+  needsYou: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        kind: NeedsYouKind,
+        subjectId: Schema.String,
+        since: EpochMillis,
+      }),
+    ),
+  ),
   /**
    * An Open intent a pause held, whose held attempt ran on a pick the operator made by hand
    * (bug-forge E, C4 review 2 N3): the same chain worker resuming that attempt runs on the

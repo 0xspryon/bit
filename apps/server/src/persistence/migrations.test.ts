@@ -1377,7 +1377,7 @@ describe("0009: the planner channels (goal-loop's 0008, renumbered)", () => {
         };
       }).pipe(Effect.scoped, Effect.provide(ObservationStore.layer(path))),
     );
-    expect(read.goalBefore?.openPlannerQuestions).toBe(0);
+    expect(read.goalBefore?.attention.count).toBe(0);
     expect(read.sent).toMatchObject({
       number: 1,
       state: "waiting",
@@ -1386,7 +1386,9 @@ describe("0009: the planner channels (goal-loop's 0008, renumbered)", () => {
     // A round from before `0009` took no notes, and one sent now is not its.
     expect(read.roundNotes).toEqual([]);
     expect(read.asked).toMatchObject({ number: 1, askedThisRound: 1 });
-    expect(read.goalAfter?.openPlannerQuestions).toBe(1);
+    expect(read.goalAfter?.attention.reasons).toEqual([
+      { kind: "planner_question", count: 1 },
+    ]);
     expect(read.notes.map((note) => note.state)).toEqual(["waiting"]);
   });
 });

@@ -25,12 +25,14 @@ const text = (root: ParentNode | null = document.body): string =>
   (root?.textContent ?? "").replace(/\s+/g, " ").trim();
 
 /** `count` open intents, numbered from 1, and any extra ones after them. */
+/** Finished ones, newest ending first: the group that has pages (round intentgroups). */
 const many = (count: number, extra: readonly IntentView[] = []) => [
   ...Array.from({ length: count }, (_, index) =>
     intentView({
       intentId: `i-${String(index + 1)}`,
       question: `Question number ${String(index + 1)}?`,
-      createdAt: AT + index,
+      status: "completed_positive",
+      completedAt: AT - index,
     }),
   ),
   ...extra,
@@ -54,6 +56,7 @@ const openIntents = async (
   app.openTarget("acme-corp");
   await settle();
   app.openGoal("goal_1", "intents");
+  app.intentsFinishedOpen = true;
   await settle();
   mounted.push(mountInto(Target, { app }));
   await settle();
@@ -81,7 +84,7 @@ const pick = async (triggerClass: string, label: string): Promise<void> => {
   await settle();
 };
 
-describe("the Intents table's pages (A9 H4's footer)", () => {
+describe("the pages of Finished (A9 H4's footer)", () => {
   test("25 rows a page, the range said, Next and a page number move it", async () => {
     await openIntents(many(30));
     expect(rows()).toHaveLength(25);
@@ -197,9 +200,10 @@ describe("the status filter is the design's dropdown (A9 H4)", () => {
     expect(text(document.querySelector(".status-filter"))).toBe(
       "Status: Rejected",
     );
-    expect(range()).toBe("1–1 of 1");
     await pick("status-filter", "All statuses");
-    expect(rows()).toHaveLength(25);
+    expect(range()).toBe("1–25 of 31");
+    // A proposal and a claimed one stand above them, on no page.
+    expect(rows()).toHaveLength(2 + 25);
   });
 
   test("search narrows the rows by question and starts at page 1", async () => {
@@ -215,7 +219,7 @@ describe("the status filter is the design's dropdown (A9 H4)", () => {
     await settle();
     // "number 2", "number 20"…"number 29".
     expect(rows()).toHaveLength(11);
-    expect(range()).toBe("1–11 of 11");
+    expect(text(document.querySelector(".matches"))).toBe("11 of 30 intents");
   });
 });
 
@@ -296,6 +300,7 @@ describe("a row's dimension reads as its words (bug-forge C1 fix 1, L5)", () => 
     app.openTarget("acme-corp");
     await settle();
     app.openGoal("goal_1", "intents");
+    app.intentsFinishedOpen = true;
     await settle();
     mounted.push(mountInto(Target, { app }));
     await settle();
@@ -355,6 +360,7 @@ describe("a question's node is shown with it (fun, R1-L7)", () => {
     app.openTarget("acme-corp");
     await settle();
     app.openGoal("goal_1", "intents");
+    app.intentsFinishedOpen = true;
     await settle();
     mounted.push(mountInto(Target, { app }));
     await settle();

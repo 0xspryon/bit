@@ -196,10 +196,11 @@ export const AgentSessionView = Schema.Struct({
   goalId: Schema.optionalKey(Schema.String),
   intentId: Schema.optionalKey(Schema.String),
   /**
-   * For a planner stage session (slice 6c §7, goal port D1): its round's number within its
-   * goal, and whether it is the round's main agent, a challenger or its butler. Absent on
+   * For a planner stage session (slice 6c §7, goal port D1): its round, that round's number
+   * within its goal, and whether it is the round's main agent, a challenger or its butler. Absent on
    * every other row.
    */
+  roundId: Schema.optionalKey(Schema.String),
   round: Schema.optionalKey(Schema.Int),
   stageRole: Schema.optionalKey(
     Schema.Literals(["main", "challenger", "butler"]),

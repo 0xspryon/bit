@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { Effect, Layer } from "effect";
 import { SqlClient } from "effect/sql";
 
-import { capacityWaits, pausedForOperator } from "../http/intentViews";
+import { capacityWaits } from "../http/intentViews";
 import { multiCaseInput, openStartedGoal } from "./fixtures";
 import { sqliteLayer } from "./sql";
 import { ObservationStore } from "./store";
@@ -189,7 +189,6 @@ describe("an Open intent held only by a cap (goal port D1, W1 review N2)", () =>
         const current = yield* store.goalSettings("g");
         yield* sql`UPDATE intents SET status = 'claimed' WHERE id = 'i-1'`;
         const off = yield* capacityWaits(store, TARGET, "g");
-        const pausedOff = yield* pausedForOperator(store, "g");
         yield* sql`UPDATE intents SET status = 'open' WHERE id = 'i-1'`;
         yield* store.saveGoalSettings(
           "g",
@@ -197,7 +196,6 @@ describe("an Open intent held only by a cap (goal port D1, W1 review N2)", () =>
           current.version,
         );
         const idle = yield* capacityWaits(store, TARGET, "g");
-        const pausedOn = yield* pausedForOperator(store, "g");
         yield* sql`UPDATE intents SET status = 'claimed' WHERE id = 'i-1'`;
         const goalFull = yield* capacityWaits(store, TARGET, "g");
         // The goal has room for two; another goal's run fills the target's one place.
@@ -213,25 +211,16 @@ describe("an Open intent held only by a cap (goal port D1, W1 review N2)", () =>
         const targetFull = yield* capacityWaits(store, TARGET, "g");
         yield* sql`UPDATE goals SET status = 'paused' WHERE id = 'g'`;
         const paused = yield* capacityWaits(store, TARGET, "g");
-        const pausedGoal = yield* pausedForOperator(store, "g");
         return {
           off,
           idle,
           goalFull,
           targetFull,
           paused,
-          pausedOff,
-          pausedOn,
-          pausedGoal,
         };
       }),
     );
     expect([...read.off]).toEqual([]);
-    // The intent its chain left open is the operator's to run (goal port G1, D1 review L3):
-    // marked only while the goal runs with Plan automatically on.
-    expect([...read.pausedOff]).toEqual([]);
-    expect([...read.pausedOn]).toEqual(["i-3"]);
-    expect([...read.pausedGoal]).toEqual([]);
     expect([...read.idle]).toEqual([]);
     expect([...read.goalFull]).toEqual([["i-2", "goal_at_capacity"]]);
     expect([...read.targetFull]).toEqual([

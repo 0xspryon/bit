@@ -1009,6 +1009,30 @@ describe("the open goal-agent session on the Chat tab (slice 6a)", () => {
     });
   });
 
+  test("the Planner tab's open round is in its address, and only there (round plannerdrop)", () => {
+    const path = "/t/acme/goals/goal_1/planner?round=rnd_9";
+    expect(parsePath(path)).toEqual({
+      kind: "goal",
+      targetId: "acme",
+      goalId: "goal_1",
+      tab: "planner",
+      round: "rnd_9",
+    });
+    expect(pathOf(parsePath(path))).toBe(path);
+    expect(parsePath("/t/acme/goals/goal_1/intents?round=rnd_9")).toEqual({
+      kind: "goal",
+      targetId: "acme",
+      goalId: "goal_1",
+      tab: "intents",
+    });
+    expect(
+      historyWrite(
+        { pathname: "/t/acme/goals/goal_1/planner", search: "?round=rnd_9" },
+        "/t/acme/goals/goal_1/planner?round=rnd_8",
+      ),
+    ).toBe("replace");
+  });
+
   test("switching sessions replaces the entry rather than adding one", () => {
     expect(
       historyWrite(

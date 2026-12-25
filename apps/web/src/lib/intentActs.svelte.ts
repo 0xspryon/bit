@@ -208,3 +208,89 @@ export const focusAfterStop = (
     });
   });
 };
+
+/** What a row can be asked to do: an intent's own action, or the way on for a check. */
+export type RowActionId = IntentAction | "retriage" | "rerun";
+
+/** A decision button on a row of the Intents table (round intentgroups). */
+export interface RowButton {
+  readonly id: RowActionId;
+  readonly label: string;
+  /** The claim or the report it acts on; absent for the intent itself. */
+  readonly subjectId?: string;
+  /** Its call is with the server, or what it started is not on the page yet. */
+  readonly busy: boolean;
+  /** Another call of its kind is with the server. */
+  readonly disabled: boolean;
+}
+
+/**
+ * The buttons of what the intent waits on the operator for: both answers to a proposal, the
+ * main action of anything else. Of several, the longest wait that has a button.
+ */
+export const intentButtons = (
+  app: App,
+  intent: IntentView,
+  acts: readonly IntentAct[],
+): readonly RowButton[] => {
+  const own = (...ids: readonly IntentAction[]): readonly RowButton[] =>
+    acts
+      .filter((act) => ids.includes(act.id) && act.disabled !== true)
+      .map(({ id, label }) => ({
+        id,
+        label,
+        busy: id === "approve" && app.intentMovingId === intent.intentId,
+        disabled: app.intentMovingId !== "",
+      }));
+  for (const need of intent.needsYou ?? []) {
+    const buttons = ((): readonly RowButton[] => {
+      switch (need.kind) {
+        case "approval":
+        case "side_quest":
+          return own("approve", "reject");
+        case "outcome_unknown":
+        case "paused_for_you":
+          return own("run", "resume");
+        case "triage_pending": {
+          const triage = (intent.triagePending ?? []).find(
+            (each) => each.triageId === need.subjectId,
+          );
+          if (triage === undefined) return [];
+          return [
+            {
+              id: "retriage",
+              label: "Re-triage",
+              subjectId: need.subjectId,
+              busy:
+                app.triage.busy === need.subjectId ||
+                app.triage.checking(triage),
+              disabled: app.triage.busy !== "",
+            },
+          ];
+        }
+        case "report_waiting": {
+          const report = (intent.reportsWaiting ?? []).find(
+            (each) => each.reportId === need.subjectId,
+          );
+          if (report === undefined) return [];
+          return [
+            {
+              id: "rerun",
+              label:
+                report.stage === "triage" ? "Re-run triage" : "Re-run review",
+              subjectId: need.subjectId,
+              busy: app.reports.busy === need.subjectId,
+              disabled: app.reports.busy !== "",
+            },
+          ];
+        }
+        // The goal's chat asks these.
+        case "planner_question":
+        case "critical_action":
+          return [];
+      }
+    })();
+    if (buttons.length > 0) return buttons;
+  }
+  return [];
+};

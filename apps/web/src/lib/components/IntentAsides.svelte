@@ -2,7 +2,8 @@
   /**
    * What an intent's status leaves out, under it in the table's row (A9b K1–K4): what its
    * parked worker waits for, how strong its result is, what waits for you or for bit. On the
-   * intent's own page (`page`, A20) the same words follow the status in one line.
+   * intent's own page (`page`, A20) the same words follow the status in one line; the table
+   * says a place in line, who runs it and when it ended itself.
    */
   import type { IntentView } from "@bit/contracts";
 
@@ -10,17 +11,35 @@
   import {
     hasUnknownOutcome,
     intentKindAside,
+    reasonLabel,
     parkedRowWords,
     startedAutomatically,
   } from "../goalFormat";
+  import { finishedAt, intentGroupOf } from "../intentGroups";
   import { placeWords } from "../intentText";
-  import { reportRowWords, reviewFailedRowWords } from "../reportsText";
+  import { reportRowWords } from "../reportsText";
+  import IntentNeeds from "./IntentNeeds.svelte";
+  import IntentRunning from "./IntentRunning.svelte";
+  import When from "./When.svelte";
 
   let {
     app,
     intent,
     page = false,
   }: { app: App; intent: IntentView; page?: boolean } = $props();
+
+  const waits = (kind: "outcome_unknown" | "triage_pending"): boolean =>
+    (intent.needsYou ?? []).some((need) => need.kind === kind);
+  /** A finished one in the table: why, or by whom, before when. */
+  let ended = $derived(!page && intentGroupOf(intent) === "finished");
+  let endedWhy = $derived(
+    intent.status === "rejected"
+      ? "by you"
+      : intent.status === "completed_inconclusive" &&
+          intentKindAside(intent) === undefined
+        ? reasonLabel(intent.inconclusiveReason)
+        : undefined,
+  );
 
   /** Whether startup recovery reconciled this intent's newest attempt (M1). */
   let reconciled = $derived.by(() => {
@@ -48,34 +67,21 @@
       >{intentKindAside(intent)}</span
     >
   {/if}
-  {#if hasUnknownOutcome(intent)}
-    <!-- Its newest attempt's outcome is unknown (bug-forge C1 fix 1, M1):
-       an open intent that is not simply open. -->
+  {#if (intent.needsYou ?? []).length > 0}
+    <!-- What waits for you, and since when (round intentgroups). -->
+    <IntentNeeds {intent} led={!page} />
+  {/if}
+  {#if hasUnknownOutcome(intent) && !waits("outcome_unknown")}
+    <!-- Its newest attempt's outcome is unknown (bug-forge C1 fix 1, M1): said on an ended
+       goal too, where nobody is asked to run it again. -->
     <span class="aside warn">outcome unknown · last attempt</span>
   {:else if reconciled}
     <span class="aside">reconciled after a restart</span>
   {/if}
-  {#if (intent.triagePending ?? []).some((claim) => claim.status === "pending")}
-    <!-- A positive of it could not be checked (findings loop F4, A9b K1b):
-       it waits for you, and nothing else moves it. -->
-    <span class="aside warn" data-triage-pending
-      >triage pending · waiting for you</span
-    >
-  {:else if (intent.triagePending ?? []).length > 0}
+  {#if (intent.triagePending ?? []).length > 0 && !waits("triage_pending")}
     <span class="aside">waiting for the triager</span>
   {/if}
-  {#if (intent.reportsWaiting ?? []).length > 0}
-    <!-- A report of it whose review failed (findings loop F6b-1, A9b K3c): it
-       waits for your Re-run, Accept or Return. -->
-    {@const failed = (intent.reportsWaiting ?? [])[0]}
-    <span class="aside warn" data-report-waiting
-      >{failed?.stage === "triage"
-        ? "triage failed"
-        : "review failed"}{failed === undefined
-        ? ""
-        : ` · ${reviewFailedRowWords(failed)}`} · waiting for you</span
-    >
-  {:else if reportRowWords( intent.reports, intent.attemptList.some((attempt) => attempt.status === "running") ) !== undefined}
+  {#if (intent.reportsWaiting ?? []).length === 0 && reportRowWords( intent.reports, intent.attemptList.some((attempt) => attempt.status === "running") ) !== undefined}
     <!-- Where its newest report stands (findings loop F6b-2, A9b K3, K3b): a
        quiet state, nothing asked of anyone. -->
     <span class="aside" data-report-state
@@ -85,24 +91,29 @@
       )}</span
     >
   {/if}
+  {#if !page}<IntentRunning {intent} />{/if}
   {#if intent.status === "claimed" && startedAutomatically(intent)}
     <span class="aside">started automatically</span>
   {/if}
-  {#if intent.status === "open" && intent.runsNext !== undefined}
+  {#if page && intent.status === "open" && intent.runsNext !== undefined}
     <!-- Its place in the order the loop starts them (round intentorder), from the server. -->
     <span class="aside" data-place={intent.runsNext}
       >{placeWords(intent.runsNext)}</span
     >
   {/if}
-  {#if intent.status === "open" && intent.waiting !== undefined}
+  {#if intent.status === "open" && intent.waiting !== undefined && (intent.needsYou ?? []).length === 0}
     <span class="aside">
       waiting: {intent.waiting === "target_at_capacity"
         ? "target at capacity"
         : "goal at capacity"}
     </span>
   {/if}
-  {#if intent.status === "open" && intent.pausedForYou === true}
-    <span class="aside">paused — Run this intent to start it</span>
+  {#if ended}
+    <span class="aside" data-ended
+      >{endedWhy === undefined ? "" : `${endedWhy} · `}<When
+        at={finishedAt(intent)}
+      /></span
+    >
   {/if}
 </div>
 

@@ -233,36 +233,59 @@ export const IntentStatusCounts = Schema.Struct({
 export type IntentStatusCounts = typeof IntentStatusCounts.Type;
 
 /**
- * Whether a goal waits on the operator, and why. **Derived by the server in one function**
- * (`goalAttention` in the store), and read by the Goals list, the goal header, the Chat
- * tab's dot and Agent sessions' Needs you. Never derived again in a browser.
+ * What can wait on the operator (round intentgroups), each one thing to decide:
+ *
+ * - `approval` — a proposed intent: Approve or Decline;
+ * - `side_quest` — a side-quest still proposed (findings loop F8b): the same, and Decline
+ *   alone on an ended goal;
+ * - `triage_pending` — a positive the triager could not check (F4): Re-triage, Mark valid or
+ *   Dismiss;
+ * - `report_waiting` — a report whose review failed (F6b-1): Re-run, Accept or Return;
+ * - `outcome_unknown` — an unfinished intent whose newest attempt ended with no outcome bit
+ *   could learn: run or resume it;
+ * - `paused_for_you` — an Open intent Plan automatically leaves to the operator, because its
+ *   chain stopped or paused it (goal port G1): run or resume it;
+ * - `planner_question` — a round's main agent asked with `ask_operator` (goal-loop 4b);
+ * - `critical_action` — a goal-agent session asks to approve a critical action (slice 6a).
+ */
+export const NeedsYouKind = Schema.Literals([
+  "approval",
+  "side_quest",
+  "triage_pending",
+  "report_waiting",
+  "outcome_unknown",
+  "paused_for_you",
+  "planner_question",
+  "critical_action",
+]);
+export type NeedsYouKind = typeof NeedsYouKind.Type;
+
+/**
+ * Whether a goal needs the operator, why and how much. **Derived by the server in one
+ * function** (`goalAttention` in the store) from one read (`needsYou.ts`), and read by the
+ * Goals list, the goal picker, the goal's tabs and Agent sessions. Never derived again in a
+ * browser.
+ *
+ * What is counted: on a running or a paused goal, every {@link NeedsYouKind} (a
+ * `paused_for_you` only while it runs with Plan automatically on). On an **ended** goal only
+ * what the server still takes a decision on: `side_quest`, `triage_pending` and
+ * `report_waiting`; its other proposals and its open intents count for nothing. A triage
+ * still running and a report still under review are bit's, and never count.
  */
 export const GoalAttention = Schema.Struct({
-  /** Whether "Needs your attention" shows. False for a goal that is not running. */
+  /** Whether "Needs you" shows: `count` is not 0. */
   needed: Schema.Boolean,
+  /** How many things there are to decide: the sum of `reasons`. */
+  count: Schema.Int,
   /**
-   * The reasons it is on, for the goal's page to name: `approvals` — more than half of the
-   * goal's open intents await approval; `planner_questions` — a planner question waits on
-   * the operator (goal-loop slice 4b); `critical_actions` — a goal-agent session asks the
-   * operator to approve a critical action (slice 6a: a critical message to a worker, or a
-   * worker stop), until it is answered.
+   * How many of the goal's intents need the operator. An intent with two things waiting —
+   * two positives to triage — is one here and two in `count`; a planner question and a
+   * critical action are the goal chat's, and no intent.
    */
+  intents: Schema.Int,
+  /** What it is made of, in {@link NeedsYouKind}'s order, without the kinds at 0. */
   reasons: Schema.Array(
-    Schema.Literals([
-      "approvals",
-      "planner_questions",
-      "critical_actions",
-      // A positive the triager could not check (findings loop F4): only the operator's
-      // Re-triage, Mark valid or Dismiss moves it, and its intent stays open until then.
-      "triage_pending",
-      // A report whose review failed (findings loop F6b-1): only the operator's Re-run,
-      // Accept or Return moves it.
-      "reports_waiting",
-      // A side-quest still proposed (findings loop F8b fix 1): only the operator's Approve
-      // or Decline moves it, on a running or a paused goal — and Decline alone on an ended
-      // one, which raises it too (fix 2, RV2-M1).
-      "side_quests",
-    ]),
+    Schema.Struct({ kind: NeedsYouKind, count: Schema.Int }),
   ),
 });
 export type GoalAttention = typeof GoalAttention.Type;
@@ -340,37 +363,6 @@ export const GoalView = Schema.Struct({
   pinned: Schema.Boolean,
   /** See {@link GoalAttention}. */
   attention: GoalAttention,
-  /**
-   * Planner questions waiting on the operator (goal-loop slice 4b): what the Goals list and
-   * the goal header count. Each one puts `planner_questions` in {@link attention}'s reasons
-   * while the goal runs; none of them holds anything back.
-   */
-  openPlannerQuestions: Schema.Int,
-  /**
-   * Critical actions waiting on the operator in this goal's goal-agent sessions (slice 6a).
-   * Each puts `critical_actions` in {@link attention}'s reasons while the goal runs.
-   */
-  pendingCriticalActions: Schema.Int,
-  /**
-   * Positives of this goal whose triage is pending (findings loop F4): the triager could not
-   * check them, and nothing moves one but the operator. Each puts `triage_pending` in
-   * {@link attention}'s reasons, on a running or a paused goal. Absent on an answer from a
-   * build before triage: none.
-   */
-  triagePending: Schema.optionalKey(Schema.Int),
-  /**
-   * Reports of this goal whose review failed (findings loop F6b-1): each waits for the
-   * operator's Re-run, Accept or Return, and puts `reports_waiting` in {@link attention}'s
-   * reasons on a running or a paused goal. Absent: none.
-   */
-  reportsWaiting: Schema.optionalKey(Schema.Int),
-  /**
-   * Side-quests of this goal still proposed (findings loop F8b fix 1): only the operator's
-   * Approve or Decline moves one. Any of them puts `side_quests` in {@link attention}'s
-   * reasons, whatever the goal's status (fix 2: an ended goal's can only be declined).
-   * Absent: none.
-   */
-  sideQuestsWaiting: Schema.optionalKey(Schema.Int),
   /**
    * Of {@link intentStatus}'s `rejected`, the proposals the operator declined (findings loop
    * F8b fix 2): rejected while still proposed, a side-quest or not. The Goals list counts

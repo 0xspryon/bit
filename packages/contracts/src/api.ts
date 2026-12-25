@@ -3879,7 +3879,7 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
     ),
     /**
      * Dismiss on an open planner question (round uata, UAT item 4): one that became moot is
-     * withdrawn — no longer open, no longer in Needs your attention, not listed in a later
+     * withdrawn — no longer open, no longer in Needs you, not listed in a later
      * briefing. Nothing is recorded as its answer. Answers with the goal's channels as they
      * now stand. An ended goal's open question can be dismissed too.
      */

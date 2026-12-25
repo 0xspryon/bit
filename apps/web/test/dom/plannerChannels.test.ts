@@ -29,6 +29,7 @@ import { FakeCountdown } from "../fakeCountdown";
 import {
   FakeServer,
   goalConversationView,
+  goalNeeds,
   goalTurnAccepted,
   goalView,
   intentView,
@@ -235,8 +236,7 @@ const openGoal = async (
     over.goal ??
     goalView({
       goalId: "goal_1",
-      openPlannerQuestions: 1,
-      attention: { needed: true, reasons: ["planner_questions"] },
+      attention: goalNeeds({ planner_question: 1 }),
     });
   const fake = new FakeServer();
   fake.onGoals = () => ok({ goals: [goal] });
@@ -383,7 +383,7 @@ describe("Overview's Questions from the planner (H1, H1e)", () => {
       goal: goalView({
         goalId: "goal_1",
         status: "ended",
-        openPlannerQuestions: 1,
+        attention: goalNeeds({ planner_question: 1 }),
       }),
     });
     const section = document.querySelector(
@@ -1248,14 +1248,14 @@ describe("a planner question on a goal nobody has talked to yet (round chatquest
 describe("the goal's question count", () => {
   test("the goal switcher says how many planner questions wait", async () => {
     await openGoal("overview");
-    expect(
-      byLabel("needs your attention · 1 question").getAttribute("title"),
-    ).toBe("Needs your attention · 1 question");
+    expect(byLabel("needs you: 1 planner question").getAttribute("title")).toBe(
+      "Needs you: 1 planner question",
+    );
   });
 });
 
 describe("Plan next under focus, disabled by a round started elsewhere (4c)", () => {
-  test("focus moves to the running round's entry, never the page", async () => {
+  test("focus moves to the running round's button, never the page, and the open round stays", async () => {
     const running = planRoundView({
       roundId: "rnd_9",
       number: 3,
@@ -1276,6 +1276,11 @@ describe("Plan next under focus, disabled by a round started elsewhere (4c)", ()
     await app.loadRunningRounds();
     await settle();
     await settle();
-    expect(document.activeElement?.getAttribute("data-round-id")).toBe("rnd_9");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe(
+      "Round 3 running, open it",
+    );
+    expect(text(document.querySelector(".picker .trigger"))).toContain(
+      "Round 2",
+    );
   });
 });

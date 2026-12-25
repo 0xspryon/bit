@@ -308,6 +308,9 @@ const NOT_KINDS = new Set([
   "asset.enrich",
   "agent.continue",
   "notification.deliver",
+  // A goal's column in a query (`needsYouSql`).
+  "g.id",
+  "goals.id",
 ]);
 
 /** A dotted literal that names a file, not an event. */

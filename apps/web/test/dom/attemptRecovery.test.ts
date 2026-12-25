@@ -18,6 +18,7 @@ import type { GoalTab } from "../../src/lib/place";
 import { FakeCountdown } from "../fakeCountdown";
 import {
   FakeServer,
+  goalNeeds,
   goalView,
   intentView,
   liveCursor,
@@ -125,6 +126,7 @@ const open = async (
     goalId: "goal_1",
     status: "running",
     unknownOutcomes: 1,
+    attention: goalNeeds({ outcome_unknown: 1 }, 1),
     ...options.goal,
   });
   fake.onTarget = () =>
@@ -143,6 +145,7 @@ const open = async (
   app.openTarget("acme-corp");
   await settle();
   if (options.listOnly !== true) app.openGoal("goal_1", options.tab);
+  app.intentsFinishedOpen = true;
   await settle();
   mounted.push(mountInto(TitleBar, { app }));
   mounted.push(mountInto(Target, { app }));
@@ -152,10 +155,10 @@ const open = async (
 };
 
 describe("unknown and reconciled attempts are said where the work is", () => {
-  test("the Goals list row says how many intents' outcomes are unknown", async () => {
+  test("the Goals list row counts the intents whose outcome is unknown among what needs you", async () => {
     await open({ listOnly: true });
     const row = text(document.querySelector("tr.row"));
-    expect(row).toContain("Outcome unknown on 1 intent");
+    expect(row).toContain("Needs you · 1: outcome unknown on 1 intent");
     // A settled reconciliation is not news on the list; it is on the goal.
     expect(row).not.toContain("reconciled");
   });
@@ -163,7 +166,7 @@ describe("unknown and reconciled attempts are said where the work is", () => {
   test("a goal with none says nothing of it", async () => {
     await open({
       listOnly: true,
-      goal: { unknownOutcomes: 0 },
+      goal: { unknownOutcomes: 0, attention: goalNeeds({}) },
       recoveries: [],
     });
     expect(text(document.querySelector("tr.row"))).not.toContain("unknown");
@@ -374,21 +377,25 @@ describe("the Goals list follows the record", () => {
   const goalsTimer = (clock: FakeCountdown) =>
     clock.live.find((armed) => armed.ms === GOALS_REFRESH_MS);
 
-  test("an attempt started elsewhere refreshes the row's unknown-outcome line", async () => {
+  test("an attempt started elsewhere refreshes what the row says needs you", async () => {
     const { fake, clock } = await open({
       listOnly: true,
-      goal: { unknownOutcomes: 2 },
+      goal: { attention: goalNeeds({ outcome_unknown: 2 }, 2) },
     });
     fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
     await settle();
     expect(text(document.querySelector("tr.row"))).toContain(
-      "Outcome unknown on 2 intents",
+      "Needs you · 2: outcome unknown on 2 intents",
     );
     const before = fake.countOf("goals");
     fake.onGoals = () =>
       ok({
         goals: [
-          goalView({ goalId: "goal_1", status: "running", unknownOutcomes: 1 }),
+          goalView({
+            goalId: "goal_1",
+            status: "running",
+            attention: goalNeeds({ outcome_unknown: 1 }, 1),
+          }),
         ],
       });
     // A burst: one re-read for all of it.
@@ -407,12 +414,63 @@ describe("the Goals list follows the record", () => {
     await settle();
     expect(fake.countOf("goals")).toBe(before + 1);
     expect(text(document.querySelector("tr.row"))).toContain(
-      "Outcome unknown on 1 intent",
+      "Needs you · 1: outcome unknown on 1 intent",
     );
   });
 
+  test("the goal picker reads the goals again when it opens, and follows them while it is open", async () => {
+    const { app, fake, clock } = await open({ tab: "overview" });
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    const before = fake.countOf("goals");
+    // Closed, on a goal's page: another goal's change reads nothing.
+    fake.watch.send(
+      liveItem({ id: "record:e1", sequence: 1, kind: "intent.added" }),
+    );
+    await settle();
+    goalsTimer(clock)?.fire();
+    await settle();
+    expect(fake.countOf("goals")).toBe(before);
+    app.setGoalPicker(true);
+    await settle();
+    expect(fake.countOf("goals")).toBe(before + 1);
+    fake.watch.send(
+      liveItem({ id: "record:e2", sequence: 2, kind: "intent.added" }),
+    );
+    await settle();
+    goalsTimer(clock)?.fire();
+    await settle();
+    expect(fake.countOf("goals")).toBe(before + 2);
+  });
+
+  test("a goal's pause, resume or end is read on the list too", async () => {
+    const { fake, clock } = await open({ listOnly: true });
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    const before = fake.countOf("goals");
+    fake.watch.send(
+      liveItem({
+        id: "record:e1",
+        sequence: 1,
+        kind: "goal.paused",
+        goalStatus: { goalId: "goal_1", status: "paused" },
+      }),
+    );
+    await settle();
+    goalsTimer(clock)?.fire();
+    await settle();
+    expect(fake.countOf("goals")).toBe(before + 1);
+  });
+
   /** C1 review 3, L-b (bug-forge C2): an intent's record and a run settling each re-read the list. */
-  for (const kind of ["intent.added", "run.settled"]) {
+  for (const kind of [
+    "intent.added",
+    "run.settled",
+    // Round intentgroups: what a goal needs the operator for moves with these too.
+    "triage.pending",
+    "report.review_failed",
+    "plan.question.asked",
+  ]) {
     test(`a ${kind} record re-reads the list once`, async () => {
       const { fake, clock } = await open({ listOnly: true });
       fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));

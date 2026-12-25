@@ -1189,6 +1189,43 @@ describe("the operator's decision on a failed review", () => {
       decidedBy: "operator",
     });
   });
+
+  // Round intentgroups: an ended goal still says "Needs you" for a failed review, so the
+  // server has to take the decision there.
+  test("each decision is taken after the goal has ended, and the goal then needs nobody", async () => {
+    for (const decision of [
+      { action: "rerun" },
+      { action: "accept" },
+      { action: "return", notes: "Show B's session cookie." },
+    ] as const) {
+      const path = newDatabasePath();
+      const read = await onStore(path, (store) =>
+        Effect.gen(function* () {
+          const reportId = yield* failed(store, path);
+          yield* raw(
+            path,
+            `UPDATE goals SET status = 'ended', ended_at = 1, ended_by = 'operator',
+               end_reason = '' WHERE id = ?`,
+            GOAL,
+          );
+          const before = (yield* store.loadGoal(GOAL))?.attention;
+          const move = yield* store.decideReport(T, reportId, decision, PROOFS);
+          const after = (yield* store.loadGoal(GOAL))?.attention;
+          return { before, state: move.state, after };
+        }),
+      );
+      expect(read.before).toMatchObject({
+        intents: 1,
+        reasons: [{ kind: "report_waiting", count: 1 }],
+      });
+      expect(read.state).toBe(
+        { rerun: "triaging", accept: "accepted", return: "returned" }[
+          decision.action
+        ] as typeof read.state,
+      );
+      expect(read.after).toMatchObject({ needed: false, count: 0 });
+    }
+  });
 });
 
 describe("the verdict a worker is owed (findings loop F6c)", () => {

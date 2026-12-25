@@ -122,6 +122,7 @@ export const placeOfSession = (
     | "goalSessionId"
     | "goalId"
     | "intentId"
+    | "roundId"
     | "check"
     | "reportCheck"
   >,
@@ -131,7 +132,7 @@ export const placeOfSession = (
     case "importer":
       return { kind: "chat", targetId, sessionId: session.sessionId };
     // Both live on their goal's page, each on its own tab (A9); a goal-agent session's row
-    // opens the Chat tab on that session (slice 6a).
+    // opens the Chat tab on that session (slice 6a), a round's stage its round.
     case "goal":
       return {
         kind: "goal",
@@ -148,6 +149,7 @@ export const placeOfSession = (
         targetId,
         goalId: session.subjectId,
         tab: "planner",
+        ...(session.roundId === undefined ? {} : { round: session.roundId }),
       };
     case "worker":
       return session.goalId !== undefined && session.intentId !== undefined

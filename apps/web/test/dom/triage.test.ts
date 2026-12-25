@@ -24,13 +24,13 @@ import type {
 import { App } from "../../src/lib/app.svelte";
 import { checkLine } from "../../src/lib/agentSessions";
 import type { AgentSessionsRequest } from "../../src/lib/client";
-import { attentionLine } from "../../src/lib/goalFormat";
 import Target from "../../src/lib/screens/Target.svelte";
 import { FakeCountdown } from "../fakeCountdown";
 import {
   FakeServer,
   agentSessionView,
   agentSessionsPage,
+  goalNeeds,
   goalView,
   harnessInstance,
   intentView,
@@ -140,6 +140,7 @@ const HELD = intentView({
   attempts: 1,
   attemptList: [attempt({ triage: [DISMISSED_1, DISMISSED_2, PENDING] })],
   triagePending: [PENDING],
+  needsYou: [{ kind: "triage_pending", subjectId: "tri_3", since: AT }],
   heldByTriage: true,
 });
 
@@ -205,6 +206,7 @@ const RESULT_HELD = intentView({
   attempts: 1,
   attemptList: [attempt({ attemptId: "att_3", triage: [RESULT_PENDING] })],
   triagePending: [RESULT_PENDING],
+  needsYou: [{ kind: "triage_pending", subjectId: "tri_7", since: AT }],
   heldByTriage: true,
 });
 
@@ -248,8 +250,7 @@ const openGoal = async (
   const goal = goalView({
     goalId: "goal_1",
     status: "running",
-    attention: { needed: true, reasons: ["triage_pending"] },
-    triagePending: 1,
+    attention: goalNeeds({ triage_pending: 1 }, 1),
     counts: { ...goalView().counts, intents: 2 },
   });
   fake.onGoals = () => ok({ goals: [goal] });
@@ -730,28 +731,27 @@ describe("an attempt's triage records (A9b K7)", () => {
 });
 
 describe("who is being waited on (A9b K1b, A12)", () => {
-  test("the intent's row says triage pending · waiting for you; one still with the triager says that instead", async () => {
+  test("the intent's row says triage pending, why and since when; one still with the triager says that instead", async () => {
     await openGoal("int_1");
     const asides = [...document.querySelectorAll(".status-cell")].map((each) =>
       text(each),
     );
     expect(
-      asides.some((each) => each.includes("triage pending · waiting for you")),
+      asides.some((each) => each.includes("Triage pending no proxy access · ")),
     ).toBe(true);
     expect(
       asides.some((each) => each.includes("waiting for the triager")),
     ).toBe(true);
-    expect(document.querySelectorAll("[data-triage-pending]").length).toBe(1);
+    expect(
+      document.querySelectorAll('[data-needs-you="triage_pending"]').length,
+    ).toBe(1);
   });
 
   test("the Intents tab carries the waiting count beside its total", async () => {
     await openGoal("int_1");
     const waiting = document.querySelector(".count.waiting");
     expect(text(waiting)).toBe("1");
-    expect(waiting?.getAttribute("aria-label")).toBe("1 waiting for you");
-    expect(waiting?.getAttribute("title")).toBe(
-      "1 positive is waiting for triage: nothing else moves it",
-    );
+    expect(waiting?.getAttribute("aria-label")).toBe("1 needs you");
   });
 
   test("the attempt row carries Triage pending, and Waiting for the triager while its worker waits", async () => {
@@ -767,26 +767,6 @@ describe("who is being waited on (A9b K1b, A12)", () => {
         document.querySelector('li[data-attempt="att_2"] .triage-chip') ?? null,
       ),
     ).toBe("Waiting for the triager");
-  });
-
-  test("the goal's attention line counts positives waiting for triage", () => {
-    expect(
-      attentionLine({
-        openPlannerQuestions: 0,
-        pendingCriticalActions: 0,
-        triagePending: 1,
-      }),
-    ).toContain("1 positive waiting for triage");
-    expect(
-      attentionLine({
-        openPlannerQuestions: 1,
-        pendingCriticalActions: 0,
-        triagePending: 2,
-      }),
-    ).toContain("2 positives waiting for triage");
-    expect(
-      attentionLine({ openPlannerQuestions: 1, pendingCriticalActions: 0 }),
-    ).not.toContain("triage");
   });
 });
 

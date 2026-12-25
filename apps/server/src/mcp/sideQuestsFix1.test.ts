@@ -17,7 +17,7 @@
  *   where a new one with the same anchor is refused `unread`;
  * - **a proposal counts against the round's budget** (RV-L3) — proposals and intents share
  *   one limit, and a proposal past it is refused `budget_spent`;
- * - **a waiting side-quest raises "Needs your attention"** (RV-M2) — on a running and a
+ * - **a waiting side-quest raises "Needs you"** (RV-M2) — on a running and a
  *   paused goal, beside more open intents than it; and (fix 2, RV2-M1) on an ended one too,
  *   by the operator or by the planner's `objective_met`, where it stays proposed;
  * - **the duplicate check keeps case** (RV-N1) — paths are case-sensitive; spacing is all it
@@ -602,11 +602,10 @@ describe("a challenger's side-quest reaches the operator through a draft (RV-M1)
   });
 });
 
-describe("a waiting side-quest raises Needs your attention (RV-M2), one goal per state", () => {
+describe("a waiting side-quest raises Needs you (RV-M2), one goal per state", () => {
   /**
    * A goal with three intents of its own and one side-quest proposed beside them: the
-   * side-quest is a quarter of what is unsettled, below the half that "approvals" asks for,
-   * so only the side-quest reason can raise the flag. Returns the side-quest's intent id.
+   * side-quest is the only one waiting on the operator. Returns the side-quest's intent id.
    */
   const goalWithSideQuest = async (goalId: string): Promise<string> => {
     const roundId = `rnd-${goalId}`;
@@ -641,6 +640,8 @@ describe("a waiting side-quest raises Needs your attention (RV-M2), one goal per
       ).toBe(false);
     expect((await goalNow(goalId))?.attention).toEqual({
       needed: false,
+      count: 0,
+      intents: 0,
       reasons: [],
     });
     const proposed = await propose(
@@ -658,10 +659,11 @@ describe("a waiting side-quest raises Needs your attention (RV-M2), one goal per
     await goalWithSideQuest("goal-att-running");
     const running = await goalNow("goal-att-running");
     expect(running?.status).toBe("running");
-    expect(running?.sideQuestsWaiting).toBe(1);
     expect(running?.attention).toEqual({
       needed: true,
-      reasons: ["side_quests"],
+      count: 1,
+      intents: 1,
+      reasons: [{ kind: "side_quest", count: 1 }],
     });
   });
 
@@ -672,10 +674,11 @@ describe("a waiting side-quest raises Needs your attention (RV-M2), one goal per
     );
     const paused = await goalNow("goal-att-paused");
     expect(paused?.status).toBe("paused");
-    expect(paused?.sideQuestsWaiting).toBe(1);
     expect(paused?.attention).toEqual({
       needed: true,
-      reasons: ["side_quests"],
+      count: 1,
+      intents: 1,
+      reasons: [{ kind: "side_quest", count: 1 }],
     });
   });
 
@@ -694,9 +697,10 @@ describe("a waiting side-quest raises Needs your attention (RV-M2), one goal per
     expect(ended?.status).toBe("ended");
     expect(ended?.attention).toEqual({
       needed: true,
-      reasons: ["side_quests"],
+      count: 1,
+      intents: 1,
+      reasons: [{ kind: "side_quest", count: 1 }],
     });
-    expect(ended?.sideQuestsWaiting).toBe(1);
     const stillProposed = await withStore((store) => store.intent(intentId));
     expect(stillProposed?.status).toBe("proposed");
   });
@@ -720,9 +724,10 @@ describe("a waiting side-quest raises Needs your attention (RV-M2), one goal per
     expect(ended?.status).toBe("completed_met");
     expect(ended?.attention).toEqual({
       needed: true,
-      reasons: ["side_quests"],
+      count: 1,
+      intents: 1,
+      reasons: [{ kind: "side_quest", count: 1 }],
     });
-    expect(ended?.sideQuestsWaiting).toBe(1);
     // Decline is all that is left: Approve is refused on an ended goal.
     const approved = await withStore((store) =>
       Effect.flip(store.approveIntent(HOST, intentId)),
