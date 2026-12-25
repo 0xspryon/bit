@@ -36,6 +36,7 @@ import {
   SAMPLE_GOAL,
   SAMPLE_GOAL_ID,
   SAMPLE_SCOPE_BLOCK,
+  SAMPLE_WORKER_SCOPE_BLOCK,
   SAMPLE_TARGET,
 } from "./mock";
 import {
@@ -247,7 +248,7 @@ export const agentPreview = (role: PromptRole, body: string): AgentPreview => {
     const question = SAMPLE_INTENTS[1]?.question ?? "";
     const briefing = workerBriefText(WORKER_BRIEF, {
       question,
-      scopeBlock: SAMPLE_SCOPE_BLOCK,
+      scopeBlock: SAMPLE_WORKER_SCOPE_BLOCK,
     });
     return {
       scenario: "Sample attempt · a worker claims int-8",

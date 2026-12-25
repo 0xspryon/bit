@@ -29,6 +29,7 @@ import type {
 } from "@bit/contracts";
 
 import {
+  REACHED_THROUGH_RULES,
   SCOPE_BLOCK_MARKER,
   renderScopeBlock,
   scopeListsOf,
@@ -169,13 +170,16 @@ describe("the two audiences", () => {
     );
   });
 
-  test("the two variants differ in exactly that one line", () => {
-    // One renderer, so the two prompts cannot drift about what the scope *is*. The only
-    // difference is a capability, and this is the assertion that keeps it the only one.
-    const worker =
-      renderScopeBlock({ scope: worked, audience: "worker" }) ?? "";
-    const planner =
-      renderScopeBlock({ scope: worked, audience: "planner" }) ?? "";
+  test("the two variants differ in that one line and in the rule's own wording", () => {
+    // One renderer, so the two prompts cannot drift about what the scope *is*. What differs
+    // is a capability, and this is the assertion that keeps it the only thing that does.
+    const without = (audience: "worker" | "planner"): string => {
+      const block = renderScopeBlock({ scope: worked, audience }) ?? "";
+      expect(block).toContain(`\n\n${REACHED_THROUGH_RULES[audience]}\n\n`);
+      return block.replace(REACHED_THROUGH_RULES[audience], "");
+    };
+    const worker = without("worker");
+    const planner = without("planner");
     const workerLines = worker.split("\n");
     const plannerLines = planner.split("\n");
     expect(workerLines).toHaveLength(plannerLines.length);
@@ -184,6 +188,54 @@ describe("the two audiences", () => {
     );
     expect(differing).toHaveLength(1);
     expect(differing[0]).toContain("record_asset");
+  });
+});
+
+/* ── What is reached only through an asset ───────────────────────────────────────── */
+
+describe("the rule on what is reached only through an in-scope asset", () => {
+  /** Where each phrase stands in a text, every one of them there. */
+  const places = (text: string, phrases: readonly string[]): number[] =>
+    phrases.map((phrase) => {
+      const at = text
+        .replaceAll("\n", " ")
+        .replaceAll("  ", " ")
+        .indexOf(phrase);
+      expect(`${phrase}: ${String(at >= 0)}`).toBe(`${phrase}: true`);
+      return at;
+    });
+  const inOrder = (at: readonly number[]) =>
+    expect([...at].sort((a, b) => a - b)).toEqual([...at]);
+
+  test("a worker reads: prove it, never straight to the address, a quoted agreement", () => {
+    inOrder(
+      places(REACHED_THROUGH_RULES.worker.replaceAll("\n  ", "\n"), [
+        "Prove that the bug reaches it and how, with as few harmless requests",
+        "Report it as that bug's impact",
+        "Do nothing further there",
+        "Never send a request straight to its address",
+        "127.0.0.1 and localhost are the operator's own machine",
+        "An agreement of the operator's that your task quotes holds for that task",
+      ]),
+    );
+  });
+
+  test("a planner stage reads the same, not to ask, and where an agreement goes", () => {
+    inOrder(
+      places(REACHED_THROUGH_RULES.planner.replaceAll("\n  ", "\n"), [
+        "An intent may prove that the bug reaches it and how",
+        "Plan nothing further there",
+        "No request goes straight to its address",
+        "Do not ask the operator about it. Note what you left out and go on",
+        "put their words in the intent's question",
+      ]),
+    );
+  });
+
+  test("neither names a harness's own tool, and a planner no tool it lacks", () => {
+    for (const text of Object.values(REACHED_THROUGH_RULES))
+      expect(text).not.toMatch(/mcp__|bash|curl|caido|AskUserQuestion/i);
+    expect(REACHED_THROUGH_RULES.planner).not.toContain("record_observation");
   });
 });
 
@@ -415,7 +467,10 @@ describe("the block", () => {
     // not a permission. It goes last because that is where a model's attention lands.
     const block = renderScopeBlock({ scope: worked, audience: "worker" }) ?? "";
     const lines = block.trimEnd().split("\n");
-    expect(lines.at(-2)).toContain("does not grant authorization");
+    expect(lines.at(-3)).toContain("does not grant authorization");
+    expect(lines.at(-2)).toBe(
+      "This is about a host an agent can reach itself.",
+    );
     expect(lines.at(-1)).toContain("record_asset");
   });
 });

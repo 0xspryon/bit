@@ -22,7 +22,8 @@
  *   tables empty for every target that already exists. The block appears the moment the
  *   operator puts the first thing in scope.
  * - **The planner's variant drops the `record_asset` line**, because the planner cannot
- *   call it. The rest is identical, from this same function.
+ *   call it, and words the rule on what is reached only through an asset for whoever plans
+ *   ({@link REACHED_THROUGH_RULES}). The rest is identical, from this same function.
  * - **It is never truncated.** `GOAL_BRIEFING_MAX_CHARS` bounds the briefing and this sits
  *   outside it. Truncating an in-scope list would be the silent-coverage anti-goal with
  *   extra steps, and truncating the out-list would tell an agent a host is fair game.
@@ -55,9 +56,10 @@ export const SCOPE_BLOCK_MARKER =
 /**
  * Which agent the block is for.
  *
- * Only one thing differs, and it is a capability rather than a tone: a worker can call
- * `record_asset` and a planner round cannot (D9), so telling a round to record what it
- * finds would be an instruction it has no tool for.
+ * What differs is a capability rather than a tone: a worker can call `record_asset` and a
+ * planner round cannot (D9), so telling a round to record what it finds would be an
+ * instruction it has no tool for; and only a round could ask the operator or write an
+ * operator's agreement into a task.
  */
 export type ScopeAudience = "worker" | "planner";
 
@@ -185,6 +187,35 @@ export const scopeListsOf = (
 };
 
 /**
+ * What an agent may do with a service or files it reaches only through an in-scope asset
+ * (execution contexts, the fixed `report_only` rule): the part of the block that says so,
+ * most important first. Harness-neutral, and the same for every target until the operator
+ * can set another option.
+ *
+ * It is here and not in the role prompts because it is authorization: inside the block that
+ * is "highest priority" and never cut, and absent with it when nothing is in scope.
+ */
+export const REACHED_THROUGH_RULES: Readonly<Record<ScopeAudience, string>> = {
+  worker: `What you reach only through an in-scope asset, and is not in scope itself: a service
+behind it, or its host's own files (an SSRF, a path traversal, a proxy).
+- Prove that the bug reaches it and how, with as few harmless requests as that takes: one
+  answer from a service, or one harmless file. Report it as that bug's impact, in the
+  connections of record_observation. Do nothing further there.
+- Never send a request straight to its address, only through the asset: to you, 127.0.0.1
+  and localhost are the operator's own machine, not the target's.
+- An agreement of the operator's that your task quotes holds for that task.`,
+  planner: `What is reached only through an in-scope asset, and is not in scope itself: a service
+behind it, or its host's own files (an SSRF, a path traversal, a proxy).
+- An intent may prove that the bug reaches it and how, with as few harmless requests as
+  that takes, and report it as that bug's impact. Plan nothing further there.
+- No request goes straight to its address, only through the asset: to an agent, 127.0.0.1
+  and localhost are the operator's own machine, not the target's.
+- Do not ask the operator about it. Note what you left out and go on.
+- When a directive or a note quotes the operator agreeing to more, put their words in the
+  intent's question: an agreement quoted in a task holds for that task, and nowhere else.`,
+};
+
+/**
  * The block, or `undefined` when there is nothing in scope.
  *
  * `undefined` rather than an empty string, so a caller has to decide what to do about the
@@ -219,9 +250,10 @@ export const renderScopeBlock = (input: {
     // OUT of scope:" with nothing after it reads as a truncation.
     lines.push(...renderList("Explicitly OUT of scope", outOfScope));
   }
-  lines.push("");
+  lines.push("", REACHED_THROUGH_RULES[input.audience], "");
   lines.push(
     "Discovering a host outside the in-scope list does not grant authorization.",
+    "This is about a host an agent can reach itself.",
   );
   lines.push(
     input.audience === "worker"
