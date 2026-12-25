@@ -106,7 +106,7 @@ import {
   taskReadyMessage,
 } from "@bit/prompts";
 import { LIVE_HEARTBEAT } from "../run/liveTranscript";
-import { RunNarrations } from "../run/narration";
+import { RunNarrations, type NarrationSubject } from "../run/narration";
 import { GoalConversations } from "../plan/goalConversation";
 import { GoalWindDowns } from "../plan/goalWindDown";
 import { GoalCriticalActions } from "../plan/criticalActions";
@@ -419,6 +419,8 @@ const supervisorHolding: Layer.Layer<RunSupervisor> = Layer.succeed(
  * admits to, and the importer-sessions tests seed a session whose run it is.
  */
 const LIVE_IMPORT_ID = "imp_live_in_this_suite";
+/** The one goal-agent session this suite says is held (round needsyou). */
+const HELD_GOAL_SESSION_ID = "gas_held_in_this_suite";
 
 /**
  * An import this suite's importer **holds** with no run in flight: a conversation open between
@@ -547,6 +549,8 @@ const conversationsRecordingClose = Layer.effect(
       // A goal-agent session a brief opened is held, as a live one is, until its goal is
       // closed.
       live: (goalSessionId) => {
+        if (goalSessionId === HELD_GOAL_SESSION_ID)
+          return { sessionId: "ses_held", model: "stub/stub", goalId: "held" };
         const goalId = goalSessionId.startsWith("gas_test_")
           ? goalSessionId.slice("gas_test_".length)
           : undefined;
@@ -13489,14 +13493,17 @@ describe("what waits for the operator on a target (round needsyou)", () => {
           .body as unknown as NeedsYouCounts
       ).targets.map((each) => [each.targetId, each.waiting]),
     );
-  /** What an import's agent asks, as its driver narrates it. */
-  const asks = (importId: string, questionId: string) =>
+  /** What an agent asks, as its driver narrates it. */
+  const asks = (
+    subject: NarrationSubject & { readonly _tag: "import" | "goal" },
+    questionId: string,
+  ) =>
     runtime.runPromise(
       Effect.flatMap(RunNarrations, (narrations) =>
         narrations.publish({
           targetId: WAITS,
-          subject: { _tag: "import", importId },
-          harnessSessionId: "ses_import",
+          subject,
+          harnessSessionId: "ses_asks",
           entry: {
             type: "question",
             sequence: undefined,
@@ -13585,14 +13592,19 @@ describe("what waits for the operator on a target (round needsyou)", () => {
   });
 
   test("an agent's question is in both while its session is held, and in neither when it is not", async () => {
-    await asks(LIVE_IMPORT_ID, "toolu_held");
-    await asks("imp_nobody_holds", "toolu_gone");
+    const goalAgent = (goalSessionId: string) =>
+      ({ _tag: "goal", goalId, goalSessionId }) as const;
+    await asks({ _tag: "import", importId: LIVE_IMPORT_ID }, "toolu_held");
+    await asks({ _tag: "import", importId: "imp_nobody_holds" }, "toolu_gone");
+    await asks(goalAgent(HELD_GOAL_SESSION_ID), "toolu_goal_held");
+    await asks(goalAgent("gas_nobody_holds"), "toolu_goal_gone");
     expect(await keys(WAITS)).toEqual([
+      "agent_question:toolu_goal_held",
       "agent_question:toolu_held",
       "approval:int_wait_a",
       "approval:int_wait_b",
     ]);
-    expect((await numbers()).get(WAITS)).toBe(3);
+    expect((await numbers()).get(WAITS)).toBe(4);
     expect(await keys(QUIET)).toEqual([]);
   });
 
