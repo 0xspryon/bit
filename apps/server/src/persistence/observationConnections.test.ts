@@ -36,6 +36,7 @@ afterEach(() => {
 const TARGET = "target-1";
 const HOST = { callerScope: `${TARGET}/operator`, targetId: TARGET };
 const PREVIEWS = "POST lab.test:80/api/previews";
+const OTHER = "GET lab.test:80/api/exports";
 const LOOP = "http://127.0.0.1:4310";
 
 const callerOf = (targetId: string, n: number): AttemptCaller => ({
@@ -356,9 +357,12 @@ describe("one call", () => {
       "print room @10.0.0.1:80 observed/unknown",
       "print room @127.0.0.1:4310 observed/unknown",
     ]);
-    expect((await at([room(), files({ context: "new" })])).names).toHaveLength(
-      2,
-    );
+    // On whichever of the two it stands.
+    for (const pair of [
+      [room(), files({ context: "new" })],
+      [room({ context: "new" }), files()],
+    ])
+      expect((await at(pair)).names).toHaveLength(2);
     for (const second of [files(), room({ name: "admin" })])
       expect(await at([room(), second])).toEqual({
         answer: `connections[1]: it goes through the same way in as connections[0] with another kind or name, and does not say whether it is something else: send context: "new" on it when it is, or the same kind and name when it is not${REFUSED_END}`,
@@ -576,14 +580,18 @@ describe("a positive goes through its check", () => {
         yield* record([room({ name: "b", context: "new" })]);
         yield* settle(triageId);
         const three = (yield* lines).length;
-        // A context older than the check: only a fact changed under it could hide it then.
-        const late = yield* begin([files({ context: "new", name: "d" })]);
+        // The only one of its kind there, but older than the check: a merge of two nodes can
+        // bring one here while the check runs.
+        const late = yield* begin([files({ via: OTHER, name: "d" })], {
+          over: [OTHER],
+        });
+        yield* record([files({ via: OTHER, name: "e" })], { over: [OTHER] });
         yield* sql`UPDATE execution_contexts SET created_at = 1`;
         yield* settle(late.triageId);
         return { three, all: (yield* lines).length };
       }),
     );
-    expect(read).toEqual({ three: 3, all: 4 });
+    expect(read).toEqual({ three: 3, all: 5 });
   });
 
   test("a context with its address made meanwhile is joined", async () => {
