@@ -510,6 +510,69 @@ describe("record_observation places the claim (round ptree)", () => {
   });
 });
 
+describe("record_observation carries connections (contexts2)", () => {
+  const WAY_IN = "GET 127.0.0.1:9/api/admin/users";
+  const room = {
+    via: WAY_IN,
+    kind: "internal_service",
+    name: "print room",
+    address: "http://127.0.0.1:4310",
+    shows: "not_reached",
+  };
+  const send = (
+    operationId: string,
+    connections: unknown,
+    more: Record<string, unknown> = {},
+  ) =>
+    call("record_observation", {
+      ...observation(operationId, [tested("/api/admin/users")], WAY_IN),
+      connections,
+      ...more,
+    });
+
+  test("the receipt gives each one's context; the id is what a later call names it by; a retry answers the same", async () => {
+    const first = await send("op-reached-1", [room]);
+    expect(first.isError ? first.text : "recorded").toBe("recorded");
+    const [made] = first.data["connections"] as Record<string, unknown>[];
+    expect(made).toEqual({
+      context: expect.stringMatching(/^ctx_/),
+      kind: "internal_service",
+      name: "print room",
+      created: true,
+    });
+    const again = await send("op-reached-1", [room]);
+    expect(again.data["connections"]).toEqual(first.data["connections"]);
+    const second = await send("op-reached-2", [
+      { via: WAY_IN, context: made?.["context"], shows: "not_reached" },
+    ]);
+    expect(second.isError ? second.text : "recorded").toBe("recorded");
+    expect(second.data["connections"]).toEqual([{ ...made, created: false }]);
+  });
+
+  test("null and an empty list are none, and the receipt then says nothing of them", async () => {
+    for (const [id, connections] of [
+      ["op-none-1", null],
+      ["op-none-2", []],
+    ] as const) {
+      const answer = await send(id, connections);
+      expect(answer.isError ? answer.text : "recorded").toBe("recorded");
+      expect("connections" in answer.data).toBe(false);
+      expect("connections_left_out" in answer.data).toBe(false);
+    }
+  });
+
+  test("a refusal is one sentence that says which connection and that nothing was recorded", async () => {
+    const before = await count();
+    const answer = await send("op-reached-bad", [
+      { ...room, via: "GET elsewhere.test/api" },
+    ]);
+    expect(answer.isError).toBe(true);
+    expect(answer.text).toContain("connections[0]");
+    expect(answer.text).toContain("Nothing was recorded");
+    expect(await count()).toBe(before);
+  });
+});
+
 describe("every read by node reads the placement (round ptree)", () => {
   test("the node read of /api/admin returns it; the operations it tested still do", async () => {
     expect(await onNode(`${HOST}/api/admin`)).toEqual([adminId]);

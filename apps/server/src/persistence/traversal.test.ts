@@ -8,7 +8,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { traversalRefusalOf } from "@bit/contracts";
+import {
+  TRAVERSAL_CONNECTION_GUIDANCE,
+  traversalRefusalOf,
+} from "@bit/contracts";
 import { Effect, Layer, Result, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 
@@ -243,8 +246,10 @@ describe("no tool records a traversal", () => {
       const detail = traversalRefusalOf(
         `${H}${TRAVERSALS[index] ?? ""}`,
       )?.detail;
-      const inList = `assets[1]: ${detail ?? ""}. Nothing was recorded: fix or drop that entry and send the observation again`;
-      expect(answers).toEqual([detail ?? "", detail ?? "", inList, inList]);
+      // The importer has no `connections` to send anything to.
+      const more = `${detail ?? ""}. ${TRAVERSAL_CONNECTION_GUIDANCE}`;
+      const inList = `assets[1]: ${more}. Nothing was recorded: fix or drop that entry and send the observation again`;
+      expect(answers).toEqual([more, detail ?? "", inList, inList]);
     }
     expect(read.rows).toBe(0);
     expect(new Set(read.taken.flat())).toEqual(new Set(["recorded"]));
