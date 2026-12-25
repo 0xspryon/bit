@@ -9,13 +9,17 @@
   import { applyPlace, pathOf, type Place } from "../place";
   import { routedInApp } from "../placeLink";
 
-  let { app, place }: { app: App; place: Place } = $props();
+  let {
+    app,
+    place,
+    label = "Open as page",
+  }: { app: App; place: Place; label?: string } = $props();
 </script>
 
 <a
   href={pathOf(place)}
-  aria-label="Open as page"
-  title="Open as page"
+  aria-label={label}
+  title={label}
   onclick={(event) => {
     if (!routedInApp(event)) return;
     event.preventDefault();

@@ -28,9 +28,7 @@
 
   let dialog = $derived(app.intentDialog);
   let intent = $derived(
-    dialog === null
-      ? undefined
-      : app.intents.find((entry) => entry.intentId === dialog.intentId),
+    dialog === null ? undefined : app.intentById(dialog.intentId),
   );
   let attempt = $derived(
     dialog === null || !("attemptId" in dialog)

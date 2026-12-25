@@ -51,7 +51,7 @@
   let blocked = $derived(
     intent === undefined
       ? null
-      : notRunnableBecause(intent, app.openGoalView?.status),
+      : notRunnableBecause(intent, app.goalStatusOf(intent)),
   );
   let suggested = $derived(
     intent === undefined
@@ -73,7 +73,7 @@
   );
 </script>
 
-{#if intent !== undefined && app.openGoalId !== ""}
+{#if intent !== undefined}
   <Modal
     title="Run this intent"
     closeDisabled={app.starting}

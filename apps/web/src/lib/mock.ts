@@ -161,21 +161,20 @@ export interface NavItem {
   readonly id: string;
   readonly label: string;
   readonly icon: string;
-  /**
-   * How many placeholder rows an undesigned section renders.
-   *
-   * **Not a count, and never shown as one.** It was `count`, and the rail read it as a
-   * fallback whenever the real figure was unavailable — so a brand-new target with an
-   * empty database showed a placeholder count beside every undesigned section in its rail.
-   * Invented numbers on an empty target are worse than no numbers: they put every real
-   * figure beside them in doubt. The rail now shows only counts it has read
-   * (`App.navCount`), and this stays what it always was — how many grey rows
-   * `Target.svelte` draws on a page that says "Placeholder content" on it.
-   */
-  readonly placeholderRows?: number;
-  /** Only Blockers demands attention; Findings' count is muted (findings loop F6a). */
+  /** Its count is drawn in the warning colour, with a dot: Needs you alone. */
   readonly attention?: boolean;
 }
+
+/**
+ * What waits for the operator (round needsyou, A21): first in the rail, above the groups, since
+ * it is about all of them.
+ */
+export const needsYouItem: NavItem = {
+  id: "needs-you",
+  label: "Needs you",
+  icon: "needs-you",
+  attention: true,
+};
 
 /**
  * The rail, trimmed to the things being investigated.
@@ -217,20 +216,15 @@ export const navGroups: ReadonlyArray<{
   {
     label: "Operations",
     items: [
-      // Before Blockers (A7 E6): how the machinery is behaving, next to the other thing
-      // that can need the operator. Workers was here until round obev removed it.
+      // How the machinery is behaving (A7 E6). Workers was here until round obev removed it.
       { id: "agent-sessions", label: "Agent sessions", icon: "agent-sessions" },
-      {
-        id: "blockers",
-        label: "Blockers",
-        icon: "blockers",
-        placeholderRows: 1,
-        attention: true,
-      },
       { id: "events", label: "Event log", icon: "events" },
     ],
   },
 ];
 
 /** Every rail item, flat, for the places that look one up by id. */
-export const navItems: readonly NavItem[] = navGroups.flatMap((g) => g.items);
+export const navItems: readonly NavItem[] = [
+  needsYouItem,
+  ...navGroups.flatMap((group) => group.items),
+];

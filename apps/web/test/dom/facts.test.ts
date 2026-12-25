@@ -159,7 +159,7 @@ describe("the Facts rail item", () => {
     mounted = mountInto(Sidebar, { app });
     await settle();
     const items = all("nav .item .item-label");
-    expect(items.slice(0, 3)).toEqual(["Goals", "Surface graph", "Facts"]);
+    expect(items.slice(1, 4)).toEqual(["Goals", "Surface graph", "Facts"]);
     expect(items).not.toContain("Frontier");
     expect(document.querySelector('[data-item="facts"] .count')).toBeNull();
     app.toSection("facts");

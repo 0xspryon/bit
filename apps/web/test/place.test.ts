@@ -538,6 +538,19 @@ const landed = async (
   return app;
 };
 
+describe("the section Needs you took the place of (round needsyou)", () => {
+  test("an old Blockers link is Needs you, which is what is written", () => {
+    expect(parsePath("/t/acme-corp/blockers")).toEqual({
+      kind: "section",
+      targetId: "acme-corp",
+      section: "needs-you",
+    });
+    expect(pathOf(parsePath("/t/acme-corp/blockers"))).toBe(
+      "/t/acme-corp/needs-you",
+    );
+  });
+});
+
 describe("replaying a place", () => {
   test("the target list leaves the target", async () => {
     const app = await landed({ kind: "target", targetId: T });
@@ -575,13 +588,13 @@ describe("replaying a place", () => {
     const app = await landed({
       kind: "section",
       targetId: T,
-      section: "blockers",
+      section: "agent-sessions",
     });
-    expect(app.navItem).toBe("blockers");
+    expect(app.navItem).toBe("agent-sessions");
     expect(placeOf(app)).toEqual({
       kind: "section",
       targetId: T,
-      section: "blockers",
+      section: "agent-sessions",
     });
   });
 

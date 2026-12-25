@@ -287,9 +287,6 @@ describe("what is not a place", () => {
       app.drawerHidden = true;
     });
     await act(() => {
-      app.detailOpen = true;
-    });
-    await act(() => {
       app.liveExpanded = !app.liveExpanded;
     });
 

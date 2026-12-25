@@ -32,6 +32,7 @@
   import CrumbPicker from "./CrumbPicker.svelte";
   import GoalStatusChip from "./GoalStatusChip.svelte";
   import TitleBarChipSlot from "./TitleBarChipSlot.svelte";
+  import WaitingCount from "./WaitingCount.svelte";
   import {
     IconAngleRight,
     IconCheck,
@@ -208,12 +209,8 @@
     settings: "Settings",
   };
   let section = $derived(navItems.find((item) => item.id === app.navItem));
-  /** Sessions waiting on the operator, for the hidden rail's dot (A7 E6). */
-  let railWaiting = $derived(
-    app.navWaiting("agent-sessions")
-      ? (app.navCount("agent-sessions") ?? 0)
-      : 0,
-  );
+  /** What waits on the operator, for the hidden rail's dot (round needsyou). */
+  let railWaiting = $derived(app.navCount("needs-you") ?? 0);
   let SectionGlyph = $derived(navGlyphs[section?.icon ?? ""]);
   let goal = $derived(app.navItem === "goals" ? app.openGoalView : undefined);
   let goalName = $derived(goal === undefined ? "" : goalTitle(goal));
@@ -468,13 +465,13 @@
 
 <header class="titlebar">
   {#if app.screen === "target"}
-    <!-- With the rail hidden, sessions waiting on the operator still show (A7 E6): a
+    <!-- With the rail hidden, what waits on the operator still shows (round needsyou): a
          warning dot at the toggle's corner, and the count in its accessible name. -->
     <button
       class="drawer"
       aria-label={app.drawerHidden
         ? railWaiting > 0
-          ? `Show panel — ${String(railWaiting)} agent ${railWaiting === 1 ? "session is" : "sessions are"} waiting on you`
+          ? `Show panel — ${String(railWaiting)} ${railWaiting === 1 ? "thing needs" : "things need"} you`
           : "Show panel"
         : "Hide panel"}
       aria-pressed={!app.drawerHidden}
@@ -533,7 +530,14 @@
         label="Switch target"
         placeholder="Find target…"
         title={app.selected?.name ?? ""}
-        bind:open={targetOpen}
+        bind:open={
+          () => targetOpen,
+          (open) => {
+            // The numbers beside the other targets are read as the list opens.
+            if (open && !targetOpen) void app.needsYou.loadCounts();
+            targetOpen = open;
+          }
+        }
         bind:query={targetQuery}
         onenter={() => {
           const first = targetRows[0];
@@ -550,6 +554,7 @@
           {#each targetRows as target (target.id)}
             {@const current = target.id === app.selectedId}
             {@const missing = target.status === "missing"}
+            {@const waiting = app.needsYou.waitingOn(target.id) ?? 0}
             <button
               class="option"
               aria-current={current}
@@ -575,6 +580,7 @@
                   >
                 {/if}
               </span>
+              {#if waiting > 0}<WaitingCount {waiting} />{/if}
               {#if current}
                 <IconCheck class="option-end" width="14" height="14" />
               {:else if missing}
@@ -652,13 +658,7 @@
                   <span class="option-name">{item.label}</span>
                 </span>
                 {#if count !== undefined}
-                  <span
-                    class={[
-                      "section-count",
-                      item.attention && "attention",
-                      app.navWaiting(item.id) && "waiting",
-                    ]}
-                  >
+                  <span class={["section-count", item.attention && "waiting"]}>
                     {count}
                   </span>
                 {/if}
@@ -1302,9 +1302,6 @@
   }
   .section-count.waiting {
     color: var(--state-fg-warning);
-  }
-  .section-count.attention {
-    color: var(--text-base);
   }
   /* A6 D3: a dot with a ring, while the importer is working. Not a state colour. */
   .working-dot {

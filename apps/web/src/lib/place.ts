@@ -106,6 +106,9 @@ const SETTINGS = "settings";
  */
 const LEGACY_GOAL_DEFAULTS = "defaults";
 
+/** The section Needs you took the place of (round needsyou): read as it, never written. */
+const LEGACY_BLOCKERS = "blockers";
+
 /**
  * The sections that are nothing but a section.
  *
@@ -127,7 +130,8 @@ export const PLAIN_SECTIONS = [
   // A target's constraints (surface tree ST3b-2): `/t/<id>/constraints`.
   "constraints",
   "findings",
-  "blockers",
+  // What waits for the operator (A21): `/t/<id>/needs-you`.
+  "needs-you",
   "agent-sessions",
 ] as const;
 
@@ -900,7 +904,9 @@ export const parsePath = (path: string): Place => {
       : { kind: "attempt", targetId, attemptId: third };
   }
 
-  const section = PLAIN_SECTIONS.find((known) => known === second);
+  const section = PLAIN_SECTIONS.find(
+    (known) => known === (second === LEGACY_BLOCKERS ? "needs-you" : second),
+  );
   return section === undefined
     ? { kind: "target", targetId }
     : { kind: "section", targetId, section };
