@@ -22,6 +22,7 @@ import Welcome from "../../src/lib/screens/Welcome.svelte";
 import { FakeCountdown } from "../fakeCountdown";
 import {
   FakeServer,
+  goalSettingsView,
   goalView,
   liveCursor,
   liveItem,
@@ -324,6 +325,43 @@ describe("what each item offers and sends", () => {
   });
 });
 
+describe("the operator is quicker than the server", () => {
+  test("a button pressed twice sends once", async () => {
+    const { fake } = await show([APPROVAL, TRIAGE]);
+    let answer: (() => void) | undefined;
+    fake.onApproveIntent = () =>
+      new Promise((resolve) => {
+        answer = () => resolve(ok(APPROVAL.intent));
+      }) as never;
+    const approve = button(APPROVAL, "Approve");
+    // Both before the page is drawn again with the button disabled.
+    click(approve);
+    click(approve);
+    await settle();
+    expect(sent(fake, "approveIntent")).toEqual([["int_new"]]);
+    answer?.();
+    await settle();
+  });
+
+  test("an Answer that comes back after they went elsewhere leaves them there", async () => {
+    const { app, fake } = await show([PLANNER_QUESTION]);
+    const taken = fake.onAnswerPlannerQuestion;
+    let answer: (() => void) | undefined;
+    fake.onAnswerPlannerQuestion = (...args) =>
+      new Promise((resolve) => {
+        answer = () => resolve(taken(...args));
+      }) as never;
+    await press(PLANNER_QUESTION, "Answer");
+    app.toSection("surface");
+    await settle();
+    answer?.();
+    await settle();
+    await settle();
+    expect(sent(fake, "answerPlannerQuestion")).toHaveLength(1);
+    expect([app.navItem, app.openGoalId]).toEqual(["surface", ""]);
+  });
+});
+
 describe("Run and Resume open the app's own dialogs, though no goal is open", () => {
   test("Run this intent of an intent that never ran, then its item is settled", async () => {
     const never = {
@@ -346,6 +384,27 @@ describe("Run and Resume open the app's own dialogs, though no goal is open", ()
     expect(fake.countOf("startRun")).toBe(1);
     expect(text(li(never))).toContain("Run started · just now");
     expect(app.intentExpanded).toBe("");
+  });
+
+  test("a refused Run reads the list again: the intent may have been taken", async () => {
+    const never = {
+      ...PAUSED,
+      intent: { ...PAUSED.intent, attemptList: [] },
+    };
+    const { app, fake } = await show([never]);
+    await press(never, "Run this intent");
+    fake.onStartRun = () =>
+      refused(
+        new IntentRefused({
+          reason: "not_allowed",
+          detail: "This intent is already running.",
+        }),
+      ) as never;
+    list(fake, []);
+    await app.startRun({});
+    await settle();
+    expect(app.runDetail).toBe("This intent is already running.");
+    expect(order()).toEqual([`${never.key} (settled)`]);
   });
 
   test("Resume names the worker, sends the attempt, and settles the item", async () => {
@@ -524,6 +583,30 @@ describe("a decision that was not taken", () => {
     );
   });
 
+  test("is not why the item was settled later", async () => {
+    const { app, fake } = await show([APPROVAL, TRIAGE]);
+    fake.onApproveIntent = () => unreachable("offline");
+    await press(APPROVAL, "Approve");
+    expect(text(li(APPROVAL))).toContain("No server answered at this address.");
+    list(fake, [TRIAGE]);
+    await app.needsYou.load("acme-corp");
+    await settle();
+    expect(text(li(APPROVAL))).toContain("Settled elsewhere · just now");
+    expect(text(li(APPROVAL))).not.toContain("No server answered");
+  });
+
+  test("is forgotten when the page is opened again", async () => {
+    const { app, fake } = await show([APPROVAL]);
+    fake.onApproveIntent = () => unreachable("offline");
+    await press(APPROVAL, "Approve");
+    expect(li(APPROVAL).querySelector('[role="alert"]')).not.toBeNull();
+    app.toSection("goals");
+    await settle();
+    app.toSection("needs-you");
+    await settle();
+    expect(li(APPROVAL).querySelector('[role="alert"]')).toBeNull();
+  });
+
   test("a refused form keeps what was typed", async () => {
     const { fake } = await show([TRIAGE]);
     fake.onDismissTriage = () => unreachable("offline");
@@ -568,6 +651,24 @@ describe("what happens elsewhere", () => {
       "Settled in the goal chat · just now",
     );
     expect(text(li(APPROVAL))).toContain("Settled elsewhere · just now");
+  });
+
+  test("an older read that answers after a newer one changes nothing", async () => {
+    const { app, fake } = await show([APPROVAL]);
+    let late: (() => void) | undefined;
+    fake.onNeedsYou = () =>
+      new Promise((resolve) => {
+        late = () =>
+          resolve(ok({ items: [APPROVAL], goals: [GOAL], runningWorkers: 0 }));
+      }) as never;
+    void app.needsYou.load("acme-corp");
+    await settle();
+    fake.onNeedsYou = () => ok(fake.needsYouList);
+    list(fake, [TRIAGE]);
+    await app.needsYou.load("acme-corp");
+    late?.();
+    await settle();
+    expect(order()).toEqual([`${APPROVAL.key} (settled)`, TRIAGE.key]);
   });
 
   test("a question that went without an answer says Withdrawn", async () => {
@@ -711,6 +812,35 @@ describe("the number, on every screen", () => {
         text(item()?.querySelector(".count") ?? null),
       ]).toEqual([1, "1"]);
     });
+
+  test("a session the server let go moves it: its question is asked by nobody now", async () => {
+    const { app, fake, clock } = await rail([AGENT_QUESTION]);
+    await caughtUp(fake);
+    list(fake, []);
+    fake.watch.send({
+      _tag: "connection",
+      state: "closed",
+      detail: "",
+      attemptId: null,
+      roundId: null,
+      goalId: "goal_1",
+      importId: null,
+      at: 1,
+    });
+    await settle();
+    expect(timers(clock)).toHaveLength(1);
+    await refreshed(clock);
+    expect(app.needsYou.waiting).toBe(0);
+  });
+
+  test("a saved goal setting reads it again: Plan automatically decides what is paused for you", async () => {
+    const { app, fake } = await rail([PAUSED]);
+    await app.goalSettings.loadGoal("goal_1");
+    list(fake, []);
+    await app.goalSettings.saveGoal(goalSettingsView({}).settings);
+    await settle();
+    expect(app.needsYou.waiting).toBe(0);
+  });
 
   test("a gap in the feed reads it, and the constraints, again", async () => {
     const { fake, clock } = await rail([]);

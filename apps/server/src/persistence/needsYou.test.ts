@@ -548,6 +548,31 @@ describe("the target's list (round needsyou)", () => {
     });
   });
 
+  test("an entry settled between the list and what it shows is left out", async () => {
+    const view = await withStore((store, sql) =>
+      Effect.gen(function* () {
+        yield* everything(store, sql);
+        // Everything the page reads of them is gone by the second read.
+        const settled: Store = {
+          ...store,
+          intent: () => Effect.succeed(undefined),
+          plannerQuestions: () => Effect.succeed([]),
+          pendingCriticalActions: () => Effect.succeed([]),
+          constraintsView: (targetId) =>
+            Effect.map(store.constraintsView(targetId), (all) => ({
+              ...all,
+              waiting: [],
+            })),
+        };
+        return yield* needsYouViewOf(settled, TARGET, ASKED);
+      }),
+    );
+    expect(view.items.map((item) => item.key)).toEqual([
+      "agent_question:toolu_import",
+      "agent_question:toolu_goal",
+    ]);
+  });
+
   test("a target with nothing to decide has an empty list, and still says how many workers run", async () => {
     const view = await withStore((store, sql) =>
       Effect.gen(function* () {

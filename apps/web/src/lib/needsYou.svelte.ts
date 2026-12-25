@@ -113,6 +113,11 @@ export class NeedsYouState {
   #taken = 0;
   /** At which read each item was settled here: only a later one can list it again. */
   readonly #settledAt = new Map<string, number>();
+  /**
+   * The read made behind each decision that was not taken: only up to that one can the
+   * refusal be why the item is gone. Settled later, it was settled for its own reason.
+   */
+  readonly #refusedAt = new Map<string, number>();
   /** How a question stopped waiting, as the live feed said it, by the question's id. */
   readonly #said = new Map<string, string>();
 
@@ -156,6 +161,7 @@ export class NeedsYouState {
     this.refusals = {};
     this.settledHere = "";
     this.#settledAt.clear();
+    this.#refusedAt.clear();
     this.#said.clear();
     this.#taken = this.#sent;
   }
@@ -214,7 +220,10 @@ export class NeedsYouState {
       this.rows,
       view.items,
       (item) => {
-        const refusal = this.refusals[item.key];
+        const refusal =
+          read <= (this.#refusedAt.get(item.key) ?? 0)
+            ? this.refusals[item.key]
+            : undefined;
         return {
           words: this.#said.get(questionIdOf(item)) ?? SETTLED_ELSEWHERE,
           at: Date.now(),
@@ -283,6 +292,7 @@ export class NeedsYouState {
           this.#refusal(call, "The server did not take that decision."),
         );
         // It may have been settled elsewhere meanwhile: show what is there.
+        this.#refusedAt.set(key, this.#sent + 1);
         void this.load(targetId);
         return undefined;
       }
