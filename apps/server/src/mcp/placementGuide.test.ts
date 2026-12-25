@@ -272,6 +272,7 @@ describe("the guide's text", () => {
       "the lowest node that still covers everything the claim says",
       "One property per observation.",
       'A claim that contrasts members ("X does it, Y doesn\'t") is two observations, one per side, each on its own lowest node.',
+      "What the request reached behind that node takes no node. It goes in connections of the same call",
       "A cookie or a header hangs under the host",
       "A query, body or path parameter hangs under the operation",
       "exist on the tree only when the asset entry names its operation",
