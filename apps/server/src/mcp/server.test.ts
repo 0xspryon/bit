@@ -687,14 +687,17 @@ describe("advertised schema parity", () => {
     // Every field is required but `assets`, which is optional while its use is measured
     // (goal port G1), `inconclusive_reason`, which only an inconclusive outcome carries
     // (findings loop F1), and `requests`, which only a positive must give (findings loop
-    // F4): that rule is the tool's own refusal, with a sentence.
+    // F4): that rule is the tool's own refusal, with a sentence. `connections` is optional
+    // too: most claims reach nothing beyond the host that answered.
     expect(advertised).toContain("assets");
+    expect(advertised).toContain("connections");
     expect(advertised).toContain("inconclusive_reason");
     expect(advertised).toContain("requests");
     expect(tool?.inputSchema.required.sort()).toEqual(
       advertised.filter(
         (key) =>
           key !== "assets" &&
+          key !== "connections" &&
           key !== "inconclusive_reason" &&
           key !== "requests" &&
           // Required with assets (round ptree): the tool's own refusal, with the nodes.
