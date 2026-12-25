@@ -211,8 +211,8 @@ describe("the rule on what is reached only through an in-scope asset", () => {
     inOrder(
       places(REACHED_THROUGH_RULES.worker.replaceAll("\n  ", "\n"), [
         "Prove that the bug reaches it and how, with as few harmless requests",
-        "Report it with that bug, in the",
         "Do nothing further there",
+        "Report what it reached with that bug, in the connections of record_observation",
         "Never change data there, scan ports or addresses, or use credentials found there",
         "Never send a request straight to its address",
         "127.0.0.1 and localhost are the operator's own machine",

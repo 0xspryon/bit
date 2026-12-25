@@ -522,6 +522,7 @@ Every record_observation that lists assets names a node: the place on the surfac
 - One property per observation. Two properties of one request (say, an open redirect and a missing security header) are two observations, each on its own node.
 - A claim that contrasts members ("X does it, Y doesn't") is two observations, one per side, each on its own lowest node. Not one observation on the parent that holds both.
 - Only a node on the path of a URL you list is accepted: the host, a namespace on the way down, the operation, or a member the entry names. A refusal lists the nodes the call takes.
+- What the request reached behind that node takes no node. It goes in connections of the same call: a file_server when a file of the host came back, an internal_service when another service answered.
 
 ## Spelling a node
 
