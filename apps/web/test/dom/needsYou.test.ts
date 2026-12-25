@@ -326,21 +326,16 @@ describe("what each item offers and sends", () => {
 });
 
 describe("the operator is quicker than the server", () => {
-  test("a button pressed twice sends once", async () => {
-    const { fake } = await show([APPROVAL, TRIAGE]);
-    let answer: (() => void) | undefined;
-    fake.onApproveIntent = () =>
-      new Promise((resolve) => {
-        answer = () => resolve(ok(APPROVAL.intent));
-      }) as never;
-    const approve = button(APPROVAL, "Approve");
-    // Both before the page is drawn again with the button disabled.
-    click(approve);
-    click(approve);
+  test("a second decision on an item while the first is on its way is not sent", async () => {
+    const { app, fake } = await show([APPROVAL, TRIAGE]);
+    // The button is disabled by then; the state refuses too, whoever asks it.
+    const approve = () =>
+      app.needsYou.act(APPROVAL, "Approved", (url, targetId) =>
+        app.client.approveIntent(url, targetId, APPROVAL.intent.intentId),
+      );
+    await Promise.all([approve(), approve()]);
     await settle();
     expect(sent(fake, "approveIntent")).toEqual([["int_new"]]);
-    answer?.();
-    await settle();
   });
 
   test("an Answer that comes back after they went elsewhere leaves them there", async () => {
