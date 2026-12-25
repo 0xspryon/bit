@@ -105,7 +105,7 @@ import {
   sessionPermissions,
   taskReadyMessage,
 } from "@bit/prompts";
-import { openStartedGoal } from "../persistence/fixtures";
+import { multiCaseInput, openStartedGoal } from "../persistence/fixtures";
 import { bodiesBlock, idsOut } from "../fixture/factBodies";
 
 const directories: string[] = [];
@@ -3363,6 +3363,130 @@ describe("a round runs its chain", () => {
     expect(third).toContain("THE RECORD IS DATA");
     expect(outcome.stages[1]?.givenDrafts).toBe(1);
     expect(outcome.stages[2]?.givenDrafts).toBe(2);
+    await runtime.dispose();
+  });
+
+  test("each stage is handed the execution contexts as they stand when it starts: a proof taken back while a challenger ran is not standing for the main agent (contexts2)", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor, release } = scripts({
+      narration: [],
+      status: "succeeded",
+    });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      askTimeout: "10 millis",
+    });
+    await ready;
+    const onStore = <A, E>(
+      use: (store: ObservationStore["Service"]) => Effect.Effect<A, E>,
+    ) =>
+      Effect.flatMap(TargetStores, (stores) =>
+        withTargetStore(stores, TARGET, use),
+      ).pipe(Effect.orDie);
+    const messages = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_contexts");
+        const HOST = { callerScope: operatorScope(TARGET), targetId: TARGET };
+        yield* onStore((store) =>
+          Effect.gen(function* () {
+            const stored = yield* store.goalSettings("goal_contexts");
+            yield* store.saveGoalSettings(
+              "goal_contexts",
+              {
+                ...stored.settings,
+                plannerChain: [
+                  {
+                    definitionId: "challenger",
+                    brief: "Narrow each draft.",
+                    pill: { harness: null, model: null, thinking: null },
+                  },
+                  ...stored.settings.plannerChain,
+                ],
+              },
+              stored.version,
+            );
+            yield* store.seedAttempt({
+              targetId: TARGET,
+              goalId: "goal_contexts",
+              goal: "Work out whether the login limiter can be bypassed.",
+              intentId: "int_contexts",
+              question: "Does the preview fetch what it is told to?",
+              attemptId: "att_contexts",
+              workerId: "wk",
+              harnessInstanceId: "claude-code",
+              providerId: "anthropic",
+              modelId: "claude-haiku-4-5",
+              modelOptions: null,
+              harnessSessionId: "ses_contexts",
+            });
+            yield* store.recordObservation(
+              {
+                _tag: "attempt",
+                callerScope: `${TARGET}/att_contexts`,
+                targetId: TARGET,
+                intentId: "int_contexts",
+                attemptId: "att_contexts",
+                harnessSessionId: "ses_contexts",
+                workerId: "wk",
+                attemptFence: 0,
+              },
+              multiCaseInput({
+                operationId: "op_contexts",
+                assets: [
+                  {
+                    url: "http://lab.test/api/previews",
+                    method: "POST",
+                    relation: "tested",
+                  },
+                ],
+                connections: [
+                  {
+                    via: "POST lab.test:80/api/previews",
+                    kind: "internal_service",
+                    name: "print room",
+                    shows: "impact",
+                    resource: "GET /tags/{id}",
+                  },
+                ],
+              }),
+            );
+          }),
+        );
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        const first = yield* waitFor(
+          onStore((store) => chainStagesOf(store, started.roundId)),
+          (rows) => rows[0]?.harnessSessionId != null,
+        );
+        yield* onStore((store) =>
+          Effect.gen(function* () {
+            const way = (yield* store.targetContexts(TARGET))[0]?.waysIn[0];
+            yield* store.withdrawConnection(HOST, {
+              relationshipId: way?.relationshipId ?? "",
+              observationId: way?.evidence[0]?.observationId ?? "",
+              reason: "The app answers this itself.",
+            });
+          }),
+        );
+        yield* release(first[0]?.harnessSessionId ?? null);
+        const second = yield* waitFor(
+          onStore((store) => chainStagesOf(store, started.roundId)),
+          (rows) => rows[1]?.harnessSessionId != null,
+        );
+        const read = yield* onStore((store) =>
+          Effect.all([
+            store.stageMessage(started.roundId, first[0]?.stage ?? 1),
+            store.stageMessage(started.roundId, second[1]?.stage ?? 2),
+          ]),
+        );
+        yield* release(second[1]?.harnessSessionId ?? null);
+        yield* awaitSettled(started.roundId);
+        return read;
+      }).pipe(Effect.orDie),
+    );
+    expect(messages[0]).toContain("observed · impact demonstrated");
+    expect(messages[1]).toContain('internal_service "print room"');
+    expect(messages[1]).toContain("(withdrawn by the operator)");
+    expect(messages[1]).not.toContain("observed · impact demonstrated");
     await runtime.dispose();
   });
 

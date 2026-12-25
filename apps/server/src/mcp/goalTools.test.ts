@@ -2349,3 +2349,101 @@ describe("the goal agent edits the goal's definition only on the operator's yes 
     expect(described).toContain("confirm_change_id");
   });
 });
+
+/**
+ * What was reached through a host (execution contexts, step 2), as the goal agent and every
+ * planner stage read it. Last, for the reason the surface reads' block gives.
+ */
+describe("the goal agent reads what was reached through a host (contexts2)", () => {
+  const REACHED_HOST = "reached.test:8080";
+  const OPERATION = `POST ${REACHED_HOST}/api/previews`;
+  let recorded = "";
+  let context = "";
+
+  beforeAll(async () => {
+    await readStore((store) =>
+      Effect.gen(function* () {
+        yield* store.seedAttempt({
+          targetId: TARGET,
+          goalId: GOAL,
+          goal: "Determine whether authentication rate limits can be bypassed.",
+          intentId: "intent-reached",
+          question: "Does the preview fetch what it is told to?",
+          attemptId: "attempt-reached",
+          workerId: ATTEMPT.workerId,
+          harnessInstanceId: "pi",
+          providerId: "openai",
+          modelId: "gpt-5.6-sol",
+          modelOptions: null,
+          harnessSessionId: "ses_reached",
+        });
+        const result = yield* store.recordObservation(
+          {
+            ...ATTEMPT,
+            callerScope: `${TARGET}/attempt-reached`,
+            intentId: "intent-reached",
+            attemptId: "attempt-reached",
+            harnessSessionId: "ses_reached",
+          },
+          multiCaseInput({
+            operationId: "op-reached",
+            assets: [
+              {
+                url: `http://${REACHED_HOST}/api/previews`,
+                method: "POST",
+                relation: "tested",
+              },
+            ],
+            connections: [
+              {
+                via: OPERATION,
+                kind: "internal_service",
+                name: "print room",
+                address: "http://127.0.0.1:4310",
+                shows: "impact",
+                resource: "GET /tags/{id}",
+              },
+            ],
+          }),
+        );
+        recorded = result.observationId;
+        context = result.connections?.[0]?.context ?? "";
+      }),
+    );
+  });
+
+  const line = () =>
+    `${context} · internal_service "print room" · 127.0.0.1:4310 · observed · impact demonstrated · through ${OPERATION} · there: GET /tags/{id} · ${recorded} (impact)`;
+
+  test("read_surface names it under its host, beside the nodes and not among them; a listing without that host does not", async () => {
+    const under = await callGoal("read_surface", { path: REACHED_HOST });
+    expect(under.isError ? under.text : "read").toBe("read");
+    expect(under.data["reached_through"]).toEqual({ [REACHED_HOST]: [line()] });
+    expect(JSON.stringify(under.data["structure"])).not.toContain("print room");
+    expect((under.data["structure"] as unknown[]).length).toBe(
+      under.data["nodes"] as number,
+    );
+    const whole = await callGoal("read_surface");
+    expect(whole.data["reached_through"]).toEqual({ [REACHED_HOST]: [line()] });
+    const elsewhere = await callGoal("read_surface", {
+      path: "tree.test:8080",
+    });
+    expect(elsewhere.isError ? elsewhere.text : "read").toBe("read");
+    expect("reached_through" in elsewhere.data).toBe(false);
+  });
+
+  test("read_observation gives the observation's own connections, and none for one without", async () => {
+    const own = await callGoal("read_observation", {
+      observation_id: recorded,
+    });
+    expect(own.isError ? own.text : "read").toBe("read");
+    expect(own.data["connections"]).toEqual([
+      `impact: ${context} · internal_service "print room" · 127.0.0.1:4310 · through ${OPERATION} · there: GET /tags/{id}`,
+    ]);
+    const plain = await callGoal("read_observation", {
+      observation_id: observationId,
+    });
+    expect(plain.isError ? plain.text : "read").toBe("read");
+    expect("connections" in plain.data).toBe(false);
+  });
+});

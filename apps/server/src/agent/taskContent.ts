@@ -33,7 +33,12 @@ import {
   workerTaskBody,
 } from "@bit/prompts";
 import { intentStatusWords } from "@bit/contracts";
-import type { StoredGoal, StoredIntent } from "../persistence/store";
+import { contextLines, readContexts } from "../briefing/contexts";
+import {
+  pathHost,
+  type StoredGoal,
+  type StoredIntent,
+} from "../persistence/store";
 import type { ObservationStore } from "../persistence/store";
 import { Effect } from "effect";
 
@@ -115,8 +120,20 @@ export const workerTask = (
         question: intent.question,
       }),
     );
+    // What was reached through the hosts its intent's nodes are on (execution contexts). Not
+    // in the fingerprint: another worker's record must not close this one's task gate.
+    const hosts = new Set([...mine].map(pathHost));
+    const contexts =
+      goal === undefined || hosts.size === 0
+        ? []
+        : contextLines(
+            (yield* readContexts(store, goal.targetId, input.goalId)).filter(
+              (each) => hosts.has(each.host),
+            ),
+          );
     const body = (count: number) =>
       workerTaskBody({
+        contexts,
         goal: goalView(goal, input.goalId),
         intent:
           own === undefined

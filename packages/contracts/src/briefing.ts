@@ -621,6 +621,16 @@ export const GoalBriefing = Schema.Struct({
    */
   findings: Schema.optionalKey(Schema.Array(FindingSummary)),
   /**
+   * What was reached through the target's in-scope hosts (execution contexts), a line each as
+   * this goal reads it, with a last one that counts what is not listed. Absent for none.
+   */
+  contexts: Schema.optionalKey(
+    Schema.Struct({
+      total: Schema.Int,
+      lines: Schema.Array(Schema.String),
+    }),
+  ),
+  /**
    * Present when the briefing was fitted to the size an agent reads in one piece (ST3c,
    * item 9): the observations and the open questions its two long lists show, the rest
    * counted under each with the read that lists them. Absent: every one is listed.

@@ -124,11 +124,21 @@ export const workerTaskBody = (input: {
   readonly briefing: string;
   readonly neighbours: readonly string[];
   readonly notListed?: number | undefined;
+  /** What was reached through the hosts its intent names, a line each (execution contexts). */
+  readonly contexts?: readonly string[] | undefined;
 }) => ({
   role: "worker",
   goal: input.goal,
   intent: input.intent,
   briefing: input.briefing,
+  ...(input.contexts === undefined || input.contexts.length === 0
+    ? {}
+    : {
+        reached_through_your_hosts: {
+          about: REACHED_THROUGH_HOSTS_NOTE,
+          contexts: input.contexts,
+        },
+      }),
   graph: {
     neighbours: input.neighbours,
     ...(input.notListed === undefined || input.notListed === 0
@@ -136,6 +146,10 @@ export const workerTaskBody = (input: {
       : { not_listed: neighboursLeftOutLine(input.notListed) }),
   },
 });
+
+/** What a worker's task says above the contexts behind its intent's hosts. */
+export const REACHED_THROUGH_HOSTS_NOTE =
+  "Services and files on the target's side that were already reached through the hosts your intent is on. When an observation of yours concerns one, name it by its ctx_… id in connections.";
 
 /**
  * The line that counts the neighbours a worker's task left out. A worker has no read that
