@@ -66,7 +66,7 @@ export const ObservationConnectionInput = Schema.Struct({
       "internal_service: something else answered, a backend or an admin panel. file_server: the host's own files were read, by file:// or a traversal that returned a file. Needed for a new one.",
   }),
   name: optionalNone(Schema.String, {
-    description: "A short name for a new one, like print room.",
+    description: "A short name, like print room. Needed for a new one.",
   }),
   address: optionalNoneId(Schema.NonEmptyString, {
     description:
