@@ -23,6 +23,9 @@ behind it, or its host's own files (an SSRF, a path traversal, a proxy).
   it.
   - ctx_queue "job queue" 10.0.0.9:6379
   - ctx_mail "mail relay" 10.0.0.8:25
+- read_only and report_only limit only what a bug opens up. What the asset serves in
+  normal use is the asset's own, even where such a service or such files answer it: plan
+  tests of that as of the asset.
 - Never, under any option: plan to change data there, scan ports or addresses, use
   credentials found there, or go on in a service that seems to belong to someone else,
   such as a cloud or SaaS provider.

@@ -353,16 +353,30 @@ const QUOTED_AGREEMENT: Readonly<Record<ScopeAudience, string>> = {
 const DO_NOT_ASK =
   "Do not ask the operator about it, nor hold an intent for their approval because of it. Note what you left out and go on.";
 
+/**
+ * What `read_only` and `report_only` do not limit. Seen live: once a traversal had shown the
+ * store behind a shop's `/media/`, planners closed every page under `/media/` to tests, those
+ * the shop serves to anyone included. Not said of `excluded`, which closes those too.
+ */
+const NORMAL_USE: Readonly<Record<ScopeAudience, string>> = {
+  worker:
+    "read_only and report_only limit only what a bug opens up. What the asset serves in normal use is the asset's own, even where such a service or such files answer it: test that as you test the asset.",
+  planner:
+    "read_only and report_only limit only what a bug opens up. What the asset serves in normal use is the asset's own, even where such a service or such files answer it: plan tests of that as of the asset.",
+};
+
 /** What holds under every option, how a worker reports, and how one may be allowed more. */
 const LIMITS: Readonly<Record<ScopeAudience, readonly string[]>> = {
   worker: [
     GOES_BEFORE_INTENT,
+    NORMAL_USE.worker,
     "Report what the bug reached with that bug, in the connections of record_observation.",
     "Never, under any option: change data there, scan ports or addresses, use credentials found there, or go on in a service that seems to belong to someone else, such as a cloud or SaaS provider.",
     "Never send a request straight to its address, only through the asset: to you, 127.0.0.1 and localhost are the operator's own machine, not the target's.",
     QUOTED_AGREEMENT.worker,
   ],
   planner: [
+    NORMAL_USE.planner,
     "Never, under any option: plan to change data there, scan ports or addresses, use credentials found there, or go on in a service that seems to belong to someone else, such as a cloud or SaaS provider.",
     "No request goes straight to its address, only through the asset: to an agent, 127.0.0.1 and localhost are the operator's own machine, not the target's.",
     DO_NOT_ASK,
