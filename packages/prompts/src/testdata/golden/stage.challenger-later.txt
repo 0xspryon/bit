@@ -131,6 +131,9 @@ behind it, or its host's own files (an SSRF, a path traversal, a proxy).
   impact, and it is enough. Once something answered or a file came back, plan nothing
   further there, whatever it is: no other route, file, listing or method, and no other
   service through it. An open question about it does not change that.
+- read_only and report_only limit only what a bug opens up. What the asset serves in
+  normal use is the asset's own, even where such a service or such files answer it: plan
+  tests of that as of the asset.
 - Never, under any option: plan to change data there, scan ports or addresses, use
   credentials found there, or go on in a service that seems to belong to someone else,
   such as a cloud or SaaS provider.

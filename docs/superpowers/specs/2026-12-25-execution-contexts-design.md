@@ -267,6 +267,8 @@ target's changes.
 - **Proving** means as few harmless requests as the proof needs: one answer from a service, one harmless file from a
   file server. Every intent about the in-scope bug may do it: a finding intent, a verification or a report repeats
   the proof without asking again.
+- **The limit is on what the bug opened up.** What the in-scope host serves in normal use stays its own, also when the
+  service or the files behind it answer: agents test it as they test the host. Only `excluded` closes that too.
 - **Exclusion wins.** A context the operator's scope excludes, by entry or by label, is excluded whatever its own
   decision says. One the scope puts in lifts the limits above, but the way in stays the only route.
 - **In a chain the strictest decision holds.** If A is excluded or report-only, B behind it is too, whatever B's own

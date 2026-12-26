@@ -125,6 +125,21 @@ describe("the scope block for each option", () => {
     });
   }
 
+  test("what the asset serves in normal use stays open to tests, unless all is excluded", () => {
+    for (const audience of AUDIENCES) {
+      const said = (its: ServicesForPrompt) =>
+        flat(reachedThroughRules(audience, its)).includes(
+          "limit only what a bug opens up. What the asset serves in normal use is the asset's own",
+        );
+      expect([
+        said(services("read_only")),
+        said(services("report_only")),
+        said(MIXED),
+        said(services("excluded")),
+      ]).toEqual([true, true, true, false]);
+    }
+  });
+
   test("where everything is excluded, nothing says to go through the asset or what to do there", () => {
     for (const audience of AUDIENCES) {
       const closed = flat(reachedThroughRules(audience, services("excluded")));
