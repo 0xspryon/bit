@@ -1503,7 +1503,7 @@ describe("opening a planner round", () => {
     );
     expect(recorder.order).toEqual([
       `create:${planning}`,
-      `register:bit-${started.roundId}-s1`,
+      "register:bit-planner",
       // The real prompt now: the round's framing with the goal briefing pasted in. The
       // assertion rebuilds it from the same assembler rather than restating the text,
       // because what is being checked here is the *order* — session, registration,
@@ -1520,7 +1520,8 @@ describe("opening a planner round", () => {
     // The credential the harness was handed resolves to a *round* grant for this round,
     // and the bearer is the registration's only carrier of it.
     const registration = recorder.registrations[0];
-    expect(registration?.name).toBe(`bit-${started.roundId}-s1`);
+    // The same name in every round: Claude Code's prompt cache is found by it.
+    expect(registration?.name).toBe("bit-planner");
     const bearer = (registration?.bearer ?? "").replace("Bearer ", "");
     const credentials = await registry;
     const grant = await runtime.runPromise(credentials.resolve(bearer));
@@ -2402,7 +2403,7 @@ describe("stopping a round", () => {
       outcome.started.harnessSessionId ?? "",
     );
     expect(recorder.unregistrations.map((entry) => entry.name)).toContain(
-      `bit-${outcome.started.roundId}-s1`,
+      "bit-planner",
     );
     expect(outcome.next._tag).toBe("Success");
     // The stopped round is gone from `running` and the new one is there.
@@ -4517,8 +4518,8 @@ describe("a round's butler (surface tree ST3b-1)", () => {
     // Its own endpoint and its own grant: a butler's, bound to this round.
     expect(recorder.registrations.map((each) => [each.name, each.url])).toEqual(
       [
-        [`bit-${roundId}-s0`, "http://127.0.0.1:9/api/v1/butler/mcp"],
-        [`bit-${roundId}-s1`, "http://127.0.0.1:9/api/v1/planner/mcp"],
+        ["bit-butler", "http://127.0.0.1:9/api/v1/butler/mcp"],
+        ["bit-planner", "http://127.0.0.1:9/api/v1/planner/mcp"],
       ],
     );
     expect(outcome.live).toMatchObject({
@@ -4536,7 +4537,7 @@ describe("a round's butler (surface tree ST3b-1)", () => {
     expect(outcome.mainGrant?._tag).toBe("round");
     expect(recorder.unregistrations[0]).toEqual({
       sessionId: outcome.started.harnessSessionId ?? "",
-      name: `bit-${roundId}-s0`,
+      name: "bit-butler",
     });
     expect(recorder.ended[0]).toBe(outcome.started.harnessSessionId ?? "");
     // Its role's permissions, skills and protocol, like every stage's.

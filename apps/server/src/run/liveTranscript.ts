@@ -81,6 +81,7 @@ import {
   SURFACE_SPLIT_HEADLINE,
   ScopeKind,
   SteerNotDeliveredReason,
+  bareRoundToolName,
   bareToolName,
   bitMcpServerName,
   describeScopeEntry,
@@ -1488,13 +1489,16 @@ export const projectPart = (
    * The registration whose prefix this subject's tool names carry.
    *
    * Derived from the subject rather than searched for, which is what makes the reduction
-   * below exact: the server was registered as `bit-<id>` — attempt, round, goal or import —
-   * by whatever opened this session (`harness/liveAgentSessions.ts` for the last two), so
-   * the only prefix stripped is the one this application chose. A harness's own `bash` is
-   * untouched. `mcpToolName.ts` carries the two observed wire forms and the evidence for
-   * each.
+   * below exact: the server was registered as `bit-<id>` — attempt, goal or import — by
+   * whatever opened this session (`harness/liveAgentSessions.ts` for the last two), or
+   * under a planner stage's fixed name (`plannerStageServerName`), so the only prefix
+   * stripped is the one this application chose. A harness's own `bash` is untouched.
+   * `mcpToolName.ts` carries the observed wire forms and the evidence for each.
    */
-  const serverName = bitMcpServerName(subjectKey(subject));
+  const nameOf = (raw: string | undefined): string | undefined =>
+    subject._tag === "round"
+      ? bareRoundToolName(raw, subject.roundId)
+      : bareToolName(raw, bitMcpServerName(subjectKey(subject)));
   const model =
     detail._tag === "toolResult" || detail.model === undefined
       ? {}
@@ -1552,7 +1556,7 @@ export const projectPart = (
         // The same name with our MCP prefix off, so a consumer can recognise `create_exploration_intent`
         // without knowing which driver reported it or which round registered it. The
         // planner chat's merge rule matches on this and shipped broken matching on `tool`.
-        toolName: bareToolName(detail.tool, serverName) ?? null,
+        toolName: nameOf(detail.tool) ?? null,
         input: detail.input === "" ? null : detail.input,
         output: null,
         // Carried through so a result can be paired with *this* call rather than with
@@ -1569,7 +1573,7 @@ export const projectPart = (
         headline: detail.tool ?? "Tool result",
         body: "",
         tool: detail.tool ?? null,
-        toolName: bareToolName(detail.tool, serverName) ?? null,
+        toolName: nameOf(detail.tool) ?? null,
         input: null,
         output: detail.output === "" ? null : detail.output,
         // The only thing that says which call this answers. Claude Code's `tool_result`

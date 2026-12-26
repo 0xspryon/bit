@@ -18,7 +18,7 @@ import { render } from "svelte/server";
 
 import {
   bareToolName,
-  bitMcpServerName,
+  plannerStageServerName,
   claudeCodeToolName,
   type LiveItem,
   type LiveUsage,
@@ -145,7 +145,7 @@ const committed = (): LiveItem => ({
  * space the server never produces.
  */
 const proposed = (): LiveItem => {
-  const server = bitMcpServerName("rnd_1");
+  const server = plannerStageServerName("main");
   const wire = claudeCodeToolName(server, "create_exploration_intent");
   return {
     ...committed(),

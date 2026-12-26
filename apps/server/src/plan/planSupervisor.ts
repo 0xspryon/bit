@@ -108,7 +108,7 @@ import {
   STAGE_NOT_NEEDED,
   STAGE_STOPPED_BY_OPERATOR,
   STAGE_STOPPED_BY_SERVER,
-  bitMcpServerName,
+  plannerStageServerName,
   builtInGoalSettings,
   butlerDidNotFinish,
   type ChainAgent,
@@ -1417,7 +1417,9 @@ const make = Effect.fnUntraced(function* (options?: {
           ctx.revoked.count += 1;
         }),
       );
-      const serverName = bitMcpServerName(stageId);
+      // The same name in every round, so the next round of this kind finds its tools and
+      // system prompt in the prompt cache; the credential is what names this round.
+      const serverName = plannerStageServerName(plan.kind);
       const registered = yield* Effect.result(
         Effect.acquireRelease(
           // Interruptible, unlike an acquire's default (ST3c fix 1, RV-B1): a stop while a

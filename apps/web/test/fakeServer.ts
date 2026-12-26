@@ -35,6 +35,7 @@ import {
   type AgentDefinitionView,
   bareToolName,
   bitMcpServerName,
+  plannerStageServerName,
   BUTLER_DEFINITION_ID,
   builtInGoalSettings,
   goalGlance,
@@ -1252,7 +1253,7 @@ export const livePlannerCall = (
     readonly over?: Partial<LiveItem>;
   },
 ): LiveItem => {
-  const server = bitMcpServerName(options.roundId);
+  const server = plannerStageServerName("main");
   const wire = claudeCodeToolName(server, bare);
   return liveActivity({
     kind: "tool.call",
