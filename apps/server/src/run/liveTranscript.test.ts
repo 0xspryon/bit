@@ -28,6 +28,7 @@ import { join } from "node:path";
 
 import {
   bitMcpServerName,
+  plannerStageServerName,
   claudeCodeToolName,
   piToolName,
   LiveFrame,
@@ -1561,10 +1562,17 @@ describe("projecting live activity", () => {
      * form below was read out of a live round's DOM.
      */
     const roundId = "rnd_live";
-    const server = bitMcpServerName(roundId);
     // And Pi's form (goal port D1): bit's extension relays each tool as `bit_<tool>`.
     for (const wire of [
-      claudeCodeToolName(server, "create_exploration_intent"),
+      claudeCodeToolName(
+        plannerStageServerName("main"),
+        "create_exploration_intent",
+      ),
+      // A round recorded before the name was fixed carries its own id and stage in it.
+      claudeCodeToolName(
+        bitMcpServerName(`${roundId}-s1`),
+        "create_exploration_intent",
+      ),
       piToolName("create_exploration_intent"),
     ]) {
       const item = projectedItem(

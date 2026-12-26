@@ -321,13 +321,44 @@ describe.skipIf(!hasPi || skipScopes)(
       }
     }, 30_000);
 
+    test("a job the agent left running is outstanding, and nothing is once it has ended", async () => {
+      const f = await fixture();
+      try {
+        const quiet = await open(f.harness, f.work);
+        await Effect.runPromise(
+          f.harness.prompt(quiet.id, S([{ text: "nothing started" }])),
+        );
+        await Effect.runPromise(f.harness.waitForIdle(quiet.id));
+        const status = (id: string) =>
+          Effect.runPromise(f.harness.sessionStatus(id));
+        // Pi and the scope's two watchers alone.
+        expect((await status(quiet.id)).outstanding).toBeUndefined();
+        await Effect.runPromise(f.harness.endSession(quiet));
+
+        const { ref, jobs } = await withJobs(f);
+        const left = await status(ref.id);
+        expect([left.activity, left.outstanding]).toEqual(["idle", true]);
+        // It offers no Stop: a Stop does not end them.
+        expect(left.background).toBeUndefined();
+        for (const pid of jobs) process.kill(pid, "SIGKILL");
+        await until(() => jobs.every((pid) => !running(pid)), "the jobs to go");
+        expect((await status(ref.id)).outstanding).toBeUndefined();
+      } finally {
+        await close(f);
+      }
+    }, 30_000);
+
     test("a Pi process killed between turns takes its background jobs and scope with it", async () => {
       const f = await fixture();
       try {
-        const { unit, pi, jobs } = await withJobs(f);
+        const { ref, unit, pi, jobs } = await withJobs(f);
         process.kill(pi, "SIGKILL");
         await until(() => jobs.every((pid) => !running(pid)), "the jobs to go");
         await until(() => gone(unit), "the scope to go");
+        // Told apart from a session between turns, so the close says why.
+        expect(
+          await Effect.runPromise(f.harness.sessionStatus(ref.id)),
+        ).toMatchObject({ activity: "idle", gone: true });
       } finally {
         await close(f);
       }

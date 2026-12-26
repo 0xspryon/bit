@@ -99,6 +99,12 @@ const PROC_GROUP = 2;
 /** `starttime`, field 22: clock ticks since boot, and so fixed for a process's life. */
 const PROC_START_TIME = 19;
 
+/** A process's parent, or `undefined` when it is gone or cannot be read. */
+export const parentOf = (pid: number): number | undefined => {
+  const parent = Number(procFields(pid)?.[PROC_PARENT]);
+  return Number.isSafeInteger(parent) ? parent : undefined;
+};
+
 /**
  * The same three facts from `ps`, for a system with no procfs.
  *

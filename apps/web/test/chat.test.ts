@@ -15,6 +15,7 @@ import { describe, expect, test } from "bun:test";
 import {
   bareToolName,
   bitMcpServerName,
+  plannerStageServerName,
   claudeCodeToolName,
   type LiveItem,
   type LiveUsage,
@@ -153,7 +154,7 @@ const record = (over: Partial<LiveItem> = {}): LiveItem => {
  * and the harness never sends that. A fixture built from the same module the reducer is
  * written against cannot drift from the reducer.
  */
-const SERVER = bitMcpServerName(ROUND);
+const SERVER = plannerStageServerName("main");
 
 /**
  * One call to one of *our* tools, named the way a driver names it.
@@ -280,8 +281,8 @@ describe("the tool name the merge rule has to match", () => {
 
   test("the fixtures carry the namespaced name the driver really sends", () => {
     const claude = call("call-1");
-    // Not `create_exploration_intent`: the round id is in the name.
-    expect(claude.tool).toBe(`mcp__bit-${ROUND}__create_exploration_intent`);
+    // Not `create_exploration_intent`: the server's name is in the name.
+    expect(claude.tool).toBe("mcp__bit-planner__create_exploration_intent");
     expect(claude.tool).not.toBe(claude.toolName);
     // And the reduced field is what the rule matches on, produced by the same function the
     // server calls.

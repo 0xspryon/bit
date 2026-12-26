@@ -71,6 +71,7 @@ import {
 } from "@bit/contracts";
 import type { SessionPermissions } from "@bit/prompts";
 import {
+  Clock,
   type Duration,
   Effect,
   Exit,
@@ -91,6 +92,7 @@ import {
   type DeliveryTiming,
   type TerminalOutcome,
 } from "./agentHarness";
+import { HarnessTransportError } from "./errors";
 import type { HarnessNotReady } from "./resolver";
 import type { MessageAttachment } from "./attachments";
 import type { CredentialRefused, IssuedCredential } from "../mcp/credentials";
@@ -218,6 +220,7 @@ export interface LiveAgentSession<Meta> {
  *   sent into it ({@link closeReasonFor}). Not `refused`: nothing refused anything, and the
  *   resume note says why the session went (slice 3 fix 2, L2).
  * - `open_failed` — an open that published its entry and then never reached `ready`.
+ * - `idle` — nobody used it for the surface's idle time ({@link LiveSessionRole.idle}).
  *
  * Every close ends the session's authority period in this process — the credential and the
  * registration go either way. Only `operator` says the authority is *over*; the others are
@@ -225,7 +228,7 @@ export interface LiveAgentSession<Meta> {
  * does nothing else with it; a surface that persists an ending is what gives it meaning.
  */
 export type LiveSessionCloseReason =
-  "operator" | "shutdown" | "refused" | "process_gone" | "open_failed";
+  "operator" | "shutdown" | "refused" | "process_gone" | "open_failed" | "idle";
 
 /** Everything opening a session can fail with, before the surface maps it to its own refusal. */
 export type LiveSessionOpenFailure =
@@ -304,6 +307,22 @@ export interface LiveSessionRole<Meta> {
       entry: LiveAgentSession<Meta>,
       mark?: number,
     ) => Effect.Effect<void>;
+  };
+  /**
+   * Closes a session nobody has used for a while, as `idle`, so its agent process goes. The
+   * next message reopens it. Absent: a session is held until something else closes it.
+   *
+   * "Used" is anything this registry can see: a message or a Stop on its way in, a turn,
+   * background work, or something the harness says would end with the process
+   * (`SessionStatus.outstanding`). A session whose state the harness will not say is never
+   * closed for it.
+   */
+  readonly idle?: {
+    readonly afterMs: number;
+    /** Whether the session waits on the operator for something only the surface knows of. */
+    readonly holds: (entry: LiveAgentSession<Meta>) => Effect.Effect<boolean>;
+    /** Runs once a session is closed for it: nobody asked for this, so nobody else tells. */
+    readonly closed: (entry: LiveAgentSession<Meta>) => Effect.Effect<void>;
   };
   /** The log lines, in the surface's own words. */
   readonly words: {
@@ -580,7 +599,16 @@ interface TurnState {
    */
   written:
     { readonly seq: number; readonly mark: number | undefined } | undefined;
+  /** Messages and Stops being handed to the harness now: the session is not idle. */
+  claims: number;
+  /** When a sweep first found the session idle, since it was last used ({@link sweepIdle}). */
+  idleSince: number | undefined;
+  /** The idle close has begun: nothing more is handed to this session. */
+  idledOut: boolean;
 }
+
+/** The longest an idle session waits to be looked at again. */
+const IDLE_SWEEP_MS = 60_000;
 
 /**
  * How long an interrupted turn is given to go idle before a Stop is answered.
@@ -1002,9 +1030,39 @@ export const makeLiveAgentSessions = <Meta>(
         watching: false,
         marks: 0,
         written: undefined,
+        claims: 0,
+        idleSince: undefined,
+        idledOut: false,
       };
       turns.set(scope, made);
       return made;
+    };
+
+    /**
+     * Runs one call into a session while holding off its idle close. The claim and the
+     * close's decision are each one synchronous step, so either the close sees the claim and
+     * leaves the session, or the caller sees the close and gets `closed` instead: a message
+     * is never handed to a session that is being closed for want of one.
+     */
+    const using = <A, E>(
+      entry: LiveAgentSession<Meta>,
+      closed: Effect.Effect<A, E>,
+      use: Effect.Effect<A, E>,
+    ): Effect.Effect<A, E> => {
+      const state = turnsOf(entry.scope);
+      return Effect.acquireUseRelease(
+        Effect.sync(() => {
+          if (state.idledOut) return false;
+          state.claims += 1;
+          state.idleSince = undefined;
+          return true;
+        }),
+        (claimed) => (claimed ? use : closed),
+        (claimed) =>
+          Effect.sync(() => {
+            if (claimed) state.claims -= 1;
+          }),
+      );
     };
 
     /**
@@ -1434,6 +1492,30 @@ export const makeLiveAgentSessions = <Meta>(
       minted,
       slot,
     ) =>
+      using(
+        entry,
+        // What a harness answers for a session it no longer has, so the surface reopens it
+        // with this same message. The close itself is already under way.
+        Effect.fail(
+          new HarnessTransportError({
+            operation: "session.prompt",
+            status: 404,
+            tag: SESSION_NOT_FOUND_TAG,
+            detail: "bit closed this session after a time without use",
+            cause: undefined,
+          }),
+        ),
+        deliverHeld(entry, prompt, urgency, uploads, minted, slot),
+      );
+
+    const deliverHeld: LiveAgentSessions<Meta>["deliver"] = (
+      entry,
+      prompt,
+      urgency,
+      uploads,
+      minted,
+      slot,
+    ) =>
       Effect.gen(function* () {
         // Stored before the harness is asked, and a failure here closes nothing.
         const attachments =
@@ -1491,6 +1573,17 @@ export const makeLiveAgentSessions = <Meta>(
         }
         const entry = ready(id);
         if (entry === undefined) return { _tag: "not_live" } as const;
+        return yield* using(
+          entry,
+          Effect.succeed({ _tag: "not_live" } as const),
+          interruptHeld(entry),
+        );
+      });
+
+    const interruptHeld = (
+      entry: LiveAgentSession<Meta>,
+    ): Effect.Effect<LiveInterrupt<Meta>, HarnessFailure> =>
+      Effect.gen(function* () {
         // Read before the harness is asked: on Claude Code the follow-up starts running the
         // moment the turn ahead of it is interrupted, and is then the turn, not a follow-up.
         const state = turnsOf(entry.scope);
@@ -1709,6 +1802,95 @@ export const makeLiveAgentSessions = <Meta>(
         yield* plan.record(entry);
         return "live" as const;
       });
+
+    /**
+     * Looks at one session and closes it once it has been idle for `afterMs`
+     * ({@link LiveSessionRole.idle}).
+     *
+     * Under the id's opening permit, and skipped when somebody holds it: an open or a model
+     * switch is the session being used. The permit is kept until the close is over, so the
+     * message that reopens the session never resumes it beside the process being ended.
+     *
+     * The time runs from the first look that found it idle, and any look that finds it at
+     * work starts it again. A turn the harness begins by itself can start and end between two
+     * looks; what it begins from — a background task ending, a wake-up — is seen before it.
+     *
+     * A session whose process ended on its own waits its time out too, since nobody is there
+     * to be told sooner, and is then closed as what it is: `process_gone`, not `idle`.
+     */
+    const sweepIdle = (
+      id: string,
+      idle: NonNullable<LiveSessionRole<Meta>["idle"]>,
+    ): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        const entry = ready(id);
+        if (entry === undefined) return;
+        const state = turnsOf(entry.scope);
+        const asked = yield* Effect.result(
+          entry.harness
+            .sessionStatus(entry.sessionId)
+            .pipe(Effect.timeout(STATUS_ASK)),
+        );
+        const inUse =
+          asked._tag === "Failure" ||
+          asked.success.activity === "running" ||
+          asked.success.background === true ||
+          asked.success.outstanding === true ||
+          (yield* idle.holds(entry));
+        const gone = asked._tag === "Success" && asked.success.gone === true;
+        const at = yield* Clock.currentTimeMillis;
+        yield* Effect.uninterruptible(
+          Effect.suspend(() => {
+            // From here to `idledOut` is one step: see `using`.
+            if (inUse || state.busy || state.claims > 0) {
+              state.idleSince = undefined;
+              return Effect.void;
+            }
+            state.idleSince ??= at;
+            if (at - state.idleSince < idle.afterMs) return Effect.void;
+            state.idledOut = true;
+            return Effect.andThen(
+              Effect.logInfo(
+                gone
+                  ? "a session whose process had ended is being closed; the next message reopens it"
+                  : "a session nobody used is being closed; the next message reopens it",
+                { ...annotate(entry), idleMs: at - state.idleSince },
+              ),
+              Effect.andThen(
+                closeSession(entry, gone ? "process_gone" : "idle"),
+                idle.closed(entry),
+              ),
+            );
+          }),
+        );
+      }).pipe(
+        Semaphore.withPermitsIfAvailable(openingLock(id), 1),
+        Effect.asVoid,
+        Effect.catchCause((cause) =>
+          Effect.logWarning("an idle session could not be looked at", {
+            [role.words.idKey]: id,
+            cause,
+          }),
+        ),
+      );
+
+    // In the calling layer's scope, and stopped before the finalizer above closes the rest.
+    const idle = role.idle;
+    if (idle !== undefined) {
+      yield* Effect.forkScoped(
+        Effect.forever(
+          Effect.andThen(
+            Effect.sleep(Math.min(IDLE_SWEEP_MS, Math.ceil(idle.afterMs / 4))),
+            Effect.suspend(() =>
+              Effect.forEach([...live.keys()], (id) => sweepIdle(id, idle), {
+                concurrency: SHUTDOWN_CLOSE_CONCURRENCY,
+                discard: true,
+              }),
+            ),
+          ),
+        ),
+      );
+    }
 
     return {
       get: (id) => live.get(id),

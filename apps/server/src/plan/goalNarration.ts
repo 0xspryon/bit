@@ -130,13 +130,6 @@ const FRAMING_NOTE =
   "Your messages are shown as you wrote them; what this server puts above them for the agent — the opening briefing, and the list of any files you have attached — is not replayed.";
 
 /**
- * The sentence appended to every answer about a session this process does not hold.
- *
- * One string rather than one per source, because it is the same fact in every case and the
- * operator needs it whether the prose came back or not: this conversation is readable at
- * best and is not continuable.
- */
-/**
  * A goal-agent session whose transcript the harness no longer has, in one sentence (bug-forge
  * C2 fix 1, L5): the next message reopens it as a fresh conversation (`goalConversation.ts`,
  * "a resume when the harness still holds it, else a fresh one").
@@ -144,8 +137,15 @@ const FRAMING_NOTE =
 const goneNote = (displayName: string): string =>
   `${displayName} no longer has this conversation; your next message starts a new one.`;
 
-const RESTART_NOTE =
-  " This conversation was opened by a server process that is no longer running, so nothing can be said to it: its agent's authority died with that process. Your next message starts a new conversation, and the agent in it will not have read any of this.";
+/**
+ * The sentence appended to every answer about a session this process does not hold: a server
+ * before this one opened it, or this one closed it because nobody used it.
+ *
+ * One string rather than one per source or per reason, because it is the same fact in every
+ * case and the operator needs it whether the prose came back or not.
+ */
+const NOT_HELD_NOTE =
+  " This server does not hold this conversation now. Your next message picks it up again if the harness still has it, and starts a new one if not.";
 
 /**
  * One goal conversation's narration, as the harness still has it.
@@ -210,7 +210,7 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
   }
   const sessionId = input.recorded.harnessSessionId;
   const live = input.liveSessionId === sessionId;
-  const restart = live ? "" : RESTART_NOTE;
+  const notHeld = live ? "" : NOT_HELD_NOTE;
 
   if (input.resolver === undefined) {
     return empty({
@@ -218,7 +218,7 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
       harnessSessionId: sessionId,
       live,
       source: "forgotten",
-      note: `This server has no agent harness configured, so session ${sessionId} cannot be asked about and no message can be sent.${restart}`,
+      note: `This server has no agent harness configured, so session ${sessionId} cannot be asked about and no message can be sent.`,
     });
   }
 
@@ -231,7 +231,7 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
       harnessSessionId: sessionId,
       live,
       source: "forgotten",
-      note: `${resolved.failure.message} This conversation's words can only come from the harness, so they are unavailable here. The goal's own record — its intents, its rounds and what they concluded — is unaffected.${restart}`,
+      note: `${resolved.failure.message} This conversation's words can only come from the harness, so they are unavailable here. The goal's own record — its intents, its rounds and what they concluded — is unaffected.${notHeld}`,
     });
   }
   // A row naming a *different* instance is foreign and is not asked about at all: the
@@ -247,7 +247,7 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
       harnessSessionId: sessionId,
       live,
       source: "forgotten",
-      note: `This conversation ran on harness instance '${input.recorded.harnessInstanceId}', which this server does not configure, so its words cannot be asked for here.${restart}`,
+      note: `This conversation ran on harness instance '${input.recorded.harnessInstanceId}', which this server does not configure, so its words cannot be asked for here.${notHeld}`,
     });
   }
 
@@ -281,7 +281,7 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
       // harness no longer has as a fresh one, which is all the operator needs to know.
       note: deleted
         ? goneNote(displayName)
-        : `${displayName} could not be asked about session ${sessionId} — ${failure.message} This is about reaching the harness, not about the conversation.${restart}`,
+        : `${displayName} could not be asked about session ${sessionId} — ${failure.message} This is about reaching the harness, not about the conversation.${notHeld}`,
     });
   }
 
@@ -352,7 +352,7 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
         `From ${displayName}, which may delete it. Nothing here can be shown: everything the harness holds for this conversation is ` +
         `${String(blank)} empty ${blank === 1 ? "message" : "messages"}.` +
         (framingOmitted ? ` ${FRAMING_NOTE}` : "") +
-        restart,
+        notHeld,
       items: [],
       truncated: false,
       omittedBlank: blank,
@@ -387,7 +387,7 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
       (kept.length < items.length
         ? ` Shortened to the most recent ${String(kept.length)} items.`
         : "") +
-      restart,
+      notHeld,
     items: kept,
     truncated: kept.length < items.length,
     omittedBlank: blank,

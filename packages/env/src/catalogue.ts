@@ -555,6 +555,22 @@ const REPORT_VERDICT_HOLD_MS = entry<number, true>({
   bitOnly: true,
 });
 
+/**
+ * How long a goal chat may go unused before bit closes its session and ends its agent
+ * process; the next message reopens the same conversation. One hour: Claude Code's prompt
+ * cache lasts that long, so a chat closed then has nothing left in it to lose. A shorter
+ * time is for live checks.
+ */
+const GOAL_CHAT_IDLE_MS = entry<number, true>({
+  name: "GOAL_CHAT_IDLE_MS",
+  type: positiveInteger,
+  default: 3_600_000,
+  description:
+    "How long a goal chat may go unused before its agent process is ended, in milliseconds (one hour). The next message reopens the same conversation.",
+  secret: false,
+  bitOnly: true,
+});
+
 /*
  * The upload caps (A6 F9). Enforced on the server and **nowhere else** — the browser is
  * not told these figures, so there is no second copy to drift — and a file over one is
@@ -681,6 +697,7 @@ export const CATALOGUE = {
   windDownMs: GOAL_WIND_DOWN_MS,
   triageBudgetMs: TRIAGE_BUDGET_MS,
   reportVerdictHoldMs: REPORT_VERDICT_HOLD_MS,
+  goalChatIdleMs: GOAL_CHAT_IDLE_MS,
   uploadMaxBytes: UPLOAD_MAX_BYTES,
   uploadMaxFiles: UPLOAD_MAX_FILES,
   uploadMaxImageBytes: UPLOAD_MAX_IMAGE_BYTES,

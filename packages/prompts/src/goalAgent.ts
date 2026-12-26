@@ -281,8 +281,9 @@ assume a round you opened earlier carried on.`),
  *   was killed, exited): the harness answered "no such session" to a message.
  * - `unresponsive` — bit closed the session itself because the harness would not take a
  *   message into it in time (a message of bit's or the operator's timed out or was refused).
+ * - `idle` — bit closed the session because nobody had used it for a while.
  */
-export type GoalSessionDeparture = "process_exit" | "unresponsive";
+export type GoalSessionDeparture = "process_exit" | "unresponsive" | "idle";
 
 /** What of a goal bit's record shows running when a session is reopened. */
 export interface GoalRunningState {
@@ -308,6 +309,9 @@ ${REOPEN_TAIL}`,
   unresponsive: `This conversation has been reconnected. bit closed your earlier session because the
 harness did not take a message into it in time — a message of bit's or the operator's
 timed out or was refused — while bit's server kept running.
+${REOPEN_TAIL}`,
+  idle: `This conversation has been reconnected. bit closed your session because nobody had
+written to it for a while. Nothing went wrong, and bit's server kept running.
 ${REOPEN_TAIL}`,
 };
 

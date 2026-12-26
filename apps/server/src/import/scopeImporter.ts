@@ -749,7 +749,7 @@ export class ScopeImporter extends Context.Service<
       const markEnded = (
         targetId: string,
         importId: string,
-        reason: LiveSessionCloseReason,
+        reason: Exclude<LiveSessionCloseReason, "idle">,
       ) =>
         withTargetStore(stores, targetId, (store) =>
           store.endImportSession(importId, reason),

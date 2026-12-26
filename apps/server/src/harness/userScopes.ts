@@ -80,7 +80,7 @@ import { dirname, join, resolve } from "node:path";
 
 import { Duration, Effect } from "effect";
 
-import type { ProcessTree, TreeLook } from "./ownedProcesses";
+import { parentOf, type ProcessTree, type TreeLook } from "./ownedProcesses";
 
 /** Where the unified cgroup hierarchy is mounted. */
 const CGROUP_ROOT = "/sys/fs/cgroup";
@@ -505,6 +505,13 @@ export interface ScopeHandle extends ProcessTree {
    * the scope's watchers still hold its cgroup open. `false` once it is gone.
    */
   readonly outOfMemoryNow: () => boolean;
+  /**
+   * Whether the scope holds a process its agent, running as `agentPid`, left behind: one
+   * that no longer descends from it, as `nohup … &` leaves a command once the shell that
+   * started it is over. The agent's MCP servers, the calls it is running and the scope's
+   * watchers all descend from it, so none of them counts.
+   */
+  readonly leftBehind: (agentPid: number) => boolean;
   /** Clears a scope that ended `failed` from the user manager. Never fails. */
   readonly release: Effect.Effect<void>;
 }
@@ -557,6 +564,16 @@ export const scopeHandle = (scopes: UserScopes, unit: string): ScopeHandle => {
     alive: populated,
     signal,
     outOfMemoryNow: noteOom,
+    leftBehind: (agentPid) => {
+      const members = new Set(membersOf(directory));
+      // Its first ancestor outside the scope is the user manager, which took it over. A
+      // process gone since the read has no parent to ask for, and nothing left to lose.
+      return [...members].some((pid) => {
+        if (pid === agentPid) return false;
+        const parent = parentOf(pid);
+        return parent !== undefined && !members.has(parent);
+      });
+    },
     // A scope holds everything already; there is no group to adopt.
     adoptOrphanedGroup: () => undefined,
     outOfMemory: Effect.suspend(() =>

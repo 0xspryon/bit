@@ -513,6 +513,13 @@ interface RpcProcess {
   stopping: Deferred.Deferred<void> | undefined;
 }
 
+/**
+ * Whether Pi's agent left a command running (`ScopeHandle.leftBehind`). Pi reports none: its
+ * shell tool ends with the shell. `false` for a Pi outside a scope, where nothing can say.
+ */
+const leftBehind = (rpc: RpcProcess | undefined): boolean =>
+  rpc?.child.pid !== undefined && rpc.scope?.leftBehind(rpc.child.pid) === true;
+
 /** Writes one command and waits for its response, bounded. */
 const command = (
   rpc: RpcProcess,
@@ -2548,12 +2555,21 @@ export const piHarness = (
           return {
             activity: running ? "running" : "idle",
             outcome: running ? undefined : record.outcome,
+            ...(record.closed || record.rpc?.exited === true
+              ? { gone: true }
+              : leftBehind(record.rpc)
+                ? { outstanding: true }
+                : {}),
           } satisfies SessionStatus;
         }
         if (findFile(sessionId) === undefined) {
           return yield* notFound("pi.session", goneSentence(sessionId));
         }
-        return { activity: "idle", outcome: undefined } satisfies SessionStatus;
+        return {
+          activity: "idle",
+          outcome: undefined,
+          gone: true,
+        } satisfies SessionStatus;
       });
 
       /**
@@ -2922,7 +2938,15 @@ export const piHarness = (
         stopSubagents: () => Effect.succeed([]),
         queuedOnInterrupt: "held",
         holding: (sessionId) =>
-          Effect.sync(() => (sessions.get(sessionId)?.untaken.length ?? 0) > 0),
+          Effect.sync(() => {
+            const record = sessions.get(sessionId);
+            // A process that ended took what it held with it (`died`).
+            return (
+              record !== undefined &&
+              !record.closed &&
+              record.untaken.length > 0
+            );
+          }),
         pendingQuestions,
         answerQuestion,
         dismissQuestion,

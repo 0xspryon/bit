@@ -1042,7 +1042,8 @@ export type LiveTurnEnded = typeof LiveTurnEnded.Type;
 /**
  * The server stopped reading one session's narration for good (A7-Q), because the session's
  * authority ended here: the operator ended it (in this tab, another, or over the API), the
- * server is shutting down, or the harness refused a prompt (from the chat shell's review 2).
+ * server is shutting down, or the harness refused a prompt (from the chat shell's review 2);
+ * for a goal chat, that nobody had used it for a while (round idlechats).
  * Nothing more comes for it on this connection; whether the session can be carried on is the
  * session list's answer, and a client reads it again.
  *

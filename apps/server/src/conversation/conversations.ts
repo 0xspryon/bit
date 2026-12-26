@@ -291,7 +291,8 @@ export interface ConversationBinding<
     readonly markEnded: (
       targetId: string,
       id: string,
-      reason: LiveSessionCloseReason,
+      // No conversation of this core is closed for being idle (`LiveSessionRole.idle`).
+      reason: Exclude<LiveSessionCloseReason, "idle">,
     ) => Effect.Effect<void>;
     /** Writes a switched model onto a period's row; `false` when no row was written. */
     readonly recordModel: (
@@ -651,7 +652,9 @@ export const makeConversations = <
               steers.delete(entry.id);
               deliveries.delete(entry.id);
             }),
-            rows.markEnded(entry.targetId, entry.id, reason),
+            reason === "idle"
+              ? Effect.void
+              : rows.markEnded(entry.targetId, entry.id, reason),
           ),
       },
     );

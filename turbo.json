@@ -32,6 +32,7 @@
         "GOAL_WIND_DOWN_MS",
         "TRIAGE_BUDGET_MS",
         "REPORT_VERDICT_HOLD_MS",
+        "GOAL_CHAT_IDLE_MS",
         "UPLOAD_MAX_BYTES",
         "UPLOAD_MAX_FILES",
         "UPLOAD_MAX_IMAGE_BYTES",

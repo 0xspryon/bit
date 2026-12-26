@@ -9,7 +9,7 @@
  *
  * | Driver | Observed form | Evidence |
  * | --- | --- | --- |
- * | Claude Code | `mcp__bit-rnd_…__create_exploration_intent` | read out of a live round's DOM |
+ * | Claude Code | `mcp__bit-planner__create_exploration_intent` | read out of a live round's transcript |
  * | Pi | `bit_create_exploration_intent` | bit's own extension registers each tool so (`piBitTools.extension.ts`) |
  *
  * Pi's prefix is bit's too: the extension names every tool it relays {@link piToolName}, so
@@ -18,8 +18,8 @@
  * Running now — missed Pi sessions.
  *
  * The form is `<server>` plus a separator plus the bare name, and `<server>` is **ours**:
- * `run/supervisor.ts` and `plan/planSupervisor.ts` both register as
- * {@link bitMcpServerName}. So the reduction below is not a heuristic over tool names in
+ * `run/supervisor.ts` registers as {@link bitMcpServerName} and `plan/planSupervisor.ts` as
+ * {@link plannerStageServerName}. So the reduction below is not a heuristic over tool names in
  * general — it strips a prefix this application chose, and leaves anything else alone. A
  * harness's own `bash` stays `bash`, and a tool a model genuinely called `foo.bar` is not
  * quietly renamed.
@@ -41,19 +41,41 @@
 /**
  * The prefix every MCP server this application registers carries.
  *
- * One registration per caller, named for the caller: `bit-<attemptId>` for a worker and
- * `bit-<roundId>` for a planner round.
+ * One registration per caller: `bit-<attemptId>` for a worker, named for the caller, and one
+ * fixed name per kind of planner stage ({@link plannerStageServerName}).
  */
 export const BIT_MCP_SERVER_PREFIX = "bit-";
 
 /**
- * The MCP server name for one caller: a worker's attempt, or a planner round.
+ * The MCP server name for one caller: a worker's attempt, a goal chat, an import.
  *
- * The single builder. Both supervisors call it, and {@link bareToolName} is written against
- * it, so a change to the naming cannot leave the reducer matching the old form.
+ * The single builder for those. Whatever opens them calls it, and {@link bareToolName} is
+ * written against it, so a change to the naming cannot leave the reducer matching the old
+ * form.
  */
 export const bitMcpServerName = (callerId: string): string =>
   `${BIT_MCP_SERVER_PREFIX}${callerId}`;
+
+/** The agents a planner round runs, one session each: the stage's kind. */
+export type PlannerStageRole = "main" | "challenger" | "butler";
+
+const PLANNER_STAGE_SERVERS: Record<PlannerStageRole, string> = {
+  main: `${BIT_MCP_SERVER_PREFIX}planner`,
+  challenger: `${BIT_MCP_SERVER_PREFIX}challenger`,
+  butler: `${BIT_MCP_SERVER_PREFIX}butler`,
+};
+
+/**
+ * The MCP server name of one kind of planner stage: **the same in every round**.
+ *
+ * Claude Code puts the server's name into every tool's name, and the tools come first in
+ * what the model is sent, so a name with the round's id in it made each round's prompt new
+ * from the first token on: over 65 real rounds, none read anything from the prompt cache on
+ * its first call. A registration belongs to one session, so two rounds under one name never
+ * meet; what tells them apart is each one's own credential, not the name.
+ */
+export const plannerStageServerName = (kind: PlannerStageRole): string =>
+  PLANNER_STAGE_SERVERS[kind];
 
 /** The prefix bit's Pi extension puts on every tool it relays from bit's MCP endpoint. */
 export const PI_BIT_TOOL_PREFIX = "bit_";
@@ -85,6 +107,28 @@ export const bareToolName = (
   if (raw === undefined) return undefined;
   const claude = claudeCodeToolName(serverName, "");
   if (raw.startsWith(claude)) return raw.slice(claude.length);
+  return withoutPiPrefix(raw);
+};
+
+/**
+ * {@link bareToolName} for a planner round: a stage's fixed name taken off, and the two
+ * forms older transcripts carry — `bit-<roundId>-s<stage>` and `bit-<roundId>`. Another
+ * round's old name is not this round's, and is left whole.
+ */
+export const bareRoundToolName = (
+  raw: string | undefined,
+  roundId: string,
+): string | undefined => {
+  if (raw === undefined) return undefined;
+  for (const server of Object.values(PLANNER_STAGE_SERVERS)) {
+    const claude = claudeCodeToolName(server, "");
+    if (raw.startsWith(claude)) return raw.slice(claude.length);
+  }
+  const own = `mcp__${bitMcpServerName(roundId)}`;
+  if (raw.startsWith(own)) {
+    const older = /^(?:-s\d+)?__(.+)$/su.exec(raw.slice(own.length));
+    if (older?.[1] !== undefined) return older[1];
+  }
   return withoutPiPrefix(raw);
 };
 

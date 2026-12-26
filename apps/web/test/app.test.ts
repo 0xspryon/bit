@@ -3729,6 +3729,57 @@ describe("the goal conversation", () => {
     expect(app.goalSessionNote).toContain("ses_before");
   });
 
+  test("a chat the server let go says so on an open page, and an earlier reopen's note goes (round idlechats)", async () => {
+    let live = true;
+    const [app, fake] = await onGoal((fake) => {
+      fake.onGoalConversation = (_baseUrl, targetId, goalId) =>
+        ok(
+          goalConversationView({
+            targetId,
+            goalId,
+            harnessSessionId: "ses_1",
+            live,
+            source: "harness",
+            ephemeral: true,
+            items: [replayItem(0, "turn.reply", "earlier words")],
+            note: "From Claude Code.",
+          }),
+        );
+    });
+    app.goalSessionNote = "this message picked it up again";
+    app.goalMessage = "a draft";
+    const closed = (goalSessionId: string) =>
+      app.applyLiveFrame("acme-corp", {
+        _tag: "connection",
+        state: "closed",
+        detail: "",
+        attemptId: null,
+        roundId: null,
+        goalId: "goal_1",
+        goalSessionId,
+        importId: null,
+        at: Date.now(),
+      });
+    const reads = fake.countOf("goalConversation");
+    // Another of the goal's chats: not the one on screen.
+    closed("gss_other");
+    await settle();
+    expect(fake.countOf("goalConversation")).toBe(reads);
+    // A message is on its way: its answer reads the chat.
+    app.goalSending = true;
+    closed("goal_1");
+    await settle();
+    expect(fake.countOf("goalConversation")).toBe(reads);
+    app.goalSending = false;
+
+    live = false;
+    closed("goal_1");
+    await settle();
+    expect(app.goalConversation?.live).toBe(false);
+    expect(app.goalSessionNote).toBe("");
+    expect(app.goalMessage).toBe("a draft");
+  });
+
   test("a continued turn says nothing new and does not re-read the replay", async () => {
     const [app, fake] = await onGoal((fake) => {
       fake.onSendGoalMessage = (_baseUrl, targetId, goalId) =>

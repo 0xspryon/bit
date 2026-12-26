@@ -236,6 +236,11 @@ const running = async (
   return { harness, scope, records, ref, ...pids };
 };
 
+/** Whether something would end with the CLI that no turn or task of its own says. */
+const outstanding = async (each: Running): Promise<boolean> =>
+  (await Effect.runPromise(each.harness.sessionStatus(SESSION))).outstanding ===
+  true;
+
 const close = (each: Running) =>
   Effect.runPromise(Scope.close(each.scope, Exit.void));
 
@@ -329,6 +334,9 @@ describe.skipIf(skipScopes)("a Claude Code CLI in a scope of its own", () => {
       expect(text).toContain(PREFIX);
       // The argv carries the MCP configuration, a bearer among it, in the real CLI.
       expect(text).not.toContain("setsid");
+      // A tool the CLI is still the parent of is not one it left behind, nor are the
+      // scope's watchers.
+      expect(await outstanding(each)).toBe(false);
 
       const started = Date.now();
       await Effect.runPromise(each.harness.endSession(each.ref));
@@ -365,6 +373,8 @@ describe.skipIf(skipScopes)("a Claude Code CLI in a scope of its own", () => {
         }
       }, "the daemon to start");
       expect(alive(pid)).toBe(true);
+      // The CLI knows nothing of it, and the idle close must (idlechats review 1, F2).
+      expect(await outstanding(each)).toBe(true);
       await Effect.runPromise(each.harness.endSession(each.ref));
       await until(() => !alive(pid), "the daemon to go with the scope", 3_000);
       expect(alive(each.cli) || alive(each.tool)).toBe(false);

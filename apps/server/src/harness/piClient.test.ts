@@ -1586,7 +1586,11 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
         }),
       );
       const status = await Effect.runPromise(f.harness.sessionStatus(ref.id));
-      expect(status).toEqual({ activity: "idle", outcome: undefined });
+      expect(status).toEqual({
+        activity: "idle",
+        outcome: undefined,
+        gone: true,
+      });
       // Not found, so a conversation opens the session from its file at once (slice 3 fix).
       const refused = await Effect.runPromise(
         Effect.result(
@@ -1659,6 +1663,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
       ).toEqual({
         activity: "idle",
         outcome: undefined,
+        gone: true,
       });
       const before = await Effect.runPromise(
         second.harness.messages(sessionId),

@@ -32,6 +32,7 @@ import { dirname, join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
 import type {
+  HookInput,
   McpServerConfig,
   Options,
   SDKMessage,
@@ -9931,17 +9932,66 @@ describe("the question dock's Claude Code half: AskUserQuestion (A7-Q)", () => {
       }),
     );
     expect(notOffered.canUseTool).toBeUndefined();
-    expect(notOffered.hooks).toBeUndefined();
+    // Only what any conversation has: the wake-ups its agent sets.
+    expect(Object.keys(notOffered.hooks ?? {})).toEqual([
+      "PostToolUse",
+      "Stop",
+    ]);
     expect(notOffered.disallowed).toBeUndefined();
     expect(notOffered.mode).toBe("dontAsk");
-    // The question setup is these three options and nothing else: no other option rides on
-    // the refusing prompt, and a session without it is left as the operator would run it.
+    // The question setup is these two options and its hook, and nothing else: no other
+    // option rides on the refusing prompt, and a session without it is left as the operator
+    // would run it.
     expect(
       offered.keys.filter((key) => !notOffered.keys.includes(key)).sort(),
-    ).toEqual(["canUseTool", "disallowedTools", "hooks"]);
+    ).toEqual(["canUseTool", "disallowedTools"]);
     expect(
       notOffered.keys.filter((key) => !offered.keys.includes(key)),
     ).toEqual([]);
+  });
+
+  test("a wake-up the agent set is outstanding until the CLI lists none (idlechats review 1, F3)", async () => {
+    const seen = await withTurnDriven((harness, driver) =>
+      Effect.gen(function* () {
+        yield* asking(harness, driver);
+        const hooks = driver.seen.options?.hooks;
+        const call = (event: "PostToolUse" | "Stop", input: object) =>
+          Effect.promise(async () => {
+            const hook = hooks?.[event]?.[0]?.hooks[0];
+            if (hook === undefined) throw new Error(`no ${event} hook`);
+            return hook(
+              { hook_event_name: event, ...input } as unknown as HookInput,
+              undefined,
+              { signal: new AbortController().signal },
+            );
+          });
+        const outstanding = Effect.map(
+          harness.sessionStatus(ASKS),
+          (status) => status.outstanding,
+        );
+        const pending = [
+          { id: "c1", schedule: "0 9 * * *", recurring: false, prompt: "look" },
+        ];
+        const said = [yield* outstanding];
+        // At once, since a turn the operator stops runs no Stop hook.
+        yield* call("PostToolUse", { tool_name: "CronCreate" });
+        said.push(yield* outstanding);
+        yield* call("Stop", { session_crons: pending });
+        said.push(yield* outstanding);
+        const decided = yield* call("Stop", { session_crons: [] });
+        said.push(yield* outstanding);
+        return {
+          said,
+          decided,
+          matcher: hooks?.PostToolUse?.[0]?.matcher,
+        };
+      }),
+    );
+    expect(seen).toEqual({
+      said: [undefined, true, true, undefined],
+      decided: {},
+      matcher: "CronCreate|ScheduleWakeup",
+    });
   });
 
   test("the answer hook decides nothing for a tool other than AskUserQuestion, should the CLI ever call it for one", async () => {
