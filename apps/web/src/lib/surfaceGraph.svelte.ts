@@ -28,6 +28,7 @@ import type {
   GoalSurfaceView,
   GoalView,
   ScopeView,
+  ServiceOption,
   SurfaceContextsView,
   SurfaceNodeRecordsView,
   SurfaceTreeView,
@@ -60,6 +61,7 @@ import {
   reachedMatches,
   type ReachedGraph,
 } from "./surfaceReached";
+import { refusedPick } from "./targetOption.svelte";
 
 export type SurfaceReadState = "idle" | "loading" | "ready" | "failed";
 
@@ -563,6 +565,25 @@ export class SurfaceGraphState {
         : failed.detail;
     if (this.targetId === targetId) await this.#readReached();
     return undefined;
+  }
+
+  /**
+   * Sets what agents may do with one of them; null lets it follow the target again (round
+   * contexts4). Undefined when it was set, otherwise why not. What the server holds is read
+   * again either way.
+   */
+  async setOption(
+    contextId: string,
+    option: ServiceOption | null,
+  ): Promise<string | undefined> {
+    const targetId = this.targetId;
+    const call = await this.#host.client.setServicePermission(
+      this.#host.serverUrl,
+      targetId,
+      { contextId, option },
+    );
+    if (this.targetId === targetId) await this.#readReached();
+    return refusedPick(call);
   }
 
   /**

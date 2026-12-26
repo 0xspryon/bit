@@ -97,8 +97,10 @@
     OTHER_GOAL,
     reachedOn,
     rowWaysIn,
+    heldLabel,
     toggleReached,
     wayInText,
+    whyHeld,
     type HeadingRow,
     type ReachedRow,
   } from "../surfaceReached";
@@ -111,11 +113,14 @@
 
   /** How tall each kind of row is; the window counts on it. A node's is always this. */
   const ROW = 32;
-  const TALL = { heading: 32, reached: 52, bare: 34 };
-  /** In a narrow table, where kind, address and impact leave the row for the sheet. */
+  const TALL = { heading: 32, reached: 52, bare: 52 };
+  /**
+   * In a narrow table, where kind, address, impact and why an option holds leave the row for
+   * the sheet.
+   */
   const TALL_NARROW = { heading: 44, reached: 64, bare: 44 };
   /** The widest table that is narrow: a tablet's, or a laptop's beside the rail. */
-  const NARROW = 860;
+  const NARROW = 940;
   /** Rows drawn beyond each edge of the view. */
   const OVERSCAN = 12;
   /** The view's height before it is measured (and in a DOM without layout). */
@@ -788,18 +793,22 @@
       <span class="cell address" role="gridcell">Address</span>
       <span class="cell status" role="gridcell">Status</span>
       <span class="cell impact" role="gridcell">Impact</span>
+      <span class="cell agents" role="gridcell">Agents may</span>
     {/if}
   </div>
 {/snippet}
 
 <!-- One service or file server. What is said of it is the chosen goal's: while that is being
-     read nothing is, and one only another goal recorded says so instead. -->
+     read nothing is, and one only another goal recorded says so instead. What agents may do
+     with it is the target's, so that stands in every row. -->
 {#snippet reachedRow(row: ReachedRow, index: number, out: boolean)}
   {@const thing = row.thing}
   {@const view = thing.view}
   {@const ways = rowWaysIn(thing)}
   {@const selected = graph.selectedReached === row.id}
   {@const known = !graph.reachedPending}
+  {@const held = heldLabel(view.permission.holds)}
+  {@const why = whyHeld(thing, graph.reachedGraph)}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <div
     class={[
@@ -893,6 +902,18 @@
         {/if}
       </span>
     {/if}
+    <span
+      class="cell agents"
+      role="gridcell"
+      title={`Agents may: ${held}${why === "" ? "" : `, ${why}`}`}
+    >
+      <span class="held"
+        >{#if narrow}<span class="visually-hidden"
+            >Agents may:
+          </span>{/if}{held}</span
+      >
+      {#if !narrow && why !== ""}<span class="why">{why}</span>{/if}
+    </span>
   </div>
 {/snippet}
 
@@ -1514,6 +1535,11 @@
         reached={graph.reachedGraph}
         pending={graph.reachedPending}
         wholeTarget={graph.wholeTarget}
+        target={graph.reached?.target ?? {
+          option: "report_only",
+          lastSet: null,
+        }}
+        targetId={graph.targetId}
         link={`${origin()}${openedAt({ reached: thing.id })}`}
         bind:writing
         nodeHref={(path) => openedAt({ node: path })}
@@ -1523,6 +1549,8 @@
         onreached={openReached}
         onobservation={followObservation}
         onwithdraw={(draft) => graph.withdraw(draft)}
+        onoption={(option) => graph.setOption(thing.id, option)}
+        onplace={(place) => void applyPlace(app, place)}
         onclose={closeSheet}
       />
     {/key}
@@ -1915,8 +1943,8 @@
   .row.out {
     opacity: 0.6;
   }
-  /* What was reached through a host: a darker band, a plain name for a mono path. Its four
-     columns stand at the right end; one more has room beside them. */
+  /* What was reached through a host: a darker band, a plain name for a mono path. Its five
+     columns stand at the right end. */
   .row.heading,
   .row.reached {
     background: var(--bg-deep);
@@ -1963,6 +1991,30 @@
   .cell.impact {
     flex: none;
     width: 148px;
+  }
+  /* What holds, and why under it. In a narrow row the word alone, at the row's end. */
+  .cell.agents {
+    flex: none;
+    width: 124px;
+  }
+  .row.reached .cell.agents {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 1px;
+  }
+  .narrow .cell.agents {
+    width: 80px;
+    text-align: right;
+  }
+  .held,
+  .why {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .held {
+    color: var(--text-base);
+    font-weight: 500;
   }
   .cell.address .mono {
     padding-right: 10px;

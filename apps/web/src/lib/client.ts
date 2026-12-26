@@ -54,6 +54,7 @@ import {
   type ConversationModelDraft,
   type EventGroup,
   type ObservationOutcomeFilter,
+  type PermissionChoice,
   type GoalDraft,
   type GoalEndDraft,
   type GoalPauseDraft,
@@ -297,6 +298,9 @@ export const REFUSAL_TAGS = new Set([
   // A withdrawal not taken (round contexts3): a blank reason, or one taken back in another
   // tab meanwhile. The form says why in the server's sentence and keeps what was typed.
   "ConnectionWithdrawRefused",
+  // An option not set (round contexts4): more than the service in front is allowed, or on one
+  // the target's scope excludes. Said beside the control, which shows what the server holds.
+  "PermissionRefused",
   // A goal briefing over the configured ceiling. **It has to be here or the panel lies.**
   // The server built the briefing, measured it, and declined to hand it over — that is an
   // answer carrying two numbers the panel prints, and classifying it as transport trouble
@@ -1133,6 +1137,17 @@ export const server = {
     run(
       Effect.flatMap(client(baseUrl), (api) =>
         api.fleet.withdrawConnection({ params: { targetId }, payload }),
+      ),
+    ),
+  /** Sets what agents may do with what they reach through hosts (round contexts4). */
+  setServicePermission: (
+    baseUrl: string,
+    targetId: string,
+    payload: PermissionChoice,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.setServicePermission({ params: { targetId }, payload }),
       ),
     ),
   /** Takes raw path segments out of a template, each into a node of its own (round graphids). */
