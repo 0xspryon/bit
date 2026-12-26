@@ -1,5 +1,8 @@
 /** The board's example (A24): two hosts, and what was reached through each. */
 import type {
+  ContextPermissionView,
+  OptionSetView,
+  ServiceOption,
   SurfaceContextView,
   SurfaceContextsView,
   SurfaceNodeView,
@@ -73,6 +76,36 @@ export const way = (
   ...over,
 });
 
+/** What agents may do with one of them: it follows the target, unless a test says so. */
+export const may = (
+  over: Partial<ContextPermissionView> = {},
+): ContextPermissionView => ({
+  own: null,
+  holds: "report_only",
+  because: "target",
+  history: [],
+  ...over,
+});
+
+/** An option set by the operator on a page, or by the goal agent with their words. */
+export const setBy = (
+  option: ServiceOption | null,
+  minutesAgo: number,
+  words?: string,
+): OptionSetView => ({
+  option,
+  setBy:
+    words === undefined
+      ? { by: "operator" }
+      : {
+          by: "goal_agent",
+          goalId: "goal_1",
+          goalSessionId: "gs_1",
+          words,
+        },
+  setAt: Date.now() - minutesAgo * 60_000,
+});
+
 export const thing = (
   contextId: string,
   name: string,
@@ -87,6 +120,7 @@ export const thing = (
   impact: "unknown",
   reached: [],
   waysIn: [way(`rel_${contextId}`, { path: USERS }, { status: "suspected" })],
+  permission: may(),
   ...over,
 });
 
@@ -95,6 +129,18 @@ export const PRINT_ROOM = thing("ctx_print", "print room", {
   status: "observed",
   impact: "demonstrated",
   reached: ["GET /tags/{id}"],
+  permission: may({
+    own: "read_only",
+    holds: "read_only",
+    because: "own",
+    history: [
+      setBy(
+        "read_only",
+        2,
+        "You can read the print room, but only what this test needs.",
+      ),
+    ],
+  }),
   waysIn: [
     way(
       "rel_previews",
@@ -169,4 +215,8 @@ export const REACHED: readonly SurfaceContextView[] = [
 export const viewOf = (
   goalId: string | null,
   contexts: readonly SurfaceContextView[] = REACHED,
-): SurfaceContextsView => ({ goalId, contexts: [...contexts] });
+  target: SurfaceContextsView["target"] = {
+    option: "report_only",
+    lastSet: null,
+  },
+): SurfaceContextsView => ({ goalId, contexts: [...contexts], target });

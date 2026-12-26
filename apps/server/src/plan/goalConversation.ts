@@ -199,6 +199,8 @@ import {
   afterCompactionMessage,
   factsBlock,
   factsChangedMessage,
+  goalPermissionsChangedMessage,
+  permissionSetLines,
   sessionPermissions,
   goalResumeMessage,
   goalTaskReadyMessage,
@@ -1205,6 +1207,64 @@ const make = Effect.fnUntraced(function* () {
     );
 
   /**
+   * What agents may do with a reached service, when that was set since this session was last
+   * told (round contexts4): what the next message carries ahead, after the facts, and the
+   * record that it was told, which runs once the agent has it. What the session set itself it
+   * knows. A read that fails carries nothing, as the facts' does.
+   */
+  const permissionsNoticeFor = (targetId: string, goalSessionId: string) =>
+    stores.open(targetId).pipe(
+      Effect.flatMap((store) =>
+        Effect.gen(function* () {
+          const row = yield* store.goalSessionById(goalSessionId);
+          return row === undefined
+            ? undefined
+            : yield* store.permissionsSetSince(
+                targetId,
+                row.permissionsTold ?? 0,
+              );
+        }),
+      ),
+      Effect.scoped,
+      Effect.map((since) => {
+        if (since === undefined) return undefined;
+        const lines = permissionSetLines({
+          target: since.target ? since.now.target : undefined,
+          services: since.services,
+        });
+        return lines.length === 0
+          ? undefined
+          : {
+              text: goalPermissionsChangedMessage(lines),
+              told: stores.open(targetId).pipe(
+                Effect.flatMap((store) =>
+                  store.recordGoalSessionPermissionsTold(
+                    goalSessionId,
+                    since.now.revision,
+                  ),
+                ),
+                Effect.scoped,
+                Effect.catchCause((cause) =>
+                  Effect.logWarning(
+                    "a goal-agent session was told what agents may do with reached services, and that could not be recorded; its next message carries it again",
+                    { goalSessionId, revision: since.now.revision, cause },
+                  ),
+                ),
+              ),
+            };
+      }),
+      Effect.catchCause((cause) =>
+        Effect.as(
+          Effect.logWarning(
+            "what agents may do with a target's reached services could not be read for a goal-agent session's message; it goes without it, and the next one asks again",
+            { goalSessionId, cause },
+          ),
+          undefined,
+        ),
+      ),
+    );
+
+  /**
    * The goal's open planner questions, as the block bit puts ahead of an operator's message
    * (round uata, UAT item 4), or `undefined` when none is open.
    *
@@ -1275,6 +1335,8 @@ const make = Effect.fnUntraced(function* () {
      * fix 1): the current block, first, in its own tag.
      */
     const facts = yield* factsNoticeFor(entry.targetId, entry.id);
+    // And what agents may do with a reached service, when that was set since (contexts4).
+    const permissions = yield* permissionsNoticeFor(entry.targetId, entry.id);
     /*
      * What runs once the harness has **taken** this message into the conversation: the
      * caller's own `onTaken`, and the record that the agent was told the facts this message
@@ -1287,12 +1349,13 @@ const make = Effect.fnUntraced(function* () {
      * The waiter is in place before the harness is asked, under an id minted here, so a
      * take that lands before `deliver` returns still finds it.
      */
+    const taken = [facts?.told, permissions?.told, onTaken].filter(
+      (each) => each !== undefined,
+    );
     const whenTaken =
-      facts === undefined
-        ? onTaken
-        : onTaken === undefined
-          ? facts.told
-          : Effect.andThen(facts.told, onTaken);
+      taken.length === 0
+        ? undefined
+        : Effect.asVoid(Effect.all(taken, { discard: true }));
     const messageId = whenTaken === undefined ? undefined : newDeliveryId();
     if (messageId !== undefined && whenTaken !== undefined)
       takenWaiters.set(messageId, { goalSessionId: entry.id, run: whenTaken });
@@ -1304,7 +1367,7 @@ const make = Effect.fnUntraced(function* () {
     const accepted = yield* Effect.result(
       sessions.deliver(
         entry,
-        [facts?.text, notice?.text, ahead, text]
+        [facts?.text, permissions?.text, notice?.text, ahead, text]
           .filter((part) => part !== undefined)
           .join("\n\n"),
         urgency,
@@ -1910,6 +1973,7 @@ const make = Effect.fnUntraced(function* () {
     let goalTargetName = "";
     /** Recording that the resume's message told the session the changed facts (F2 fix 1). */
     let factsTold: Effect.Effect<void> | undefined = undefined;
+    let permissionsTold: Effect.Effect<void> | undefined = undefined;
     /**
      * The harness's own refusal of this open — its session would not open, or would not
      * take the opening message (an expired key) — and the instance it was on, kept for the
@@ -2236,6 +2300,12 @@ const make = Effect.fnUntraced(function* () {
               ? undefined
               : yield* factsNoticeFor(input.targetId, goalSessionId);
           factsTold = factsNotice?.told;
+          // The same for what agents may do with a reached service (contexts4).
+          const permissionsNotice =
+            resume === undefined
+              ? undefined
+              : yield* permissionsNoticeFor(input.targetId, goalSessionId);
+          permissionsTold = permissionsNotice?.told;
           /*
            * What was settled without this session being told (fix 2 to 4, L1): settled while
            * it was dormant, or by a server that stopped before bit's answer reached it. Named in
@@ -2359,7 +2429,9 @@ const make = Effect.fnUntraced(function* () {
             openingPrompt: () =>
               // The open planner questions (round uata), as a live message carries them:
               // after the facts, in a tag of their own, before the opening and the words.
-              `${factsNotice === undefined ? "" : `${factsNotice.text}\n\n`}${
+              `${[factsNotice, permissionsNotice]
+                .map((each) => (each === undefined ? "" : `${each.text}\n\n`))
+                .join("")}${
                 questionsAhead === undefined ? "" : `${questionsAhead}\n\n`
               }${
                 input.bitMessage === true
@@ -2403,6 +2475,7 @@ const make = Effect.fnUntraced(function* () {
             const carriedOn = resumed?._tag === "resume";
             // The message that resumed it was accepted: the facts it carried are told.
             if (factsTold !== undefined) yield* factsTold;
+            if (permissionsTold !== undefined) yield* permissionsTold;
             // The resume note reached the session: what it named is told (fix 4, L1).
             if (namedInResume.length > 0)
               yield* stores.open(input.targetId).pipe(

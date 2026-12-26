@@ -23,6 +23,7 @@ import {
   type EventRowView,
   type InconclusiveReason,
   type TriageCause,
+  SERVICE_OPTION_LABELS,
 } from "@bit/contracts";
 
 import type { StoredEventRow, StoredEventsPage } from "../persistence/store";
@@ -203,6 +204,13 @@ export const chipsOf = (
       );
     case "connection.withdrawn":
       return words(text(payload, "reached"), text(payload, "reason"));
+    case "permission.set":
+      return words(
+        text(payload, "service") ?? "the whole target",
+        (SERVICE_OPTION_LABELS as Readonly<Record<string, string>>)[
+          text(payload, "option") ?? ""
+        ] ?? "Follows the target",
+      );
     case "observation.triage.started": {
       const cited = number("citedRequests");
       return cited === undefined

@@ -516,11 +516,13 @@ const bitAndOperatorEntries = (
               ? isFirstFactsTelling(piece.framing)
                 ? FACTS_FIRST_TOLD_LINE
                 : FACTS_CHANGED_LINE
-              : piece.messageKind === "after-compaction"
-                ? FACTS_AFTER_COMPACTION_LINE
-                : piece.messageKind === "planner-questions"
-                  ? openPlannerQuestionsLine(piece.framing)
-                  : `bit sent the goal agent a message of its own (${piece.messageKind}).`,
+              : piece.messageKind === "permissions-changed"
+                ? PERMISSIONS_CHANGED_LINE
+                : piece.messageKind === "after-compaction"
+                  ? FACTS_AFTER_COMPACTION_LINE
+                  : piece.messageKind === "planner-questions"
+                    ? openPlannerQuestionsLine(piece.framing)
+                    : `bit sent the goal agent a message of its own (${piece.messageKind}).`,
     );
   }
   flush();
@@ -537,6 +539,13 @@ const bitAndOperatorEntries = (
  */
 export const FACTS_CHANGED_LINE =
   "bit gave the goal agent the target's approved facts as they stand now: they had changed since it was last told them.";
+
+/**
+ * What a goal chat shows for the options bit told its agent of ahead of a message (round
+ * contexts4): one line. The Scope page and the service's panel hold them.
+ */
+export const PERMISSIONS_CHANGED_LINE =
+  "bit told the goal agent what agents may do with what they reach through in-scope hosts: it was changed since it was last told.";
 
 /** The same for the facts bit re-sent after a compaction (findings loop PC). */
 export const FACTS_AFTER_COMPACTION_LINE =

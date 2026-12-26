@@ -13,8 +13,9 @@
  * Pure: no DOM, no Svelte.
  */
 import {
-  isLoopbackHost,
-  normaliseHost,
+  SERVICE_OPTION_LABELS,
+  serviceScopeOf,
+  type HeldPermission,
   type ObservationConnectionView,
   type ScopeView,
   type SurfaceContextView,
@@ -23,13 +24,7 @@ import {
   type WayInView,
 } from "@bit/contracts";
 
-import {
-  chipOf,
-  hostScopeOf,
-  parseQuery,
-  type Graph,
-  type QueryToken,
-} from "./surfaceGraph";
+import { parseQuery, type Graph, type QueryToken } from "./surfaceGraph";
 
 /** One service or file server as the page draws it. */
 export interface ReachedThing {
@@ -69,19 +64,6 @@ export const wayInText = (path: string): string => {
   return slash === -1 ? path : `${method}${located.slice(slash).trimStart()}`;
 };
 
-/** The operator's scope on an address: a label, and never for the target's own loopback. */
-const scopeOfAddress = (
-  address: string | null,
-  scope: ScopeView | undefined,
-): "in" | "out" | undefined => {
-  if (address === null || isLoopbackHost(normaliseHost(address)))
-    return undefined;
-  const state = hostScopeOf(address, scope);
-  const chip = state === undefined ? undefined : chipOf(state);
-  // Covered by nothing is what nearly all of them are, and no decision: nothing is said.
-  return chip === "in" || chip === "out" ? chip : undefined;
-};
-
 /** The view as a graph under the tree's hosts. One whose host has no row is left out. */
 export const buildReached = (
   view: SurfaceContextsView | undefined,
@@ -90,6 +72,15 @@ export const buildReached = (
 ): ReachedGraph => {
   if (view === undefined || view.contexts.length === 0) return NOTHING_REACHED;
   const views = new Map(view.contexts.map((each) => [each.contextId, each]));
+  // Matched by the rule every reader of an option goes by. One the scope says nothing of,
+  // as nearly all of them, carries no label.
+  const decisions = {
+    entries: (scope?.entries ?? []).map((each) => ({ ...each, targetId: "" })),
+    hostLabels: (scope?.hostLabels ?? []).map((each) => ({
+      ...each,
+      targetId: "",
+    })),
+  };
   const byId = new Map<string, ReachedThing>();
   const place = (
     each: SurfaceContextView,
@@ -119,7 +110,7 @@ export const buildReached = (
       host,
       frontId: front?.id ?? null,
       level: (front?.level ?? 0) + 1,
-      scope: scopeOfAddress(each.address, scope),
+      scope: serviceScopeOf(each.address, decisions),
     };
     byId.set(thing.id, thing);
     return thing;
@@ -359,6 +350,26 @@ export const CONNECTION_VERBS: Readonly<
   reached: "Reached",
   impact: "Reached",
   not_reached: "Did not reach",
+};
+
+/** What holds for one of them, as the pages write it. */
+export const heldLabel = (holds: HeldPermission): string =>
+  holds === "in_scope" ? "In scope" : SERVICE_OPTION_LABELS[holds];
+
+/** Why that holds, under it in the column. Nothing for one in scope: the word says it. */
+export const whyHeld = (thing: ReachedThing, reached: ReachedGraph): string => {
+  switch (thing.view.permission.because) {
+    case "own":
+      return "its own option";
+    case "target":
+      return "follows the target";
+    case "scope_out":
+      return "by the scope";
+    case "scope_in":
+      return "";
+    case "front":
+      return `limited by ${reached.byId.get(thing.frontId ?? "")?.view.name ?? "the service in front"}`;
+  }
 };
 
 /** The ways in a row names: endpoints only, since a service's place says it (A24, R2). */

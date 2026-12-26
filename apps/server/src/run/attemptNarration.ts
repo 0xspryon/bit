@@ -22,6 +22,8 @@ import {
   constraintNoticeOf,
   FACT_NOTICE_SENDER,
   factNoticeOf,
+  PERMISSION_NOTICE_SENDER,
+  permissionNoticeOf,
   GOAL_CHAT_SENDER,
   PLANNER_SENDER,
   senderMessageOf,
@@ -152,6 +154,20 @@ export const attemptUserEntries = (
           entry,
           factNotice,
           { as: "message", headline: FACT_NOTICE_SENDER },
+          keep,
+        );
+        continue;
+      }
+      // What it may do with a reached service (round contexts4), the same way.
+      const permissionNotice =
+        piece.messageKind === "permissions-changed"
+          ? permissionNoticeOf(piece.framing)
+          : undefined;
+      if (permissionNotice !== undefined) {
+        push(
+          entry,
+          permissionNotice,
+          { as: "message", headline: PERMISSION_NOTICE_SENDER },
           keep,
         );
         continue;

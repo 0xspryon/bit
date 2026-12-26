@@ -4818,6 +4818,56 @@ describe("a round's butler (surface tree ST3b-1)", () => {
     });
   }
 
+  test("every stage reads what agents may do with a reached service as it starts, not as the round did (round contexts4)", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor, release } = scripts({
+      narration: [],
+      status: "succeeded",
+    });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder);
+    await ready;
+    const option = (set: "read_only" | "excluded") =>
+      onStore((store) =>
+        store.setServicePermission(TARGET, {
+          contextId: null,
+          option: set,
+          by: { by: "operator" },
+        }),
+      );
+    const read = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_options");
+        yield* withOneChallenger("goal_options");
+        yield* option("read_only");
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        const [first] = yield* waitFor(
+          onStore((store) => chainStagesOf(store, started.roundId)),
+          (rows) => rows[0]?.harnessSessionId != null,
+        );
+        const challenger = yield* onStore((store) =>
+          store.stageMessage(started.roundId, 1),
+        );
+        yield* option("excluded");
+        yield* release(first?.harnessSessionId ?? null);
+        const stages = yield* waitFor(
+          onStore((store) => chainStagesOf(store, started.roundId)),
+          (rows) => rows[1]?.harnessSessionId != null,
+        );
+        const main = yield* onStore((store) =>
+          store.stageMessage(started.roundId, 2),
+        );
+        yield* release(stages[1]?.harnessSessionId ?? null);
+        yield* planner.stop(started.roundId).pipe(Effect.ignore);
+        return { challenger: challenger ?? "", main: main ?? "" };
+      }).pipe(Effect.orDie),
+    );
+    expect(read.challenger).toContain("- read_only, for all of it");
+    expect(read.challenger).not.toContain("- excluded, for all of it");
+    expect(read.main).toContain("- excluded, for all of it");
+    expect(read.main).not.toContain("- read_only, for all of it");
+  });
+
   test("a butler that did not finish loses nothing (fix round 1): the main agent is told so in one line and a challenger is not, the round concludes over the housekeeping note it left, and the next round's butler is handed that note", async () => {
     const recorder = emptyRecorder();
     const { scriptFor, held, release } = scripts({

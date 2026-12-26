@@ -145,6 +145,7 @@ import {
   type SteerUrgency,
   type TerminalOutcome,
 } from "../harness/agentHarness";
+import { readScopeBlock } from "../briefing/scopeBlock";
 import {
   DEFAULT_GOAL_BRIEFING_MAX_CHARS,
   briefedContexts,
@@ -160,7 +161,6 @@ import {
   permissionsOn,
   sessionPermissions,
   stageMessageWithDrafts,
-  renderScopeBlock,
   roundOpeningSection,
   steerMessage,
   roleSystemPrompt,
@@ -961,7 +961,6 @@ const make = Effect.fnUntraced(function* (options?: {
      * the next round.
      */
     readonly notes: readonly string[];
-    readonly scopeBlock: string | undefined;
     /**
      * The worker skills the target offers (findings loop F3), for the main agent's index:
      * what its `create_exploration_intent` may name in `worker_skills`.
@@ -1193,7 +1192,7 @@ const make = Effect.fnUntraced(function* (options?: {
       /** Where it ran, for a skip's sentence: the instance and the model, by id. */
       const ranOn = `'${harness.instance.instanceId}' on model '${model}'`;
 
-      // 3. What earlier stages left it, and the target's facts as they stand now (findings
+      // 3. What earlier stages left it, and the target's facts and scope as they stand now (findings
       // loop F2): read as the stage's prompt is built, so a fact approved while an earlier
       // stage ran is in this one's. A stage is never run without them.
       const earlier = yield* Effect.result(
@@ -1201,11 +1200,14 @@ const make = Effect.fnUntraced(function* (options?: {
           stages: store.roundStages(roundId),
           drafts: store.roundDrafts(roundId),
           facts: store.approvedFactsAt(input.targetId),
+          // And the scope with what agents may do with a reached service (round contexts4):
+          // an option set while an earlier stage ran holds for this one.
+          scope: readScopeBlock(store, input.targetId, "planner"),
         }),
       );
       if (earlier._tag === "Failure")
         return yield* skip(
-          `the earlier stages' drafts or the target's facts could not be read: ${earlier.failure.message}`,
+          `the earlier stages' drafts, or the target's facts or scope, could not be read: ${earlier.failure.message}`,
         );
       // The butler's stage is not one of the chain's: it leaves no draft, and a creative
       // stage is not handed it as an earlier stage.
@@ -1268,7 +1270,7 @@ const make = Effect.fnUntraced(function* (options?: {
                 : plan.kind === "butler"
                   ? (ctx.butlerInbox ?? "")
                   : ctx.challengerBriefing,
-            scopeBlock: ctx.scopeBlock,
+            scopeBlock: earlier.success.scope.block,
             // Only the main agent carries the goal agent's directive: it is the one that
             // acts on it.
             directive: plan.kind === "main" ? input.directive : undefined,
@@ -2465,29 +2467,6 @@ const make = Effect.fnUntraced(function* (options?: {
       return yield* refuse(failure);
     }
 
-    /** The scope, read fresh. A read failure prompts without a scope block, logged. */
-    const scope = yield* Effect.result(
-      Effect.scoped(
-        Effect.flatMap(stores.open(input.targetId), (store) =>
-          store.targetScope(input.targetId),
-        ),
-      ),
-    );
-    if (scope._tag === "Failure") {
-      yield* Effect.logWarning(
-        "a planner round's scope could not be read; it was prompted without a scope block",
-        {
-          targetId: input.targetId,
-          goalId: input.goalId,
-          failure: scope.failure._tag,
-        },
-      );
-    }
-    const scopeBlock =
-      scope._tag === "Failure"
-        ? undefined
-        : renderScopeBlock({ scope: scope.success, audience: "planner" });
-
     /**
      * The two briefs, as this target has them now. A failure refuses the round: sending
      * bit's text in place of an edit the operator made would be a silent substitution.
@@ -2556,7 +2535,6 @@ const make = Effect.fnUntraced(function* (options?: {
       notes: (prepared.success.briefing.operatorNotes ?? []).map(
         (note) => note.noteId,
       ),
-      scopeBlock,
       workerSkills: briefs.success.workerSkills,
       briefs: briefs.success,
       opening: opening.success,

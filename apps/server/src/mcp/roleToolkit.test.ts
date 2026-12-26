@@ -154,6 +154,22 @@ describe("steering and stopping a worker are the butler's alone (surface tree ST
       ).toEqual(["main"]);
   });
 
+  test("what agents may do with a reached service is set by the goal agent alone, on both harnesses (round contexts4)", () => {
+    // The endpoint is the role's and the same for Claude Code and Pi, so the list is the grant.
+    expect(
+      Object.entries(ROLE_TOOLS)
+        .filter(([, tools]) =>
+          (tools as readonly string[]).includes("set_service_permission"),
+        )
+        .map(([role]) => role),
+    ).toEqual(["goal"]);
+    expect(
+      endpoints
+        .filter(({ toolkit }) => "set_service_permission" in toolkit.tools)
+        .map(({ role }) => role),
+    ).toEqual(["goal"]);
+  });
+
   test("each retired tool's sentence is for a tool its role no longer lists, and says whose duty it is now or what replaces it", () => {
     for (const [role, tools] of Object.entries(RETIRED_ROLE_TOOLS)) {
       for (const [tool, sentence] of Object.entries(tools ?? {})) {

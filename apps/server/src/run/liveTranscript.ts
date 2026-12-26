@@ -77,6 +77,8 @@ import {
   TRIAGE_CAUSE_SENTENCES,
   TriageCause,
   CONNECTION_WITHDRAWN_HEADLINE,
+  PERMISSION_SET_HEADLINE,
+  SERVICE_OPTION_LABELS,
   SURFACE_MERGED_HEADLINE,
   SURFACE_SPLIT_HEADLINE,
   ScopeKind,
@@ -94,7 +96,11 @@ import {
 } from "@bit/contracts";
 import type { RecordedEvent } from "@bit/contracts";
 import { inconclusiveReasonWords } from "@bit/contracts";
-import { CONSTRAINT_NOTICE_SENDER, FACT_NOTICE_SENDER } from "@bit/prompts";
+import {
+  CONSTRAINT_NOTICE_SENDER,
+  FACT_NOTICE_SENDER,
+  PERMISSION_NOTICE_SENDER,
+} from "@bit/prompts";
 import { Clock, Duration, Effect, Option, Schema, Stream } from "effect";
 
 import {
@@ -180,6 +186,10 @@ const text = (payload: unknown, name: string): string => {
   const value = field(payload, name);
   return typeof value === "string" ? value : "";
 };
+
+/** A set option as the pages write it; undefined for one that is no option. */
+const optionLabel = (option: string): string | undefined =>
+  (SERVICE_OPTION_LABELS as Readonly<Record<string, string>>)[option];
 
 const count = (payload: unknown, name: string): number => {
   const value = field(payload, name);
@@ -1282,6 +1292,19 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
         body: `The operator took back what observation ${text(event.payload, "observationId")} shows of ${text(event.payload, "reached")}: “${text(event.payload, "reason")}”. The observation itself stays.`,
         outcome: null,
       };
+    // What agents may do with a reached service was set (round contexts4). Both pages with
+    // a control for it read their view again.
+    case "permission.set": {
+      const option = text(event.payload, "option");
+      const service = text(event.payload, "service");
+      return {
+        ...base,
+        kind: "record.other",
+        headline: PERMISSION_SET_HEADLINE,
+        body: `${goalIdFromScope(event.callerScope) === undefined ? "The operator" : "The goal agent, on the operator's word,"} set what agents may do with ${service === "" ? "what they reach through in-scope hosts" : service}: ${optionLabel(option) ?? "it follows the target again"}.`,
+        outcome: null,
+      };
+    }
     case "goal.defaults.saved":
       return {
         ...base,
@@ -1962,7 +1985,9 @@ export const projectNarration = (item: RunNarration): LiveFrame | undefined => {
                 ? CONSTRAINT_NOTICE_SENDER
                 : detail.sender === "facts"
                   ? FACT_NOTICE_SENDER
-                  : "Planner",
+                  : detail.sender === "scope"
+                    ? PERMISSION_NOTICE_SENDER
+                    : "Planner",
         body: truncateNarration(detail.text),
         tool: null,
         toolName: null,

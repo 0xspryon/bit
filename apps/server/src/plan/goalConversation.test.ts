@@ -22,6 +22,8 @@
  * credential registry and the directory layout with its gate installer. Faked: the harness,
  * because what a model says is not what this file is about and a real one needs a login.
  */
+import { Database } from "bun:sqlite";
+
 import { sessionPermissions } from "@bit/prompts";
 import type { SessionPermissions } from "@bit/prompts";
 import {
@@ -63,6 +65,7 @@ import { reportingProbe } from "../errors/fixtures/reportingProbe";
 import {
   GOAL_AGENT_DEFINITION_ID,
   type ModelOptionSelection,
+  type ServiceOption,
 } from "@bit/contracts";
 
 import {
@@ -5559,6 +5562,128 @@ describe("a new goal session opens on what its pill staged (round uata, UAT item
     expect((await stored(second.runtime)).sessions[0]?.model).toBe(
       "scripted/model",
     );
+    await second.runtime.dispose();
+  });
+});
+
+/**
+ * What agents may do with a service reached through a host (round contexts4): set for the
+ * target, so a goal chat that is open learns of it ahead of its next message, once.
+ */
+describe("a goal-agent session and what agents may do with a reached service (contexts4)", () => {
+  const inStore = <A, E>(
+    runtime: ChatRuntime,
+    use: (
+      store: Parameters<Parameters<typeof withTargetStore>[2]>[0],
+    ) => Effect.Effect<A, E>,
+  ) =>
+    runtime.runPromise(
+      Effect.flatMap(TargetStores, (stores) =>
+        withTargetStore(stores, TARGET, use),
+      ).pipe(Effect.orDie),
+    );
+  const set = (runtime: ChatRuntime, option: ServiceOption, own = false) =>
+    inStore(runtime, (store) =>
+      store.setServicePermission(TARGET, {
+        contextId: null,
+        option,
+        by: own
+          ? {
+              by: "goal_agent",
+              goalId: GOAL,
+              goalSessionId: GOAL,
+              words: "Leave it alone.",
+            }
+          : { by: "operator" },
+      }),
+    );
+  const last = (process: { recorder: Recorder }) =>
+    process.recorder.prompts.at(-1)?.text ?? "";
+  const KIND = 'kind="permissions-changed"';
+
+  test("set before it opened: nothing is said; set by the operator since: ahead of the next message, once; set by itself: nothing", async () => {
+    const events = Effect.runSync(Queue.unbounded<HarnessNarration>());
+    const steerIds: string[] = [];
+    const { first, ready } = world({ events, steerIds });
+    await ready;
+    await set(first.runtime, "read_only");
+    await sending(first.runtime, "what is happening?");
+    expect(
+      first.recorder.prompts.some((each) => each.text.includes(KIND)),
+    ).toBe(false);
+    await set(first.runtime, "excluded");
+    await sending(first.runtime, "and now?");
+    expect(last(first)).toContain(KIND);
+    expect(last(first)).toContain("- the whole target: excluded");
+    expect(last(first).endsWith("\n\nand now?")).toBe(true);
+    expect(
+      bitMessagePieces(last(first)).map((piece) =>
+        piece.kind === "bit" ? piece.messageKind : piece.text,
+      ),
+    ).toEqual(["permissions-changed", "and now?"]);
+    // Accepted is not taken: told only once the harness took it, as with facts.
+    Queue.offerUnsafe(events, {
+      type: "user",
+      sequence: undefined,
+      at: Date.now(),
+      outcome: undefined,
+      detail: { _tag: "taken", messageIds: [steerIds.at(-1) ?? ""] },
+    });
+    await Effect.runPromise(Effect.sleep("60 millis"));
+    await sending(first.runtime, "go on");
+    expect(last(first)).toBe("go on");
+    await set(first.runtime, "report_only", true);
+    await sending(first.runtime, "thanks");
+    expect(last(first)).toBe("thanks");
+    await first.runtime.dispose();
+  });
+
+  test("set while the conversation is closed: the message that reopens it carries it, and the next one does not", async () => {
+    const { first, make, ready, root } = world();
+    await ready;
+    await sending(first.runtime, "what is happening?");
+    await set(first.runtime, "excluded");
+    await first.runtime.dispose();
+    const second = make({
+      continuation: {
+        _tag: "resumable",
+        directory: join(root, "targets", TARGET, "goal", GOAL),
+        detail: "the transcript is still on disk",
+      },
+    });
+    await sending(second.runtime, "are you still there?");
+    expect(last(second)).toContain("- the whole target: excluded");
+    expect(last(second).split(KIND)).toHaveLength(2);
+    expect(last(second).endsWith("\n\nare you still there?")).toBe(true);
+    await sending(second.runtime, "and now?");
+    expect(last(second)).toBe("and now?");
+    await second.runtime.dispose();
+  });
+
+  test("a conversation from before bit kept what it was told: what the operator set since is told once", async () => {
+    const { first, make, ready, root } = world();
+    await ready;
+    await sending(first.runtime, "what is happening?");
+    await set(first.runtime, "excluded");
+    await first.runtime.dispose();
+    // As migration 0065 leaves every row that was there: no revision at all.
+    const file = new Database(join(root, "targets", TARGET, "hunt.sqlite"));
+    try {
+      file.run("UPDATE goal_sessions SET permissions_told = NULL");
+    } finally {
+      file.close();
+    }
+    const second = make({
+      continuation: {
+        _tag: "resumable",
+        directory: join(root, "targets", TARGET, "goal", GOAL),
+        detail: "the transcript is still on disk",
+      },
+    });
+    await sending(second.runtime, "are you still there?");
+    expect(last(second)).toContain("- the whole target: excluded");
+    await sending(second.runtime, "and now?");
+    expect(last(second)).toBe("and now?");
     await second.runtime.dispose();
   });
 });

@@ -36,6 +36,7 @@ import {
   type LiveItem,
   type RecordedEvent,
   CONNECTION_WITHDRAWN_HEADLINE,
+  PERMISSION_SET_HEADLINE,
 } from "@bit/contracts";
 import {
   Duration,
@@ -1159,6 +1160,35 @@ describe("projecting the record", () => {
     expect(item.headline).toBe(CONNECTION_WITHDRAWN_HEADLINE);
     expect(item.body).toBe(
       "The operator took back what observation obs_1 shows of print room: “It was cached.”. The observation itself stays.",
+    );
+  });
+
+  test("a set option is one line in words: who, on what, and what holds (round contexts4)", () => {
+    const line = (
+      callerScope: string,
+      service: string | null,
+      option: string | null,
+    ) => {
+      const item = projectEvent(
+        event({
+          kind: "permission.set",
+          subjectId: "ctx_1",
+          callerScope,
+          payload: { service, serviceId: "ctx_1", option },
+        }),
+      );
+      return [item.kind, item.headline, item.body];
+    };
+    expect(line("t/operator", "print room", "read_only")).toEqual([
+      "record.other",
+      PERMISSION_SET_HEADLINE,
+      "The operator set what agents may do with print room: Read only.",
+    ]);
+    expect(line("t/operator", "print room", null)[2]).toEndWith(
+      "with print room: it follows the target again.",
+    );
+    expect(line("t/goal/goal-1/gas-1", null, "excluded")[2]).toBe(
+      "The goal agent, on the operator's word, set what agents may do with what they reach through in-scope hosts: Excluded.",
     );
   });
 

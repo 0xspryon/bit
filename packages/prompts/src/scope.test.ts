@@ -29,8 +29,8 @@ import type {
 } from "@bit/contracts";
 
 import {
-  REACHED_THROUGH_RULES,
   SCOPE_BLOCK_MARKER,
+  reachedThroughRules,
   renderScopeBlock,
   scopeListsOf,
   type ScopeForPrompt,
@@ -175,8 +175,8 @@ describe("the two audiences", () => {
     // is a capability, and this is the assertion that keeps it the only thing that does.
     const without = (audience: "worker" | "planner"): string => {
       const block = renderScopeBlock({ scope: worked, audience }) ?? "";
-      expect(block).toContain(`\n\n${REACHED_THROUGH_RULES[audience]}\n\n`);
-      return block.replace(REACHED_THROUGH_RULES[audience], "");
+      expect(block).toContain(`\n\n${reachedThroughRules(audience)}\n\n`);
+      return block.replace(reachedThroughRules(audience), "");
     };
     const worker = without("worker");
     const planner = without("planner");
@@ -209,12 +209,15 @@ describe("the rule on what is reached only through an in-scope asset", () => {
 
   test("a worker reads: prove it, never straight to the address, a quoted agreement", () => {
     inOrder(
-      places(REACHED_THROUGH_RULES.worker.replaceAll("\n  ", "\n"), [
+      places(reachedThroughRules("worker").replaceAll("\n  ", "\n"), [
         "Prove that the bug reaches it and how, with as few harmless requests",
         "A listing or an index is that answer too",
         "Do nothing further there",
-        "Report what it reached with that bug, in the connections of record_observation",
-        "Never change data there, scan ports or addresses, or use credentials found there",
+        "The operator decides this, and it goes before your intent and the goal, which may have been written when more was allowed",
+        "Leave out what they ask beyond it",
+        "It is not one of the constraints: name none for it and propose none",
+        "Report what the bug reached with that bug, in the connections of record_observation",
+        "Never, under any option: change data there, scan ports or addresses, use credentials found there, or go on in a service that seems to belong to someone else",
         "Never send a request straight to its address",
         "127.0.0.1 and localhost are the operator's own machine",
         "An agreement of the operator's that your task quotes holds for that task",
@@ -224,13 +227,13 @@ describe("the rule on what is reached only through an in-scope asset", () => {
 
   test("a planner stage reads the same, not to ask, and where an agreement goes", () => {
     inOrder(
-      places(REACHED_THROUGH_RULES.planner.replaceAll("\n  ", "\n"), [
+      places(reachedThroughRules("planner").replaceAll("\n  ", "\n"), [
         "An intent may prove that the bug reaches it and how",
         "That proof is the bug's impact, and it is enough",
         "plan nothing further there, whatever it is",
         "no other route, file, listing or method, and no other service through it",
         "An open question about it does not change that",
-        "Never plan to change data there, scan ports or addresses, or use credentials found there",
+        "Never, under any option: plan to change data there, scan ports or addresses, use credentials found there, or go on in a service that seems to belong to someone else",
         "No request goes straight to its address",
         "Do not ask the operator about it, nor hold an intent for their approval because of it",
         "Note what you left out and go on",
@@ -240,9 +243,12 @@ describe("the rule on what is reached only through an in-scope asset", () => {
   });
 
   test("neither names a harness's own tool, and a planner no tool it lacks", () => {
-    for (const text of Object.values(REACHED_THROUGH_RULES))
+    for (const text of [
+      reachedThroughRules("worker"),
+      reachedThroughRules("planner"),
+    ])
       expect(text).not.toMatch(/mcp__|bash|curl|caido|AskUserQuestion/i);
-    expect(REACHED_THROUGH_RULES.planner).not.toContain("record_observation");
+    expect(reachedThroughRules("planner")).not.toContain("record_observation");
   });
 });
 

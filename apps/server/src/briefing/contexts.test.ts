@@ -187,18 +187,18 @@ describe("a context's line", () => {
       {
         contextId: one ?? "",
         host: "lab.test:80",
-        line: `${one ?? ""} · internal_service "print room" · 127.0.0.1:4310 · observed · impact demonstrated · through ${PREVIEWS} · there: GET /tags/{id} · ${read.first.id} (impact)`,
+        line: `${one ?? ""} · internal_service "print room" · 127.0.0.1:4310 · observed · impact demonstrated · agents may: report_only (the target's option) · through ${PREVIEWS} · there: GET /tags/{id} · ${read.first.id} (impact)`,
       },
       {
         contextId: two ?? "",
         host: "files.test:80",
-        line: `${two ?? ""} · file_server "app files" · observed · impact demonstrated · through ${FILES} · there: /etc/hostname · ${read.first.id} (impact)`,
+        line: `${two ?? ""} · file_server "app files" · observed · impact demonstrated · agents may: report_only (the target's option) · through ${FILES} · there: /etc/hostname · ${read.first.id} (impact)`,
       },
       // The end of a chain is listed under the host the chain starts at.
       {
         contextId: read.chained.contexts[0] ?? "",
         host: "lab.test:80",
-        line: `${read.chained.contexts[0] ?? ""} · internal_service "label store" · address unknown · suspected · impact unknown · through ${one ?? ""} (print room) · ${read.chained.id} (suggests it)`,
+        line: `${read.chained.contexts[0] ?? ""} · internal_service "label store" · address unknown · suspected · impact unknown · agents may: report_only (the target's option) · through ${one ?? ""} (print room) · ${read.chained.id} (suggests it)`,
       },
     ]);
   });
@@ -217,11 +217,11 @@ describe("a context's line", () => {
       }),
     );
     expect(read.other).toEndWith(
-      `"print room" · 127.0.0.1:4310 · recorded by another goal · through ${PREVIEWS}`,
+      `"print room" · 127.0.0.1:4310 · recorded by another goal · agents may: report_only (the target's option) · through ${PREVIEWS}`,
     );
     expect(read.other).not.toContain(read.id);
     expect(read.after).toEndWith(
-      `unproven · impact unknown · through ${PREVIEWS} · ${read.id} (withdrawn by the operator)`,
+      `unproven · impact unknown · agents may: report_only (the target's option) · through ${PREVIEWS} · ${read.id} (withdrawn by the operator)`,
     );
   });
 

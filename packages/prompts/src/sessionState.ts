@@ -38,6 +38,7 @@ import {
 } from "@bit/contracts";
 
 import { constraintsAfterCompactionLines } from "./constraints";
+import { permissionsAfterCompactionLines } from "./servicePermissions";
 import { factsAfterCompactionLines } from "./facts";
 import { text, type TemplateSpec } from "./template";
 
@@ -261,6 +262,11 @@ export interface SessionState {
    * did.
    */
   readonly factChanges?: readonly string[] | undefined;
+  /**
+   * A worker's rules on what it reaches through an in-scope host, as they read now, when
+   * its task's scope block says something else (round contexts4). Absent: it says the same.
+   */
+  readonly permissionRules?: string | undefined;
 }
 
 /** One thing a session must not lose: when it is said, and its lines for a session. */
@@ -403,6 +409,16 @@ export const SESSION_STATE_CONTRIBUTORS: readonly SessionStateContributor[] = [
     lines: (session) =>
       session.role === "worker" && session.attemptId !== undefined
         ? [TASK_UNCHANGED_LINE]
+        : [],
+  },
+  {
+    // After the line above, which it takes one part back from: a task's scope block is
+    // fixed when it is written, and an option set since was told in a message (contexts4).
+    id: "permissions",
+    at: ["after-compaction"],
+    lines: (session) =>
+      session.role === "worker"
+        ? permissionsAfterCompactionLines(session.permissionRules)
         : [],
   },
   {

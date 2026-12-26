@@ -15,8 +15,12 @@ import {
   endAttemptReminderMessage,
   goalAgentWorkerMessage,
   operatorWorkerMessage,
+  permissionNoticeBubble,
+  permissionSetLines,
+  reachedThroughRules,
   reportVerdictBlock,
   taskReadyMessage,
+  workerPermissionsChangedMessage,
   wrapBitMessage,
 } from "@bit/prompts";
 import { constraintChangeLines } from "@bit/contracts";
@@ -192,6 +196,25 @@ describe("an attempt the harness still holds", () => {
     expect(constraintNoticeBubble(lines)).toBe(
       "Constraints: Now applies to you:\nOn the whole target:\n- [con_new · policy] No DELETE.",
     );
+  });
+
+  test("what a worker was told it may do with a reached service is a bubble with what was set, the same text the live stream drew, without the rules under it (round contexts4)", async () => {
+    const lines = permissionSetLines({ target: "excluded", services: [] });
+    const answer = await read({}, () =>
+      Effect.succeed([
+        {
+          type: "user",
+          text: workerPermissionsChangedMessage(
+            lines,
+            reachedThroughRules("worker"),
+          ),
+          error: undefined,
+        },
+      ]),
+    );
+    expect(answer.items.map((item) => [item.headline, item.body])).toEqual([
+      ["Scope", permissionNoticeBubble(lines)],
+    ]);
   });
 
   test("a verdict notice in a transcript from before F6c still replays as one line of bit's own, never a bubble (F6b-2, A12 W7; nothing sends one any more)", async () => {

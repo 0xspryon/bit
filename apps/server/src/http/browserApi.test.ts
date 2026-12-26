@@ -290,6 +290,12 @@ const SUPERVISED: RunningAttempt = {
 /** Every input the route has handed `start` in this suite, in order. */
 const startedWith: RunInput[] = [];
 
+/** What each set option handed the supervisor to tell (round contexts4). */
+const permissionChangesTold: {
+  readonly targetId: string;
+  readonly revision: number;
+  readonly attemptIds: readonly string[];
+}[] = [];
 /** Every fact change a write handed the supervisor to tell (surface tree ST4), in order. */
 const factChangesTold: {
   readonly targetId: string;
@@ -361,6 +367,16 @@ const supervisorHolding: Layer.Layer<RunSupervisor> = Layer.succeed(
     // No worker to tell of a report's verdict (findings loop F6b-1).
     wake: () => Effect.succeed("waiting" as const),
     stopParked: () => Effect.succeed(undefined),
+    // The same for a set option (round contexts4).
+    tellPermissionChange: (targetId, change) =>
+      Effect.sync(() => {
+        permissionChangesTold.push({
+          targetId,
+          revision: change.revision,
+          attemptIds: change.attemptIds,
+        });
+        return 0;
+      }),
     // The same for a fact change (surface tree ST4).
     tellFactChange: (targetId, change) =>
       Effect.sync(() => {
@@ -10670,6 +10686,94 @@ describe("what was reached through a target's hosts (round contexts3)", () => {
         chips: ["print room", "It was cached."],
       },
     ]);
+  });
+
+  test("the operator sets an option for one service and for the target: stored, given back with its history, on the log, and handed on for the running workers; another target's service and the target following are refused in a sentence", async () => {
+    type Held = {
+      target: { option: string; lastSet: { option: string } | null };
+      contexts: {
+        contextId: string;
+        permission: {
+          own: string | null;
+          holds: string;
+          because: string;
+          history: { option: string | null; setBy: { by: string } }[];
+        };
+      }[];
+    };
+    const held = async (targetId = T) =>
+      (await signedIn(`/targets/${targetId}/surface/contexts`).then(read))
+        .body as unknown as Held;
+    const set = (contextId: string | null, option: string | null) =>
+      signedIn(`/targets/${T}/surface/contexts/permission`, {
+        method: "POST",
+        body: { contextId, option },
+      }).then(read);
+    const start = await held();
+    const service = start.contexts[0]?.contextId ?? "";
+    expect(start.target).toEqual({ option: "report_only", lastSet: null });
+    const from = permissionChangesTold.length;
+
+    const one = await set(service, "read_only");
+    expect([one.status, one.body]).toEqual([200, { changed: true }]);
+    expect((await set(service, "read_only")).body).toEqual({ changed: false });
+    expect((await set(null, "excluded")).status).toBe(200);
+    const now = await held();
+    expect(now.target).toMatchObject({
+      option: "excluded",
+      lastSet: { option: "excluded", setBy: { by: "operator" } },
+    });
+    expect(now.contexts[0]?.permission).toMatchObject({
+      own: "read_only",
+      holds: "read_only",
+      because: "own",
+      history: [{ option: "read_only", setBy: { by: "operator" } }],
+    });
+    // Following the target again: its option holds, and the history keeps both.
+    await set(service, null);
+    expect((await held()).contexts[0]?.permission).toMatchObject({
+      own: null,
+      holds: "excluded",
+      because: "target",
+      history: [{ option: null }, { option: "read_only" }],
+    });
+    // The worker on that host is told of each change, and of none where nothing was written.
+    expect(
+      permissionChangesTold
+        .slice(from)
+        .map((each) => [each.targetId, each.attemptIds.length]),
+    ).toEqual([
+      [T, 1],
+      [T, 0],
+      [T, 1],
+      [T, 1],
+    ]);
+
+    const theirs = (await held(OTHER)).contexts[0]?.contextId ?? "";
+    const refused = [await set(theirs, "excluded"), await set(null, null)];
+    expect(refused.map((each) => [each.status, each.body["_tag"]])).toEqual([
+      [409, "PermissionRefused"],
+      [409, "PermissionRefused"],
+    ]);
+    expect(String(refused[0]?.body["detail"])).toBe(
+      `Not set: '${theirs}' is no service of this target.`,
+    );
+    expect((await held(OTHER)).target.lastSet).toBeNull();
+
+    const log = await signedIn(`/targets/${T}/events?q=option`).then(read);
+    const kinds = (log.body["events"] as { kind: string }[]).map(
+      (each) => each.kind,
+    );
+    expect(kinds.filter((kind) => kind === "permission.set")).toHaveLength(3);
+  });
+
+  test("what the agents are told, as the Scope page previews it, holds the options set, also where nothing is in scope", async () => {
+    const scope = await signedIn(`/targets/${T}/scope`).then(read);
+    const preview = JSON.stringify(scope.body);
+    expect(preview).toContain("What you reach only through an in-scope asset");
+    expect(preview).toContain(
+      "- excluded, for all of it, recorded yet or not:",
+    );
   });
 });
 

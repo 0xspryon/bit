@@ -213,6 +213,7 @@ import {
   LoopSignals,
   ConstraintNotices,
   FactNotices,
+  PermissionNotices,
   WorkerSteering,
   WorkerStopping,
 } from "./run/steering";
@@ -1342,6 +1343,10 @@ const endpoint = Layer.unwrap(
           // A fact that followed a gRPC re-declaration, the same way (surface tree ST4).
           Layer.succeed(FactNotices, {
             tell: Context.get(shared, RunSupervisor).tellFactChange,
+          }),
+          // An option the goal agent set, the same way (round contexts4).
+          Layer.succeed(PermissionNotices, {
+            tell: Context.get(shared, RunSupervisor).tellPermissionChange,
           }),
           Layer.succeed(LoopSignals, Context.get(shared, LoopSignals)),
           // `end_attempt` announces its committed end on the hub the supervisor reads (M1).

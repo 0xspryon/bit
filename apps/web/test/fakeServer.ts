@@ -2145,7 +2145,15 @@ export class FakeServer implements ServerClient {
   onSurfaceContexts: (
     ...args: Parameters<ServerClient["surfaceContexts"]>
   ) => Answer<"surfaceContexts"> = (_url, _targetId, goal) =>
-    ok({ goalId: goal ?? null, contexts: [] });
+    ok({
+      goalId: goal ?? null,
+      contexts: [],
+      target: { option: "report_only", lastSet: null },
+    });
+  /** Sets what agents may do with what they reach through hosts: a test says what changed. */
+  onSetServicePermission: (
+    ...args: Parameters<ServerClient["setServicePermission"]>
+  ) => Answer<"setServicePermission"> = () => ok({ changed: true });
 
   onWithdrawConnection: (
     ...args: Parameters<ServerClient["withdrawConnection"]>
@@ -2896,6 +2904,12 @@ export class FakeServer implements ServerClient {
     );
   surfaceContexts = (...args: Parameters<ServerClient["surfaceContexts"]>) =>
     this.record("surfaceContexts", args, () => this.onSurfaceContexts(...args));
+  setServicePermission = (
+    ...args: Parameters<ServerClient["setServicePermission"]>
+  ) =>
+    this.record("setServicePermission", args, () =>
+      this.onSetServicePermission(...args),
+    );
   withdrawConnection = (
     ...args: Parameters<ServerClient["withdrawConnection"]>
   ) =>

@@ -1,7 +1,8 @@
 /**
  * What the browser reads of execution contexts (round contexts3): the services and file
  * servers behind a target's hosts, as the Surface graph, its panel and an observation's page
- * show them, and the operator's one act on them, a withdrawal.
+ * show them, what agents may do with each (round contexts4), and the operator's two acts on
+ * them: a withdrawal, and an option.
  *
  * **The state is worked out on the server, by `contextStateOf` alone.** A context is the
  * target's, like the tree; what is said of it is a reader's. With a goal, only the
@@ -18,6 +19,11 @@ import {
   ConnectionShows,
   ExecutionContextKind,
 } from "./executionContext";
+import {
+  HeldPermission,
+  PermissionReason,
+  ServiceOption,
+} from "./servicePermission";
 import { TriageDecider } from "./triage";
 
 export const ContextStatusWord = Schema.Literals(CONTEXT_STATUSES);
@@ -76,6 +82,47 @@ export const WayInView = Schema.Struct({
 });
 export type WayInView = typeof WayInView.Type;
 
+/** Who set an option: the operator on a page, or the goal agent on their word in a chat. */
+export const OptionSetter = Schema.Union([
+  Schema.Struct({ by: Schema.Literal("operator") }),
+  Schema.Struct({
+    by: Schema.Literal("goal_agent"),
+    goalId: Schema.String,
+    goalSessionId: Schema.String,
+    /** The operator's words that asked for it, as the goal agent quoted them. */
+    words: Schema.String,
+  }),
+]);
+export type OptionSetter = typeof OptionSetter.Type;
+
+/** One option as it was set. Append-only: the newest one holds. */
+export const OptionSetView = Schema.Struct({
+  /** Null: it went back to following the target. */
+  option: Schema.NullOr(ServiceOption),
+  setBy: OptionSetter,
+  setAt: Schema.Finite,
+});
+export type OptionSetView = typeof OptionSetView.Type;
+
+/** What agents may do with one context: what holds and why, by `servicePermissionOf`. */
+export const ContextPermissionView = Schema.Struct({
+  /** Its own option, kept while a limit covers it. Null while it follows the target. */
+  own: Schema.NullOr(ServiceOption),
+  holds: HeldPermission,
+  because: PermissionReason,
+  /** Every option it was given, newest first. */
+  history: Schema.Array(OptionSetView),
+});
+export type ContextPermissionView = typeof ContextPermissionView.Type;
+
+/** The target's own option, and when it was last changed. */
+export const TargetOptionView = Schema.Struct({
+  option: ServiceOption,
+  /** Null while it is where every target starts. */
+  lastSet: Schema.NullOr(OptionSetView),
+});
+export type TargetOptionView = typeof TargetOptionView.Type;
+
 /** One context as one reader sees it. */
 export const SurfaceContextView = Schema.Struct({
   contextId: Schema.String,
@@ -93,6 +140,8 @@ export const SurfaceContextView = Schema.Struct({
   reached: Schema.Array(Schema.String),
   /** Oldest first, so a new one never moves the others. */
   waysIn: Schema.Array(WayInView),
+  /** The target's matter and not a goal's: the same for every reader. */
+  permission: ContextPermissionView,
 });
 export type SurfaceContextView = typeof SurfaceContextView.Type;
 
@@ -100,6 +149,8 @@ export type SurfaceContextView = typeof SurfaceContextView.Type;
 export const SurfaceContextsView = Schema.Struct({
   /** The goal they were read for; null for the whole target. */
   goalId: Schema.NullOr(Schema.String),
+  /** What holds for a context without an option of its own. */
+  target: TargetOptionView,
   contexts: Schema.Array(SurfaceContextView),
 });
 export type SurfaceContextsView = typeof SurfaceContextsView.Type;
@@ -147,6 +198,36 @@ export class ConnectionWithdrawRefused extends Schema.TaggedError<ConnectionWith
     return this.detail;
   }
 }
+
+/** The operator sets what agents may do, for the target or for one context. */
+export const PermissionChoice = Schema.Struct({
+  /** Null: the target's own option. */
+  contextId: Schema.NullOr(Schema.String),
+  /** Null: the context follows the target again. The target itself always has one. */
+  option: Schema.NullOr(ServiceOption),
+});
+export type PermissionChoice = typeof PermissionChoice.Type;
+
+/** What is set now: the pages read their own views again. */
+export const PermissionSet = Schema.Struct({
+  /** False when it was set to this already, so nothing was written and nobody is told. */
+  changed: Schema.Boolean,
+});
+export type PermissionSet = typeof PermissionSet.Type;
+
+/** An option that was not set; `detail` is the sentence the operator or the agent reads. */
+export class PermissionRefused extends Schema.TaggedError<PermissionRefused>()(
+  "PermissionRefused",
+  { detail: Schema.String },
+  { httpApiStatus: 409 },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
+/** The live feed's headline for a set option: nothing else announces it. */
+export const PERMISSION_SET_HEADLINE = "Option set";
 
 /**
  * The live feed's headline for a withdrawal. A new connection comes with its observation's

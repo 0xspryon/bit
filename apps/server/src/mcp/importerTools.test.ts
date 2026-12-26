@@ -833,7 +833,7 @@ describe("read_scope", () => {
     expect(acme?.covers).toContain("every subdomain");
   });
 
-  test("the goal agent's read_scope gives the same answer for the same target (round uata, UAT item 2)", async () => {
+  test("the goal agent's read_scope gives the same entries for the same target (round uata, UAT item 2)", async () => {
     const goals = await callTool(goalUrl, goalToken, "read_scope", {});
     expect(goals.isError).toBe(false);
     const read = goals.structured as {
@@ -852,7 +852,14 @@ describe("read_scope", () => {
         scopeEntriesRead,
       ),
     );
-    expect(JSON.stringify(goals.structured)).toBe(JSON.stringify(importers));
+    // Then what agents may do with what its hosts reach, the goal agent's alone (contexts4).
+    expect(JSON.stringify(goals.structured)).toBe(
+      JSON.stringify({
+        ...importers,
+        services_target: "report_only",
+        services: [],
+      }),
+    );
     expect(Object.keys(read.entries[0] ?? {}).sort()).toEqual([
       "covers",
       "effect",
