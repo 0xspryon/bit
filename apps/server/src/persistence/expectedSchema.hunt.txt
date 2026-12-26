@@ -26,6 +26,8 @@ CREATE INDEX command_receipts_scope_idx ON command_receipts(caller_scope)
 CREATE INDEX constraints_by_node ON constraints (node_id)
 ## index constraints_by_target (on constraints)
 CREATE INDEX constraints_by_target ON constraints (target_id, status)
+## index context_permissions_by_target (on context_permissions)
+CREATE INDEX context_permissions_by_target ON context_permissions (target_id, id)
 ## index context_relationships_from_context (on context_relationships)
 CREATE UNIQUE INDEX context_relationships_from_context ON context_relationships (from_context_id, to_context_id, kind) WHERE from_context_id IS NOT NULL
 ## index context_relationships_from_node (on context_relationships)
@@ -194,6 +196,8 @@ CREATE TABLE constraint_evidence ( constraint_id TEXT NOT NULL REFERENCES constr
 CREATE TABLE constraint_revisions ( target_id TEXT PRIMARY KEY, revision INTEGER NOT NULL CHECK (revision > 0) )
 ## table constraints (on constraints)
 CREATE TABLE constraints ( id TEXT PRIMARY KEY, target_id TEXT NOT NULL, node_id TEXT REFERENCES surface_nodes(id), kind TEXT NOT NULL CHECK (kind IN ('behavioural', 'policy')), rule TEXT NOT NULL CHECK (length(rule) > 0), why TEXT, status TEXT NOT NULL CHECK (status IN ('pending', 'operator_review', 'approved', 'rejected', 'retired')), created_by TEXT NOT NULL CHECK (created_by IN ('operator', 'worker')), goal_id TEXT, intent_id TEXT, attempt_id TEXT, caller_scope TEXT, operation_id TEXT, remark TEXT, duplicate_of TEXT, decided_by TEXT CHECK (decided_by IS NULL OR decided_by IN ('operator', 'butler')), reject_reason TEXT, created_at INTEGER NOT NULL, decided_at INTEGER, edited_at INTEGER, retired_at INTEGER, node_path TEXT, sent_by TEXT CHECK (sent_by IS NULL OR sent_by IN ('butler', 'goal_end')), CHECK ((created_by = 'worker') = (attempt_id IS NOT NULL)) )
+## table context_permissions (on context_permissions)
+CREATE TABLE context_permissions ( id INTEGER PRIMARY KEY, target_id TEXT NOT NULL, context_id TEXT REFERENCES execution_contexts(id), decision TEXT, set_by TEXT NOT NULL, goal_id TEXT REFERENCES goals(id), goal_session_id TEXT REFERENCES goal_sessions(id), operator_words TEXT, set_at INTEGER NOT NULL, CHECK (decision IS NOT NULL OR context_id IS NOT NULL), CHECK ((set_by = 'operator') = (goal_session_id IS NULL)), CHECK ((goal_session_id IS NULL) = (goal_id IS NULL)), CHECK ((goal_session_id IS NULL) = (operator_words IS NULL)) )
 ## table context_relationships (on context_relationships)
 CREATE TABLE context_relationships ( id TEXT PRIMARY KEY, target_id TEXT NOT NULL, kind TEXT NOT NULL, from_node_id TEXT REFERENCES surface_nodes(id), from_context_id TEXT REFERENCES execution_contexts(id), to_context_id TEXT NOT NULL REFERENCES execution_contexts(id), created_at INTEGER NOT NULL, CHECK ((from_node_id IS NULL) <> (from_context_id IS NULL)) )
 ## table conversation_turns (on conversation_turns)
@@ -227,7 +231,7 @@ CREATE TABLE goal_defaults ( target_id TEXT PRIMARY KEY, settings TEXT NOT NULL,
 ## table goal_reads (on goal_reads)
 CREATE TABLE goal_reads ( reader_goal_id TEXT NOT NULL REFERENCES goals(id), source_goal_id TEXT NOT NULL REFERENCES goals(id), created_at INTEGER NOT NULL, PRIMARY KEY (reader_goal_id, source_goal_id), CHECK (reader_goal_id <> source_goal_id) )
 ## table goal_sessions (on goal_sessions)
-CREATE TABLE "goal_sessions" ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, harness_session_id TEXT NOT NULL, harness_instance_id TEXT, model TEXT, model_options TEXT, opened_at INTEGER NOT NULL, last_active_at INTEGER NOT NULL, ended_at INTEGER, ended_reason TEXT CHECK (ended_reason IN ('operator', 'goal_ended')), system_prompt TEXT, facts_revision INTEGER, CHECK ((ended_at IS NULL) = (ended_reason IS NULL)) )
+CREATE TABLE "goal_sessions" ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, harness_session_id TEXT NOT NULL, harness_instance_id TEXT, model TEXT, model_options TEXT, opened_at INTEGER NOT NULL, last_active_at INTEGER NOT NULL, ended_at INTEGER, ended_reason TEXT CHECK (ended_reason IN ('operator', 'goal_ended')), system_prompt TEXT, facts_revision INTEGER, permissions_told INTEGER, CHECK ((ended_at IS NULL) = (ended_reason IS NULL)) )
 ## table goals (on goals)
 CREATE TABLE goals ( id TEXT PRIMARY KEY, target_id TEXT NOT NULL, title TEXT NOT NULL, created_at INTEGER NOT NULL, ended_at INTEGER, ended_by TEXT, end_reason TEXT , status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'paused', 'completed_met', 'completed_not_met', 'ended')), settings TEXT NOT NULL DEFAULT '{"goalAgent":{"harness":null,"model":null,"thinking":null},"plannerChain":[{"definitionId":"main-agent","brief":"","pill":{"harness":null,"model":null,"thinking":null}}],"intentsPerRound":5,"requireApproval":false,"endAsNotMetAfter":2,"defaultWorker":{"definitionId":"worker","pill":{"harness":null,"model":null,"thinking":null}},"briefing":{"observations":true,"closedIntents":true,"attemptSummaries":false},"planAutomatically":false,"maxConcurrent":1}', settings_origin TEXT NOT NULL DEFAULT '"built_in"', settings_baseline TEXT NOT NULL DEFAULT '{"goalAgent":{"harness":null,"model":null,"thinking":null},"plannerChain":[{"definitionId":"main-agent","brief":"","pill":{"harness":null,"model":null,"thinking":null}}],"intentsPerRound":5,"requireApproval":false,"endAsNotMetAfter":2,"defaultWorker":{"definitionId":"worker","pill":{"harness":null,"model":null,"thinking":null}},"briefing":{"observations":true,"closedIntents":true,"attemptSummaries":false},"planAutomatically":false,"maxConcurrent":1}', settings_version INTEGER NOT NULL DEFAULT 1 CHECK (settings_version >= 1), pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)), status_changed_at INTEGER, ended_round_id TEXT, started_at INTEGER, wind_down_started_at INTEGER, wind_down_why TEXT CHECK (wind_down_why IS NULL OR wind_down_why IN ('paused', 'ended', 'completed')), wind_down_round_id TEXT, wind_down_finished_at INTEGER, ends_on_finding INTEGER NOT NULL DEFAULT 1 CHECK (ends_on_finding IN (0, 1)), positive_criterion TEXT, negative_criterion TEXT, end_basis TEXT)
 ## table host_scope_labels (on host_scope_labels)
@@ -314,6 +318,10 @@ CREATE TABLE target_settings ( target_id TEXT PRIMARY KEY, max_concurrent INTEGE
 CREATE TABLE triage_dismissals ( attempt_id TEXT NOT NULL REFERENCES attempts(id), claim_key TEXT NOT NULL, count INTEGER NOT NULL CHECK (count > 0), PRIMARY KEY (attempt_id, claim_key) )
 ## table triage_runs (on triage_runs)
 CREATE TABLE triage_runs ( id TEXT PRIMARY KEY, triage_id TEXT NOT NULL REFERENCES observation_triage(id), target_id TEXT NOT NULL, number INTEGER NOT NULL CHECK (number > 0), trigger TEXT NOT NULL CHECK (trigger IN ('call', 'restart', 'operator')), definition_id TEXT, harness_session_id TEXT, harness_instance_id TEXT, provider_id TEXT, model_id TEXT, model TEXT, thinking TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, verdict TEXT CHECK (verdict IS NULL OR verdict IN ('valid', 'dismissed', 'couldnt_check')), cause TEXT CHECK (cause IS NULL OR cause IN ('proxy_unreachable', 'request_not_found', 'timed_out', 'triager_failed')), reason TEXT, driver TEXT, permissions TEXT CHECK (permissions IS NULL OR permissions IN ('full', 'preapproved', 'reads')), UNIQUE (triage_id, number) )
+## trigger context_permissions_are_append_only (on context_permissions)
+CREATE TRIGGER context_permissions_are_append_only BEFORE DELETE ON context_permissions BEGIN SELECT RAISE(ABORT, 'context_permissions is append-only'); END
+## trigger context_permissions_are_immutable (on context_permissions)
+CREATE TRIGGER context_permissions_are_immutable BEFORE UPDATE ON context_permissions BEGIN SELECT RAISE(ABORT, 'context_permissions is append-only'); END
 ## trigger events_are_append_only (on events)
 CREATE TRIGGER events_are_append_only BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT, 'events are append-only: a recorded event is never deleted'); END
 ## trigger events_are_immutable (on events)
@@ -546,6 +554,16 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   status TEXT notnull=1 default=- pk=0
   target_id TEXT notnull=1 default=- pk=0
   why TEXT notnull=0 default=- pk=0
+## columns context_permissions
+  context_id TEXT notnull=0 default=- pk=0
+  decision TEXT notnull=0 default=- pk=0
+  goal_id TEXT notnull=0 default=- pk=0
+  goal_session_id TEXT notnull=0 default=- pk=0
+  id INTEGER notnull=0 default=- pk=1
+  operator_words TEXT notnull=0 default=- pk=0
+  set_at INTEGER notnull=1 default=- pk=0
+  set_by TEXT notnull=1 default=- pk=0
+  target_id TEXT notnull=1 default=- pk=0
 ## columns context_relationships
   created_at INTEGER notnull=1 default=- pk=0
   from_context_id TEXT notnull=0 default=- pk=0
@@ -709,6 +727,7 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   model TEXT notnull=0 default=- pk=0
   model_options TEXT notnull=0 default=- pk=0
   opened_at INTEGER notnull=1 default=- pk=0
+  permissions_told INTEGER notnull=0 default=- pk=0
   system_prompt TEXT notnull=0 default=- pk=0
   target_id TEXT notnull=1 default=- pk=0
 ## columns goals
@@ -1276,6 +1295,11 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   index constraints_by_target unique=0 origin=c partial=0 cols=target_id/asc/BINARY/key|status/asc/BINARY/key|rowid/asc/BINARY/incl
   index sqlite_autoindex_constraints_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
   fk node_id -> surface_nodes.id update=NO ACTION delete=NO ACTION match=NONE
+## structure context_permissions
+  index context_permissions_by_target unique=0 origin=c partial=0 cols=target_id/asc/BINARY/key|id/asc/BINARY/key|rowid/asc/BINARY/incl
+  fk context_id -> execution_contexts.id update=NO ACTION delete=NO ACTION match=NONE
+  fk goal_session_id -> goal_sessions.id update=NO ACTION delete=NO ACTION match=NONE
+  fk goal_id -> goals.id update=NO ACTION delete=NO ACTION match=NONE
 ## structure context_relationships
   index context_relationships_from_context unique=1 origin=c partial=1 cols=from_context_id/asc/BINARY/key|to_context_id/asc/BINARY/key|kind/asc/BINARY/key|rowid/asc/BINARY/incl
   index context_relationships_from_node unique=1 origin=c partial=1 cols=from_node_id/asc/BINARY/key|to_context_id/asc/BINARY/key|kind/asc/BINARY/key|rowid/asc/BINARY/incl

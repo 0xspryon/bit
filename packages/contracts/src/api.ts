@@ -134,6 +134,9 @@ import {
   ConnectionWithdrawRefused,
   ConnectionWithdrawal,
   ConnectionWithdrawn,
+  PermissionChoice,
+  PermissionRefused,
+  PermissionSet,
   SurfaceContextsView,
 } from "./executionContextViews";
 import { GoalSurfaceView, SurfaceNodeRecordsView } from "./surfaceGraph";
@@ -2429,6 +2432,21 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
         payload: ConnectionWithdrawal,
         success: ConnectionWithdrawn,
         error: [ConnectionWithdrawRefused, TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /**
+     * The operator sets what agents may do with what they reach through an in-scope host, for
+     * the target or for one service of it (round contexts4). Appended, never overwritten;
+     * running workers it reaches are told. The goal agent sets one through its own tool.
+     */
+    HttpApiEndpoint.post(
+      "setServicePermission",
+      "/targets/:targetId/surface/contexts/permission",
+      {
+        params: { targetId: Schema.String },
+        payload: PermissionChoice,
+        success: PermissionSet,
+        error: [PermissionRefused, TargetNotFound, TargetUnavailable],
       },
     ),
     /**

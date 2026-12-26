@@ -303,6 +303,13 @@ export const EventKind = Schema.Literals([
    */
   "connection.withdrawn",
   /*
+   * What agents may do with a service or files reached through an in-scope host was set
+   * (round contexts4): by the operator under `<targetId>/operator`, or by the goal agent on
+   * their word, with its goal and session in the payload. The subject is the service, or the
+   * target for the target's own option.
+   */
+  "permission.set",
+  /*
    * A target's constraints (surface tree ST3b-2). `constraint.proposed` is a worker's
    * `propose_constraint` and `constraint.judged` its goal's butler's `judge_constraint`
    * (each under its own caller scope, subject the constraint). The other seven are the

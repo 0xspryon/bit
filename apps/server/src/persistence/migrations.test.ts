@@ -356,6 +356,7 @@ describe("a fresh database", () => {
       "constraint_evidence",
       "constraint_revisions",
       "constraints",
+      "context_permissions",
       "context_relationships",
       "conversation_turns",
       "draft_suggestions",
@@ -1544,6 +1545,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [62, "goal_definition"],
       [63, "intent_order"],
       [64, "execution_contexts"],
+      [65, "context_permissions"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -3798,7 +3800,11 @@ describe("0034: the facts a goal-agent session was last told (findings loop F2, 
       }),
     );
     expect(after.rows).toEqual(
-      rowsBefore.map((row) => ({ ...row, facts_revision: null })),
+      rowsBefore.map((row) => ({
+        ...row,
+        facts_revision: null,
+        permissions_told: null,
+      })),
     );
     expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
     const read = await Effect.runPromise(
@@ -6745,6 +6751,110 @@ describe("0064: execution contexts (round contexts1)", () => {
     expect(after.refused).toEqual(Array(7).fill("Failure"));
     expect(after.ways).toEqual(["Success", "Failure", "Success", "Failure"]);
     expect(after.evidence).toEqual(["Success", "Failure", "Failure"]);
+    expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
+    expect(after.keys).toEqual([]);
+  });
+});
+
+describe("0065: what agents may do with a reached service (round contexts4)", () => {
+  test("upgrading a 0064 database with a service and an open goal session adds an empty, append-only table and a null mark; a decision is the target's or a service's, and names a session exactly when the goal agent set it", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 65,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    const kept = (sql: SqlClient.SqlClient) =>
+      Effect.all([
+        sql`SELECT * FROM execution_contexts`,
+        sql`SELECT id, goal_id, harness_session_id, facts_revision FROM goal_sessions`,
+      ]);
+    const old = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g', 't', 'Running', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at)
+          VALUES ('i', 'g', 't', 'Is it single use?', 2)`;
+        yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id,
+            provider_id, model_id, status, started_at)
+          VALUES ('a', 'i', 't', 'w', 'p', 'm', 'running', 3)`;
+        yield* sql`INSERT INTO observations (id, sequence, record_format, target_id,
+            intent_id, attempt_id, harness_session_id, worker_id, tested_claim, outcome,
+            interpretation, limitations, untested_dimensions, recorded_at, setup, cases)
+          VALUES ('o', 1, 'case_based', 't', 'i', 'a', 's', 'w', 'It holds.', 'positive',
+            'So.', '[]', '[]', 4, 'None.', '[]')`;
+        yield* sql`INSERT INTO surface_nodes (id, target_id, parent_id, level, key,
+            protocol, created_at)
+          VALUES ('n', 't', NULL, 'host', 'h:80', NULL, 4)`;
+        yield* sql`INSERT INTO execution_contexts (id, target_id, kind, vantage_node_id,
+            name, address, created_by_observation_id, created_at)
+          VALUES ('c', 't', 'internal_service', 'n', 'x', '1.1.1.1:80', 'o', 5)`;
+        yield* sql`INSERT INTO goal_sessions (id, goal_id, target_id, harness_session_id,
+            opened_at, last_active_at, facts_revision)
+          VALUES ('gs', 'g', 't', 'ses', 5, 5, 2)`;
+        return yield* kept(sql);
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const tag = (write: Effect.Effect<unknown, unknown>) =>
+          Effect.map(Effect.result(write), (result) => result._tag);
+        const set = (row: {
+          context?: string;
+          decision?: string;
+          by?: string;
+          goal?: string;
+          session?: string;
+          words?: string;
+        }) =>
+          tag(sql`INSERT INTO context_permissions (target_id, context_id, decision, set_by,
+                goal_id, goal_session_id, operator_words, set_at)
+              VALUES ('t', ${row.context ?? null}, ${row.decision ?? null},
+                ${row.by ?? "operator"}, ${row.goal ?? null}, ${row.session ?? null},
+                ${row.words ?? null}, 6)`);
+        const empty = yield* sql`SELECT * FROM context_permissions`;
+        const agent = {
+          by: "goal_agent",
+          goal: "g",
+          session: "gs",
+          words: "Read it.",
+        };
+        return {
+          empty,
+          same: yield* kept(sql),
+          told: yield* sql`SELECT permissions_told FROM goal_sessions`,
+          written: [
+            yield* set({ decision: "excluded" }),
+            yield* set({ context: "c", decision: "read_only", ...agent }),
+            yield* set({ context: "c" }),
+          ],
+          refused: [
+            yield* set({}),
+            yield* set({ context: "nope", decision: "excluded" }),
+            yield* set({ decision: "excluded", by: "goal_agent" }),
+            yield* set({ decision: "excluded", ...agent, by: "operator" }),
+            yield* set({ decision: "excluded", ...agent, session: "nope" }),
+            yield* tag(
+              sql`UPDATE context_permissions SET decision = 'read_only'`,
+            ),
+            yield* tag(sql`DELETE FROM context_permissions`),
+          ],
+          rows: yield* sql`SELECT id FROM context_permissions ORDER BY id`,
+          integrity: yield* sql`PRAGMA integrity_check`,
+          keys: yield* sql.unsafe("PRAGMA foreign_key_check"),
+        };
+      }),
+    );
+    expect(after.empty).toEqual([]);
+    expect(after.same).toEqual(old);
+    expect(after.told).toEqual([{ permissions_told: null }]);
+    expect(after.written).toEqual(Array(3).fill("Success"));
+    expect(after.refused).toEqual(Array(7).fill("Failure"));
+    expect(after.rows).toHaveLength(3);
     expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
     expect(after.keys).toEqual([]);
   });
