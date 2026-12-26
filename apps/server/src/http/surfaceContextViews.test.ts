@@ -444,9 +444,10 @@ describe("what was reached through a host", () => {
           }),
         ]);
         const ids = new Map(
-          (yield* surfaceContexts(store, TARGET, undefined)).contexts.map(
-            (each) => [each.name, each.contextId],
-          ),
+          (yield* surfaceContexts(store, TARGET, null)).contexts.map((each) => [
+            each.name,
+            each.contextId,
+          ]),
         );
         const set = (
           name: string | null,
@@ -467,7 +468,7 @@ describe("what was reached through a host", () => {
           value: "10.0.0.12",
           source: "operator",
         });
-        return yield* surfaceContexts(store, TARGET, undefined);
+        return yield* surfaceContexts(store, TARGET, null);
       }),
     );
     expect(view.target.option).toBe("read_only");

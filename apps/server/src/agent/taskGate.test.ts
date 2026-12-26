@@ -28,7 +28,7 @@ import { AgentHarness } from "../harness/agentHarness";
 import { HarnessResolver } from "../harness/resolver";
 import { stubHarness } from "../harness/stubHarness";
 import { ControlPlaneEndpoint } from "../http/controlPlane";
-import { McpCredentials } from "../mcp/credentials";
+import { callerOf, McpCredentials } from "../mcp/credentials";
 import { McpCallCounter } from "../mcp/server";
 import { multiCaseWireArgs, openStartedGoal } from "../persistence/fixtures";
 import { FleetStore, fleetRootsAt } from "../persistence/fleet";
@@ -351,7 +351,7 @@ describe("the goal agent's task, through the MCP route", () => {
           caller,
         );
         yield* (yield* Tasks).register({
-          key: taskKey(caller),
+          key: taskKey(callerOf(issued.grant)),
           role: "goal",
           read: Effect.succeed({ task: {}, fingerprint: "one" }),
         });
