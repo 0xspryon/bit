@@ -422,9 +422,20 @@ const pathAsKept = (
   return { path: `${method}${hostKey}${keys.join("")}${after}` };
 };
 
-/** A path as it is matched: trimmed, runs of whitespace as one space. */
-const normalisedPath = (path: string): string =>
-  path.trim().replace(/\s+/gu, " ");
+/**
+ * A path as it is matched: trimmed, runs of whitespace as one space, and a host written as a
+ * URL (`GET https://shop.test/cart`) as the tree spells it, `GET shop.test:443/cart`. An
+ * agent that copies the URL it has just sent names the same node.
+ */
+export const normalisedPath = (path: string): string =>
+  path
+    .trim()
+    .replace(/\s+/gu, " ")
+    .replace(
+      /^([A-Z]+ )?(https?):\/\/([^/ ]+)/u,
+      (_, method: string | undefined, scheme: string, host: string) =>
+        `${method ?? ""}${host.toLowerCase()}${/:\d+$/u.test(host) ? "" : scheme === "https" ? ":443" : ":80"}`,
+    );
 
 export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
   readonly appendEvent: AppendEvent;

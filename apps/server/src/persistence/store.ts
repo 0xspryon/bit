@@ -203,6 +203,7 @@ import {
 } from "./goalReadsStore";
 import {
   makeSurfaceOperations,
+  normalisedPath,
   type SurfaceOperations,
   type TreeChange,
 } from "./surfaceStore";
@@ -4957,7 +4958,7 @@ const makeStore = Effect.fnUntraced(function* () {
   ) {
     if (input.node === undefined) return;
     const accepted = yield* nodeCandidates(worker.targetId, input.assets ?? []);
-    const wanted = input.node.trim().replace(/\s+/gu, " ");
+    const wanted = normalisedPath(input.node);
     if (yield* isCandidate(worker.targetId, accepted, wanted)) return;
     return yield* new MutationError({
       reason: "invalid",

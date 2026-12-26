@@ -211,6 +211,7 @@ describe("the rule on what is reached only through an in-scope asset", () => {
     inOrder(
       places(REACHED_THROUGH_RULES.worker.replaceAll("\n  ", "\n"), [
         "Prove that the bug reaches it and how, with as few harmless requests",
+        "A listing or an index is that answer too",
         "Do nothing further there",
         "Report what it reached with that bug, in the connections of record_observation",
         "Never change data there, scan ports or addresses, or use credentials found there",
@@ -226,7 +227,9 @@ describe("the rule on what is reached only through an in-scope asset", () => {
       places(REACHED_THROUGH_RULES.planner.replaceAll("\n  ", "\n"), [
         "An intent may prove that the bug reaches it and how",
         "That proof is the bug's impact, and it is enough",
-        "plan no other route, file or listing there",
+        "plan nothing further there, whatever it is",
+        "no other route, file, listing or method, and no other service through it",
+        "An open question about it does not change that",
         "Never plan to change data there, scan ports or addresses, or use credentials found there",
         "No request goes straight to its address",
         "Do not ask the operator about it, nor hold an intent for their approval because of it",

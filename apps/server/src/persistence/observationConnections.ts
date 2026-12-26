@@ -13,8 +13,10 @@
  * case. So entries are taken with the ones that say the most first — an id, then an address,
  * then neither — and one that gives neither joins the one before it through the same way in
  * with the same kind and name. `"new"` keeps it apart; another kind or name without `"new"`
- * on either is refused, because it does not say which it means. The same grouping is made
- * again at the write, which hands the id the first one got to the ones that joined it.
+ * on either is refused, because it does not say which it means. Entries that land on one
+ * context — an id or an address sent twice — are one, whatever each called it. The same
+ * grouping is made again at the write, which hands the id the first one got to the ones that
+ * joined it.
  */
 import {
   contextAddressOf,
@@ -35,7 +37,7 @@ import {
   type WriteConnectionInput,
 } from "./contextStore";
 import type { DatabaseError } from "./sql";
-import type { SurfaceOperations } from "./surfaceStore";
+import { normalisedPath, type SurfaceOperations } from "./surfaceStore";
 
 /** A `via` that names a context and not a node. */
 const isContextId = (via: string): boolean => via.startsWith("ctx_");
@@ -56,15 +58,18 @@ const outcomeProblem = (
     : `${shows} goes with a positive outcome, and this one is negative: record what you reached as a positive observation of its own, or send not_reached when this way in as a whole does not get there`;
 };
 
-/** One context an earlier entry of the same call means. */
+/** An earlier entry of the same call that says itself which context it means. */
 interface CallContext {
   readonly index: number;
+  /** The same for every entry that means the same context: its id, or a mark of this call. */
+  readonly key: string;
   /** Its way in, as one string. */
   readonly way: string;
   /** What it is seen from, as one string. */
   readonly vantage: string;
   readonly kind: ExecutionContextKind | null;
-  readonly name: string;
+  /** What it is called: by this entry, and by its record. */
+  readonly names: readonly string[];
   readonly address: string | null;
   readonly saidNew: boolean;
   /** Its id, once it has one. */
@@ -96,12 +101,20 @@ const joinedOf = (
   const fits = same.filter(
     (each) =>
       (said.kind === undefined || said.kind === each.kind) &&
-      (said.name === undefined || sameContextName(said.name, each.name)),
+      (said.name === undefined ||
+        // Whatever name any entry of this call gives that context.
+        earlier.some(
+          (other) =>
+            other.key === each.key &&
+            other.names.some((name) => sameContextName(said.name ?? "", name)),
+        )),
   );
-  if (fits.length === 1) return fits[0];
-  if (fits.length > 1)
+  const [first] = fits;
+  const second = fits.find((each) => each.key !== first?.key);
+  if (second === undefined && first !== undefined) return first;
+  if (second !== undefined)
     return {
-      refused: `it could mean connections[${String(fits[0]?.index)}] or connections[${String(fits[1]?.index)}], which go through the same way in under one name: give them different names, and this one the name of the one it means`,
+      refused: `it could mean connections[${String(first?.index)}] or connections[${String(second.index)}], which go through the same way in under one name: give them different names, and this one the name of the one it means`,
     };
   const other = same.find((each) => !each.saidNew);
   return other === undefined
@@ -182,7 +195,7 @@ export const makeObservationConnections = (deps: {
     for (const [index, said] of inOrder(input.connections)) {
       const problem = outcomeProblem(input.outcome, said.shows);
       if (problem !== undefined) return yield* refuse(index, problem);
-      const path = said.via.trim().replace(/\s+/gu, " ");
+      const path = normalisedPath(said.via);
       let via: CheckedWayIn;
       let way: string;
       let vantage: string;
@@ -209,17 +222,27 @@ export const makeObservationConnections = (deps: {
       if (joined !== undefined && "refused" in joined)
         return yield* refuse(index, joined.refused);
       if (joined !== undefined) continue;
+      const entry = {
+        index,
+        way,
+        vantage,
+        names: said.name === undefined ? [] : [said.name],
+        saidNew: said.context === "new",
+      };
       // An address an earlier entry gives at the same place is that entry's context.
       const address = addressOf(said);
-      if (
+      const twin =
         address !== null &&
         rankOf(said) === 1 &&
-        (said.kind ?? "internal_service") === "internal_service" &&
-        earlier.some(
-          (each) => each.vantage === vantage && each.address === address,
-        )
-      )
+        (said.kind ?? "internal_service") === "internal_service"
+          ? earlier.find(
+              (each) => each.vantage === vantage && each.address === address,
+            )
+          : undefined;
+      if (twin !== undefined) {
+        earlier.push({ ...twin, ...entry });
         continue;
+      }
       const { found } = yield* at(
         index,
         contexts.checkConnection({
@@ -229,13 +252,11 @@ export const makeObservationConnections = (deps: {
         }),
       );
       earlier.push({
-        index,
-        way,
-        vantage,
+        ...entry,
+        key: found?.id ?? `connections[${String(index)}]`,
         kind: found?.kind ?? said.kind ?? null,
-        name: found?.name ?? said.name ?? "",
+        names: found === undefined ? entry.names : [...entry.names, found.name],
         address: address ?? found?.address ?? null,
-        saidNew: said.context === "new",
         contextId: found?.id ?? null,
       });
     }
@@ -285,10 +306,12 @@ export const makeObservationConnections = (deps: {
     if (joined === undefined)
       earlier.push({
         index,
+        key: written.contextId,
         way,
         vantage: "",
         kind: written.kind,
-        name: written.name,
+        names:
+          said.name === undefined ? [written.name] : [said.name, written.name],
         address: null,
         saidNew: said.context === "new",
         contextId: written.contextId,

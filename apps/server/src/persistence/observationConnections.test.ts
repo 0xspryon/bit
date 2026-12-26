@@ -374,6 +374,125 @@ describe("one call", () => {
     ).toContain("it could mean connections[0] or connections[1]");
   });
 
+  test("a service sent twice is one, by its address or its id and under either name: an entry that gives neither joins it, and one with the address alone needs no name", async () => {
+    const triaged = async (
+      connections: (
+        known: string,
+      ) => readonly Partial<ObservationConnectionInput>[],
+      known?: Partial<ObservationConnectionInput>,
+    ) =>
+      withKit(({ record, begin, settle, lines }) =>
+        Effect.gen(function* () {
+          const first =
+            known === undefined ? undefined : yield* record([room(known)]);
+          // As a decoded call has it: what an entry leaves out is absent, not undefined.
+          const sent = connections(first === undefined ? "" : idOf(first)).map(
+            (each) =>
+              JSON.parse(
+                JSON.stringify(room(each)),
+              ) as ObservationConnectionInput,
+          );
+          const { triageId } = yield* begin(sent);
+          const settled = yield* settle(triageId);
+          return {
+            contexts: settled.connections?.length,
+            left: settled.connectionsLeftOut,
+            lines: (yield* lines).length,
+          };
+        }),
+      );
+    const one = { contexts: 3, left: undefined, lines: 1 };
+    expect(
+      await triaged(() => [{ address: LOOP }, { address: LOOP }, {}]),
+    ).toEqual(one);
+    expect(
+      await triaged((id) => [{ context: id }, { context: id }, {}], {}),
+    ).toEqual(one);
+    // Known as the print room, called something else here.
+    expect(
+      await triaged(
+        () => [
+          { address: LOOP, name: "tag service" },
+          { name: "tag service" },
+          { name: "print room" },
+        ],
+        { address: LOOP },
+      ),
+    ).toEqual(one);
+    expect(
+      await triaged(() => [
+        { address: LOOP },
+        { address: LOOP, name: undefined, kind: undefined } as never,
+        { address: LOOP, name: "tag service" },
+      ]),
+    ).toEqual(one);
+  });
+
+  test("a name one entry gives a service holds for it behind another way in of the same call", async () => {
+    const read = await withKit(({ record, begin, settle, lines }) =>
+      Effect.gen(function* () {
+        // Something else is known there, so an entry that joined nothing would be asked which.
+        yield* record([files({ via: OTHER })], { over: [OTHER] });
+        const { triageId } = yield* begin(
+          [
+            room({ address: LOOP }),
+            room({ via: OTHER, address: LOOP, name: "tag service" }),
+            room({ via: OTHER }),
+          ],
+          { over: [PREVIEWS, OTHER] },
+        );
+        const settled = yield* settle(triageId);
+        return { left: settled.connectionsLeftOut, lines: yield* lines };
+      }),
+    );
+    expect(read.left).toBeUndefined();
+    expect(read.lines).toHaveLength(2);
+  });
+
+  test("the receipt answers in the order sent, whichever entry was taken first", async () => {
+    const result = await withKit(({ record }) =>
+      record([files(), room({ address: LOOP, context: "new" })]),
+    );
+    expect(result.connections?.map((each) => each.name)).toEqual([
+      "app files",
+      "print room",
+    ]);
+  });
+
+  test("one address behind two hosts is two services, and each is held to its own way in", async () => {
+    const SHOP = "GET shop.test:80/api/tags";
+    const read = await withKit(({ record, lines }) =>
+      Effect.gen(function* () {
+        const over = [PREVIEWS, SHOP];
+        const sent = [
+          room({ address: LOOP }),
+          room({ via: SHOP, address: LOOP }),
+        ];
+        yield* record(sent, { over });
+        const two = yield* lines;
+        // Something without an address is known behind the second one only.
+        yield* record([files({ via: OTHER })], { over: [OTHER] });
+        const held = yield* said(
+          record(
+            [
+              room({ via: SHOP, address: "10.0.0.8:80", context: "new" }),
+              room({ via: OTHER, address: "10.0.0.8:80" }),
+            ],
+            { over: [OTHER, SHOP] },
+          ),
+        );
+        return { two, held };
+      }),
+    );
+    expect(read.two).toEqual([
+      `print room @127.0.0.1:4310 observed/unknown <- ${PREVIEWS}: reached`,
+      `print room @127.0.0.1:4310 observed/unknown <- ${SHOP}: reached`,
+    ]);
+    expect(read.held).toStartWith(
+      "connections[1]: this way in already reaches",
+    );
+  });
+
   test("each word goes with one outcome", async () => {
     const outcomes: readonly ObservationOutcome[] = [
       "positive",
@@ -452,6 +571,41 @@ describe("one call", () => {
       `connections[0]: via 'POST lab.test:80/api/other' is not on the path of a url this observation lists. It takes the ctx_… id of a recorded service, or one of: lab.test:80; lab.test:80/api; lab.test:80/api/previews; POST lab.test:80/api/previews${REFUSED_END}`,
     );
     expect(read.unknown).toContain("'ctx_nobody' is no context of this target");
+  });
+
+  test("node and via take a node written as the URL that was sent", async () => {
+    const read = await withKit(({ record, lines, store }) =>
+      Effect.gen(function* () {
+        const result = yield* record(
+          [room({ via: "POST  http://LAB.test/api/previews" })],
+          { node: "POST http://lab.test/api/previews" },
+        );
+        yield* record([files({ via: "https://lab.test/api" })], {
+          assets: [
+            {
+              url: "https://lab.test/api/x",
+              method: "GET",
+              relation: "tested",
+            },
+          ],
+          node: "GET https://lab.test/api/x",
+        });
+        // Only the scheme is forgiven: another port is another host.
+        const stray = yield* said(
+          record([room({ via: "POST http://lab.test:81/api/previews" })]),
+        );
+        const about = yield* store.surfaceTree(TARGET);
+        return { result, stray, lines: yield* lines, nodes: about.length };
+      }),
+    );
+    expect(read.result.placed).toContain(PREVIEWS);
+    expect(read.lines).toEqual([
+      `print room @? observed/unknown <- ${PREVIEWS}: reached`,
+      "app files @? observed/unknown <- lab.test:443/api: reached",
+    ]);
+    expect(read.stray).toStartWith(
+      "connections[0]: via 'POST lab.test:81/api/previews' is not on the path",
+    );
   });
 
   test("a context of another target is unknown, and a way in that already reaches some lists at most ten", async () => {
@@ -592,6 +746,31 @@ describe("a positive goes through its check", () => {
       }),
     );
     expect(read).toEqual({ three: 3, all: 5 });
+  });
+
+  test("one whose observation was dismissed meanwhile is not joined", async () => {
+    const read = await withKit(({ store, begin, settle, lines }) =>
+      Effect.gen(function* () {
+        const a = yield* begin([room()]);
+        const b = yield* begin([room({ name: "the printer" })]);
+        yield* settle(a.triageId, {
+          status: "pending",
+          cause: "proxy_unreachable",
+          reason: null,
+        });
+        yield* store.resolvePendingTriage(a.triageId, {
+          status: "dismissed",
+          decidedBy: "operator",
+          reason: "no",
+        });
+        yield* settle(b.triageId);
+        return yield* lines;
+      }),
+    );
+    expect(read.map((line) => line.split(" <-")[0])).toEqual([
+      "print room @? unproven/unknown",
+      "the printer @? observed/unknown",
+    ]);
   });
 
   test("a context with its address made meanwhile is joined", async () => {
@@ -811,6 +990,24 @@ describe("a loopback address no scope covers is no asset", () => {
       (await answers((kit) => scoped(kit, "127.0.0.1"), "http://[::1]/tags"))
         .size,
     ).toBe(2);
+  });
+
+  test("a label that puts a host in scope makes the rule hold, and one on the loopback asset itself lifts it", async () => {
+    const TAGS = "GET 127.0.0.1:4310/tags";
+    const read = await withKit(({ store, record }) =>
+      Effect.gen(function* () {
+        const listed = yield* record([], { over: [TAGS] });
+        yield* store.setHostScopeLabel(HOST, { host: "lab.test", state: "in" });
+        const held = yield* said(record([], { over: [TAGS] }));
+        yield* store.setAssetScopeLabel(HOST, {
+          assetId: listed.assets?.[0]?.assetId ?? "",
+          state: "in",
+        });
+        return { held, lifted: yield* said(record([], { over: [TAGS] })) };
+      }),
+    );
+    expect(read.held).toStartWith("assets[0]: 'http://127.0.0.1:4310/tags' is");
+    expect(read.lifted).toBe("recorded");
   });
 
   test("a positive sent before the scope covered nothing there keeps its verdict and its other links; the entry and the connection through it are left out", async () => {

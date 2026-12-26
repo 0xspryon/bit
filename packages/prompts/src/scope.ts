@@ -199,7 +199,8 @@ export const REACHED_THROUGH_RULES: Readonly<Record<ScopeAudience, string>> = {
   worker: `What you reach only through an in-scope asset, and is not in scope itself: a service
 behind it, or its host's own files (an SSRF, a path traversal, a proxy).
 - Prove that the bug reaches it and how, with as few harmless requests as that takes: one
-  answer from a service, or one harmless file. Do nothing further there.
+  answer from a service, or one harmless file. A listing or an index is that answer too:
+  do not open what it names. Do nothing further there.
 - Report what it reached with that bug, in the connections of record_observation.
 - Never change data there, scan ports or addresses, or use credentials found there.
 - Never send a request straight to its address, only through the asset: to you, 127.0.0.1
@@ -208,8 +209,10 @@ behind it, or its host's own files (an SSRF, a path traversal, a proxy).
   planner: `What is reached only through an in-scope asset, and is not in scope itself: a service
 behind it, or its host's own files (an SSRF, a path traversal, a proxy).
 - An intent may prove that the bug reaches it and how, with as few harmless requests as
-  that takes. That proof is the bug's impact, and it is enough: once something answered or
-  a file came back, plan no other route, file or listing there.
+  that takes. That proof is the bug's impact, and it is enough. Once something answered or
+  a file came back, plan nothing further there, whatever it is: no other route, file,
+  listing or method, and no other service through it. An open question about it does not
+  change that.
 - Never plan to change data there, scan ports or addresses, or use credentials found there.
 - No request goes straight to its address, only through the asset: to an agent, 127.0.0.1
   and localhost are the operator's own machine, not the target's.
