@@ -4,10 +4,10 @@ Explicitly OUT of scope: pay.acme.test and every subdomain
 
 What you reach only through an in-scope asset, and is not in scope itself: a service
 behind it, or its host's own files (an SSRF, a path traversal, a proxy).
-- report_only, for everything not named below: Prove that the bug reaches it and how, with
-  as few harmless requests as that takes: one answer from a service, or one harmless file.
-  A listing or an index is that answer too: do not open what it names. Do nothing further
-  there.
+- report_only, for everything not named below, recorded yet or not: Prove that the bug
+  reaches it and how, with as few harmless requests as that takes: one answer from a
+  service, or one harmless file. A listing or an index is that answer too: do not open
+  what it names. Do nothing further there.
 - in scope itself, this one: Test it as you would any in-scope host, but only through the
   asset. Of the limits below, only the one on its address is for it.
   - ctx_admin "admin panel" admin.acme.test:8080

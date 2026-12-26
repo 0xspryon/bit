@@ -4,10 +4,10 @@ Explicitly OUT of scope: pay.acme.test and every subdomain
 
 What is reached only through an in-scope asset, and is not in scope itself: a service
 behind it, or its host's own files (an SSRF, a path traversal, a proxy).
-- read_only, for all of it: An intent may prove that the bug reaches it and how, and then
-  read on there as far as its question needs: other routes, files and listings, with
-  requests that only read. Plan that where it answers a question about this target, not to
-  list what is there.
+- read_only, for all of it, recorded yet or not: An intent may prove that the bug reaches
+  it and how, and then read on there as far as its question needs: other routes, files and
+  listings, with requests that only read. Plan that where it answers a question about this
+  target, not to list what is there.
 - Never, under any option: plan to change data there, scan ports or addresses, use
   credentials found there, or go on in a service that seems to belong to someone else,
   such as a cloud or SaaS provider.

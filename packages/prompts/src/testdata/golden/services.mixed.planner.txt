@@ -4,11 +4,11 @@ Explicitly OUT of scope: pay.acme.test and every subdomain
 
 What is reached only through an in-scope asset, and is not in scope itself: a service
 behind it, or its host's own files (an SSRF, a path traversal, a proxy).
-- report_only, for everything not named below: An intent may prove that the bug reaches it
-  and how, with as few harmless requests as that takes. That proof is the bug's impact,
-  and it is enough. Once something answered or a file came back, plan nothing further
-  there, whatever it is: no other route, file, listing or method, and no other service
-  through it. An open question about it does not change that.
+- report_only, for everything not named below, recorded yet or not: An intent may prove
+  that the bug reaches it and how, with as few harmless requests as that takes. That proof
+  is the bug's impact, and it is enough. Once something answered or a file came back, plan
+  nothing further there, whatever it is: no other route, file, listing or method, and no
+  other service through it. An open question about it does not change that.
 - in scope itself, this one: Plan tests of it as of any in-scope host, but only through
   the asset. Of the limits below, only the one on its address is for it.
   - ctx_admin "admin panel" admin.acme.test:8080

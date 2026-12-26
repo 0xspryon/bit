@@ -149,7 +149,7 @@ export const workerTaskBody = (input: {
 
 /** What a worker's task says above the contexts behind its intent's hosts. */
 export const REACHED_THROUGH_HOSTS_NOTE =
-  "Services and files on the target's side that were already reached through the hosts your intent is on. When an observation of yours concerns one, name it by its ctx_… id in connections.";
+  "Services and files on the target's side that were already reached through the hosts your intent is on. When an observation of yours concerns one, name it by its ctx_… id in connections. This lists only those hosts: your scope block says what you may do with every other one, too.";
 
 /**
  * The line that counts the neighbours a worker's task left out. A worker has no read that

@@ -320,7 +320,7 @@ export const reachedThroughRules = (
     `What ${audience === "worker" ? "you reach" : "is reached"} only through an in-scope asset, and is not in scope itself: a service
 behind it, or its host's own files (an SSRF, a path traversal, a proxy).`,
     rule(
-      `${services.target}, for ${others.length === 0 ? "all of it" : "everything not named below"}: ${rules[services.target]}`,
+      `${services.target}, for ${others.length === 0 ? "all of it, recorded yet or not" : "everything not named below, recorded yet or not"}: ${rules[services.target]}`,
     ),
     ...others,
     ...(services.target === "excluded" && others.length === 0

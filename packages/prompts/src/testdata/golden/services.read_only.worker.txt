@@ -4,9 +4,9 @@ Explicitly OUT of scope: pay.acme.test and every subdomain
 
 What you reach only through an in-scope asset, and is not in scope itself: a service
 behind it, or its host's own files (an SSRF, a path traversal, a proxy).
-- read_only, for all of it: Prove that the bug reaches it and how, then read on there as
-  far as your intent needs: other routes, files and listings, with requests that only
-  read. Stop once your intent's question is answered.
+- read_only, for all of it, recorded yet or not: Prove that the bug reaches it and how,
+  then read on there as far as your intent needs: other routes, files and listings, with
+  requests that only read. Stop once your intent's question is answered.
 - The operator decides this, and it goes before your intent and the goal, which may have
   been written when more was allowed. Leave out what they ask beyond it. No constraint has
   to say so too.
