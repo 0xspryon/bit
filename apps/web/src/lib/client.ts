@@ -73,6 +73,7 @@ import {
   type ScopeLabelDraft,
   type SteerUrgency,
   type TargetDraft,
+  type ConnectionWithdrawal,
   type SurfaceSplitDraft,
 } from "@bit/contracts";
 import { Effect, Fiber, Layer, Result, Schema, Stream } from "effect";
@@ -1104,6 +1105,31 @@ export const server = {
     run(
       Effect.flatMap(client(baseUrl), (api) =>
         api.fleet.surfaceNode({ params: { targetId }, query: { path } }),
+      ),
+    ),
+  /** What was reached through the target's hosts, for one goal or, without one, for all. */
+  surfaceContexts: (
+    baseUrl: string,
+    targetId: string,
+    goal: string | undefined,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.surfaceContexts({
+          params: { targetId },
+          query: goal === undefined ? {} : { goal },
+        }),
+      ),
+    ),
+  /** Takes one observation's part in one way in back (round contexts3). */
+  withdrawConnection: (
+    baseUrl: string,
+    targetId: string,
+    payload: ConnectionWithdrawal,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.withdrawConnection({ params: { targetId }, payload }),
       ),
     ),
   /** Takes raw path segments out of a template, each into a node of its own (round graphids). */

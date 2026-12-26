@@ -50,6 +50,14 @@ import {
   type SurfaceStructureNode,
 } from "@bit/contracts";
 
+import {
+  NOTHING_REACHED,
+  reachedRows,
+  type HeadingRow,
+  type ReachedGraph,
+  type ReachedRow,
+} from "./surfaceReached";
+
 /** The goal the page reads its numbers for: one goal, or the whole target. */
 export const WHOLE_TARGET = "whole";
 
@@ -585,12 +593,17 @@ export const ancestorsOf = (graph: Graph, nodeId: string): GraphNode[] => {
 };
 
 /** The nodes that start open: every host up to {@link COLLAPSE_HOSTS_PAST} hosts, else none. */
-export const initialExpanded = (graph: Graph): Set<string> =>
+export const initialExpanded = (
+  graph: Graph,
+  reached: ReachedGraph = NOTHING_REACHED,
+): Set<string> =>
   graph.hostIds.length > COLLAPSE_HOSTS_PAST
     ? new Set()
     : new Set(
         graph.hostIds.filter(
-          (id) => (graph.byId.get(id)?.childIds.length ?? 0) > 0,
+          (id) =>
+            (graph.byId.get(id)?.childIds.length ?? 0) > 0 ||
+            reached.under.has(id),
         ),
       );
 
@@ -856,7 +869,7 @@ export interface MoreRow extends RowPlace {
   readonly open: boolean;
 }
 
-export type Row = NodeRow | MoreRow;
+export type Row = NodeRow | MoreRow | HeadingRow | ReachedRow;
 
 /** The id of a node's "+N more" row, in the rows and among the open ids. */
 export const moreIdOf = (parentId: string): string => `${parentId}+more`;
@@ -865,13 +878,26 @@ export const moreIdOf = (parentId: string): string => `${parentId}+more`;
  * The rows on screen, in tree order. Without a filter: what the open nodes show, the members
  * that hold nothing behind one "+N more" row after the other members. With one: the matches
  * and their ancestors, every branch on the way open and nothing tucked away.
+ *
+ * What was reached through a host comes after everything under it (`surfaceReached.ts`), and
+ * a host with a match among it is shown as a match's ancestor is.
  */
 export const rowsOf = (
   graph: Graph,
   expanded: ReadonlySet<string>,
   matches: ReadonlySet<string> | undefined,
+  reached: ReachedGraph = NOTHING_REACHED,
+  matchedReached?: ReadonlySet<string>,
 ): Row[] => {
   const rows: Row[] = [];
+  /** A filter can match only what was reached, or only nodes: neither is no filter. */
+  const under = (hostId: string) =>
+    reachedRows(
+      reached,
+      hostId,
+      expanded,
+      matches === undefined ? undefined : (matchedReached ?? new Set()),
+    );
   const nodeRow = (
     node: GraphNode,
     open: boolean | undefined,
@@ -894,23 +920,39 @@ export const rowsOf = (
         at = graph.byId.get(at)?.parentId ?? null;
       }
     }
-    for (const node of graph.nodes)
+    for (const id of matchedReached ?? []) {
+      const host = reached.byId.get(id)?.hostId;
+      if (host !== undefined) shown.add(host);
+    }
+    let behind: Row[] = [];
+    for (const node of graph.nodes) {
+      if (node.parentId === null) {
+        // The host before this one is complete: what was reached through it follows.
+        rows.push(...behind);
+        behind = shown.has(node.nodeId) ? under(node.nodeId) : [];
+      }
       if (shown.has(node.nodeId))
         rows.push(
           nodeRow(
             node,
-            node.childIds.length === 0
+            node.childIds.length === 0 && !reached.under.has(node.nodeId)
               ? undefined
-              : node.childIds.some((id) => shown.has(id)),
+              : node.childIds.some((id) => shown.has(id)) ||
+                  (node.parentId === null && behind.length > 0),
             matches.has(node.nodeId) ? "match" : "context",
           ),
         );
+    }
+    rows.push(...behind);
     return rows;
   }
   const visit = (id: string): void => {
     const node = graph.byId.get(id);
     if (node === undefined) return;
-    const open = node.childIds.length === 0 ? undefined : expanded.has(id);
+    const open =
+      node.childIds.length === 0 && !reached.under.has(id)
+        ? undefined
+        : expanded.has(id);
     rows.push(nodeRow(node, open, "plain"));
     if (open !== true) return;
     const isMember = (child: string): boolean =>
@@ -934,6 +976,7 @@ export const rowsOf = (
       });
       if (moreOpen) for (const each of tucked) visit(each);
     }
+    if (node.parentId === null) rows.push(...under(id));
   };
   for (const id of graph.hostIds) visit(id);
   return rows;

@@ -36,6 +36,7 @@ import {
   MODEL_OPTION_DEFAULT_CHOICE,
   modelOptionDescriptors,
   SCOPE_IMPORT_MAX_LINKS,
+  CONNECTION_WITHDRAWN_HEADLINE,
   SURFACE_MERGED_HEADLINE,
   SURFACE_SPLIT_HEADLINE,
   type RunStopped,
@@ -290,6 +291,11 @@ const treeFrame = (frame: LiveItem): boolean =>
   frame.kind === "record.other" &&
   (frame.headline === SURFACE_MERGED_HEADLINE ||
     frame.headline === SURFACE_SPLIT_HEADLINE);
+
+/** The operator took an observation's part in a connection back (round contexts3). */
+const withdrawalFrame = (frame: LiveItem): boolean =>
+  frame.kind === "record.other" &&
+  frame.headline === CONNECTION_WITHDRAWN_HEADLINE;
 
 /** `setTimeout`, as a {@link Countdown}. What the app runs with. */
 export const realCountdown: Countdown = {
@@ -7732,7 +7738,10 @@ export class App {
             )
               void (afterGap
                 ? this.surfaceGraph.treeMoved()
-                : this.surfaceGraph.assetsMoved());
+                : Promise.all([
+                    this.surfaceGraph.assetsMoved(),
+                    this.surfaceGraph.reachedMoved(),
+                  ]));
             // The Observations page the same way (round obspage): the list with its panel,
             // or the one record on its own page.
             if (
@@ -8329,8 +8338,10 @@ export class App {
 
   /**
    * Re-reads the target's observations when the record says one was recorded or a
-   * positive's triage moved (round obev): the rail's count on any screen, and the
-   * Observations page — its list and its open record — when it is open. The same live path
+   * positive's triage moved (round obev), or the operator took one's part in a connection
+   * back: the rail's count on any screen, the Observations page — its list and its open
+   * record — when it is open, and what was reached through hosts on an open Surface graph:
+   * a connection arrives with its observation and changes with its triage. The same live path
    * as {@link #refreshFindingsFor}: the record frame, debounced by {@link OBSERVATIONS_REFRESH_MS},
    * once the history has arrived.
    */
@@ -8339,7 +8350,8 @@ export class App {
     if (
       frame.origin !== "record" ||
       (frame.kind !== "observation.recorded" &&
-        !frame.kind.startsWith("triage."))
+        !frame.kind.startsWith("triage.") &&
+        !withdrawalFrame(frame))
     )
       return;
     if (this.#observationsRefresh !== undefined) return;
@@ -8350,6 +8362,11 @@ export class App {
         if (this.viewTargetId !== targetId) return;
         void this.#refreshCountsQuietly(targetId);
         if (this.navItem === "observations") void this.observations.refresh();
+        if (
+          this.navItem === "surface" &&
+          this.surfaceGraph.targetId === targetId
+        )
+          void this.surfaceGraph.reachedMoved();
       },
     );
   }

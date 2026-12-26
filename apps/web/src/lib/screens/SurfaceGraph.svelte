@@ -25,8 +25,16 @@
    * it. Those counts, each host's, and the header's follow a worker as it records: the app
    * re-reads them behind the record while this page is open (`App`'s live refresh).
    *
-   * **The rows are windowed.** A row is 32 px, always, so the table draws only the rows
-   * in view (and a margin) between two spacers. 80 hosts and some 5,000 nodes open and
+   * **What was reached through a host is under it (round contexts3, A24).** The services and
+   * file servers a bug let an agent reach come after the host's endpoints, on a darker band
+   * under a heading of their own, each with its ways in, its status and its impact
+   * (`surfaceReached.ts`). They are in no count of nodes, hosts or assets, and carry no
+   * Exclude. A chip leaves only them; one opens in a sheet of its own. They follow the
+   * record while the page is open.
+   *
+   * **The rows are windowed.** A row's height follows from its kind and the table's width, so
+   * the table draws only the rows in view (and a margin) between two spacers. When a live
+   * re-read adds a row above the view, the scroll moves with it: what is being read stays. 80 hosts and some 5,000 nodes open and
    * scroll at the cost of the ~60 rows on screen. The row holding the keyboard focus is
    * always drawn, at its own place, even when it is scrolled out of the window: the focus
    * stays on it, and ↑ ↓ go on from it.
@@ -40,6 +48,9 @@
   import Button from "../components/Button.svelte";
   import ConfirmAction from "../components/ConfirmAction.svelte";
   import CopyButton from "../components/CopyButton.svelte";
+  import ReachedArrow from "../components/ReachedArrow.svelte";
+  import ReachedMark from "../components/ReachedMark.svelte";
+  import ReachedSheet from "../components/ReachedSheet.svelte";
   import MenuButton, { type MenuItem } from "../components/MenuButton.svelte";
   import SurfaceBadge from "../components/SurfaceBadge.svelte";
   import SurfaceQuery from "../components/SurfaceQuery.svelte";
@@ -47,6 +58,7 @@
   import {
     IconAngleDown,
     IconAngleRight,
+    IconCheck,
     IconGoal,
     IconRefresh,
     IconWarning,
@@ -80,6 +92,16 @@
     type Row,
     type ScopeAction,
   } from "../surfaceGraph";
+  import {
+    KIND_WORDS,
+    OTHER_GOAL,
+    reachedOn,
+    rowWaysIn,
+    toggleReached,
+    wayInText,
+    type HeadingRow,
+    type ReachedRow,
+  } from "../surfaceReached";
   import type { App } from "../app.svelte";
   import type { SurfaceFailure } from "../surfaceGraph.svelte";
 
@@ -87,8 +109,13 @@
 
   const graph = $derived(app.surfaceGraph);
 
-  /** Every row is this tall; the window counts on it. */
+  /** How tall each kind of row is; the window counts on it. A node's is always this. */
   const ROW = 32;
+  const TALL = { heading: 32, reached: 52 };
+  /** In a narrow table, where kind, address and impact leave the row for the sheet. */
+  const TALL_NARROW = { heading: 44, reached: 64 };
+  /** The widest table that is narrow: a tablet's, or a laptop's beside the rail. */
+  const NARROW = 860;
   /** Rows drawn beyond each edge of the view. */
   const OVERSCAN = 12;
   /** The view's height before it is measured (and in a DOM without layout). */
@@ -136,12 +163,41 @@
   /** The row that holds the keyboard focus (its id); "" for the first row. */
   let cursor = $state("");
 
+  let tableWidth = $state(0);
+  let narrow = $derived(tableWidth > 0 && tableWidth <= NARROW);
+
   let rows = $derived(graph.rows);
-  let first = $derived(Math.max(0, Math.floor(scrollTop / ROW) - OVERSCAN));
+  const heightOf = (row: Row): number =>
+    row.kind === "heading" || row.kind === "reached"
+      ? (narrow ? TALL_NARROW : TALL)[row.kind]
+      : ROW;
+  /** Where each row starts, and after the last one the end of them all. */
+  let tops = $derived.by(() => {
+    const starts = [0];
+    for (const row of rows) starts.push((starts.at(-1) ?? 0) + heightOf(row));
+    return starts;
+  });
+  const topOf = (index: number): number =>
+    tops[Math.max(0, Math.min(rows.length, index))] ?? 0;
+  /** The row at a height: the last one that starts at or above it. */
+  const rowAt = (starts: readonly number[], at: number): number => {
+    let low = 0;
+    let high = starts.length - 1;
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2);
+      if ((starts[middle] ?? 0) <= at) low = middle;
+      else high = middle - 1;
+    }
+    return low;
+  };
+  let first = $derived(
+    Math.max(0, Math.min(rows.length, rowAt(tops, scrollTop) - OVERSCAN)),
+  );
   let last = $derived(
     Math.min(
       rows.length,
-      Math.ceil((scrollTop + (viewport > 0 ? viewport : UNMEASURED)) / ROW) +
+      rowAt(tops, scrollTop + (viewport > 0 ? viewport : UNMEASURED)) +
+        1 +
         OVERSCAN,
     ),
   );
@@ -218,6 +274,33 @@
           node: graph.selected,
         })}`,
   );
+  /** A node, or one of what was reached, open on this page as it is filtered now. */
+  const openedAt = (open: { node?: string; reached?: string }): string =>
+    pathOf({
+      kind: "surface",
+      targetId: graph.targetId,
+      goal: graph.goal === "" ? undefined : graph.goal,
+      query: graph.query.trim() === "" ? undefined : graph.query,
+      ...open,
+    });
+  /** A reason typed in the sheet and not sent. */
+  let writing = $state(false);
+  /** The address names something reached through a host that this target does not hold. */
+  let reachedUnknown = $derived(
+    graph.selectedReached !== "" &&
+      graph.reached !== undefined &&
+      graph.selectedThing === undefined,
+  );
+  let onlyReached = $derived(reachedOn(graph.query));
+  /** What the filter found, in words. */
+  let found = $derived.by(() => {
+    const nodes = graph.matches?.size ?? 0;
+    const things = graph.reachedMatches?.size ?? 0;
+    if (onlyReached) return `${String(things)} reached through hosts`;
+    const said = `${String(nodes)} ${nodes === 1 ? "node" : "nodes"}`;
+    if (things === 0) return `${said} ${nodes === 1 ? "matches" : "match"}`;
+    return `${said} and ${String(things)} reached through hosts match`;
+  });
 
   let errorText = $derived(
     graph.failure === undefined
@@ -231,6 +314,7 @@
       : `${failure.route}\nstatus: ${failure.status}${failure.tag === "" ? "" : ` (${failure.tag})`}\n${failure.detail}`;
   let refreshErrorText = $derived(detailsOf(graph.refreshFailure));
   let assetsErrorText = $derived(detailsOf(graph.assetsFailure));
+  let reachedErrorText = $derived(detailsOf(graph.reachedFailure));
   let switchErrorText = $derived(detailsOf(graph.switchFailure?.failure));
 
   /** "bit's server answered 409", or that it did not answer at all. */
@@ -260,9 +344,9 @@
     if (index === -1) return;
     if (scroller !== undefined) {
       const height = viewport > 0 ? viewport : UNMEASURED;
-      if (index * ROW < scroller.scrollTop) scroller.scrollTop = index * ROW;
-      else if ((index + 1) * ROW > scroller.scrollTop + height)
-        scroller.scrollTop = (index + 1) * ROW - height;
+      if (topOf(index) < scroller.scrollTop) scroller.scrollTop = topOf(index);
+      else if (topOf(index + 1) > scroller.scrollTop + height)
+        scroller.scrollTop = topOf(index + 1) - height;
       scrollTop = scroller.scrollTop;
     }
     await tick();
@@ -336,6 +420,38 @@
     openSheet(next);
   }
 
+  /**
+   * The rows change under a reader who has scrolled: the row at the top of the view stays
+   * there, so a live re-read that adds or takes a row above it moves nothing on screen. A
+   * new filter is a new list, and is left as it lands.
+   */
+  let anchored: {
+    readonly rows: readonly Row[];
+    readonly tops: readonly number[];
+    readonly query: string;
+  } = { rows: [], tops: [0], query: "" };
+  $effect.pre(() => {
+    const now = { rows, tops, query: graph.query };
+    untrack(() => {
+      const before = anchored;
+      anchored = now;
+      if (scrollTop <= 0 || before.query !== now.query) return;
+      const at = rowAt(before.tops, scrollTop);
+      const held = before.rows[at];
+      if (held === undefined) return;
+      const index = now.rows.findIndex((row) => row.id === held.id);
+      if (index === -1) return;
+      const moved = (now.tops[index] ?? 0) - (before.tops[at] ?? 0);
+      if (moved === 0) return;
+      const target = scrollTop + moved;
+      void tick().then(() => {
+        if (scroller === undefined) return;
+        scroller.scrollTop = target;
+        scrollTop = scroller.scrollTop;
+      });
+    });
+  });
+
   /** One linked observation, open on the Observations page. */
   const observationPlace = (observationId: string): Place => ({
     kind: "observations",
@@ -361,10 +477,30 @@
     void focusRow(row.id);
   }
 
-  /** A press on a row, or Enter: a node opens its sheet, "+N more" opens or closes. */
+  /** Opens the sheet of one of what was reached, with the focus on its row. */
+  function openReached(id: string): void {
+    graph.selectReached(id);
+    void focusRow(id);
+  }
+
+  /** Opens an endpoint's sheet from a way in, with the focus on its row when it has one. */
+  function openNode(path: string): void {
+    graph.select(path);
+    const node = graph.graph.byPath.get(path);
+    if (node !== undefined) void focusRow(node.nodeId);
+  }
+
+  /**
+   * A press on a row, or Enter: a node, or what was reached, opens its sheet; "+N more" and
+   * a heading open or close.
+   */
   function press(row: Row): void {
     if (row.kind === "node") {
       openSheet(row);
+      return;
+    }
+    if (row.kind === "reached") {
+      openReached(row.id);
       return;
     }
     toggle(row);
@@ -372,14 +508,15 @@
   }
 
   function closeSheet(): void {
-    const node = graph.selectedNode;
+    const id = graph.selectedNode?.nodeId ?? graph.selectedThing?.id;
+    writing = false;
     graph.closeSheet();
-    if (node !== undefined) void focusRow(node.nodeId);
+    if (id !== undefined) void focusRow(id);
   }
 
   function toggle(row: Row): void {
     if (row.open === undefined || filtering) return;
-    graph.setExpanded(row.id, !row.open);
+    graph.setOpen(row, !row.open);
   }
 
   function onTableKey(event: KeyboardEvent): void {
@@ -392,8 +529,12 @@
       const next = rows[Math.max(0, Math.min(rows.length - 1, to))];
       if (next === undefined) return;
       void focusRow(next.id);
-      if (graph.selected !== "" && next.kind === "node")
-        graph.select(next.node.path);
+      // With a sheet open the rows swap what it shows, but never one with a reason half
+      // written in it.
+      if ((graph.selected === "" && graph.selectedReached === "") || writing)
+        return;
+      if (next.kind === "node") graph.select(next.node.path);
+      else if (next.kind === "reached") graph.selectReached(next.id);
     };
     switch (event.key) {
       case "ArrowDown":
@@ -410,12 +551,12 @@
         return;
       case "ArrowRight":
         event.preventDefault();
-        if (row.open === false && !filtering) graph.setExpanded(row.id, true);
+        if (row.open === false && !filtering) graph.setOpen(row, true);
         else if (row.open === true) move(index + 1);
         return;
       case "ArrowLeft":
         event.preventDefault();
-        if (row.open === true && !filtering) graph.setExpanded(row.id, false);
+        if (row.open === true && !filtering) graph.setOpen(row, false);
         else if (row.parentId !== null) {
           const parent = rowIndex(row.parentId);
           if (parent !== -1) move(parent);
@@ -454,7 +595,7 @@
     // A dialog or a menu above the page owns its own Esc.
     if (document.querySelector("dialog[open], [role='dialog']") !== null)
       return;
-    if (graph.selected !== "") {
+    if (graph.selected !== "" || graph.selectedReached !== "") {
       event.preventDefault();
       closeSheet();
       return;
@@ -467,8 +608,8 @@
 
   /** A press on empty space closes the sheet (G1 S3). */
   function onPagePress(event: MouseEvent): void {
-    if (graph.selected === "") return;
-    if (!(event.target instanceof Element)) return;
+    if (graph.selected === "" && graph.selectedReached === "") return;
+    if (writing || !(event.target instanceof Element)) return;
     if (
       event.target.closest(
         ".row, .sheet, button, input, a, label, [role='menu']",
@@ -555,7 +696,7 @@
 {#snippet moreRow(row: MoreRow, index: number, out: boolean)}
   <div
     class={["row", "more", out && "away"]}
-    style:top={out ? `${String(index * ROW)}px` : null}
+    style:top={out ? `${String(topOf(index))}px` : null}
     role="row"
     aria-level={row.depth + 1}
     aria-rowindex={index + 2}
@@ -585,6 +726,163 @@
       >
     </span>
   </div>
+{/snippet}
+
+<!-- "Reached through this host 3", which also names the columns of the rows under it: Q,
+     Positives and Int say nothing of those. -->
+{#snippet headingRow(row: HeadingRow, index: number, out: boolean)}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <div
+    class={["row", "heading", out && "away"]}
+    style:top={out ? `${String(topOf(index))}px` : null}
+    style:height="{heightOf(row)}px"
+    role="row"
+    aria-level={row.depth + 1}
+    aria-rowindex={index + 2}
+    aria-posinset={siblings.places.get(row.id)}
+    aria-setsize={siblings.sizes.get(row.parentId)}
+    aria-expanded={row.open}
+    tabindex={focusId === row.id ? 0 : -1}
+    data-node={row.id}
+    onclick={() => press(row)}
+    onfocus={() => (cursor = row.id)}
+  >
+    <span
+      class="cell node"
+      role="gridcell"
+      style:padding-left="{8 + 18 * row.depth}px"
+    >
+      <span class="chevron" aria-hidden="true">
+        {#if row.open}
+          <IconAngleDown width="12" height="12" />
+        {:else}
+          <IconAngleRight width="12" height="12" />
+        {/if}
+      </span>
+      <span class="heading-text"
+        >Reached through this {row.behind}
+        <b>{row.count}</b></span
+      >
+    </span>
+    {#if row.behind === "host" && !narrow}
+      <span class="cell kind" role="gridcell">Kind</span>
+      <span class="cell address" role="gridcell">Address</span>
+      <span class="cell status" role="gridcell">Status</span>
+      <span class="cell impact" role="gridcell">Impact</span>
+    {/if}
+  </div>
+{/snippet}
+
+<!-- One service or file server. What is said of it is the chosen goal's: while that is being
+     read nothing is, and one only another goal recorded says so instead. -->
+{#snippet reachedRow(row: ReachedRow, index: number, out: boolean)}
+  {@const thing = row.thing}
+  {@const view = thing.view}
+  {@const ways = rowWaysIn(thing)}
+  {@const selected = graph.selectedReached === row.id}
+  {@const known = !graph.reachedPending}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <div
+    class={[
+      "row",
+      "reached",
+      selected && "selected",
+      row.role === "context" && "context",
+      out && "away",
+    ]}
+    style:top={out ? `${String(topOf(index))}px` : null}
+    style:height="{heightOf(row)}px"
+    role="row"
+    aria-level={row.depth + 1}
+    aria-rowindex={index + 2}
+    aria-posinset={siblings.places.get(row.id)}
+    aria-setsize={siblings.sizes.get(row.parentId)}
+    aria-selected={selected}
+    tabindex={focusId === row.id ? 0 : -1}
+    data-node={row.id}
+    onclick={() => press(row)}
+    onfocus={() => (cursor = row.id)}
+  >
+    <span
+      class="cell node"
+      role="gridcell"
+      style:padding-left="{10 + 18 * row.depth}px"
+    >
+      <ReachedArrow />
+      <span class="lines">
+        <span class="line">
+          <span class="thing-name" title={view.name}>{view.name}</span>
+          {#if thing.scope !== undefined}<span class={["scope", thing.scope]}
+              >{SCOPE_CHIP_LABELS[thing.scope]}</span
+            >{/if}
+          {#if known && view.status === null}<span
+              class="other-goal"
+              title={OTHER_GOAL}>{OTHER_GOAL}</span
+            >{/if}
+          {#if narrow && known && view.impact === "demonstrated"}<ReachedMark
+              impact={view.impact}
+              short
+            />{/if}
+        </span>
+        {#if ways.named.length > 0}
+          <span class="line via">
+            <span class="via-word">via</span>
+            {#each ways.named as path, at (path)}
+              {#if at > 0}{" "}<span aria-hidden="true">·</span>{/if}
+              <a
+                href={openedAt({ node: path })}
+                title={path}
+                tabindex="-1"
+                onclick={(event) => {
+                  event.stopPropagation();
+                  if (!routedInApp(event)) return;
+                  event.preventDefault();
+                  openNode(path);
+                }}>{wayInText(path)}</a
+              >
+            {/each}
+            {#if ways.more.length > 0}<span
+                class="more-ways"
+                title={ways.more.map(wayInText).join("\n")}
+                >+{ways.more.length} more</span
+              >{/if}
+          </span>
+        {/if}
+      </span>
+    </span>
+    {#if !narrow}
+      <span class="cell kind" role="gridcell">{KIND_WORDS[view.kind]}</span>
+      <span class="cell address" role="gridcell">
+        {#if view.address !== null}<span class="mono" title={view.address}
+            >{view.address}</span
+          >{:else if view.kind === "internal_service"}address unknown{/if}
+      </span>
+    {/if}
+    <span class="cell status" role="gridcell">
+      {#if known}
+        {#if view.status !== null}<ReachedMark status={view.status} />{/if}
+      {:else}
+        {@render unsaid()}
+      {/if}
+    </span>
+    {#if !narrow}
+      <span class="cell impact" role="gridcell">
+        {#if known}
+          {#if view.impact !== null}<ReachedMark impact={view.impact} />{/if}
+        {:else}
+          {@render unsaid()}
+        {/if}
+      </span>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet unsaid()}
+  {#if graph.reachedFailure === undefined}
+    <span class="bone cell-bone" role="img" aria-label="loading"></span>
+  {:else}
+    <span title="Not known">–</span>
+  {/if}
 {/snippet}
 
 {#snippet tableHead()}
@@ -689,6 +987,27 @@
         </button>
       {/each}
     </div>
+    <div class="chips reached-chip" role="group" aria-label="Reached filter">
+      <button
+        type="button"
+        class={["chip", onlyReached && "on"]}
+        aria-pressed={onlyReached}
+        onclick={() => (graph.query = toggleReached(graph.query))}
+      >
+        {#if onlyReached}<IconCheck
+            width="10"
+            height="10"
+            aria-hidden="true"
+          />{/if}
+        <ReachedArrow />
+        Reached through hosts
+        {#if graph.reached === undefined}
+          <span class="tally" title="Not known yet">–</span>
+        {:else}
+          <span class="tally">{graph.reachedGraph.byId.size}</span>
+        {/if}
+      </button>
+    </div>
     <!-- The scope filters (round estate): one at a time, each with the count of assets
          under it — the node's own assets, each by its own state. The dashed one is the
          group nothing covers, which is the one that waits for a decision. While the assets
@@ -714,8 +1033,7 @@
     </div>
     {#if filtering && graph.readState === "ready" && !graph.countsPending && !scopeUnknown}
       <span class="summary" role="status"
-        >{graph.matches?.size ?? 0}
-        {graph.matches?.size === 1 ? "node matches" : "nodes match"} · {tokens.length}
+        >{found} · {tokens.length}
         {tokens.length === 1 ? "filter" : "filters"}</span
       >
     {/if}
@@ -756,6 +1074,42 @@
           label="Copy error details"
           words="Copy error details"
         />
+      </div>
+    {/if}
+
+    <!-- Only what was reached failed: the tree stands, with the rows of the last read. -->
+    {#if graph.reachedFailure !== undefined && graph.readState === "ready"}
+      <div class="refresh-bar reached-bar" role="alert">
+        <IconWarning width="13" height="13" aria-hidden="true" />
+        <span
+          >What was reached through hosts couldn't be read: {answeredText(
+            graph.reachedFailure,
+          )}. {graph.reachedFailure.detail}
+          {graph.reached === undefined
+            ? "The tree below is without it."
+            : "Its rows below are from the last read."}</span
+        >
+        <Button
+          size="sm"
+          disabled={graph.refreshing}
+          onclick={() => void graph.refresh()}>Try again</Button
+        >
+        <CopyButton
+          text={reachedErrorText}
+          label="Copy error details"
+          words="Copy error details"
+        />
+      </div>
+    {/if}
+
+    <!-- A link to one this target does not hold: said, and gone with Esc or its button. -->
+    {#if reachedUnknown && graph.readState === "ready"}
+      <div class="refresh-bar scope-refusal" role="status" data-part="unknown">
+        <span
+          >This link opens something reached through a host that this target has
+          no record of.</span
+        >
+        <Button size="sm" onclick={closeSheet}>Dismiss</Button>
       </div>
     {/if}
 
@@ -870,10 +1224,10 @@
         </div>
       </div>
     {:else}
-      <div class="table">
+      <div class="table" bind:clientWidth={tableWidth}>
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         <div
-          class={["grid", graph.wholeTarget && "whole"]}
+          class={["grid", graph.wholeTarget && "whole", narrow && "narrow"]}
           role="treegrid"
           aria-label="Surface tree"
           aria-rowcount={rows.length + 1}
@@ -890,14 +1244,30 @@
           >
             {#if rows.length === 0 && graph.countsPending}
               <p class="no-match" role="status">Reading {goalName}…</p>
+            {:else if rows.length === 0 && onlyReached && tokens.length === 1 && graph.reached !== undefined}
+              <div class="no-match" data-part="nothing-reached">
+                <h2>Nothing reached through a host yet</h2>
+                <p>
+                  When a bug in a host lets agents reach a service or files
+                  behind it, it shows here.
+                </p>
+                <button
+                  type="button"
+                  class="clear-filters"
+                  bind:this={clearFilters}
+                  onclick={() => (graph.query = "")}>Clear filter</button
+                >
+              </div>
             {:else if rows.length === 0}
               <div class="no-match">
                 <p>
                   {scopeUnknown
                     ? "The scope filter needs the assets, and they couldn't be read."
-                    : tokens.length === 1
-                      ? "No node matches this filter."
-                      : `No node matches these ${String(tokens.length)} filters.`}
+                    : onlyReached && graph.reached === undefined
+                      ? "What was reached through hosts couldn't be read."
+                      : tokens.length === 1
+                        ? "No node matches this filter."
+                        : `No node matches these ${String(tokens.length)} filters.`}
                 </p>
                 <button
                   type="button"
@@ -908,11 +1278,15 @@
                 >
               </div>
             {:else}
-              <div class="spacer" style:height="{first * ROW}px"></div>
+              <div class="spacer" style:height="{topOf(first)}px"></div>
               {#each shown as drawn (drawn.row.id)}
                 {@const row = drawn.row}
                 {#if row.kind === "more"}
                   {@render moreRow(row, drawn.index, drawn.out)}
+                {:else if row.kind === "heading"}
+                  {@render headingRow(row, drawn.index, drawn.out)}
+                {:else if row.kind === "reached"}
+                  {@render reachedRow(row, drawn.index, drawn.out)}
                 {:else}
                   {@const node = row.node}
                   {@const selected = graph.selected === node.path}
@@ -927,7 +1301,7 @@
                       drawn.out && "away",
                     ]}
                     style:top={drawn.out
-                      ? `${String(drawn.index * ROW)}px`
+                      ? `${String(topOf(drawn.index))}px`
                       : null}
                     role="row"
                     aria-level={node.depth + 1}
@@ -1030,7 +1404,7 @@
               {/each}
               <div
                 class="spacer"
-                style:height="{(rows.length - last) * ROW}px"
+                style:height="{topOf(rows.length) - topOf(last)}px"
               ></div>
             {/if}
           </div>
@@ -1112,6 +1486,26 @@
       onclose={closeSheet}
       onpickgoal={openPicker}
     />
+  {:else if graph.selectedThing !== undefined && graph.readState === "ready"}
+    {@const thing = graph.selectedThing}
+    {#key thing.id}
+      <ReachedSheet
+        {thing}
+        reached={graph.reachedGraph}
+        pending={graph.reachedPending}
+        wholeTarget={graph.wholeTarget}
+        link={`${origin()}${openedAt({ reached: thing.id })}`}
+        bind:writing
+        nodeHref={(path) => openedAt({ node: path })}
+        reachedHref={(id) => openedAt({ reached: id })}
+        observationHref={(id) => pathOf(observationPlace(id))}
+        onnode={openNode}
+        onreached={openReached}
+        onobservation={followObservation}
+        onwithdraw={(draft) => graph.withdraw(draft)}
+        onclose={closeSheet}
+      />
+    {/key}
   {/if}
 </div>
 
@@ -1355,8 +1749,9 @@
   .chip.on .tally {
     color: var(--text-base);
   }
-  /* A hairline between the two groups of chips, where they share a line. */
-  .scope-chips {
+  /* A hairline between the groups of chips, where they share a line. */
+  .scope-chips,
+  .reached-chip {
     padding-left: 12px;
     border-left: 1px solid var(--border-muted);
   }
@@ -1453,6 +1848,8 @@
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
+    /* The page keeps the row at the top of the view itself, with the rows it does not draw. */
+    overflow-anchor: none;
   }
   /* The focused row, scrolled out of the window: drawn at its own place, out of the flow. */
   .row.away {
@@ -1497,6 +1894,118 @@
   }
   .row.out {
     opacity: 0.6;
+  }
+  /* What was reached through a host: a darker band, a plain name for a mono path. Its four
+     columns stand at the right end; one more has room beside them. */
+  .row.heading,
+  .row.reached {
+    background: var(--bg-deep);
+  }
+  .row.reached:hover,
+  .row.heading:hover {
+    background: color-mix(in srgb, var(--bg-deep), var(--overlay-hover));
+  }
+  .row.reached.selected {
+    background: var(--bg-layer-02);
+  }
+  .row.heading,
+  .row.reached .cell {
+    color: var(--text-muted);
+    font: 400 12px/18px var(--font-sans);
+  }
+  .row.reached {
+    align-items: stretch;
+    padding-block: 8px;
+  }
+  .narrow .row.reached {
+    padding-block: 13px;
+  }
+  .row.reached .cell {
+    align-items: flex-start;
+  }
+  .row.reached .cell.node :global(svg) {
+    margin-top: 3px;
+  }
+  .heading-text b {
+    margin-left: 4px;
+    color: var(--text-base);
+    font: 600 12px/16px var(--font-mono);
+  }
+  .cell.kind,
+  .cell.status {
+    flex: none;
+    width: 116px;
+  }
+  .cell.address {
+    flex: none;
+    width: 132px;
+  }
+  .cell.impact {
+    flex: none;
+    width: 148px;
+  }
+  .cell.address .mono {
+    padding-right: 10px;
+    overflow: hidden;
+    color: var(--text-base);
+    font: 400 12px/18px var(--font-mono);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .lines {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+    padding-right: 12px;
+  }
+  .line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    height: 18px;
+    white-space: nowrap;
+  }
+  .thing-name {
+    min-width: 6ch;
+    overflow: hidden;
+    color: var(--text-base);
+    font: 600 13px/18px var(--font-sans);
+    text-overflow: ellipsis;
+  }
+  .line > :global(.mark) {
+    flex: none;
+  }
+  .row.reached .line > :global(.mark svg) {
+    margin-top: 0;
+  }
+  .other-goal {
+    min-width: 0;
+    overflow: hidden;
+    flex-shrink: 4;
+    text-overflow: ellipsis;
+  }
+  .via {
+    gap: 5px;
+  }
+  .via-word,
+  .more-ways {
+    flex: none;
+  }
+  .via a {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-base);
+    font: 400 12px/17px var(--font-mono);
+    text-decoration: underline;
+    text-decoration-color: var(--border-strong);
+    text-overflow: ellipsis;
+    text-underline-offset: 3px;
+  }
+  .via a:hover {
+    text-decoration-color: currentColor;
   }
   .cell {
     display: flex;
@@ -1760,8 +2269,13 @@
     font: 400 13px/20px var(--font-sans);
     text-align: center;
   }
-  .no-match p {
+  .no-match p,
+  .no-match h2 {
     margin: 0;
+  }
+  .no-match h2 {
+    color: var(--text-base);
+    font: 600 15px/22px var(--font-sans);
   }
   .clear-filters {
     display: inline-flex;

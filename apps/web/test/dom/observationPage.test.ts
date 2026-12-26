@@ -8,10 +8,11 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
-import type {
-  StoredCitedRequest,
-  TargetObservationDetail,
-  TargetObservationRow,
+import {
+  CONNECTION_WITHDRAWN_HEADLINE,
+  type StoredCitedRequest,
+  type TargetObservationDetail,
+  type TargetObservationRow,
 } from "@bit/contracts";
 
 import { App, OBSERVATIONS_REFRESH_MS } from "../../src/lib/app.svelte";
@@ -619,5 +620,123 @@ describe("live", () => {
     });
     expect(all(".row .seq")[0]).toBe("#147");
     expect(text(".panel .triage-card .cause")).toBe("Timed out");
+  });
+});
+
+describe("what it connects (round contexts3, A24 R11, R12)", () => {
+  const PATH = "POST 127.0.0.1:4990/api/previews";
+  const CONNECTS: TargetObservationDetail = detailOf(VALID, {
+    connections: [
+      {
+        contextId: "ctx_print",
+        name: "print room",
+        shows: "impact",
+        resource: "GET /tags/{id}",
+        through: { path: PATH },
+        withdrawnReason: null,
+      },
+      {
+        contextId: "ctx_db",
+        name: "database",
+        shows: "suggests",
+        resource: null,
+        through: { contextId: "ctx_print", name: "print room" },
+        withdrawnReason: null,
+      },
+      {
+        contextId: "ctx_mail",
+        name: "mail relay",
+        shows: "not_reached",
+        resource: null,
+        through: { path: PATH },
+        withdrawnReason: "It was a copy.",
+      },
+    ],
+  });
+  const SAID = [
+    "Reached print room through POST /api/previews · showed impact · GET /tags/{id} Open in graph",
+    "Suggests database through print room Open in graph",
+    "Did not reach mail relay through POST /api/previews Withdrawn · by you: “It was a copy.” Open in graph",
+  ];
+  const hrefs = (): (string | null)[] =>
+    [...document.querySelectorAll("[data-connection] a")].map((link) =>
+      link.getAttribute("href"),
+    );
+
+  test("the page says it after the interpretation, each with its way to the graph", async () => {
+    const { app } = await showPage(CONNECTS);
+    expect(all(".concluded h3").at(-1)).toBe("What it connects");
+    expect(all("[data-connection]")).toEqual(SAID);
+    const goal = `/t/acme-corp/surface?goal=${VALID.goalId ?? ""}`;
+    expect(hrefs()).toEqual([
+      `${goal}&${new URLSearchParams({ node: PATH }).toString()}`,
+      `${goal}&reached=ctx_print`,
+      `${goal}&reached=ctx_db`,
+      `${goal}&${new URLSearchParams({ node: PATH }).toString()}`,
+      `${goal}&reached=ctx_mail`,
+    ]);
+    await press("[data-connection='ctx_db'] a", "Open in graph");
+    await settle();
+    expect(app.navItem).toBe("surface");
+    expect(app.surfaceGraph.selectedReached).toBe("ctx_db");
+  });
+
+  test("the panel says the same under the result line", async () => {
+    await showAt(
+      `/t/acme-corp/observations?o=${VALID.observationId}`,
+      (fake) => {
+        fake.observationDetails.set(VALID.observationId, CONNECTS);
+      },
+    );
+    expect(all(".panel .claim-block [data-connection]")).toEqual(SAID);
+  });
+
+  test("one that connects nothing says nothing", async () => {
+    await showPage(detailOf(VALID));
+    expect(all(".concluded h3")).not.toContain("What it connects");
+    expect(has("[data-connection]")).toBe(false);
+  });
+
+  test("a withdrawal in another browser is on the open page, and after a gap too", async () => {
+    const { fake, clock } = await showPage(CONNECTS);
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    const taken = (index: number, reason: string): void => {
+      fake.observationDetails.set(VALID.observationId, {
+        ...CONNECTS,
+        connections: CONNECTS.connections.map((each, at) =>
+          at === index ? { ...each, withdrawnReason: reason } : each,
+        ),
+      });
+    };
+    taken(0, "Taken back.");
+    fake.watch.send(
+      liveItem({
+        id: "record:w1",
+        sequence: 1,
+        kind: "record.other",
+        headline: CONNECTION_WITHDRAWN_HEADLINE,
+      }),
+    );
+    await settle();
+    for (const each of clock.live.filter(
+      (one) => one.ms === OBSERVATIONS_REFRESH_MS,
+    ))
+      each.fire();
+    await settle();
+    expect(all("[data-connection='ctx_print'] .reason")).toEqual([
+      "Withdrawn · by you: “Taken back.”",
+    ]);
+    fake.watch.close({ _tag: "ended" });
+    await settle();
+    taken(1, "While away.");
+    clock.latest.fire();
+    await settle();
+    fake.watch.send(liveCursor({ sequence: 2, caughtUp: true }));
+    await settle();
+    await settle();
+    expect(all("[data-connection='ctx_db'] .reason")).toEqual([
+      "Withdrawn · by you: “While away.”",
+    ]);
   });
 });
