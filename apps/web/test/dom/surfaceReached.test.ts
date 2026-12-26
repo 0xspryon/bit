@@ -532,7 +532,7 @@ describe("Withdraw (R13)", () => {
 
   test("no answer: it is not known whether it was withdrawn, the text kept", async () => {
     await show((fake) => {
-      fake.onWithdrawConnection = () => unreachable();
+      fake.onWithdrawConnection = () => unreachable("Connection refused");
     });
     await openForm();
     await write("A reason.");
