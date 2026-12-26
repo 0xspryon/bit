@@ -426,6 +426,65 @@ describe("what was reached through a host", () => {
     expect(read.own[0]?.withdrawnReason).toBe("the shop's own copy");
   });
 
+  test("what holds is sent beside a service's own option, where the one in front or the scope decides otherwise", async () => {
+    const view = await withStore((store) =>
+      Effect.gen(function* () {
+        const { contextId } = yield* record(store, "first", [room()]);
+        yield* record(store, "second", [
+          {
+            via: contextId,
+            kind: "internal_service",
+            name: "database",
+            shows: "suggests",
+          },
+          room({
+            context: "new",
+            name: "status board",
+            address: "http://10.0.0.12:8080",
+          }),
+        ]);
+        const ids = new Map(
+          (yield* surfaceContexts(store, TARGET, undefined)).contexts.map(
+            (each) => [each.name, each.contextId],
+          ),
+        );
+        const set = (
+          name: string | null,
+          option: "read_only" | "report_only" | "excluded",
+        ) =>
+          store.setServicePermission(TARGET, {
+            contextId: name === null ? null : (ids.get(name) ?? ""),
+            option,
+            by: { by: "operator" },
+          });
+        yield* set(null, "read_only");
+        yield* set("database", "read_only");
+        yield* set("print room", "excluded");
+        yield* set("status board", "report_only");
+        yield* store.addScopeEntry(HOST, {
+          effect: "out",
+          kind: "host",
+          value: "10.0.0.12",
+          source: "operator",
+        });
+        return yield* surfaceContexts(store, TARGET, undefined);
+      }),
+    );
+    expect(view.target.option).toBe("read_only");
+    expect(
+      Object.fromEntries(
+        view.contexts.map(({ name, permission }) => [
+          name,
+          `${String(permission.own)}: ${permission.holds} ${permission.because}`,
+        ]),
+      ),
+    ).toEqual({
+      "print room": "excluded: excluded own",
+      database: "read_only: excluded front",
+      "status board": "report_only: excluded scope_out",
+    });
+  });
+
   test("a target with none answers an empty list", async () => {
     const read = await withStore((store) =>
       surfaceContexts(store, TARGET, null),

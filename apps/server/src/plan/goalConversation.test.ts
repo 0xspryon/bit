@@ -22,6 +22,8 @@
  * credential registry and the directory layout with its gate installer. Faked: the harness,
  * because what a model says is not what this file is about and a real one needs a login.
  */
+import { Database } from "bun:sqlite";
+
 import { sessionPermissions } from "@bit/prompts";
 import type { SessionPermissions } from "@bit/prompts";
 import {
@@ -5556,6 +5558,33 @@ describe("a goal-agent session and what agents may do with a reached service (co
     expect(last(second)).toContain("- the whole target: excluded");
     expect(last(second).split(KIND)).toHaveLength(2);
     expect(last(second).endsWith("\n\nare you still there?")).toBe(true);
+    await sending(second.runtime, "and now?");
+    expect(last(second)).toBe("and now?");
+    await second.runtime.dispose();
+  });
+
+  test("a conversation from before bit kept what it was told: what the operator set since is told once", async () => {
+    const { first, make, ready, root } = world();
+    await ready;
+    await sending(first.runtime, "what is happening?");
+    await set(first.runtime, "excluded");
+    await first.runtime.dispose();
+    // As migration 0065 leaves every row that was there: no revision at all.
+    const file = new Database(join(root, "targets", TARGET, "hunt.sqlite"));
+    try {
+      file.run("UPDATE goal_sessions SET permissions_told = NULL");
+    } finally {
+      file.close();
+    }
+    const second = make({
+      continuation: {
+        _tag: "resumable",
+        directory: join(root, "targets", TARGET, "goal", GOAL),
+        detail: "the transcript is still on disk",
+      },
+    });
+    await sending(second.runtime, "are you still there?");
+    expect(last(second)).toContain("- the whole target: excluded");
     await sending(second.runtime, "and now?");
     expect(last(second)).toBe("and now?");
     await second.runtime.dispose();

@@ -36,7 +36,7 @@ import { operatorScope } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { RunNarrations } from "../run/narration";
 import { RunSupervisor, WorkerEndpoints } from "../run/supervisor";
-import { SessionTasks } from "./sessionTasks";
+import { SessionTasks, taskKey } from "./sessionTasks";
 import { seedEveryTargetsTestAgents } from "./testAgents";
 
 const directory = mkdtempSync(join(tmpdir(), "bit-task-gate-"));
@@ -119,8 +119,15 @@ let url = "";
 let nextId = 1;
 let attemptId = "";
 
-const call = async (name: string, args: Record<string, unknown>) => {
-  const response = await fetch(url, {
+const call = async (
+  name: string,
+  args: Record<string, unknown>,
+  as: { readonly url: string; readonly token: string } = {
+    url,
+    token: seen.token ?? "",
+  },
+) => {
+  const response = await fetch(as.url, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -128,7 +135,7 @@ const call = async (name: string, args: Record<string, unknown>) => {
       "mcp-protocol-version": PROTOCOL_VERSION,
       "mcp-method": "tools/call",
       "mcp-name": name,
-      authorization: `Bearer ${seen.token ?? ""}`,
+      authorization: `Bearer ${as.token}`,
     },
     body: JSON.stringify({
       jsonrpc: "2.0",
@@ -315,5 +322,72 @@ describe("a worker's task, through the MCP route (goal port slice F)", () => {
     expect(seen.prompts.slice(sentBefore)).toEqual([]);
     expect(seen.prompts).not.toContain(taskRevisionMessage(2));
     void attemptId;
+  });
+});
+
+describe("the goal agent's task, through the MCP route", () => {
+  test("what agents may do with a reached service is set only once its task is read (contexts4)", async () => {
+    const caller = {
+      _tag: "goal",
+      targetId: TARGET,
+      goalId: "goal-1",
+      goalSessionId: "gas-1",
+    } as const;
+    const seenBy = await runtime.runPromise(
+      Effect.gen(function* () {
+        const resolver = yield* TargetStores;
+        yield* withTargetStore(resolver, TARGET, (store) =>
+          store.recordGoalSession({
+            goalSessionId: caller.goalSessionId,
+            goalId: caller.goalId,
+            targetId: TARGET,
+            harnessSessionId: "ses_goal",
+            harnessInstanceId: "pi",
+            model: "m",
+          }),
+        );
+        // Its credential lives as long as this scope.
+        const issued = yield* (yield* McpCredentials).issueWithoutExpiry(
+          caller,
+        );
+        yield* (yield* Tasks).register({
+          key: taskKey(caller),
+          role: "goal",
+          read: Effect.succeed({ task: {}, fingerprint: "one" }),
+        });
+        const as = {
+          url: (yield* ControlPlaneEndpoint).goalMcpUrl,
+          token: Redacted.value(issued.token),
+        };
+        const set = Effect.promise(() =>
+          call(
+            "set_service_permission",
+            { option: "excluded", operator_words: "Leave them alone." },
+            as,
+          ),
+        );
+        const held = withTargetStore(resolver, TARGET, (store) =>
+          Effect.map(store.targetPermissions(TARGET), (now) => now.target),
+        );
+        const unread = yield* set;
+        const before = yield* held;
+        const read = yield* Effect.promise(() => call("read_task", {}, as));
+        const taken = yield* set;
+        return {
+          unread: [unread.isError, unread.data["reason"]],
+          before,
+          read: read.isError,
+          taken: taken.isError,
+          after: yield* held,
+        };
+      }).pipe(Effect.scoped, Effect.orDie),
+    );
+    expect(seenBy).toEqual({
+      unread: [true, "task_unread"],
+      before: "report_only",
+      read: false,
+      taken: false,
+      after: "excluded",
+    });
   });
 });

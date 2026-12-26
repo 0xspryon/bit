@@ -53,17 +53,17 @@ export class TargetOptionState {
   #asked = 0;
   #landed = 0;
 
-  /** How many follow the target's option, have their own, or go by the scope's word. */
+  /**
+   * By what decides for each: the target's option, its own, the service in front, or the
+   * scope. One limited by the service in front holds neither its own option nor the target's.
+   */
   readonly counts = $derived.by(() => {
-    const counts = { follow: 0, own: 0, scope: 0 };
+    const counts = { follow: 0, own: 0, front: 0, scope: 0 };
     for (const { permission } of this.view?.contexts ?? []) {
-      if (
-        permission.because === "scope_out" ||
-        permission.because === "scope_in"
-      )
-        counts.scope += 1;
-      else if (permission.own === null) counts.follow += 1;
-      else counts.own += 1;
+      if (permission.because === "target") counts.follow += 1;
+      else if (permission.because === "own") counts.own += 1;
+      else if (permission.because === "front") counts.front += 1;
+      else counts.scope += 1;
     }
     return counts;
   });

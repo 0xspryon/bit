@@ -550,7 +550,7 @@ describe("the target's own, on the Scope page (R10)", () => {
     expect(app.surfaceGraph.query).toBe("has:reached");
   });
 
-  test("those that go by the scope are counted apart, whatever is set on them", async () => {
+  test("each is counted by what decides for it: one limited by the service in front neither follows nor has its own, and one the scope decides is apart, whatever is set on them", async () => {
     await open(
       "/t/lab/assets/scope",
       holding([
@@ -578,7 +578,7 @@ describe("the target's own, on the Scope page (R10)", () => {
       ]),
     );
     expect(text(`${TARGET} .counts`)).toBe(
-      "2 follow this. 1 has its own option. 2 go by the lists above. Show them in the graph",
+      "1 follows this. 2 are limited by the service in front of them. 2 go by the lists above. Show them in the graph",
     );
   });
 

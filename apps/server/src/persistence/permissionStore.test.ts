@@ -365,6 +365,7 @@ const makeKit = Effect.gen(function* () {
     sql,
     set,
     held,
+    reach,
     print: print.contextId,
     archive: archive.contextId,
     queue: queue.contextId,
@@ -588,6 +589,13 @@ describe("who a set option reaches", () => {
           change.attemptIds;
         const service = told(yield* kit.set(kit.queue, "excluded"));
         // The last of a chain is on the host the chain starts at.
+        const vault = yield* kit.reach(
+          1,
+          "a.test",
+          { name: "vault", address: null },
+          kit.archive,
+        );
+        const third = told(yield* kit.set(vault.contextId, "excluded"));
         const chained = told(yield* kit.set(kit.archive, "excluded"));
         // It had what the target gives; giving it the same as its own changes nothing.
         const same = told(yield* kit.set(kit.print, "report_only"));
@@ -595,11 +603,12 @@ describe("who a set option reaches", () => {
         yield* kit.sql`UPDATE attempts SET status = 'completed'
           WHERE id = 'attempt-2'`;
         const ended = told(yield* kit.set(null, "excluded"));
-        return { service, chained, same, target, ended };
+        return { service, third, chained, same, target, ended };
       }),
     );
     expect(read).toEqual({
       service: ["attempt-2"],
+      third: ["attempt-1"],
       chained: ["attempt-1"],
       same: [],
       target: ["attempt-1", "attempt-2"],

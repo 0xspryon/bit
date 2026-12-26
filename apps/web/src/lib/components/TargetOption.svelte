@@ -41,7 +41,7 @@
     return Date.now();
   });
   const counts = $derived(option.counts);
-  const none = $derived(counts.follow + counts.own + counts.scope === 0);
+  const none = $derived((view?.contexts.length ?? 0) === 0);
   const graphPlace = $derived<Place>({
     kind: "surface",
     targetId,
@@ -109,6 +109,11 @@
         {counts.follow === 1 ? "follows" : "follow"} this.
         {#if counts.own > 0}{counts.own}
           {counts.own === 1 ? "has its own option." : "have their own option."}
+        {/if}
+        {#if counts.front > 0}{counts.front}
+          {counts.front === 1
+            ? "is limited by the service in front of it."
+            : "are limited by the service in front of them."}
         {/if}
         {#if counts.scope > 0}{counts.scope}
           {counts.scope === 1 ? "goes" : "go"} by the lists above.
