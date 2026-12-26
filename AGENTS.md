@@ -84,7 +84,6 @@
   nothing checks SQL identifiers or placeholders at compile time, so every
   repository statement and every migration path has to be executed against a real
   file. Run build, lint, and format checks before handing off changes.
-  `sprint-roadmap.html` fails `format:check` already; leave it alone.
 - Run the full `bun run test` under a 1.5 GB memory limit
   (`-p MemoryMax=1536M`), and every other test command under 1 GB, as
   `systemd-run --user --scope -q -p MemoryMax=1G -p MemorySwapMax=0 timeout 900 <command>`.

@@ -36,8 +36,6 @@ bun run format:check
 bun run format
 ```
 
-`sprint-roadmap.html` fails `format:check` and is left alone.
-
 `bun run --cwd apps/server start` runs the built server. `apps/web/build` is a
 static SPA: production hosting must serve its fallback `index.html` and proxy
 `/api` to the server. The server does not serve the web build. Vite's development
