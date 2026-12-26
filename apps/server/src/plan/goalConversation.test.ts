@@ -103,7 +103,7 @@ import { ObservationStore, operatorScope } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { RunNarrations } from "../run/narration";
 import { WorkerEndpoints } from "../run/supervisor";
-import { GoalConversations } from "./goalConversation";
+import { GoalChatIdle, GoalConversations } from "./goalConversation";
 import {
   GOAL_RESUME,
   OPERATOR_MESSAGE_FOLLOWS,
@@ -522,6 +522,8 @@ const world = (options?: {
    * agent's task, its gate and the notice a message carries. Without it, no registry.
    */
   readonly tasks?: boolean | undefined;
+  /** How long a chat may go unused, in milliseconds; absent, the hour. */
+  readonly idleMs?: number | undefined;
   /** Loggers installed beside the world's own, as `main.ts` installs the reporter's. */
   readonly loggers?: Layer.Layer<never> | undefined;
 }) => {
@@ -594,6 +596,8 @@ const world = (options?: {
     /** This process's opening prompt parks, where the world's own does not (PC fix 2). */
     readonly openPromptGate?: Deferred.Deferred<void> | undefined;
     readonly openPromptEntered?: Deferred.Deferred<void> | undefined;
+    /** How long a chat may go unused in this process, in milliseconds. */
+    readonly idleMs?: number | undefined;
   }) => {
     const recorder = emptyRecorder();
     const settings = { ...options, ...over };
@@ -608,6 +612,11 @@ const world = (options?: {
       stores,
       credentials,
       GoalConversations.layer.pipe(
+        Layer.provide(
+          settings.idleMs === undefined
+            ? Layer.empty
+            : Layer.succeed(GoalChatIdle, settings.idleMs),
+        ),
         Layer.provide(
           Layer.succeed(
             HarnessResolver,
@@ -1225,6 +1234,94 @@ describe("a reopen says why the session went (goal port slice F, P8 review F1)",
       await first.runtime.dispose();
     });
   }
+
+  test("a chat nobody used is closed, and the next message picks it up again, saying so", async () => {
+    const built = world();
+    await built.ready;
+    await built.first.runtime.dispose();
+    const { runtime, recorder } = built.make({
+      idleMs: 40,
+      continuation: {
+        _tag: "resumable",
+        directory: join(built.root, "targets", TARGET, "goal", GOAL),
+        detail: "the transcript is still on disk",
+      },
+    });
+    const before = await sending(runtime, "what is happening?");
+    while (recorder.ended.length === 0) await Bun.sleep(10);
+
+    const after = await sending(runtime, "hello again");
+    expect(after.conversation).toBe("resumed");
+    expect(after.goalSessionId).toBe(before.goalSessionId);
+    expect(after.harnessSessionId).toBe(before.harnessSessionId);
+    const prompt = recorder.prompts.at(-1)?.text ?? "";
+    expect(prompt).toContain("bit closed your session because nobody had");
+    expect(prompt).not.toContain("server process that opened this session");
+    expect(operatorTextOf(prompt)).toBe("hello again");
+    expect(after.note).toBe(
+      "bit closed this conversation's session because it had not been used for a while; this message picked it up again, and the agent keeps everything above.",
+    );
+    await runtime.dispose();
+  });
+
+  test("a chat with a critical action waiting for the operator is not closed for being idle", async () => {
+    const { first, ready } = world({ idleMs: 150 });
+    await ready;
+    await sending(first.runtime, "what is happening?");
+    const inStore = <A>(
+      use: (store: ObservationStore["Service"]) => Effect.Effect<A, unknown>,
+    ) =>
+      first.runtime.runPromise(
+        Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, TARGET, use),
+        ).pipe(Effect.orDie),
+      );
+    await inStore((store) =>
+      Effect.gen(function* () {
+        yield* store.seedAttempt({
+          targetId: TARGET,
+          goalId: GOAL,
+          goal: "Determine whether the login limiter can be bypassed.",
+          intentId: "int-1",
+          question: "Does the limiter count per account?",
+          attemptId: "att-1",
+          workerId: "worker-1",
+          harnessInstanceId: "stub",
+          providerId: "stub",
+          modelId: "stub",
+          modelOptions: null,
+          harnessSessionId: "ses-worker",
+        });
+        yield* store.requestCriticalAction({
+          actionId: "cra_idle",
+          goalId: GOAL,
+          targetId: TARGET,
+          goalSessionId: GOAL,
+          kind: "message",
+          attemptId: "att-1",
+          intentId: "int-1",
+          callerScope: `${TARGET}/goal/${GOAL}/${GOAL}`,
+          operationId: "op-idle",
+          message: "Reset account B's limiter.",
+          why: "it writes to another account",
+        });
+      }),
+    );
+    // Whatever closed before the action was asked is not what this is about.
+    const closed = first.recorder.ended.length;
+    if (closed > 0) await sending(first.runtime, "carry on");
+    await Bun.sleep(600);
+    expect(first.recorder.ended).toHaveLength(closed);
+    await inStore((store) =>
+      store.settleCriticalAction({
+        actionId: "cra_idle",
+        state: "withdrawn",
+        outcome: "withdrawn by the test",
+      }),
+    );
+    while (first.recorder.ended.length === closed) await Bun.sleep(10);
+    await first.runtime.dispose();
+  });
 
   test("with nothing of the goal running, the reopen says so from bit's record", async () => {
     const steerFails: { now?: "not_found" | "refused" } = {};

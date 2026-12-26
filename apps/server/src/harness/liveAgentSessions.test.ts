@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { Deferred, Effect, Exit, Fiber, Layer, Redacted, Scope } from "effect";
+import { TestClock } from "effect/testing";
 
 import {
   SESSION_NOT_FOUND_TAG,
@@ -242,6 +243,11 @@ const withImporterSessions = async <A>(
     readonly turns?: TurnMarksRecorder;
     /** bit's skills as the process provides them; absent, none are provided. */
     readonly skills?: BitSkills["Service"];
+    /** Closes an idle session (`LiveSessionRole.idle`), on the test's own clock. */
+    readonly idle?: {
+      readonly afterMs: number;
+      readonly holds?: () => boolean;
+    };
   },
 ) => {
   const scratch = mkdtempSync(join(tmpdir(), "bit-live-sessions-"));
@@ -284,6 +290,15 @@ const withImporterSessions = async <A>(
               ended.push(entry.id);
               reasons.push(reason);
             }),
+          ...(options?.idle === undefined
+            ? {}
+            : {
+                idle: {
+                  afterMs: options.idle.afterMs,
+                  holds: () =>
+                    Effect.sync(() => options.idle?.holds?.() ?? false),
+                },
+              }),
           words: {
             unregisterRefused: "unregister refused",
             strayCredential: "stray importer credential",
@@ -320,6 +335,7 @@ const withImporterSessions = async <A>(
           options?.skills === undefined
             ? Layer.empty
             : Layer.succeed(BitSkills, options.skills),
+          options?.idle === undefined ? Layer.empty : TestClock.layer(),
         ),
       ),
     ),
@@ -2096,5 +2112,270 @@ describe("a turn marked in flight for a restart", () => {
     );
     expect(outcome.result.whileFollowUpRuns).toBe(true);
     expect(outcome.result.afterFollowUp).toBe(false);
+  });
+});
+
+/* ── A session nobody uses ───────────────────────────────────────────────────── */
+
+describe("a session nobody uses is closed, and only then", () => {
+  const HOUR = 3_600_000;
+  const MINUTE = 60_000;
+  const settled = Effect.gen(function* () {
+    for (let step = 0; step < 50; step += 1) yield* Effect.yieldNow;
+  });
+  /** Moves the test's clock a minute at a time, letting each look at the sessions finish. */
+  const pass = (ms: number) =>
+    Effect.gen(function* () {
+      for (let gone = 0; gone < ms; gone += MINUTE) {
+        yield* TestClock.adjust(MINUTE);
+        yield* settled;
+      }
+    });
+  const opened = (
+    sessions: LiveAgentSessions<undefined>,
+    plan: OpenPlan<undefined>,
+  ) =>
+    Effect.gen(function* () {
+      yield* opening(sessions, plan);
+      yield* settled;
+      const entry = sessions.ready(IMPORT);
+      return entry ?? (yield* Effect.die("not opened"));
+    });
+
+  test("after the idle time its harness session is ended and its credential revoked, as idle", async () => {
+    const recorder = freshRecorder();
+    const outcome = await withImporterSessions(
+      gatedHarness(recorder, {}),
+      ({ sessions, plan, credentials }) =>
+        Effect.gen(function* () {
+          yield* opened(sessions, plan);
+          yield* pass(HOUR - MINUTE);
+          const before = sessions.get(IMPORT) !== undefined;
+          yield* pass(3 * MINUTE);
+          return {
+            before,
+            after: sessions.get(IMPORT) !== undefined,
+            ended: [...recorder.ended],
+            grants: yield* credentials.size,
+            why: sessions.departure(IMPORT),
+          };
+        }),
+      { idle: { afterMs: HOUR } },
+    );
+    expect(outcome.result).toEqual({
+      before: true,
+      after: false,
+      ended: ["ses_1"],
+      grants: 0,
+      why: "idle",
+    });
+    expect(outcome.reasons).toEqual(["idle"]);
+  });
+
+  test("without an idle time a session is held", async () => {
+    const recorder = freshRecorder();
+    const outcome = await withImporterSessions(
+      gatedHarness(recorder, {}),
+      ({ sessions, plan }) =>
+        Effect.gen(function* () {
+          yield* opened(sessions, plan);
+          return [...recorder.ended];
+        }),
+    );
+    expect(outcome.result).toEqual([]);
+  });
+
+  test("a message starts the time again", async () => {
+    const recorder = freshRecorder();
+    const outcome = await withImporterSessions(
+      gatedHarness(recorder, {}),
+      ({ sessions, plan }) =>
+        Effect.gen(function* () {
+          const entry = yield* opened(sessions, plan);
+          yield* pass(50 * MINUTE);
+          yield* sessions.deliver(entry, "still here", "queued");
+          yield* settled;
+          yield* pass(50 * MINUTE);
+          const held = sessions.get(IMPORT) !== undefined;
+          yield* pass(15 * MINUTE);
+          return { held, after: sessions.get(IMPORT) !== undefined };
+        }),
+      { idle: { afterMs: HOUR } },
+    );
+    expect(outcome.result).toEqual({ held: true, after: false });
+  });
+
+  // What keeps a session, each on its own, and the time counted from when it is over.
+  const keeps: readonly (readonly [
+    string,
+    (state: { on: boolean }) => {
+      readonly over?: Partial<AgentHarness["Service"]>;
+      readonly holds?: () => boolean;
+    },
+  ])[] = [
+    [
+      "a turn the harness runs, whoever began it",
+      (state) => ({
+        over: {
+          sessionStatus: () =>
+            Effect.sync(() => ({
+              activity: state.on ? ("running" as const) : ("idle" as const),
+            })),
+        },
+      }),
+    ],
+    [
+      "background work",
+      (state) => ({
+        over: {
+          sessionStatus: () =>
+            Effect.sync(() => ({
+              activity: "idle" as const,
+              background: state.on,
+            })),
+        },
+      }),
+    ],
+    [
+      "a harness that cannot say what it is doing",
+      (state) => ({
+        over: {
+          sessionStatus: () =>
+            Effect.suspend(() =>
+              state.on
+                ? Effect.fail(
+                    new HarnessTransportError({
+                      operation: "session.status",
+                      status: undefined,
+                      tag: undefined,
+                      detail: "no answer",
+                      cause: undefined,
+                    }),
+                  )
+                : Effect.succeed({ activity: "idle" as const }),
+            ),
+        },
+      }),
+    ],
+    [
+      "something waiting on the operator",
+      (state) => ({ holds: () => state.on }),
+    ],
+  ];
+  for (const [what, make] of keeps)
+    test(`${what} keeps it, and the time runs from when that is over`, async () => {
+      const state = { on: true };
+      const { over, holds } = make(state);
+      const outcome = await withImporterSessions(
+        { ...gatedHarness(freshRecorder(), {}), ...over },
+        ({ sessions, plan }) =>
+          Effect.gen(function* () {
+            yield* opened(sessions, plan);
+            yield* pass(2 * HOUR);
+            const during = sessions.get(IMPORT) !== undefined;
+            state.on = false;
+            yield* pass(HOUR - 5 * MINUTE);
+            const soon = sessions.get(IMPORT) !== undefined;
+            yield* pass(10 * MINUTE);
+            return {
+              during,
+              soon,
+              after: sessions.get(IMPORT) !== undefined,
+            };
+          }),
+        {
+          idle: {
+            afterMs: HOUR,
+            ...(holds === undefined ? {} : { holds }),
+          },
+        },
+      );
+      expect(outcome.result).toEqual({
+        during: true,
+        soon: true,
+        after: false,
+      });
+    });
+
+  test("a message on its way into the harness keeps it, however long the harness takes", async () => {
+    const gate = Effect.runSync(Deferred.make<void>());
+    const base = gatedHarness(freshRecorder(), {});
+    const outcome = await withImporterSessions(
+      {
+        ...base,
+        prompt: (sessionId, text, delivery) =>
+          delivery?._tag === "steer"
+            ? Effect.as(Deferred.await(gate), { delivered: true })
+            : base.prompt(sessionId, text, delivery),
+      },
+      ({ sessions, plan }) =>
+        Effect.gen(function* () {
+          const entry = yield* opened(sessions, plan);
+          const sent = yield* Effect.forkChild(
+            sessions.deliver(entry, "slowly", "queued"),
+          );
+          yield* pass(2 * HOUR);
+          const during = sessions.get(IMPORT) !== undefined;
+          yield* Deferred.succeed(gate, undefined);
+          return { during, sent: (yield* Fiber.join(sent)).delivered };
+        }),
+      { idle: { afterMs: HOUR } },
+    );
+    expect(outcome.result).toEqual({ during: true, sent: true });
+  });
+
+  test("a message that meets the close is not handed to the ending session, and the open that carries it waits for the close to finish", async () => {
+    const recorder = freshRecorder();
+    const base = gatedHarness(recorder, {});
+    const ending = Effect.runSync(Deferred.make<void>());
+    const gate = Effect.runSync(Deferred.make<void>());
+    const outcome = await withImporterSessions(
+      {
+        ...base,
+        endSession: (session) =>
+          Effect.gen(function* () {
+            yield* Deferred.succeed(ending, undefined);
+            yield* Deferred.await(gate);
+            yield* base.endSession(session);
+          }),
+      },
+      ({ sessions, plan }) =>
+        Effect.gen(function* () {
+          // The entry a sender took before the close began.
+          const entry = yield* opened(sessions, plan);
+          yield* pass(HOUR + 2 * MINUTE);
+          yield* Deferred.await(ending);
+          const refused = yield* Effect.flip(
+            sessions.deliver(entry, "hello?", "queued"),
+          );
+          const reopening = yield* Effect.forkChild(opening(sessions, plan));
+          yield* settled;
+          const beside = recorder.created.length;
+          yield* Deferred.succeed(gate, undefined);
+          const reopened = yield* Fiber.join(reopening);
+          return {
+            refused:
+              refused._tag === "HarnessTransportError" ? refused.tag : "",
+            beside,
+            reopened,
+            created: recorder.created.length,
+            why: sessions.departure(IMPORT),
+          };
+        }),
+      { idle: { afterMs: HOUR } },
+    );
+    expect(outcome.result).toEqual({
+      refused: SESSION_NOT_FOUND_TAG,
+      beside: 1,
+      reopened: "opened",
+      created: 2,
+      // Forgotten once its next session is up.
+      why: undefined,
+    });
+    expect(recorder.prompts.map((each) => each.delivery)).toEqual([
+      "open",
+      "open",
+    ]);
+    expect(outcome.reasons).toEqual(["idle", "shutdown"]);
   });
 });

@@ -99,16 +99,14 @@
  * way lands after both. Facts that changed since it was built still travel, as the changed
  * set, and a message refused or lost with its session silences nothing.
  *
- * ## No idle timeout, and that is a decision rather than an omission
+ * ## An idle chat is closed
  *
- * The brief offers `GOAL_SESSION_IDLE_TIMEOUT_MS` "if you need one". Nothing here needs
- * one. An idle conversation costs an entry in two maps and, on Claude Code, one parked
- * `query()` whose generator is waiting on a promise; neither accumulates with time, and
- * both die with the process. A timeout would introduce the one failure this design is
- * built to avoid — a conversation that stops working for a reason the operator cannot see —
- * in exchange for releasing memory that is bounded by the number of goals an operator has
- * open. If a deployment ever runs out of sessions, the bound wanted is a count, not a
- * clock, and it is not needed yet.
+ * Each live chat holds an agent process of its own (a Claude Code CLI or Pi, with its MCP
+ * servers): tens of megabytes for as long as the server runs. So a chat nobody has used for
+ * {@link GoalChatIdle} is closed by the spine (`LiveSessionRole.idle`) and its process ends.
+ * Its row is not ended: the next message resumes the same harness session, as after a
+ * restart, and the agent is told why (`GoalSessionDeparture` `idle`). A chat whose agent
+ * works, waits on a question or has a critical action waiting for the operator is kept.
  */
 import {
   ConversationModelRefused,
@@ -331,6 +329,20 @@ const refuse = (error: {
           error.message ?? "this target's database could not be written to",
       });
   }
+};
+
+/** How long a goal chat may go unused before it is closed: one hour (`GOAL_CHAT_IDLE_MS`). */
+export const GoalChatIdle = Context.Reference<number>("bit/plan/GoalChatIdle", {
+  defaultValue: () => 3_600_000,
+});
+
+/** Why a reopened chat's session had gone, for the operator. */
+const DEPARTURE_NOTE: Record<GoalSessionDeparture, string> = {
+  process_exit:
+    "The harness process that ran this conversation ended on its own",
+  unresponsive:
+    "bit closed this conversation's session because the harness did not take a message into it in time",
+  idle: "bit closed this conversation's session because it had not been used for a while",
 };
 
 export class GoalConversations extends Context.Service<
@@ -854,6 +866,24 @@ const make = Effect.fnUntraced(function* () {
     );
 
   /**
+   * Whether a chat waits on the operator: a question its agent asked, or a critical action
+   * not yet decided. What cannot be read counts as waiting, so the chat is kept.
+   */
+  const waitsOnOperator = (entry: LiveConversation): Effect.Effect<boolean> =>
+    Effect.gen(function* () {
+      const asked = yield* entry.harness.pendingQuestions(entry.sessionId);
+      if (asked.length > 0) return true;
+      const store = yield* stores.open(entry.targetId);
+      const actions = yield* store.pendingCriticalActions({
+        goalSessionId: entry.id,
+      });
+      return actions.length > 0;
+    }).pipe(
+      Effect.scoped,
+      Effect.orElseSucceed(() => true),
+    );
+
+  /**
    * The goal surface's registry on the shared spine (`harness/liveAgentSessions.ts`).
    *
    * What this file used to hold inline and now does not: the `live` map, the per-goal
@@ -902,6 +932,7 @@ const make = Effect.fnUntraced(function* () {
             ? Effect.void
             : registration.release;
         }),
+      idle: { afterMs: yield* GoalChatIdle, holds: waitsOnOperator },
       words: {
         unregisterRefused:
           "a harness would not take back a goal agent's MCP registration; the credential behind it is revoked either way",
@@ -2249,7 +2280,9 @@ const make = Effect.fnUntraced(function* () {
               ? "process_exit"
               : departed === "refused"
                 ? "unresponsive"
-                : undefined;
+                : departed === "idle"
+                  ? "idle"
+                  : undefined;
           reopenedAfter = departure;
           const reopenFraming =
             resume === undefined || departure === undefined
@@ -2414,7 +2447,7 @@ const make = Effect.fnUntraced(function* () {
               note: carriedOn
                 ? reopenedAfter === undefined
                   ? "Picked up after a server restart: the agent keeps everything above."
-                  : `${reopenedAfter === "process_exit" ? "The harness process that ran this conversation ended on its own" : "bit closed this conversation's session because the harness did not take a message into it in time"}; this message picked it up again, and the agent keeps everything above.`
+                  : `${DEPARTURE_NOTE[reopenedAfter]}; this message picked it up again, and the agent keeps everything above.`
                 : priorUnavailable
                   ? `After a restart, harness session ${chosenRow?.harnessSessionId ?? "an earlier session"} could not be picked up again (${resumed?.detail ?? "the harness was not asked"}), so this message started a new one: the agent has not read anything above.`
                   : read.success.sessions.length === 0

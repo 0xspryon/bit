@@ -178,7 +178,7 @@ import { ScopeImporter } from "./import/scopeImporter";
 import { McpCredentials } from "./mcp/credentials";
 import { GoalBriefingCeiling, GoalPlanning } from "./mcp/goalTools";
 import { PlannerHarnesses } from "./mcp/plannerTools";
-import { GoalConversations } from "./plan/goalConversation";
+import { GoalChatIdle, GoalConversations } from "./plan/goalConversation";
 import { GoalCriticalActions } from "./plan/criticalActions";
 import { PlanSupervisor } from "./plan/planSupervisor";
 import { RoundOpener } from "./plan/roundOpener";
@@ -1023,8 +1023,13 @@ const runSupervisorLayer = RunSupervisor.layer.pipe(
   Layer.provide(Layer.succeed(WindDownWindow, SETTINGS.windDownMs)),
 );
 
+/** The goal chats under the configured idle time. One value, memoised by reference. */
+const goalConversationsLayer = GoalConversations.layer.pipe(
+  Layer.provide(Layer.succeed(GoalChatIdle, SETTINGS.goalChatIdleMs)),
+);
+
 const goalCriticalActionsLayer = GoalCriticalActions.layer.pipe(
-  Layer.provide(GoalConversations.layer),
+  Layer.provide(goalConversationsLayer),
   Layer.provide(runSupervisorLayer),
 );
 
@@ -1060,7 +1065,7 @@ const agent =
         // mint credentials into a registry the MCP middleware does not read — the `401`
         // failure recorded on `endpoint` below, which was observed once already for
         // workers.
-        GoalConversations.layer,
+        goalConversationsLayer,
         // Critical actions (slice 6a): over this graph's run supervisor and goal
         // conversations, so an Approve once delivers through the supervisor that runs the
         // worker and the answer reaches the session this process holds.
