@@ -2528,7 +2528,7 @@ describe("the goal agent reads what was reached through a host (contexts2)", () 
     ]);
     const target = await setOption({
       option: "excluded",
-      operator_words: "  Leave everything behind the hosts alone.  ",
+      operator_words: '  "Leave everything behind the hosts alone."  ',
     });
     expect(target.data["holds"]).toBe("excluded");
     const scope = await callGoal("read_scope");

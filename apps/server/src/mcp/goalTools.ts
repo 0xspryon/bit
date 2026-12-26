@@ -2382,7 +2382,10 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                       by: "goal_agent",
                       goalId: caller.goalId,
                       goalSessionId: caller.goalSessionId,
-                      words: input.operator_words.trim(),
+                      // Models hand the words over in quotes, and the page adds its own.
+                      words: input.operator_words
+                        .trim()
+                        .replace(/^["“]([^"“”]+)["”]$/su, "$1"),
                     },
                   }),
               );
