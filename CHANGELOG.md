@@ -2,6 +2,14 @@
 
 Each release of bit, newest first. `bun run release` writes it.
 
+## 0.0.8 (2026-12-26)
+
+Since bit-v0.0.7:
+
+- docs: v2 roadmap takes over the usage-limit wait and Discord notifications from the deleted sprint roadmap (c31024a8)
+- docs: remove the outdated sprint-roadmap.html; format:check now passes with no exception (e54fea0a)
+- Merge workername (a worker's MCP server is bit-worker in every attempt, so the next worker reads its tools from the prompt cache: 33,752 of about 49,400 tokens on the first call; older transcripts still read) onto develop (cd3c63bf)
+
 ## 0.0.7 (2026-12-26)
 
 Since bit-v0.0.6:
