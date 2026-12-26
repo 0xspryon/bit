@@ -147,11 +147,13 @@ import {
 } from "../harness/agentHarness";
 import {
   DEFAULT_GOAL_BRIEFING_MAX_CHARS,
+  briefedContexts,
   buildGoalBriefing,
   TASK_BRIEFING_MAX_CHARS,
   butlerHasWork,
   renderButlerInbox,
   type GoalBriefingTooLarge,
+  type PreparedGoalBriefing,
 } from "../briefing/goalBriefing";
 import {
   STAGE_MESSAGE_KIND,
@@ -943,6 +945,8 @@ const make = Effect.fnUntraced(function* (options?: {
     briefing: string;
     /** The same briefing with a challenger's opening (goal port G2). */
     challengerBriefing: string;
+    /** Both again with the execution contexts as they stand now: see {@link refreshContexts}. */
+    withContexts: PreparedGoalBriefing["withContexts"];
     /**
      * The butler's inbox (surface tree ST3b-1), or `undefined` when it had nothing in it as
      * the round opened — no worker of the goal running, no note waiting — and the butler's
@@ -1239,6 +1243,7 @@ const make = Effect.fnUntraced(function* (options?: {
         0,
       );
       const first = plan.kind === "butler" || plan.stage === 1;
+      if (plan.kind !== "butler") yield* refreshContexts(ctx, store);
       // The steers queued while the challengers ran, taken under the lock for the main
       // agent's opening. One that lands after this is delivered once it is prompted.
       const queuedSteers =
@@ -1987,6 +1992,7 @@ const make = Effect.fnUntraced(function* (options?: {
       );
       ctx.briefing = built.rendered;
       ctx.challengerBriefing = built.challengerRendered ?? built.rendered;
+      ctx.withContexts = built.withContexts;
     }).pipe(
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause)
@@ -1995,6 +2001,30 @@ const make = Effect.fnUntraced(function* (options?: {
               "a round's briefing could not be built again after its butler ran; its stages are handed the one built before",
               { roundId: ctx.roundId, cause },
             ),
+      ),
+    );
+
+  /**
+   * Puts the execution contexts as they stand now into the round's briefings, as a stage
+   * starts: a proof dismissed or withdrawn since the round opened no longer stands for the
+   * stages after it. A read that fails leaves the briefing as it was, logged.
+   */
+  const refreshContexts = (
+    ctx: RoundContext,
+    store: ObservationStore["Service"],
+  ): Effect.Effect<void> =>
+    briefedContexts(store, ctx.input.targetId, ctx.input.goalId).pipe(
+      Effect.map((contexts) => {
+        const now = ctx.withContexts(contexts);
+        if (now === undefined) return;
+        ctx.briefing = now.main;
+        ctx.challengerBriefing = now.challenger;
+      }),
+      Effect.catch((cause) =>
+        Effect.logWarning(
+          "a round's execution contexts could not be read again for its next stage; it is handed the ones read before",
+          { roundId: ctx.roundId, cause },
+        ),
       ),
     );
 
@@ -2513,6 +2543,7 @@ const make = Effect.fnUntraced(function* (options?: {
       // and measured against the ceiling with the main agent's (G2 fix 1).
       challengerBriefing:
         prepared.success.challengerRendered ?? prepared.success.rendered,
+      withContexts: prepared.success.withContexts,
       // The same read decides whether the butler runs and what it is handed: a worker of
       // the goal running now, or a note waiting.
       butlerInbox: butlerHasWork(prepared.success.briefing)

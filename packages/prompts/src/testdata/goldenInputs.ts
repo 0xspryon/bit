@@ -6,20 +6,43 @@
  * builder was removed. `golden.test.ts` renders bit's built-in templates for the same input
  * and checks that, with the tag taken off, the bytes are the same — the brief's rule that
  * porting onto templates changes nothing but the wrapper.
+ *
+ * The scope block is the one `renderScopeBlock` writes for the audience, not a copy of it, so
+ * a golden file shows what an agent really reads (contexts2).
  */
 import type { ImporterPromptInput } from "../importer";
 import type { StageMessageInput } from "../catalogue";
 import type { RoundPromptInput } from "../round";
+import { renderScopeBlock, type ScopeAudience } from "../scope";
 import type { WorkerBriefInput } from "../worker";
 
-export const SCOPE = [
-  "[Authorized testing scope — highest priority]",
-  "In scope: acme.test and every subdomain",
-  "Explicitly OUT of scope: pay.acme.test (that host only)",
-  "",
-  "Discovering a host outside the in-scope list does not grant authorization.",
-  "Do not derive intents for it.",
-].join("\n");
+const scopeFor = (audience: ScopeAudience): string =>
+  renderScopeBlock({
+    audience,
+    scope: {
+      entries: (
+        [
+          ["in", "subtree", "acme.test"],
+          ["out", "host", "pay.acme.test"],
+        ] as const
+      ).map(([effect, kind, value], index) => ({
+        entryId: `ent_${String(index)}`,
+        targetId: "target-1",
+        effect,
+        kind,
+        value,
+        source: "operator",
+        note: null,
+        createdAt: 1_000,
+      })),
+      hostLabels: [],
+      assetLabels: [],
+    },
+  }) ?? "";
+
+/** The block as a planner stage gets it, and as a worker does. */
+export const SCOPE = scopeFor("planner");
+export const WORKER_SCOPE = scopeFor("worker");
 
 export const IMPORTER_OPENINGS: Readonly<Record<string, ImporterPromptInput>> =
   {
@@ -146,11 +169,11 @@ export const WORKERS: Readonly<Record<string, WorkerBriefInput>> = {
   bare: { question: "Does /redeem accept a coupon twice?" },
   "with-scope": {
     question: "Does /redeem accept a coupon twice?",
-    scopeBlock: SCOPE,
+    scopeBlock: WORKER_SCOPE,
   },
   continued: {
     question: "Does /redeem accept a coupon twice?",
-    scopeBlock: SCOPE,
+    scopeBlock: WORKER_SCOPE,
     continuationNote:
       "You are continuing attempt att-1.\n\nIt sent two requests.",
   },

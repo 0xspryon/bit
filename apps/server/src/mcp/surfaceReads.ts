@@ -61,7 +61,12 @@ import {
   structureListing,
   structurePage,
 } from "../briefing/goalBriefing";
-import type { CallerContext, ObservationStore } from "../persistence/store";
+import { contextLines, readContexts } from "../briefing/contexts";
+import {
+  pathHost,
+  type CallerContext,
+  type ObservationStore,
+} from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { McpInvocation } from "./invocation";
 import { LINKED_GOAL_LINE } from "../briefing/readable";
@@ -341,6 +346,13 @@ export const ReadSurfaceOutcome = Schema.Struct({
    * page; null on the last page.
    */
   next_after: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /**
+   * What was reached through the hosts listed (execution contexts), a line each under its
+   * host; no nodes, and not counted as any. Absent when there is none, and on a later page.
+   */
+  reached_through: Schema.optionalKey(
+    Schema.Record(Schema.String, Schema.Array(Schema.String)),
+  ),
 });
 
 export const ReadSurface = Tool.make("read_surface", {
@@ -380,6 +392,9 @@ export const ReadSurface = Tool.make("read_surface", {
     "unfinished intent on, and those above them, under the same rule for a level that",
     "does not fit. Where it says '… N more nodes under <path>' or '… N nodes under",
     "<path>', read_surface(path, depth 1) lists what is directly under that path.",
+    "",
+    "reached_through names, under each host listed, the services and files that were",
+    "reached only through it, one line each with its ctx_… id. They are no nodes.",
   ].join("\n"),
   parameters: ReadSurfaceArgs,
   success: ReadSurfaceOutcome,
@@ -682,7 +697,27 @@ export const surfaceReads = (
       const structure = yield* onStore(stores, scope.targetId, (store) =>
         store.surfaceStructure(scope.goalId, { path, depth }),
       );
+      // What was reached through the hosts this listing is on, on its first page.
+      const hosts = new Set(structure.map((node) => pathHost(node.path)));
+      const behind =
+        after !== undefined
+          ? []
+          : (yield* onStore(stores, scope.targetId, (store) =>
+              readContexts(store, scope.targetId, scope.goalId),
+            )).filter((each) => hosts.has(each.host));
+      const reached =
+        behind.length === 0
+          ? {}
+          : {
+              reached_through: Object.fromEntries(
+                [...new Set(behind.map((each) => each.host))].map((host) => [
+                  host,
+                  contextLines(behind.filter((each) => each.host === host)),
+                ]),
+              ),
+            };
       const answer = (lines: readonly string[], leftOut: number) => ({
+        ...reached,
         goal_id: scope.goalId,
         path: path === undefined ? null : (structure[0]?.path ?? path),
         left_out: leftOut,

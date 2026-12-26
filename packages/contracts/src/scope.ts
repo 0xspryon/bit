@@ -256,6 +256,17 @@ export const normaliseHost = (raw: string): string => {
 };
 
 /**
+ * Whether a host, as {@link normaliseHost} leaves it, is a loopback one: `127.0.0.0/8`,
+ * `localhost` or `::1`. On whoever's machine the request is made: that is why an address of
+ * this kind seen through a target is not the one an agent would reach. A name below
+ * `localhost` is an ordinary name here, as it is to `entryCovers`.
+ */
+export const isLoopbackHost = (host: string): boolean =>
+  host === "localhost" ||
+  host === "::1" ||
+  /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/u.test(host);
+
+/**
  * A scheme at the very start of the text, `https://` and its like. Only at the start: a
  * `://` later on is in a path or a query — `acme.com/?next=https://evil.com` — and reading
  * the host from after it would name evil.com. A backslash counts as a slash, as

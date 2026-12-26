@@ -15,7 +15,9 @@
  * record reaches a stage through that tool now, not its first message. The round's golden
  * files and the challenger's also say that an intent's question and a draft point one way
  * (fuq, R1-L5). The round's golden files, and the main agent's as a chain stage, have the
- * section on the order waiting intents start in added (round intentorder).
+ * section on the order waiting intents start in added (round intentorder). Every file with a
+ * scope block has the rule on what is reached only through an in-scope asset, and the goal
+ * agent's opening what to do with an operator's agreement to more (contexts2).
  */
 import { describe, expect, test } from "bun:test";
 

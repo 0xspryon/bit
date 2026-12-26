@@ -103,6 +103,7 @@ import {
   sideQuestsLeftOutLine,
 } from "@bit/prompts";
 import { briefText } from "../agent/promptTexts";
+import { contextLines, readContexts } from "./contexts";
 import { actorsText, briefedObservations, oneLineClaim } from "./coverage";
 import {
   LINKED_GOAL_LINE,
@@ -216,7 +217,35 @@ export interface PreparedGoalBriefing {
    * round's challenger stages receive. Measured against the same ceiling.
    */
   readonly challengerRendered?: string;
+  /**
+   * The same briefing with its execution contexts as they stand now, for a round's stage: the
+   * rest of it stays as the round opened, but a proof the operator dismissed or withdrew
+   * meanwhile must not be read as standing by the next stage. Undefined when it would no
+   * longer fit.
+   */
+  readonly withContexts: (
+    contexts: GoalBriefing["contexts"],
+  ) => { readonly main: string; readonly challenger: string } | undefined;
 }
+
+/** A target's execution contexts as a goal's briefing carries them, or undefined for none. */
+export const briefedContexts = Effect.fnUntraced(function* (
+  store: ObservationStore["Service"],
+  targetId: string,
+  goalId: string,
+) {
+  const contexts = yield* readContexts(store, targetId, goalId);
+  return contexts.length === 0
+    ? undefined
+    : { total: contexts.length, lines: contextLines(contexts) };
+});
+
+/** A briefing with other contexts, or with none. */
+const withTheseContexts = (
+  { contexts: _, ...briefing }: GoalBriefing,
+  contexts: GoalBriefing["contexts"],
+): GoalBriefing =>
+  contexts === undefined ? briefing : { ...briefing, contexts };
 
 /** How the brief names a result that holds its intent open: never by an observation id. */
 export const HELD_RESULT = "the result its worker ended with";
@@ -624,6 +653,9 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
   // The order the waiting intents start in (round intentorder): dispatch's own read.
   const { waiting, order } = yield* store.runOrder(goalId);
 
+  // What was reached through its hosts (execution contexts), as this goal reads it.
+  const contexts = yield* briefedContexts(store, goal.targetId, goalId);
+
   const draft: GoalBriefing = {
     targetId: goal.targetId,
     goalId: goal.goalId,
@@ -672,6 +704,7 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
     ...(mergePlaces.places.length === 0 ? {} : { mergePlaces }),
     ...(untestedEndpoints === undefined ? {} : { untestedEndpoints }),
     ...(findings.length === 0 ? {} : { findings }),
+    ...(contexts === undefined ? {} : { contexts }),
   };
 
   const form = { running: options.running ?? "detail" } as const;
@@ -695,24 +728,42 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
     const both = renderBoth(briefing);
     return Math.max(both.main.length, both.challenger?.length ?? 0);
   };
-  const fitted =
-    options.fitChars === undefined
-      ? overCeilingForm(draft, maxChars, longest)
-      : fitLists(draft, options.fitChars, longest);
-  const { main: rendered, challenger: challengerRendered } = renderBoth(fitted);
-  const sizeChars = rendered.length;
-  const largest = Math.max(sizeChars, challengerRendered?.length ?? 0);
-  if (largest > maxChars) {
+  const prepare = (from: GoalBriefing) => {
+    const fitted =
+      options.fitChars === undefined
+        ? overCeilingForm(from, maxChars, longest)
+        : fitLists(from, options.fitChars, longest);
+    const { main, challenger } = renderBoth(fitted);
+    return {
+      fitted,
+      main,
+      challenger,
+      largest: Math.max(main.length, challenger?.length ?? 0),
+    };
+  };
+  const prepared = prepare(draft);
+  if (prepared.largest > maxChars) {
     return yield* new GoalBriefingTooLarge({
       goalId,
-      sizeChars: largest,
+      sizeChars: prepared.largest,
       maxChars,
     });
   }
   return {
-    briefing: { ...fitted, sizeChars },
-    rendered,
-    ...(challengerRendered === undefined ? {} : { challengerRendered }),
+    briefing: { ...prepared.fitted, sizeChars: prepared.main.length },
+    rendered: prepared.main,
+    ...(prepared.challenger === undefined
+      ? {}
+      : { challengerRendered: prepared.challenger }),
+    withContexts: (now) => {
+      const again =
+        JSON.stringify(now) === JSON.stringify(contexts)
+          ? prepared
+          : prepare(withTheseContexts(draft, now));
+      return again.largest > maxChars
+        ? undefined
+        : { main: again.main, challenger: again.challenger ?? again.main };
+    },
   } satisfies PreparedGoalBriefing;
 });
 
@@ -895,6 +946,7 @@ export const renderGoalBriefing = (
     ``,
     ...structureLines(briefing.structure, { briefing: true }),
   );
+  lines.push(...renderContexts(briefing.contexts));
   lines.push(...renderConstraints(briefing));
   lines.push(...renderUntestedEndpoints(briefing));
 
@@ -920,6 +972,24 @@ export const renderGoalBriefing = (
   }
   return lines.join("\n");
 };
+
+/**
+ * What was reached through the target's in-scope hosts (execution contexts), a line each.
+ * Absent when nothing was.
+ */
+const renderContexts = (
+  contexts: GoalBriefing["contexts"],
+): readonly string[] =>
+  contexts === undefined
+    ? []
+    : [
+        ``,
+        `## Reached through in-scope hosts (${String(contexts.total)})`,
+        ``,
+        `Services and files on the target's side, reached only through one of its hosts. None is an asset, and each is part of what the bug that reaches it can do. An intent about one names the surface node its way in starts at, and its ctx_… id in the question.`,
+        ``,
+        ...contexts.lines.map((line) => `- ${line}`),
+      ];
 
 /**
  * One observation's line (thin briefing 2): id, outcome, the actors it ran under, the

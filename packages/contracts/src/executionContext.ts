@@ -1,6 +1,6 @@
 /**
  * Execution contexts: what was reached *through* an in-scope asset (design
- * `2026-12-25-execution-contexts-design.md`, step 1).
+ * `2026-12-25-execution-contexts-design.md`).
  *
  * An in-scope asset can make a request on an agent's behalf, and what answers is neither an
  * asset (those need a URL) nor a node of the surface tree (a host is only ever at its root).
@@ -8,12 +8,14 @@
  * surface tree, or another context — and reached by one or more **relationships**, each
  * resting on the **evidence** of observations.
  *
- * This module owns the word lists every read decodes through, and the one form an address
- * is kept in. Browser-safe.
+ * This module owns the word lists every read decodes through, what a worker sends about one
+ * ({@link ObservationConnectionInput}), and the one place a context's status and impact are
+ * worked out ({@link contextStateOf}). The form an address is kept in is
+ * `contextAddress.ts`. Browser-safe.
  */
 import { Schema } from "effect";
 
-import { assetIdentityOf, isAssetIdentityRefusal } from "./asset";
+import { optionalNone, optionalNoneId, optionalNoneWord } from "./none";
 
 /**
  * What a context is.
@@ -45,41 +47,143 @@ export const ConnectionShows = Schema.Literals([
 ]);
 export type ConnectionShows = typeof ConnectionShows.Type;
 
-/** Why an address could not be read. */
-export interface ContextAddressRefusal {
-  readonly refused: string;
+/**
+ * What a worker says of one thing its observation reached, or did not reach, through an
+ * asset (`connections` on `record_observation`). Every worker pays for these descriptions on
+ * every call, so each says only what the word itself does not.
+ */
+export const ObservationConnectionInput = Schema.Struct({
+  via: Schema.NonEmptyString.annotate({
+    description:
+      "The way in: the node the request went to, on a URL in assets and spelled as in node; or the ctx_… id of a recorded service it went on through.",
+  }),
+  context: optionalNoneId(Schema.NonEmptyString, {
+    description:
+      'The ctx_… id of what was reached, when it is already recorded (your task lists them). "new" for another one behind a way in that already reaches one. Otherwise leave it out.',
+  }),
+  kind: optionalNoneWord(ExecutionContextKind, {
+    description:
+      "internal_service: something else answered, a backend or an admin panel. file_server: the host's own files were read, by file:// or a traversal that returned a file. Needed for a new one.",
+  }),
+  name: optionalNone(Schema.String, {
+    description: "A short name, like print room. Needed for a new one.",
+  }),
+  address: optionalNoneId(Schema.NonEmptyString, {
+    description:
+      "Where it answers, as the target sees it: http://127.0.0.1:4310. Leave it out when you don't know it, and for a file_server.",
+  }),
+  shows: ConnectionShows.annotate({
+    description:
+      "suggests: something points to it. reached: a response came from it; a proof that stops at one harmless answer or file is this. impact: harm shown there beyond that, like private data or a change made. These three go with a positive outcome. not_reached: this way in as a whole does not get there, not one refused payload; it goes with a negative outcome.",
+  }),
+  resource: optionalNone(Schema.String, {
+    description: "What was reached there: GET /tags/{id}, or /etc/passwd.",
+  }),
+});
+export type ObservationConnectionInput = typeof ObservationConnectionInput.Type;
+
+/** What `connections` says of itself, on the tool. */
+export const OBSERVATION_CONNECTIONS_DESCRIPTION =
+  "What was reached on the target's side through an asset you list, when there is any: another service that answered, or the host's own files. One entry per thing reached. A server that only resolved a path itself reached nothing else. For a service behind another one, record the first, then the second in another call whose via is the first one's ctx_… id from the receipt.";
+
+/**
+ * What a refused traversal goes on to say where the caller has `connections`: the importer,
+ * which refuses the same URLs, has none.
+ */
+export const TRAVERSAL_CONNECTION_GUIDANCE =
+  "What it reached goes in the observation's connections: a file_server when it returned a file of the host, an internal_service only when something else answered, and nothing when the server just resolved the path itself";
+
+/** Why a loopback URL may not become an asset of a target whose scope does not cover it. */
+export const loopbackRefusalOf = (url: string): string =>
+  `'${url}' is a loopback address that nothing in scope covers, so it is the target's own and no asset: to you, that address is the operator's machine, so send nothing to it. List the in-scope endpoint your request went to, and put what that reached in the observation's connections: an internal_service with this address when a service answered there, a file_server when it returned a file of the host, and nothing when it is a listener of your own or nothing answered`;
+
+/** One connection as the receipt answers it. */
+export const RecordedConnection = Schema.Struct({
+  /** The `ctx_…` id to name next time. */
+  context: Schema.String,
+  kind: ExecutionContextKind,
+  /** The name it has, which a known context keeps whatever the call said. */
+  name: Schema.String,
+  /** False when it joined a context that was already recorded. */
+  created: Schema.Boolean,
+  /** What the caller did not ask for and should know; absent otherwise. */
+  note: Schema.optionalKey(Schema.String),
+});
+export type RecordedConnection = typeof RecordedConnection.Type;
+
+/** How a context stands, strongest first: a context takes the strongest of its ways in. */
+export const CONTEXT_STATUSES = [
+  "observed",
+  "disputed",
+  "suspected",
+  "not reached",
+  "unproven",
+] as const;
+export type ContextStatus = (typeof CONTEXT_STATUSES)[number];
+
+/** Whether harm was shown in a context. */
+export type ContextImpact = "demonstrated" | "disputed" | "unknown";
+
+/** What one observation says of a way in, as far as its state depends on it. */
+export interface ConnectionEvidence {
+  readonly shows: ConnectionShows;
+  /** False once its observation was dismissed: only counted observations speak. */
+  readonly counted: boolean;
+  /** Set once the operator took this observation's part back. */
+  readonly withdrawnAt: number | null;
+}
+
+/** Whether a piece of evidence still speaks. */
+export const isStanding = (
+  evidence: Pick<ConnectionEvidence, "counted" | "withdrawnAt">,
+): boolean => evidence.counted && evidence.withdrawnAt === null;
+
+const wayInStatusOf = (
+  evidence: readonly ConnectionEvidence[],
+): ContextStatus => {
+  const shown = new Set(evidence.filter(isStanding).map((each) => each.shows));
+  if (shown.has("reached") || shown.has("impact"))
+    return shown.has("not_reached") ? "disputed" : "observed";
+  if (shown.has("not_reached")) return "not reached";
+  return shown.has("suggests") ? "suspected" : "unproven";
+};
+
+export interface ContextState {
+  readonly status: ContextStatus;
+  readonly impact: ContextImpact;
+  /** Each way in's own status, in the order given. */
+  readonly waysIn: readonly ContextStatus[];
 }
 
 /**
- * A context's address in the one form it is stored and compared in: `host:port`, or why it
- * cannot be read.
+ * How a context stands: the **only** place its status and impact are worked out. Never
+ * stored, so a dismissed or withdrawn proof changes what every reader says at once.
  *
- * The host and port are reduced exactly as a host asset's are ({@link assetIdentityOf}):
- * `normaliseHost`, the scheme's default port, an IPv6 host bracketed. `localhost` is
- * `127.0.0.1`; `::1` stays its own address. An address without a scheme is taken too, since
- * that is how bit prints one, but it then has to name its port.
+ * A context is judged on its own ways in alone, also in a chain. A caller that reads for one
+ * goal passes the evidence that goal may read.
  */
-export const contextAddressOf = (
-  raw: string,
-): { readonly address: string } | ContextAddressRefusal => {
-  const text = raw.trim();
-  const schemed = /^[a-z][a-z0-9+.-]*:[/\\]{2}/iu.test(text);
-  const how =
-    "send it as host:port or as a URL, like 127.0.0.1:4310 or http://127.0.0.1:4310, or leave it out when it is not known";
-  // Without a scheme no default port may be guessed: `http:` below would supply 80.
-  if (!schemed && !/^[^/\\?#]*:\d+(?:[/\\?#]|$)/u.test(text))
-    return { refused: `the address '${raw}' names no port; ${how}` };
-  const identity = assetIdentityOf({
-    kind: "host",
-    url: schemed ? text : `http://${text}`,
-    method: null,
-  });
-  if (isAssetIdentityRefusal(identity))
-    return { refused: `the address '${raw}' cannot be read; ${how}` };
+export const contextStateOf = (context: {
+  readonly waysIn: readonly {
+    readonly evidence: readonly ConnectionEvidence[];
+  }[];
+}): ContextState => {
+  const waysIn = context.waysIn.map((way) => wayInStatusOf(way.evidence));
+  const impactOn = (status: ContextStatus): boolean =>
+    context.waysIn.some(
+      (way, index) =>
+        waysIn[index] === status &&
+        way.evidence.some(
+          (each) => isStanding(each) && each.shows === "impact",
+        ),
+    );
   return {
-    address:
-      identity.host === "localhost"
-        ? `127.0.0.1:${String(identity.port)}`
-        : identity.identity,
+    status:
+      CONTEXT_STATUSES.find((status) => waysIn.includes(status)) ?? "unproven",
+    impact: impactOn("observed")
+      ? "demonstrated"
+      : impactOn("disputed")
+        ? "disputed"
+        : "unknown",
+    waysIn,
   };
 };

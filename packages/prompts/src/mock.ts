@@ -29,7 +29,7 @@ import {
   renderDrafts,
   roundBriefValues,
 } from "./round";
-import { SCOPE_BLOCK_MARKER } from "./scope";
+import { renderScopeBlock, type ScopeAudience } from "./scope";
 import { sessionStateText } from "./sessionState";
 import type { RenderValues } from "./template";
 import {
@@ -58,7 +58,6 @@ export const SAMPLE_GOAL_ID = "goal-01hzx3";
 export const SAMPLE_GOAL =
   "A single-use coupon can be redeemed only once. Find out whether SAVE10 can be applied twice to one order or to two orders by the same buyer.";
 
-/** A scope block in the renderer's own shape, for a sample target. */
 /**
  * Two approved facts, for the preview's facts block (findings loop F2): one on the whole
  * target, one on a host (surface tree ST4).
@@ -78,14 +77,35 @@ export const SAMPLE_FACTS: readonly GivenFact[] = [
   },
 ];
 
-export const SAMPLE_SCOPE_BLOCK = [
-  SCOPE_BLOCK_MARKER,
-  "In scope: shop.bit-demo.test and every subdomain; api.bit-demo.test (that host",
-  "  only)",
-  "Explicitly OUT of scope: payments.bit-demo.test (that host only)",
-  "",
-  "Discovering a host outside the in-scope list does not grant authorization.",
-].join("\n");
+const sampleScopeBlock = (audience: ScopeAudience): string =>
+  renderScopeBlock({
+    audience,
+    scope: {
+      entries: (
+        [
+          ["in", "subtree", "shop.bit-demo.test"],
+          ["in", "host", "api.bit-demo.test"],
+          ["out", "host", "payments.bit-demo.test"],
+        ] as const
+      ).map(([effect, kind, value], index) => ({
+        entryId: `ent_sample_${String(index)}`,
+        targetId: SAMPLE_TARGET,
+        effect,
+        kind,
+        value,
+        source: "operator",
+        note: null,
+        createdAt: 0,
+      })),
+      hostLabels: [],
+      assetLabels: [],
+    },
+  }) ?? "";
+
+/** The scope block for a sample target, as the planner's agents get it. */
+export const SAMPLE_SCOPE_BLOCK = sampleScopeBlock("planner");
+/** The same scope, as a worker gets it. */
+export const SAMPLE_WORKER_SCOPE_BLOCK = sampleScopeBlock("worker");
 
 /** A briefing in the shape `renderGoalBriefing` writes, short enough to read in a preview. */
 export const SAMPLE_BRIEFING = [
@@ -455,7 +475,7 @@ export const briefScenarios = (
       attemptId: "att-31",
       lastRequests:
         "- http_request: POST /coupons/SAVE10/redeem\n- http_request: POST /coupons/SAVE10/redeem\n- http_request: GET /orders/8812",
-      scopeBlock: SAMPLE_SCOPE_BLOCK,
+      scopeBlock: SAMPLE_WORKER_SCOPE_BLOCK,
     };
     return [
       {
@@ -523,7 +543,7 @@ export const briefScenarios = (
             "Sent two concurrent POST /coupons/SAVE10/redeem requests from one session; both answered 200 (observation obs-12). I was about to repeat it with two sessions when the goal was paused. Next: two sessions of the same buyer, then read the order history.",
           lastRequests:
             "- http_request: POST /coupons/SAVE10/redeem\n- http_request: GET /orders/8812",
-          scopeBlock: SAMPLE_SCOPE_BLOCK,
+          scopeBlock: SAMPLE_WORKER_SCOPE_BLOCK,
         }),
       },
     ];
@@ -651,7 +671,10 @@ export const briefScenarios = (
       id: "fresh-attempt",
       label: "Fresh attempt",
       detail: "Sample goal · a worker claims int-8.",
-      values: workerBriefValues({ question, scopeBlock: SAMPLE_SCOPE_BLOCK }),
+      values: workerBriefValues({
+        question,
+        scopeBlock: SAMPLE_WORKER_SCOPE_BLOCK,
+      }),
     },
     {
       id: "continued-attempt",
@@ -659,7 +682,7 @@ export const briefScenarios = (
       detail: "The attempt before this one was cut off by a restart.",
       values: workerBriefValues({
         question,
-        scopeBlock: SAMPLE_SCOPE_BLOCK,
+        scopeBlock: SAMPLE_WORKER_SCOPE_BLOCK,
         continuationNote:
           "You are continuing attempt att-31 on this intent, which this server's restart interrupted.\n\nWhat it did, from the harness's own transcript:\n\nSent two concurrent POST /coupons/SAVE10/redeem requests; both answered 200.",
       }),

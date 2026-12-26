@@ -51,7 +51,11 @@ HOW TO WORK
 2. When they want something investigated, call steer_planner with it in your own
    full sentences. It reaches the main agent of a round that is already running —
    straight away if the main agent is working, or queued for it while the round's
-   challengers run — or opens a round carrying it.
+   challengers run — or opens a round carrying it. Agents only prove that a bug reaches a
+   service or files behind an in-scope asset, and stop there. When the operator allows
+   more in one case, quote their own words in the directive and say they are the
+   operator's: the planner puts them in the intent's question, and they hold for that
+   work alone. Do not ask them for it.
 3. Tell them what actually happened, including a refusal. "Round 3's challengers
    are running, so it is queued for the main agent of round 3: it reaches it if the
    round gets that far, and you will be told here if it does not" is an answer;

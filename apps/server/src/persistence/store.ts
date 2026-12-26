@@ -114,6 +114,9 @@ import {
   ScopeKind,
   ScopeLabelState,
   assetIdentityOf,
+  TRAVERSAL_CONNECTION_GUIDANCE,
+  isLoopbackHost,
+  loopbackRefusalOf,
   traversalRefusalOf,
   describeScopeState,
   dimensionAddress,
@@ -200,9 +203,16 @@ import {
 } from "./goalReadsStore";
 import {
   makeSurfaceOperations,
+  normalisedPath,
   type SurfaceOperations,
   type TreeChange,
 } from "./surfaceStore";
+import {
+  ConnectionRefused,
+  makeContextOperations,
+  type ContextOperations,
+} from "./contextStore";
+import { makeObservationConnections } from "./observationConnections";
 import {
   GOAL_ENDED_PROPOSAL_REMARK,
   makeConstraintOperations,
@@ -1908,14 +1918,15 @@ export const storedRequests = (
   }));
 
 /**
- * A claim with nothing the store can refuse: no asset links, node, addressed questions or
- * abouts. What is left — the claim, its cases, its questions' text and the requests it
+ * A claim with nothing the store can refuse: no asset links, node, connections, addressed
+ * questions or abouts. What is left — the claim, its cases, its questions' text and the requests it
  * cites — needs no row but its own (round graphids).
  */
 const bareClaim = (input: RecordObservationInput): RecordObservationInput => {
   const rest = { ...input };
   delete rest.assets;
   delete rest.node;
+  delete rest.connections;
   return {
     ...rest,
     addressesDimensions: [],
@@ -1971,6 +1982,7 @@ const rowClaim = (row: TriageSettleRow): RecordObservationInput => ({
 /** What settling a claim reads of its row. */
 interface TriageSettleRow {
   readonly id: string;
+  readonly created_at: number;
   readonly target_id: string;
   readonly intent_id: string;
   readonly attempt_id: string;
@@ -3851,6 +3863,12 @@ const makeStore = Effect.fnUntraced(function* () {
     appendEvent,
     readableGoals: goalReadsOperations.readableGoals,
   });
+  /** What was reached through this target's assets (`contextStore.ts`, execution contexts). */
+  const contextOperations = yield* makeContextOperations;
+  const observationConnections = makeObservationConnections({
+    contexts: contextOperations,
+    surface: surfaceOperations,
+  });
   /** This target's constraints (`constraintStore.ts`, surface tree ST3b-2). */
   const constraintOperations = yield* makeConstraintOperations({
     appendEvent,
@@ -4559,8 +4577,6 @@ const makeStore = Effect.fnUntraced(function* () {
     input: RecordObservationInput,
     /** A triaged positive: a question whose about names no node never refuses it. */
     triaged = false,
-    /** A triaged positive whose verdict is in: a traversal in its assets does not refuse it. */
-    settling = false,
   ) {
     // The pairing rule (findings loop F1): an inconclusive outcome names its
     // reason, and no other outcome carries one. After the receipt, so a retry of
@@ -4596,10 +4612,7 @@ const makeStore = Effect.fnUntraced(function* () {
     );
     // The assets it names, reduced to identities before anything is written (goal
     // port G1): one that cannot be read refuses the whole call.
-    const assetLinks = yield* resolveObservationAssets(
-      input.assets ?? [],
-      settling,
-    );
+    const assetLinks = yield* resolveObservationAssets(input.assets ?? []);
     // What each dimension is about (encv), before anything is written and before a triage
     // run is spent: a member its links name, or a node that exists. A path on a host this
     // observation links may name a node its own write makes: that one is resolved after the
@@ -4636,38 +4649,29 @@ const makeStore = Effect.fnUntraced(function* () {
    * result. Transaction-local: the caller's transaction also writes the receipt, and, for a
    * triaged positive, the triage row's new state.
    *
-   * `verdict` is what the result says of a positive's check (findings loop F4); absent for
+   * `settled` is what the result says of a positive's check (findings loop F4); absent for
    * an observation that was not triaged.
    */
   const insertObservation = Effect.fnUntraced(function* (
     worker: Omit<AttemptCaller, "attemptFence" | "_tag">,
-    input: RecordObservationInput,
+    sent: RecordObservationInput,
     recordedAt: number,
-    verdict?: RecordObservationResult["triage"],
+    /** A triaged positive's verdict, and when the claim was submitted. */
+    settled?: {
+      readonly triage: NonNullable<RecordObservationResult["triage"]>;
+      readonly since: number;
+    },
   ) {
+    const fitting =
+      settled === undefined
+        ? { input: sent, triage: undefined }
+        : yield* withoutPayloadAssets(worker, sent, settled.triage);
+    const { input, triage } = fitting;
     const { addressed, assetLinks } = yield* checkedObservation(
       { ...worker, _tag: "attempt", attemptFence: 0 },
       input,
-      verdict !== undefined,
-      verdict !== undefined,
+      triage !== undefined,
     );
-    // A traversal among the assets of a claim accepted before that was refused (round
-    // contexts1): the positive is kept, without that entry, and its receipt says so.
-    const leftOut = (input.assets ?? [])
-      .map((entry) => entry.url)
-      .filter((url) => traversalRefusalOf(url) !== undefined);
-    if (leftOut.length > 0)
-      yield* Effect.logWarning(
-        "a triaged positive listed a path traversal as an asset; it was recorded without that entry",
-        { targetId: worker.targetId, attemptId: worker.attemptId, leftOut },
-      );
-    const triage =
-      verdict === undefined || leftOut.length === 0
-        ? verdict
-        : {
-            ...verdict,
-            detail: `${verdict.detail} It is linked to no asset for ${leftOut.join(" and ")}: a path with a .. segment is a payload and not an endpoint. Do not send the observation again for this.`,
-          };
 
     // Allocated inside the transaction, so a sequence gap cannot outlive a rollback.
     const cursor = yield* bumpSequence(SEQUENCE_NAME).pipe(
@@ -4823,6 +4827,34 @@ const makeStore = Effect.fnUntraced(function* () {
       }
     }
 
+    // What it reached through those assets (execution contexts), after its links: a way in
+    // is a node they are recorded on. Checked before the write (`refuseConnections`); one
+    // that no longer fits a positive settling now is left out, and its receipt says so.
+    const connections =
+      (input.connections ?? []).length === 0
+        ? undefined
+        : yield* observationConnections
+            .write({
+              targetId: worker.targetId,
+              observationId,
+              connections: input.connections ?? [],
+              at: recordedAt,
+              ...(settled === undefined
+                ? {}
+                : {
+                    settling: {
+                      harnessSessionId: worker.harnessSessionId,
+                      since: settled.since,
+                    },
+                  }),
+            })
+            .pipe(Effect.mapError(connectionFailure));
+    if (connections !== undefined && connections.leftOut.length > 0)
+      yield* Effect.logWarning(
+        "a triaged positive's connection no longer fitted when it settled; it was recorded without it",
+        { observationId, leftOut: connections.leftOut },
+      );
+
     // The stored proxy requests it cites (findings loop F4), in the order given: plain
     // data, kept as sent.
     for (const [position, request] of (input.requests ?? []).entries()) {
@@ -4841,6 +4873,14 @@ const makeStore = Effect.fnUntraced(function* () {
       provenance,
       ...(input.assets === undefined ? {} : { assets: linked }),
       ...(placed === undefined ? {} : { placed }),
+      ...(connections === undefined
+        ? {}
+        : {
+            connections: connections.recorded,
+            ...(connections.leftOut.length === 0
+              ? {}
+              : { connectionsLeftOut: connections.leftOut }),
+          }),
       ...(unplacedQuestions.length === 0 ? {} : { unplacedQuestions }),
       ...(triage === undefined ? {} : { triage }),
     };
@@ -4918,16 +4958,8 @@ const makeStore = Effect.fnUntraced(function* () {
   ) {
     if (input.node === undefined) return;
     const accepted = yield* nodeCandidates(worker.targetId, input.assets ?? []);
-    const wanted = input.node.trim().replace(/\s+/gu, " ");
-    if (accepted.paths.includes(wanted) || accepted.raw.includes(wanted))
-      return;
-    // The path as the tree spells it now, for one from before a merge (round graphids).
-    if (
-      accepted.paths.includes(
-        yield* surfaceOperations.keptPath(worker.targetId, wanted),
-      )
-    )
-      return;
+    const wanted = normalisedPath(input.node);
+    if (yield* isCandidate(worker.targetId, accepted, wanted)) return;
     return yield* new MutationError({
       reason: "invalid",
       detail: misplacedNodeRefusal({
@@ -4938,6 +4970,159 @@ const makeStore = Effect.fnUntraced(function* () {
           "Send the observation again under the same operation_id with one of them as node.",
       }),
     });
+  });
+
+  /** Whether a path names one of {@link nodeCandidates}, in any spelling they take. */
+  const isCandidate = Effect.fnUntraced(function* (
+    targetId: string,
+    accepted: {
+      readonly paths: readonly string[];
+      readonly raw: readonly string[];
+    },
+    wanted: string,
+  ) {
+    return (
+      accepted.paths.includes(wanted) ||
+      accepted.raw.includes(wanted) ||
+      // The path as the tree spells it now, for one from before a merge (round graphids).
+      accepted.paths.includes(
+        yield* surfaceOperations.keptPath(targetId, wanted),
+      )
+    );
+  });
+
+  /** A refused connection as the call's refusal; any other failure as it is. */
+  const connectionFailure = <E>(error: E | ConnectionRefused) =>
+    error instanceof ConnectionRefused
+      ? new MutationError({
+          reason: "invalid",
+          detail: `${error.detail}. Nothing was recorded: fix or drop that connection and send the observation again under the same operation_id`,
+        })
+      : error;
+
+  /**
+   * Refuses an observation with a connection that breaks a rule as things stand
+   * (`observationConnections.ts`), before anything is written and before a triage run is
+   * spent. Its own step for the reason {@link refuseMisplacedNode} is: when a triaged
+   * positive settles, a connection that no longer fits is left out instead.
+   */
+  const refuseConnections = Effect.fnUntraced(function* (
+    worker: AttemptCaller,
+    input: RecordObservationInput,
+  ) {
+    const connections = input.connections ?? [];
+    if (connections.length === 0) return;
+    const accepted = yield* nodeCandidates(worker.targetId, input.assets ?? []);
+    yield* observationConnections
+      .check({
+        targetId: worker.targetId,
+        outcome: input.outcome,
+        connections,
+        accepts: (path) => isCandidate(worker.targetId, accepted, path),
+        accepted: accepted.paths,
+        hostOf: pathHost,
+      })
+      .pipe(Effect.mapError(connectionFailure));
+  });
+
+  /**
+   * Whether a URL is a loopback address no agent should take for an asset: the target has
+   * something in scope, and this address is not covered. With nothing in scope, or for a
+   * target whose lab runs on loopback and says so, nothing is refused. `localhost` and
+   * `127.0.0.1` cover each other, because an operator types either for the same service.
+   */
+  const uncoveredLoopback = Effect.fnUntraced(function* (
+    targetId: string,
+    asset: {
+      readonly url: string;
+      readonly method?: string | null | undefined;
+    },
+  ) {
+    const method = asset.method ?? null;
+    const identity = assetIdentityOf({
+      kind: method === null ? "host" : "endpoint",
+      url: asset.url,
+      method,
+    });
+    if (isAssetIdentityRefusal(identity)) return false;
+    const host = normaliseHost(identity.host);
+    if (!isLoopbackHost(host)) return false;
+    const scope = yield* readScope(targetId);
+    const somethingIn =
+      scope.entries.some((entry) => entry.effect === "in") ||
+      [...scope.hostLabels.values()].some((label) => label.state === "in") ||
+      scope.labelledAssets.some((each) => each.label.state === "in");
+    if (!somethingIn) return false;
+    const assetLabel = scope.labelledAssets.find(
+      (each) => each.identity === identity.identity,
+    )?.label;
+    const spellings =
+      host === "localhost" || host === "127.0.0.1"
+        ? ["localhost", "127.0.0.1"]
+        : [host];
+    return !spellings.some(
+      (spelling) =>
+        scopeStateOf({
+          entries: scope.entries,
+          hostLabel: scope.hostLabels.get(spelling),
+          assetLabel,
+          subject: { host: spelling },
+        }).state === "in",
+    );
+  });
+
+  /**
+   * Refuses an observation that lists such a loopback address as an asset, naming the entry,
+   * before anything is written and before a triage run is spent. Its own step, because a
+   * claim accepted before this rule, or before the scope that makes it hold, still settles
+   * ({@link withoutPayloadAssets}).
+   */
+  const refuseLoopbackAssets = Effect.fnUntraced(function* (
+    worker: AttemptCaller,
+    input: RecordObservationInput,
+  ) {
+    for (const [index, entry] of (input.assets ?? []).entries())
+      if (yield* uncoveredLoopback(worker.targetId, entry))
+        return yield* new MutationError({
+          reason: "invalid",
+          detail: `assets[${String(index)}]: ${loopbackRefusalOf(entry.url)}. Nothing was recorded: fix or drop that entry and send the observation again`,
+        });
+  });
+
+  /**
+   * A positive settling now without the assets it could no longer be sent with: a traversal,
+   * and a loopback address nothing in scope covers. Its verdict stands, so it is recorded,
+   * and its receipt says what it is not linked to.
+   */
+  const withoutPayloadAssets = Effect.fnUntraced(function* (
+    worker: { readonly targetId: string; readonly attemptId: string },
+    input: RecordObservationInput,
+    triage: NonNullable<RecordObservationResult["triage"]>,
+  ) {
+    const kept: ObservationAssetInput[] = [];
+    const reasons: string[] = [];
+    for (const entry of input.assets ?? [])
+      if (traversalRefusalOf(entry.url) !== undefined)
+        reasons.push(
+          `${entry.url}, because a path with a .. segment is a payload and not an endpoint`,
+        );
+      else if (yield* uncoveredLoopback(worker.targetId, entry))
+        reasons.push(
+          `${entry.url}, because it is a loopback address that nothing in scope covers`,
+        );
+      else kept.push(entry);
+    if (reasons.length === 0) return { input, triage };
+    yield* Effect.logWarning(
+      "a triaged positive listed an asset that may not be recorded; it was recorded without that entry",
+      { targetId: worker.targetId, attemptId: worker.attemptId, reasons },
+    );
+    return {
+      input: { ...input, assets: kept },
+      triage: {
+        ...triage,
+        detail: `${triage.detail} It is linked to no asset for ${reasons.join("; and for ")}. Do not send the observation again for this.`,
+      },
+    };
   });
 
   /**
@@ -4976,6 +5161,8 @@ const makeStore = Effect.fnUntraced(function* () {
   const observationNodeCandidates = Effect.fn(
     "ObservationStore.observationNodeCandidates",
   )(function* (targetId: string, assets: readonly ObservationAssetInput[]) {
+    for (const asset of assets)
+      if (yield* uncoveredLoopback(targetId, asset)) return [];
     return yield* nodeCandidates(targetId, assets).pipe(
       Effect.map((found) => found.paths),
       Effect.catchTag("MutationError", () =>
@@ -5143,8 +5330,10 @@ const makeStore = Effect.fnUntraced(function* () {
             }
 
             yield* checkAttemptAuthority(worker);
+            yield* refuseLoopbackAssets(worker, input);
             yield* refuseContradictingOperations(worker, input);
             yield* refuseMisplacedNode(worker, input);
+            yield* refuseConnections(worker, input);
 
             const { result, treeChanges } = yield* insertObservation(
               worker,
@@ -5252,8 +5441,10 @@ const makeStore = Effect.fnUntraced(function* () {
 
           yield* checkAttemptAuthority(worker);
           yield* checkedObservation(worker, input, true);
+          yield* refuseLoopbackAssets(worker, input);
           yield* refuseContradictingOperations(worker, input);
           yield* refuseMisplacedNode(worker, input);
+          yield* refuseConnections(worker, input);
 
           const claimKey = triageClaimKey(input.testedClaim);
           const counted = yield* dismissalCount(
@@ -5450,7 +5641,7 @@ const makeStore = Effect.fnUntraced(function* () {
    *
    * `kept` is the caller's second try, after storing the claim whole failed (round
    * graphids): why it failed. The claim is then stored with nothing that can be refused —
-   * no asset links, node or addressed questions — so it is on the operator's card, and
+   * no asset links, node, connections or addressed questions — so it is on the operator's card, and
    * never left `running` with no check behind it.
    */
   const settleTriage = Effect.fn("ObservationStore.settleTriage")(function* (
@@ -5506,7 +5697,7 @@ const makeStore = Effect.fnUntraced(function* () {
                   detail:
                     kept === undefined
                       ? triagePendingDetail(outcome.cause)
-                      : `This positive is recorded for the operator to decide on, without its asset links, node and addressed questions: bit could not store them (${kept}). Nothing waits on you: carry on, and do not record it again.`,
+                      : `This positive is recorded for the operator to decide on, without its asset links, node, connections and addressed questions: bit could not store them (${kept}). Nothing waits on you: carry on, and do not record it again.`,
                 };
           const { result, treeChanges } = yield* insertObservation(
             {
@@ -5519,7 +5710,7 @@ const makeStore = Effect.fnUntraced(function* () {
             },
             input,
             at,
-            triage,
+            { triage, since: Number(row.created_at) },
           );
           yield* insertObservationReceipt({
             key: row.operation_key,
@@ -5662,7 +5853,7 @@ const makeStore = Effect.fnUntraced(function* () {
       yield* sql<TriageSettleRow>`SELECT id, target_id, intent_id, attempt_id,
           operation_key, operation_id, caller_scope, harness_session_id, worker_id,
           request_hash, claim_key, tested_claim, result_line, input, status, verdict_reason,
-          dismissal, observation_id, subject, decided_by
+          dismissal, observation_id, subject, decided_by, created_at
         FROM observation_triage WHERE id = ${triageId}`.pipe(
         Effect.mapError(asDatabaseError("transaction")),
       );
@@ -6879,13 +7070,11 @@ const makeStore = Effect.fnUntraced(function* () {
    * asset is checked by {@link refuseContradictingOperations}, which reads the store.
    *
    * An entry whose path holds a traversal (`traversalRefusalOf`, round contexts1) is refused
-   * as well, before a triage run is spent. A claim that is `settling` was accepted already,
-   * before this rule for one a restart carried over: its verdict stands, so that entry alone
-   * is left out by the caller, and never made an endpoint.
+   * as well, before a triage run is spent. A claim accepted before that rule settles without
+   * the entry ({@link withoutPayloadAssets}).
    */
   const resolveObservationAssets = (
     entries: readonly ObservationAssetInput[],
-    settling = false,
   ): Effect.Effect<readonly ResolvedAssetLink[], MutationError> =>
     Effect.gen(function* () {
       const seen = new Map<
@@ -6919,10 +7108,9 @@ const makeStore = Effect.fnUntraced(function* () {
         }
         const traversal = traversalRefusalOf(entry.url);
         if (traversal !== undefined) {
-          if (settling) continue;
           return yield* new MutationError({
             reason: "invalid",
-            detail: `assets[${String(index)}]: ${traversal.detail}. Nothing was recorded: fix or drop that entry and send the observation again`,
+            detail: `assets[${String(index)}]: ${traversal.detail}. ${TRAVERSAL_CONNECTION_GUIDANCE}. Nothing was recorded: fix or drop that entry and send the observation again`,
           });
         }
         const operation = declaredOperation(entry.operation, identity);
@@ -7542,9 +7730,14 @@ const makeStore = Effect.fnUntraced(function* () {
           if (traversal !== undefined) {
             return yield* new MutationError({
               reason: "invalid",
-              detail: traversal.detail,
+              detail: `${traversal.detail}. ${TRAVERSAL_CONNECTION_GUIDANCE}`,
             });
           }
+          if (yield* uncoveredLoopback(worker.targetId, input))
+            return yield* new MutationError({
+              reason: "invalid",
+              detail: loopbackRefusalOf(input.url),
+            });
           // The operation it carries (surface tree ST1), reduced before anything is written.
           const operation = declaredOperation(input.operation, identity);
           if (operation !== undefined && isOperationRefusal(operation)) {
@@ -16948,6 +17141,7 @@ const makeStore = Effect.fnUntraced(function* () {
     ...constraintOperations,
     surfaceNodeOrder: surfaceOperations.surfaceNodeOrder,
     surfaceTree: surfaceOperations.surfaceTree,
+    surfaceNodePaths: surfaceOperations.surfaceNodePaths,
     assetNodes: surfaceOperations.assetNodes,
     resolveSurfacePath: surfaceOperations.resolveSurfacePath,
     surfaceLinksForGoal: surfaceOperations.surfaceLinksForGoal,
@@ -16958,6 +17152,8 @@ const makeStore = Effect.fnUntraced(function* () {
     surfaceCounts: surfaceOperations.surfaceCounts,
     nodeObservations: surfaceOperations.nodeObservations,
     observationPlacement: surfaceOperations.observationPlacement,
+    targetContexts: contextOperations.targetContexts,
+    withdrawConnection: contextOperations.withdrawConnection,
     observationNodeCandidates,
     moveObservation,
     mergePlaces: surfaceOperations.mergePlaces,
@@ -17313,7 +17509,10 @@ export class ObservationStore extends Context.Service<
       | "keptPath"
       | "placeObservation"
       | "placementReceipt"
+      | "observationWayIn"
+      | "recordedNode"
     > &
+    Pick<ContextOperations, "targetContexts" | "withdrawConnection"> &
     TriageOperations &
     ReportOperations &
     Omit<ChainOperations, "insertStages" | "closeOpenStages"> &
@@ -17794,7 +17993,7 @@ export class ObservationStore extends Context.Service<
       readonly observationNodeCandidates: (
         targetId: string,
         assets: readonly ObservationAssetInput[],
-      ) => Effect.Effect<readonly string[], DatabaseError>;
+      ) => Effect.Effect<readonly string[], DatabaseError | StoredRowError>;
       /** A positive's claim persisted as triage running (findings loop F4). */
       readonly beginTriage: (
         caller: CallerContext,

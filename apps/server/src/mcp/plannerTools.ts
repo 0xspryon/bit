@@ -139,6 +139,7 @@ import {
   ORDER_REASON_MAX,
   observationRecord,
 } from "../briefing/goalBriefing";
+import { observationConnectionLines } from "../briefing/contexts";
 import { askListings, isReady, type HarnessListing } from "../harness/resolver";
 import type { ChannelRoundWriter } from "../persistence/plannerChannelsStore";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
@@ -1411,6 +1412,11 @@ export const ReadObservationOutcome = Schema.Struct({
   triage: Schema.optionalKey(Schema.String),
   /** The stored proxy requests it cites, in one line; absent when it cites none. */
   cited_requests: Schema.optionalKey(Schema.String),
+  /**
+   * What it reached through its assets (execution contexts), a line each; one the operator
+   * took back says so. Absent when it recorded none.
+   */
+  connections: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 
 /**
@@ -1506,7 +1512,13 @@ export const readGoalObservation = (
       yield* store.dimensionLinksForGoal(goalId),
       yield* store.dimensionSchedulesForGoal(goalId),
     );
+    const connections = yield* observationConnectionLines(
+      store,
+      found.provenance.targetId,
+      found.observationId,
+    );
     return {
+      ...(connections.length === 0 ? {} : { connections }),
       goal_id: goalId,
       observation_id: found.observationId,
       intent_id: found.provenance.intentId,
@@ -1867,6 +1879,9 @@ export const ASK_OPERATOR_DESCRIPTION = [
   'Do not ask what the briefing\'s "Questions to the operator" lists: an answered one',
   "is settled and an open one is already waiting. A question that repeats one of them",
   "is refused with reason 'duplicate_question', naming it.",
+  "",
+  "Do not ask about a service or files that are reached only through an in-scope asset,",
+  "nor for leave to go further there: note what you left out and plan other work.",
   "",
   "suggested_answers are short options the operator can pick (two or three is best).",
   "why says what the answer changes. intent_ids names intents of this goal it concerns,",

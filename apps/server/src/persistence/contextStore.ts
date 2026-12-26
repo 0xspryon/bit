@@ -5,11 +5,11 @@
  * is in `contracts/executionContext.ts`; the design is
  * `docs/superpowers/specs/2026-12-25-execution-contexts-design.md`.
  *
- * Nothing in the app writes a context yet. The operations are here for step 2, which calls
- * {@link ContextOperations.checkConnection} when an observation is submitted and
- * {@link ContextOperations.writeConnection} in the transaction that writes it. Neither opens
- * a transaction: both run inside their caller's, and both refuse before anything is written,
- * so a caller may catch the refusal and keep the rest of its transaction.
+ * `observationConnections.ts` calls {@link ContextOperations.checkConnection} when an
+ * observation is submitted and {@link ContextOperations.writeConnection} in the transaction
+ * that writes it. Neither opens a transaction: both run inside their caller's, and both
+ * refuse before anything is written, so a caller may catch the refusal and keep the rest of
+ * its transaction.
  *
  * ## Which context a connection means
  *
@@ -40,7 +40,7 @@ import {
   ExecutionContextKind,
   contextAddressOf,
 } from "@bit/contracts";
-import { Effect, Option, Schema } from "effect";
+import { Clock, Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 
 import { newContextId, newRelationshipId } from "./identifier";
@@ -101,11 +101,29 @@ export interface WriteConnectionInput extends ConnectionContext {
   readonly resource: string | null;
   readonly at: number;
   /**
-   * True when `checkConnection` passed for this very call in an earlier transaction (a
-   * positive whose triage settles now). Rule 3 is then not asked again: of two calls that
-   * both saw no context behind a way in, each keeps its own.
+   * True when `checkConnection` passed for this very call, in an earlier transaction (a
+   * positive whose triage settles now) or in this one. Rule 3 is then not asked again: of
+   * two calls that both saw no context behind a way in, each keeps its own.
    */
   readonly checked: boolean;
+  /**
+   * Set for a positive whose triage settles now: its worker's session, and when it was
+   * checked. Of two positives of one worker in triage at once, the second could not have
+   * named the context the first was about to make. So where it named none, the one context
+   * of its kind that this session has recorded behind this way in since then is joined.
+   */
+  readonly settling?: {
+    readonly harnessSessionId: string;
+    readonly since: number;
+  };
+}
+
+/** A context as `resolve` found it. */
+export interface FoundContext {
+  readonly id: string;
+  readonly kind: ExecutionContextKind;
+  readonly name: string;
+  readonly address: string | null;
 }
 
 export interface WrittenConnection {
@@ -113,6 +131,14 @@ export interface WrittenConnection {
   readonly relationshipId: string;
   /** False when it joined a context that was already there. */
   readonly created: boolean;
+  readonly kind: ExecutionContextKind;
+  readonly name: string;
+  /**
+   * Set when it joined one the caller had not named, because the same worker recorded it
+   * while this observation was being checked ({@link WriteConnectionInput.settling}): the
+   * observation that made it.
+   */
+  readonly joinedFrom: string | null;
 }
 
 /** Where something is seen from, or reached from: a node or a context. */
@@ -122,6 +148,8 @@ export type ContextOrigin =
 /** One observation's part in a relationship, as stored. */
 export interface RelationshipEvidence {
   readonly observationId: string;
+  /** The goal its observation is of: what a goal's reader may see is decided by it. */
+  readonly goalId: string | null;
   readonly position: number;
   readonly shows: ConnectionShows;
   readonly resource: string | null;
@@ -130,6 +158,8 @@ export interface RelationshipEvidence {
   readonly assetId: string | null;
   /** False once its observation was dismissed. Withdrawal is told apart, below. */
   readonly counted: boolean;
+  /** True while a positive waits for its check; it counts meanwhile. */
+  readonly waiting: boolean;
   readonly withdrawnAt: number | null;
   readonly withdrawnReason: string | null;
 }
@@ -176,9 +206,19 @@ const KnownContext = Schema.Struct({
 });
 type KnownContext = typeof KnownContext.Type;
 
+/** How many contexts a refusal lists; it says how many more there are. */
+export const CONTEXTS_IN_REFUSAL = 10;
+
 /** A context as a refusal names it. */
 const label = (context: KnownContext): string =>
   `${context.id} (${context.name}, ${context.kind}, ${context.address ?? "address unknown"})`;
+
+/** Whether two calls gave a context the same name, whatever the case and spacing. */
+export const sameContextName = (one: string, other: string): boolean => {
+  const plain = (name: string) =>
+    name.trim().replace(/\s+/gu, " ").toLowerCase();
+  return plain(one) === plain(other);
+};
 
 const dbFailure =
   (operation: "query" | "transaction") =>
@@ -261,6 +301,31 @@ export const makeContextOperations = Effect.gen(function* () {
     execute: ({ node, context }) =>
       sql`SELECT id, kind, to_context_id FROM context_relationships
            WHERE from_node_id IS ${node} AND from_context_id IS ${context}`,
+  });
+
+  /**
+   * The contexts one worker's session made behind a way in since a moment, of one kind, that
+   * another observation than this one made ({@link WriteConnectionInput.settling}).
+   */
+  const selectMadeSince = SqlSchema.findAll({
+    Request: Schema.Struct({
+      ...Origin.fields,
+      kind: ExecutionContextKind,
+      harnessSessionId: Schema.String,
+      since: Schema.Finite,
+      observationId: Schema.String,
+    }),
+    Result: Schema.Struct({ id: Schema.String, madeBy: Schema.String }),
+    execute: (input) =>
+      sql`SELECT c.id AS id, c.created_by_observation_id AS "madeBy"
+            FROM execution_contexts c
+            JOIN context_relationships r ON r.to_context_id = c.id
+            JOIN counted_observations o ON o.id = c.created_by_observation_id
+           WHERE r.from_node_id IS ${input.node}
+             AND r.from_context_id IS ${input.context}
+             AND c.kind = ${input.kind} AND c.created_at >= ${input.since}
+             AND o.harness_session_id = ${input.harnessSessionId}
+             AND o.id <> ${input.observationId}`,
   });
 
   /** What a way in is seen from; undefined for a host nothing has recorded yet. */
@@ -351,7 +416,7 @@ export const makeContextOperations = Effect.gen(function* () {
       const reached = seen.filter((each) => ids.has(each.id));
       if (reached.length > 0)
         return yield* refuse(
-          `this way in already reaches ${reached.map(label).join(" and ")}: send that context's id as context if it is what you reached, or context: "new" if it is another one`,
+          `this way in already reaches ${reached.slice(0, CONTEXTS_IN_REFUSAL).map(label).join(" and ")}${reached.length > CONTEXTS_IN_REFUSAL ? ` and ${String(reached.length - CONTEXTS_IN_REFUSAL)} more` : ""}: send that context's id as context if it is what you reached, or context: "new" if it is another one`,
         );
     }
     if (chosen !== undefined) {
@@ -383,12 +448,53 @@ export const makeContextOperations = Effect.gen(function* () {
 
   /**
    * Whether a connection could be written as things stand, by all six rules: refused with
-   * {@link ConnectionRefused}, or nothing. Reads only.
+   * {@link ConnectionRefused}, or the recorded context it means, undefined for a new one.
+   * Reads only.
    */
   const checkConnection = Effect.fn("ContextStore.checkConnection")(function* (
     input: CheckConnectionInput,
   ) {
-    yield* resolve(input, false);
+    const { found, address } = yield* resolve(input, false);
+    const context: FoundContext | undefined = found;
+    return { found: context, address };
+  });
+
+  /**
+   * The context a settling positive joins although it named none, or undefined: the only one
+   * its worker recorded behind this way in while it was being checked. With an address, one
+   * that has none yet and the same name, which this address then belongs to.
+   */
+  const madeMeanwhile = Effect.fnUntraced(function* (
+    input: WriteConnectionInput,
+    from: OriginColumns,
+    given: { readonly vantage: OriginColumns; readonly address: string | null },
+  ) {
+    if (
+      input.settling === undefined ||
+      input.context !== null ||
+      input.kind === null
+    )
+      return undefined;
+    const made = yield* inTx(
+      selectMadeSince({
+        ...from,
+        ...input.settling,
+        kind: input.kind,
+        observationId: input.observationId,
+      }),
+    );
+    const only = made[0];
+    if (only === undefined || made.length > 1) return undefined;
+    const found = (yield* inTx(selectSeenFrom(given.vantage))).find(
+      (each) => each.id === only.id,
+    );
+    if (found === undefined) return undefined;
+    if (
+      given.address !== null &&
+      (found.address !== null || !sameContextName(found.name, input.name ?? ""))
+    )
+      return undefined;
+    return { found, madeBy: only.madeBy };
   });
 
   /** Frees an address at a vantage from a context that no longer holds it (rule 4). */
@@ -424,12 +530,24 @@ export const makeContextOperations = Effect.gen(function* () {
     input: WriteConnectionInput,
   ) {
     yield* refuseStrayEvidence(input);
-    const plan = yield* resolve(input, input.checked);
-    const { vantage, address } = plan;
+    const from: OriginColumns =
+      input.via.from === "node"
+        ? { node: input.via.nodeId, context: null }
+        : { node: null, context: input.via.contextId };
+    const asked = yield* resolve(input, input.checked);
+    const { vantage, address } = asked;
     if (vantage === undefined)
       return yield* Effect.die(
         new Error("a connection was written with no vantage"),
       );
+    const meanwhile =
+      asked.found === undefined
+        ? yield* madeMeanwhile(input, from, { vantage, address })
+        : undefined;
+    const plan =
+      meanwhile === undefined
+        ? asked
+        : { found: meanwhile.found, learns: address !== null };
     // Whoever still has this address in its row lost it: a holder would have been found.
     if (address !== null && (plan.found === undefined || plan.learns))
       yield* releaseAddress(vantage, address);
@@ -452,10 +570,6 @@ export const makeContextOperations = Effect.gen(function* () {
                WHERE id = ${contextId}`,
         );
     }
-    const from: OriginColumns =
-      input.via.from === "node"
-        ? { node: input.via.nodeId, context: null }
-        : { node: null, context: input.via.contextId };
     const known = (yield* inTx(selectReached(from))).find(
       (row) => row.to_context_id === contextId && row.kind === "reaches",
     );
@@ -479,6 +593,9 @@ export const makeContextOperations = Effect.gen(function* () {
       contextId,
       relationshipId,
       created: plan.found === undefined,
+      kind: plan.found === undefined ? plan.kind : plan.found.kind,
+      name: plan.found === undefined ? plan.name : plan.found.name,
+      joinedFrom: meanwhile?.madeBy ?? null,
     };
     return written;
   });
@@ -528,13 +645,21 @@ export const makeContextOperations = Effect.gen(function* () {
       asset_id: Schema.NullOr(Schema.String),
       withdrawn_at: Schema.NullOr(Schema.Finite),
       withdrawn_reason: Schema.NullOr(Schema.String),
+      goal_id: Schema.NullOr(Schema.String),
       counted: Schema.Int,
+      waiting: Schema.Int,
     }),
     execute: (targetId) =>
       sql`SELECT e.relationship_id AS relationship_id, e.observation_id AS observation_id,
                  e.position AS position, e.shows AS shows, e.resource AS resource,
                  e.address AS address, e.asset_id AS asset_id,
                  e.withdrawn_at AS withdrawn_at, e.withdrawn_reason AS withdrawn_reason,
+                 (SELECT i.goal_id FROM observations o
+                    JOIN intents i ON i.id = o.intent_id
+                   WHERE o.id = e.observation_id) AS goal_id,
+                 EXISTS (SELECT 1 FROM observation_triage t
+                          WHERE t.observation_id = e.observation_id
+                            AND t.status = 'pending') AS waiting,
                  EXISTS (SELECT 1 FROM counted_observations o
                           WHERE o.id = e.observation_id) AS counted
             FROM relationship_evidence e
@@ -571,12 +696,14 @@ export const makeContextOperations = Effect.gen(function* () {
               .filter((row) => row.relationship_id === each.id)
               .map((row) => ({
                 observationId: row.observation_id,
+                goalId: row.goal_id,
                 position: row.position,
                 shows: row.shows,
                 resource: row.resource,
                 address: row.address,
                 assetId: row.asset_id,
                 counted: row.counted === 1,
+                waiting: row.waiting === 1,
                 withdrawnAt: row.withdrawn_at,
                 withdrawnReason: row.withdrawn_reason,
               })),
@@ -586,11 +713,50 @@ export const makeContextOperations = Effect.gen(function* () {
     Effect.mapError(dbFailure("query")),
   );
 
+  /**
+   * Takes one observation's part in a relationship back, as the operator: every connection
+   * it recorded there stops counting, and stays in the history with the reason. The
+   * observation itself is not touched, and what the relationship, its context and an address
+   * it gave come to is worked out by the next read. No agent has a way here.
+   */
+  const withdrawConnection = Effect.fn("ContextStore.withdrawConnection")(
+    function* (
+      host: { readonly targetId: string },
+      input: {
+        readonly relationshipId: string;
+        readonly observationId: string;
+        readonly reason: string;
+      },
+    ) {
+      const reason = input.reason.trim();
+      if (reason === "")
+        return yield* refuse(
+          "withdrawing a connection needs a reason, which its history keeps",
+        );
+      const at = yield* Clock.currentTimeMillis;
+      const changed = yield* inTx(sql<{ observation_id: string }>`
+          UPDATE relationship_evidence
+             SET withdrawn_at = ${at}, withdrawn_reason = ${reason}
+           WHERE relationship_id = ${input.relationshipId}
+             AND observation_id = ${input.observationId}
+             AND withdrawn_at IS NULL
+             AND EXISTS (SELECT 1 FROM context_relationships r
+                          WHERE r.id = relationship_id
+                            AND r.target_id = ${host.targetId})
+          RETURNING observation_id`);
+      if (changed.length === 0)
+        return yield* refuse(
+          `observation ${input.observationId} has no part in ${input.relationshipId} on this target that still stands, so nothing was withdrawn`,
+        );
+    },
+  );
+
   return {
     /** Checks one connection; inside the caller's transaction. */
     checkConnection,
     /** Writes one connection of one observation; inside the caller's transaction. */
     writeConnection,
+    withdrawConnection,
     targetContexts,
   };
 });

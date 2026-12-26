@@ -33,6 +33,11 @@ import {
   INCONCLUSIVE_REASON_PARAMETER,
   InconclusiveReason,
 } from "./inconclusiveReason";
+import {
+  OBSERVATION_CONNECTIONS_DESCRIPTION,
+  ObservationConnectionInput,
+  RecordedConnection,
+} from "./executionContext";
 import { nullableWord, optionalNone, optionalNoneWord } from "./none";
 import {
   ASSET_MEMBERS_DESCRIPTION,
@@ -517,6 +522,7 @@ Every record_observation that lists assets names a node: the place on the surfac
 - One property per observation. Two properties of one request (say, an open redirect and a missing security header) are two observations, each on its own node.
 - A claim that contrasts members ("X does it, Y doesn't") is two observations, one per side, each on its own lowest node. Not one observation on the parent that holds both.
 - Only a node on the path of a URL you list is accepted: the host, a namespace on the way down, the operation, or a member the entry names. A refusal lists the nodes the call takes.
+- What the request reached behind that node takes no node. It goes in connections of the same call: a file_server when a file of the host came back, an internal_service when another service answered.
 
 ## Spelling a node
 
@@ -660,6 +666,14 @@ const recordObservationInputFields = {
    */
   node: optionalNone(Schema.String, {
     description: OBSERVATION_NODE_DESCRIPTION,
+  }),
+  /**
+   * What the observation reached through its assets, or did not (execution contexts): each
+   * the evidence of one relationship, stored as `relationship_evidence` rows. Absent, null
+   * and empty all mean none.
+   */
+  connections: optionalNone(Schema.Array(ObservationConnectionInput), {
+    description: OBSERVATION_CONNECTIONS_DESCRIPTION,
   }),
 };
 
@@ -897,6 +911,17 @@ export const RecordObservationResult = Schema.Struct({
    */
   placed: Schema.optionalKey(Schema.String),
   /**
+   * What each connection was recorded on, in the order sent (execution contexts): the ids to
+   * name next time. Absent on a call that sent none.
+   */
+  connections: Schema.optionalKey(Schema.Array(RecordedConnection)),
+  /**
+   * Of a positive's connections, those that no longer fitted when its check ended: each a
+   * line saying which, and why. The observation is recorded without them. Absent when there
+   * is none; before a check such a connection refuses the call.
+   */
+  connectionsLeftOut: Schema.optionalKey(Schema.Array(Schema.String)),
+  /**
    * Of a positive's untested dimensions, those whose `about` named no node (round
    * graphids): each a line saying which, and why. The question is recorded without a node.
    * Absent when there is none; for any other outcome such an `about` refuses the call.
@@ -941,6 +966,7 @@ export const RecordObservationResultWire = Schema.Struct({
 }).pipe(
   Schema.encodeKeys({
     observationId: "observation_id",
+    connectionsLeftOut: "connections_left_out",
     unplacedQuestions: "unplaced_questions",
   }),
 );

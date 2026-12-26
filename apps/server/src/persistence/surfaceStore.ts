@@ -422,9 +422,20 @@ const pathAsKept = (
   return { path: `${method}${hostKey}${keys.join("")}${after}` };
 };
 
-/** A path as it is matched: trimmed, runs of whitespace as one space. */
-const normalisedPath = (path: string): string =>
-  path.trim().replace(/\s+/gu, " ");
+/**
+ * A path as it is matched: trimmed, runs of whitespace as one space, and a host written as a
+ * URL (`GET https://shop.test/cart`) as the tree spells it, `GET shop.test:443/cart`. An
+ * agent that copies the URL it has just sent names the same node.
+ */
+export const normalisedPath = (path: string): string =>
+  path
+    .trim()
+    .replace(/\s+/gu, " ")
+    .replace(
+      /^([A-Z]+ )?(https?):\/\/([^/ ]+)/u,
+      (_, method: string | undefined, scheme: string, host: string) =>
+        `${method ?? ""}${host.toLowerCase()}${/:\d+$/u.test(host) ? "" : scheme === "https" ? ":443" : ":80"}`,
+    );
 
 export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
   readonly appendEvent: AppendEvent;
@@ -2103,22 +2114,15 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
   });
 
   /**
-   * Places one observation on the node a path names (round ptree), in the caller's
-   * transaction: the observation's own placement, written or replaced. Only a node on the
-   * way to what its asset links are recorded on is taken — the host, a namespace on the way
-   * down, the operation, a member an entry named — read from its stored rows, so it holds
-   * for `record_observation` after its links are written and for `move_observation` alike.
-   * Otherwise `refused`, with the paths it takes. Nothing about the observation but its
-   * placement changes; a node the old placement alone held goes if nothing else does.
+   * Every node one stored observation speaks from: those on the way to what its asset links
+   * are recorded on, host first, each with the asset it came through. Read from its rows, so
+   * after its links are written.
    */
-  const placeObservation = Effect.fnUntraced(function* (input: {
-    readonly targetId: string;
-    readonly observationId: string;
-    readonly path: string;
-    readonly at: number;
-  }) {
-    const tree = yield* loadTree(input.targetId);
-    const rows = yield* inTx(selectObservationLinkRows(input.observationId));
+  const acceptedNodes = Effect.fnUntraced(function* (
+    tree: LoadedTree,
+    observationId: string,
+  ) {
+    const rows = yield* inTx(selectObservationLinkRows(observationId));
     const accepted: {
       readonly path: string;
       readonly nodeId: string;
@@ -2136,18 +2140,86 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
             nodeId: node.id,
             assetId: row.asset_id,
           });
+    return accepted;
+  });
+
+  /**
+   * The node of {@link acceptedNodes} a path names, in any spelling every read takes
+   * (`nodeAt`): an asset's raw path, a path from before a merge, a `{name}` of the one
+   * template there. Undefined when it names none of them.
+   */
+  const acceptedNode = Effect.fnUntraced(function* (
+    tree: LoadedTree,
+    observationId: string,
+    path: string,
+  ) {
+    const accepted = yield* acceptedNodes(tree, observationId);
+    const named = yield* Effect.option(nodeAt(tree, path));
+    return {
+      accepted,
+      hit: Option.isNone(named)
+        ? undefined
+        : accepted.find((each) => each.nodeId === named.value.id),
+    };
+  });
+
+  /**
+   * The way in of a connection of a stored observation (execution contexts): the node its
+   * `via` names and the asset it came through, by the rule {@link placeObservation} follows.
+   */
+  const observationWayIn = Effect.fnUntraced(function* (input: {
+    readonly targetId: string;
+    readonly observationId: string;
+    readonly path: string;
+  }) {
+    const tree = yield* loadTree(input.targetId);
+    return (yield* acceptedNode(tree, input.observationId, input.path)).hit;
+  });
+
+  /**
+   * A node path before anything on it need be recorded: the node it names now, or null, and
+   * its host's node, or null for a host nothing has recorded yet.
+   */
+  const recordedNode = Effect.fnUntraced(function* (
+    targetId: string,
+    path: string,
+    hostKey: string,
+  ) {
+    const tree = yield* loadTree(targetId);
+    const named = yield* Effect.option(nodeAt(tree, path));
+    return {
+      nodeId: Option.isNone(named) ? null : named.value.id,
+      hostNodeId: tree.hosts.find((host) => host.key === hostKey)?.id ?? null,
+    };
+  });
+
+  /**
+   * Places one observation on the node a path names (round ptree), in the caller's
+   * transaction: the observation's own placement, written or replaced. Only a node on the
+   * way to what its asset links are recorded on is taken — the host, a namespace on the way
+   * down, the operation, a member an entry named — read from its stored rows, so it holds
+   * for `record_observation` after its links are written and for `move_observation` alike.
+   * Otherwise `refused`, with the paths it takes. Nothing about the observation but its
+   * placement changes; a node the old placement alone held goes if nothing else does.
+   */
+  const placeObservation = Effect.fnUntraced(function* (input: {
+    readonly targetId: string;
+    readonly observationId: string;
+    readonly path: string;
+    readonly at: number;
+  }) {
+    const tree = yield* loadTree(input.targetId);
+    const wanted = normalisedPath(input.path);
+    const { accepted, hit } = yield* acceptedNode(
+      tree,
+      input.observationId,
+      wanted,
+    );
     const ordered = [...accepted].sort(
       (a, b) =>
         tree.chainOf(a.nodeId).length - tree.chainOf(b.nodeId).length ||
         a.path.localeCompare(b.path),
     );
-    const wanted = normalisedPath(input.path);
-    // Any spelling every read takes (`nodeAt`): an asset's raw path, a path from before a
-    // merge, a `{name}` of the one template there.
-    const named = yield* Effect.option(nodeAt(tree, wanted));
-    const hit = Option.isNone(named)
-      ? undefined
-      : accepted.find((each) => each.nodeId === named.value.id);
     if (hit === undefined) {
       const refusal: {
         readonly refused: string;
@@ -2407,6 +2479,16 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     const tree = yield* loadTree(targetId);
     return yield* viewsOf(targetId, tree);
   });
+
+  /** Every node of a target by its path, without the counts a view carries. */
+  const surfaceNodePaths = Effect.fn("SurfaceStore.surfaceNodePaths")(
+    function* (targetId: string) {
+      const tree = yield* loadTree(targetId);
+      return new Map(
+        [...tree.nodes.keys()].map((nodeId) => [nodeId, tree.pathOf(nodeId)]),
+      );
+    },
+  );
 
   /**
    * The node each asset of a target hangs on, by asset id (round estate): what lets the
@@ -3690,10 +3772,15 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     keptPath,
     /** Places one observation on a node; inside the caller's transaction. */
     placeObservation,
+    /** The way in of one stored observation's connection; inside the caller's transaction. */
+    observationWayIn,
+    /** What a path names before a write, for a connection's check. */
+    recordedNode,
     /** What one observation's placement covers; inside the caller's transaction. */
     placementReceipt,
     observationPlacement,
     surfaceTree,
+    surfaceNodePaths,
     assetNodes,
     resolveSurfacePath,
     surfaceLinksForGoal,
