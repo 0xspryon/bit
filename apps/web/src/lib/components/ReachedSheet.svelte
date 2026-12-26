@@ -491,9 +491,19 @@
   }
   .title-row {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 8px;
     min-width: 0;
+  }
+  /* A long name wraps: what stands beside it stays on its first line. */
+  .title-row > :global(svg) {
+    margin-top: 5px;
+  }
+  .title-row > .scope {
+    margin-top: 2px;
+  }
+  .title-row > :global(button) {
+    margin-top: -2px;
   }
   h2 {
     min-width: 0;

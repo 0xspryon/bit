@@ -111,9 +111,9 @@
 
   /** How tall each kind of row is; the window counts on it. A node's is always this. */
   const ROW = 32;
-  const TALL = { heading: 32, reached: 52 };
+  const TALL = { heading: 32, reached: 52, bare: 34 };
   /** In a narrow table, where kind, address and impact leave the row for the sheet. */
-  const TALL_NARROW = { heading: 44, reached: 64 };
+  const TALL_NARROW = { heading: 44, reached: 64, bare: 44 };
   /** The widest table that is narrow: a tablet's, or a laptop's beside the rail. */
   const NARROW = 860;
   /** Rows drawn beyond each edge of the view. */
@@ -167,10 +167,15 @@
   let narrow = $derived(tableWidth > 0 && tableWidth <= NARROW);
 
   let rows = $derived(graph.rows);
-  const heightOf = (row: Row): number =>
-    row.kind === "heading" || row.kind === "reached"
-      ? (narrow ? TALL_NARROW : TALL)[row.kind]
-      : ROW;
+  const heightOf = (row: Row): number => {
+    if (row.kind !== "heading" && row.kind !== "reached") return ROW;
+    // Behind a service there is no way in to name: that row is one line.
+    const kind =
+      row.kind === "reached" && rowWaysIn(row.thing).named.length === 0
+        ? "bare"
+        : row.kind;
+    return (narrow ? TALL_NARROW : TALL)[kind];
+  };
   /** Where each row starts, and after the last one the end of them all. */
   let tops = $derived.by(() => {
     const starts = [0];
@@ -1031,7 +1036,8 @@
         </button>
       {/each}
     </div>
-    {#if filtering && graph.readState === "ready" && !graph.countsPending && !scopeUnknown}
+    <!-- The chip alone says its own count. -->
+    {#if filtering && graph.readState === "ready" && !graph.countsPending && !scopeUnknown && !(onlyReached && tokens.length === 1)}
       <span class="summary" role="status"
         >{found} · {tokens.length}
         {tokens.length === 1 ? "filter" : "filters"}</span
@@ -1683,7 +1689,7 @@
     flex: none;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px 12px;
+    gap: 8px;
     padding: 10px 20px 12px;
   }
   .chips {
@@ -1752,7 +1758,7 @@
   /* A hairline between the groups of chips, where they share a line. */
   .scope-chips,
   .reached-chip {
-    padding-left: 12px;
+    padding-left: 10px;
     border-left: 1px solid var(--border-muted);
   }
   .summary {
@@ -1998,11 +2004,12 @@
     min-width: 0;
     overflow: hidden;
     color: var(--text-base);
-    font: 400 12px/17px var(--font-mono);
+    padding-bottom: 2px;
+    font: 400 12px/16px var(--font-mono);
     text-decoration: underline;
     text-decoration-color: var(--border-strong);
     text-overflow: ellipsis;
-    text-underline-offset: 3px;
+    text-underline-offset: 2px;
   }
   .via a:hover {
     text-decoration-color: currentColor;

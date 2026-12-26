@@ -300,7 +300,14 @@ describe("the chip and the filter (R5, R14)", () => {
       "ctx_images",
     ]);
     expect(rowOf("n_lab").className).toContain("context");
-    expect(text(".summary")).toBe("7 reached through hosts · 1 filter");
+    expect(document.querySelector(".summary")).toBeNull();
+    const field = document.querySelector<HTMLInputElement>(
+      'input[aria-label="Filter nodes"]',
+    )!;
+    field.value = "has:reached host:shop";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(text(".summary")).toBe("3 reached through hosts · 2 filters");
     click(button("Untouched"));
     await settle();
     expect(document.querySelector(".row")).toBeNull();
