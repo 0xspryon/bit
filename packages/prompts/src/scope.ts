@@ -330,6 +330,9 @@ behind it, or its host's own files (an SSRF, a path traversal, a proxy).`,
 /** What holds under every option, how a worker reports, and how one may be allowed more. */
 const LIMITS: Readonly<Record<ScopeAudience, readonly string[]>> = {
   worker: [
+    // Seen live: a worker opened an excluded service because its intent, planned while
+    // reading was still allowed, asked for just that, and no constraint said otherwise.
+    "The operator decides this, and it goes before your intent, which may have been planned when more was allowed. Leave out what your intent asks beyond it. No constraint has to say so too.",
     "Report what the bug reached with that bug, in the connections of record_observation.",
     "Never, under any option: change data there, scan ports or addresses, use credentials found there, or go on in a service that seems to belong to someone else, such as a cloud or SaaS provider.",
     "Never send a request straight to its address, only through the asset: to you, 127.0.0.1 and localhost are the operator's own machine, not the target's.",

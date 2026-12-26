@@ -20,6 +20,9 @@ behind it, or its host's own files (an SSRF, a path traversal, a proxy).
   intent can't be settled without it, end it and say that the operator excluded it.
   - ctx_queue "job queue" 10.0.0.9:6379
   - ctx_mail "mail relay" 10.0.0.8:25
+- The operator decides this, and it goes before your intent, which may have been planned
+  when more was allowed. Leave out what your intent asks beyond it. No constraint has to
+  say so too.
 - Report what the bug reached with that bug, in the connections of record_observation.
 - Never, under any option: change data there, scan ports or addresses, use credentials
   found there, or go on in a service that seems to belong to someone else, such as a cloud
