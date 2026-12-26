@@ -9,10 +9,11 @@ tests, on every host of this target: each service behind it, and its host's own 
   there, straight or through the asset: no request that makes the asset call it, open it
   or pass something on to it, not even to prove or repeat that the bug reaches it. Test
   the asset itself only in ways that do not reach it. When your intent can't be settled
-  without it, end it and say that the operator excluded it.
+  without it, end it as Inconclusive with the reason other, and say that the operator
+  excluded it.
 - The operator decides this, and it goes before your intent and the goal, which may have
-  been written when more was allowed. Leave out what they ask beyond it. No constraint has
-  to say so too.
+  been written when more was allowed. Leave out what they ask beyond it. It is not one of
+  the constraints: name none for it and propose none.
 - What a bug had reached before it was excluded is still reported with that bug, in the
   connections of record_observation.
 - Never send a request straight to its address either: to you, 127.0.0.1 and localhost are

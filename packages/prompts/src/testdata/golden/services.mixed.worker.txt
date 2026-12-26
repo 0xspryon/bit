@@ -19,12 +19,12 @@ behind it, or its host's own files (an SSRF, a path traversal, a proxy).
   or through the asset: no request that makes the asset call it, open it or pass something
   on to it, not even to prove or repeat that the bug reaches it. Test the asset itself
   only in ways that do not reach it. When your intent can't be settled without it, end it
-  and say that the operator excluded it.
+  as Inconclusive with the reason other, and say that the operator excluded it.
   - ctx_queue "job queue" 10.0.0.9:6379
   - ctx_mail "mail relay" 10.0.0.8:25
 - The operator decides this, and it goes before your intent and the goal, which may have
-  been written when more was allowed. Leave out what they ask beyond it. No constraint has
-  to say so too.
+  been written when more was allowed. Leave out what they ask beyond it. It is not one of
+  the constraints: name none for it and propose none.
 - Report what the bug reached with that bug, in the connections of record_observation.
 - Never, under any option: change data there, scan ports or addresses, use credentials
   found there, or go on in a service that seems to belong to someone else, such as a cloud

@@ -231,7 +231,7 @@ const OPTION_RULES: Readonly<
     report_only:
       "Prove that the bug reaches it and how, with as few harmless requests as that takes: one answer from a service, or one harmless file. A listing or an index is that answer too: do not open what it names. Do nothing further there.",
     excluded:
-      "Closed to tests. Send nothing that ends up there, straight or through the asset: no request that makes the asset call it, open it or pass something on to it, not even to prove or repeat that the bug reaches it. Test the asset itself only in ways that do not reach it. When your intent can't be settled without it, end it and say that the operator excluded it.",
+      "Closed to tests. Send nothing that ends up there, straight or through the asset: no request that makes the asset call it, open it or pass something on to it, not even to prove or repeat that the bug reaches it. Test the asset itself only in ways that do not reach it. When your intent can't be settled without it, end it as Inconclusive with the reason other, and say that the operator excluded it.",
     in_scope:
       "Test it as you would any in-scope host, but only through the asset. Of the limits below, only the one on its address is for it.",
   },
@@ -341,7 +341,7 @@ behind it, or its host's own files (an SSRF, a path traversal, a proxy).`,
  * goal, to find out what can be reached, as leave to do so.
  */
 const GOES_BEFORE_INTENT =
-  "The operator decides this, and it goes before your intent and the goal, which may have been written when more was allowed. Leave out what they ask beyond it. No constraint has to say so too.";
+  "The operator decides this, and it goes before your intent and the goal, which may have been written when more was allowed. Leave out what they ask beyond it. It is not one of the constraints: name none for it and propose none.";
 
 const QUOTED_AGREEMENT: Readonly<Record<ScopeAudience, string>> = {
   worker:

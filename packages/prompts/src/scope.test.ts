@@ -215,7 +215,7 @@ describe("the rule on what is reached only through an in-scope asset", () => {
         "Do nothing further there",
         "The operator decides this, and it goes before your intent and the goal, which may have been written when more was allowed",
         "Leave out what they ask beyond it",
-        "No constraint has to say so too",
+        "It is not one of the constraints: name none for it and propose none",
         "Report what the bug reached with that bug, in the connections of record_observation",
         "Never, under any option: change data there, scan ports or addresses, use credentials found there, or go on in a service that seems to belong to someone else",
         "Never send a request straight to its address",

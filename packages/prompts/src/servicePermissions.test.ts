@@ -142,7 +142,7 @@ describe("the scope block for each option", () => {
   test("a worker reads that it goes before its intent and the goal, under every option", () => {
     for (const option of OPTIONS)
       expect(flat(reachedThroughRules("worker", services(option)))).toContain(
-        "it goes before your intent and the goal, which may have been written when more was allowed. Leave out what they ask beyond it. No constraint has to say so too.",
+        "it goes before your intent and the goal, which may have been written when more was allowed. Leave out what they ask beyond it. It is not one of the constraints: name none for it and propose none.",
       );
   });
 
