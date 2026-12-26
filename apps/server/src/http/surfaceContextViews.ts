@@ -48,7 +48,11 @@ const originView =
       ? { path: paths.get(origin.nodeId) ?? origin.nodeId }
       : { contextId: origin.contextId };
 
-/** One way in's evidence as its observations, newest first, each once. */
+/**
+ * One way in's evidence as its observations, newest first, each once. A merge can put a part
+ * the operator took back beside one that stands, on one way in: the observation is withdrawn
+ * only when all of it is, and what still stands says what it showed.
+ */
 const wayInObservations = (
   evidence: readonly RelationshipEvidence[],
   known: ReadonlyMap<string, ConnectionObservation>,
@@ -59,6 +63,8 @@ const wayInObservations = (
       const own = evidence.filter((each) => each.observationId === id);
       const [first] = own;
       if (observation === undefined || first === undefined) return [];
+      const kept = own.filter((each) => each.withdrawnAt === null);
+      const speaking = kept.length === 0 ? own : kept;
       return [
         {
           observationId: id,
@@ -69,14 +75,14 @@ const wayInObservations = (
           recordedAt: observation.recordedAt,
           shows:
             STRONGEST.find((shows) =>
-              own.some((each) => each.shows === shows),
+              speaking.some((each) => each.shows === shows),
             ) ?? first.shows,
           waiting: first.waiting,
           dismissed: first.counted
             ? null
             : (observation.dismissed ?? { decidedBy: null, reason: null }),
           withdrawn:
-            first.withdrawnAt === null
+            kept.length > 0 || first.withdrawnAt === null
               ? null
               : { at: first.withdrawnAt, reason: first.withdrawnReason ?? "" },
         },

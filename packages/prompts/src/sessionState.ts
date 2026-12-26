@@ -106,7 +106,7 @@ const kindAsks = (intent: IntentKindBrief): readonly string[] => {
         ? []
         : [
             "",
-            "What the observations behind this claim reached through an in-scope endpoint, as bit holds it now:",
+            "What the observations behind this claim reached through an in-scope endpoint, as they alone show it now:",
             ...intent.reached.map((line) => `- ${line}`),
             FINDING_REACHED_GUIDANCE,
           ]),

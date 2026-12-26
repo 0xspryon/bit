@@ -257,6 +257,99 @@ describe("what was reached through a host", () => {
     });
   });
 
+  test("a goal that reads another takes its evidence too, and no longer once the link is gone", async () => {
+    const read = await withStore((store) =>
+      Effect.gen(function* () {
+        yield* record(store, "theirs", [room()], TWO);
+        const seenBy = surfaceContexts(store, TARGET, "goal-1");
+        yield* store.linkGoalRead(TARGET, "goal-1", "goal-2");
+        const linked = yield* seenBy;
+        yield* store.unlinkGoalRead(TARGET, "goal-1", "goal-2");
+        return { linked, unlinked: yield* seenBy };
+      }),
+    );
+    expect(read.linked.contexts[0]).toMatchObject({
+      status: "observed",
+      waysIn: [
+        {
+          status: "observed",
+          observations: [{ claim: "theirs", goalTitle: "Title of goal-2" }],
+        },
+      ],
+    });
+    expect(read.unlinked.contexts[0]).toMatchObject({ status: null });
+  });
+
+  test.each([
+    { first: "impact", second: "reached", take: 0, impact: "unknown" },
+    { first: "impact", second: "reached", take: 1, impact: "demonstrated" },
+  ] as const)(
+    "an observation with $first on one endpoint and $second on another, part $take withdrawn, the two merged: it still stands, for what is left",
+    async ({ first, second, take, impact }) => {
+      const nodes = ["north", "south"].map((at) => `GET lab.test:80/s/${at}/p`);
+      const read = await withStore((store) =>
+        Effect.gen(function* () {
+          const { observationId } = yield* store.recordObservation(ONE, {
+            ...inputOf(
+              [first, second].map((shows, at) =>
+                room({ via: nodes[at] ?? "", context: "new", shows }),
+              ),
+              "both",
+            ),
+            assets: nodes.map((node) => ({
+              url: `http://${node.slice(4)}`,
+              method: "GET",
+              relation: "tested" as const,
+            })),
+          });
+          const before = yield* surfaceContexts(store, TARGET, "goal-1");
+          const withdraw = (relationshipId: string, reason: string) =>
+            store.withdrawConnection(HOST, {
+              relationshipId,
+              observationId,
+              reason,
+            });
+          yield* withdraw(
+            before.contexts[0]?.waysIn.find(
+              (way) => "path" in way.from && way.from.path === nodes[take],
+            )?.relationshipId ?? "",
+            "Not this one.",
+          );
+          yield* store.mergeSurfaceNodes(TARGET, {
+            paths: ["lab.test:80/s/north", "lab.test:80/s/south"],
+            name: "shop",
+          });
+          const merged = yield* surfaceContexts(store, TARGET, "goal-1");
+          yield* withdraw(
+            merged.contexts[0]?.waysIn[0]?.relationshipId ?? "",
+            "Nor the other.",
+          );
+          return {
+            merged,
+            after: yield* surfaceContexts(store, TARGET, "goal-1"),
+          };
+        }),
+      );
+      expect(read.merged.contexts[0]).toMatchObject({
+        status: "observed",
+        impact,
+        waysIn: [
+          {
+            status: "observed",
+            observations: [
+              { shows: take === 0 ? second : first, withdrawn: null },
+            ],
+          },
+        ],
+      });
+      expect(read.merged.contexts[0]?.waysIn).toHaveLength(1);
+      // Only with all of it taken back is it withdrawn.
+      const [after] = read.after.contexts[0]?.waysIn ?? [];
+      expect(after?.status).toBe("unproven");
+      expect(after?.observations[0]?.withdrawn).not.toBeNull();
+    },
+  );
+
   test("a withdrawn observation stays listed with its reason and stops counting; a dismissed one says who and why; a waiting positive says so and counts", async () => {
     const read = await withStore((store) =>
       Effect.gen(function* () {

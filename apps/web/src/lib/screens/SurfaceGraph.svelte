@@ -291,9 +291,11 @@
   /** A reason typed in the sheet and not sent. */
   let writing = $state(false);
   /** The address names something reached through a host that this target does not hold. */
+  /** Never while the page is being read again, as on every arrival: it may bring it. */
   let reachedUnknown = $derived(
     graph.selectedReached !== "" &&
       graph.reached !== undefined &&
+      !graph.refreshing &&
       graph.selectedThing === undefined,
   );
   let onlyReached = $derived(reachedOn(graph.query));

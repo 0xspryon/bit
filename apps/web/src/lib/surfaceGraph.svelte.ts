@@ -151,6 +151,8 @@ export class SurfaceGraphState {
   #reachedLanded = 0;
   /** It moved during the first read, which may have been answered before the change. */
   #reachedMovedMeanwhile = false;
+  /** The open one of what was reached, while no read holds it: its rows open when one does. */
+  #awaited = "";
   /** The open one's id, or "". A node or one of these is open, never both. */
   selectedReached = $state("");
   /** The node ids whose children are drawn, and the headings that are not as they start. */
@@ -313,6 +315,7 @@ export class SurfaceGraphState {
     this.reached = undefined;
     this.reachedFailure = undefined;
     this.#reachedMovedMeanwhile = false;
+    this.#awaited = "";
     this.expanded = new Set();
     this.readState = "idle";
     this.failure = undefined;
@@ -505,7 +508,10 @@ export class SurfaceGraphState {
     )
       return;
     this.#reachedLanded = asked;
-    if (call._tag === "Ok") this.reached = call.value;
+    if (call._tag === "Ok") {
+      this.reached = call.value;
+      this.#openAwaited();
+    }
     this.reachedFailure = this.#failureOf(
       call,
       `GET /targets/${targetId}/surface/contexts`,
@@ -530,8 +536,10 @@ export class SurfaceGraphState {
         "path" in from ? [from.path] : [],
       ),
     );
-    if (paths.some((path) => !this.graph.byPath.has(path)))
+    if (paths.some((path) => !this.graph.byPath.has(path))) {
       await this.assetsMoved();
+      this.#openAwaited();
+    }
   }
 
   /**
@@ -900,9 +908,13 @@ export class SurfaceGraphState {
     this.expanded = next;
   }
 
-  /** Opens the host, and every heading on the way to one of what was reached through it. */
+  /**
+   * Opens the host, and every heading on the way to one of what was reached through it. One
+   * that is not held yet, recorded since the last read, is opened once it is.
+   */
   #openToReached(id: string): void {
     const thing = this.reachedGraph.byId.get(id);
+    this.#awaited = thing === undefined ? id : "";
     if (thing === undefined) return;
     const next = new Set(this.expanded);
     next.add(thing.hostId);
@@ -914,6 +926,11 @@ export class SurfaceGraphState {
     )
       next.add(headingIdOf(front));
     this.expanded = next;
+  }
+
+  #openAwaited(): void {
+    if (this.#awaited !== "" && this.#awaited === this.selectedReached)
+      this.#openToReached(this.#awaited);
   }
 
   /** Opens one of what was reached in its own sheet, in place of whatever is open. */

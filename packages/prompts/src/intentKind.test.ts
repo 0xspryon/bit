@@ -112,7 +112,7 @@ describe("the worker's brief by intent kind", () => {
       [
         "- int_a",
         "",
-        "What the observations behind this claim reached through an in-scope endpoint, as bit holds it now:",
+        "What the observations behind this claim reached through an in-scope endpoint, as they alone show it now:",
         `- ${line}`,
         "The finding stays on the in-scope endpoint: name that as where the bug is, and what was reached through it as the finding's impact, only as far as it was shown. What lies behind the endpoint is not a finding of its own.",
         "",

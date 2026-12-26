@@ -37,8 +37,6 @@ export interface ReadContext {
   /** The host its way in starts at, as the tree prints it, also at the end of a chain. */
   readonly host: string;
   readonly line: string;
-  /** The reader's observations that point to it or reached it, and still count. */
-  readonly observationIds: readonly string[];
 }
 
 /** An agent's words on one line, with bit's own tag made inert. */
@@ -92,6 +90,10 @@ const observationsOf = (
     .map(([id, marks]) => `${id} (${marks.join(", ")})`);
 };
 
+/** Whether evidence that still counts points to a context or reached it. */
+const pointsThere = (evidence: readonly RelationshipEvidence[]): boolean =>
+  evidence.some((each) => isStanding(each) && each.shows !== "not_reached");
+
 /**
  * A target's contexts as one goal reads them, oldest first. Empty where the target has none,
  * with nothing else read.
@@ -100,6 +102,8 @@ export const readContexts = Effect.fnUntraced(function* (
   store: ObservationStore["Service"],
   targetId: string,
   goalId: string,
+  /** Only what these observations say, and only the contexts they speak of. */
+  only?: ReadonlySet<string>,
 ) {
   const all = yield* store.targetContexts(targetId);
   if (all.length === 0) return [];
@@ -122,14 +126,19 @@ export const readContexts = Effect.fnUntraced(function* (
       ? origin.contextId
       : `${through.contextId} (${prose(through.name, NAME_MAX)})`;
   };
-  return all.map((context): ReadContext => {
-    const waysIn = context.waysIn.map((way) => ({
-      from: way.from,
-      evidence: way.evidence.filter(
-        (each) => each.goalId !== null && goals.has(each.goalId),
-      ),
-    }));
+  const mayRead = (each: RelationshipEvidence): boolean =>
+    each.goalId !== null &&
+    goals.has(each.goalId) &&
+    (only === undefined || only.has(each.observationId));
+  return all.flatMap((context): ReadContext[] => {
+    const waysIn = context.waysIn
+      .map((way) => ({
+        from: way.from,
+        evidence: way.evidence.filter(mayRead),
+      }))
+      .filter((way) => only === undefined || way.evidence.length > 0);
     const evidence = waysIn.flatMap((way) => way.evidence);
+    if (only !== undefined && !pointsThere(evidence)) return [];
     const state = contextStateOf({ waysIn });
     // A way in only another goal's observations speak of is named without a status.
     const ways = waysIn.map((way, index) => {
@@ -153,22 +162,21 @@ export const readContexts = Effect.fnUntraced(function* (
     const shown = few(
       observationsOf(standing.length === 0 ? evidence : standing),
     );
-    return {
-      contextId: context.contextId,
-      host: hostOf(context.vantage),
-      observationIds: standing
-        .filter((each) => each.shows !== "not_reached")
-        .map((each) => each.observationId),
-      line: [
-        identityOf(context),
-        ...(evidence.length === 0
-          ? ["recorded by another goal"]
-          : [state.status, `impact ${state.impact}`]),
-        `through ${few(ways) ?? "nothing recorded"}`,
-        ...(reached === undefined ? [] : [`there: ${reached}`]),
-        ...(shown === undefined ? [] : [shown]),
-      ].join(" · "),
-    };
+    return [
+      {
+        contextId: context.contextId,
+        host: hostOf(context.vantage),
+        line: [
+          identityOf(context),
+          ...(evidence.length === 0
+            ? ["recorded by another goal"]
+            : [state.status, `impact ${state.impact}`]),
+          `through ${few(ways) ?? "nothing recorded"}`,
+          ...(reached === undefined ? [] : [`there: ${reached}`]),
+          ...(shown === undefined ? [] : [shown]),
+        ].join(" · "),
+      },
+    ];
   });
 });
 
@@ -190,7 +198,9 @@ export const contextLines = (
 /**
  * What a finding intent's claim rests on reached (round contexts3), for the worker that
  * writes its report: the contexts that the observations of the intents it builds on, and of
- * its own attempts, are connected to. A way in that did not get there connects nothing.
+ * its own attempts, are connected to, **as those observations alone show them**. What another
+ * intent showed there is not this claim's, and a report must not take it for its own. A way
+ * in that did not get there connects nothing.
  */
 export const findingContextLines = Effect.fnUntraced(function* (
   store: ObservationStore["Service"],
@@ -198,16 +208,14 @@ export const findingContextLines = Effect.fnUntraced(function* (
   goalId: string,
   intentIds: readonly string[],
 ) {
-  const contexts = yield* readContexts(store, targetId, goalId);
-  if (contexts.length === 0) return [];
   const own = new Set(
     (yield* Effect.forEach(intentIds, (id) => store.observationsForIntent(id)))
       .flat()
       .map((each) => each.observationId),
   );
-  return contextLines(
-    contexts.filter((each) => each.observationIds.some((id) => own.has(id))),
-  );
+  return own.size === 0
+    ? []
+    : contextLines(yield* readContexts(store, targetId, goalId, own));
 });
 
 /**

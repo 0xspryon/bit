@@ -187,20 +187,17 @@ describe("a context's line", () => {
       {
         contextId: one ?? "",
         host: "lab.test:80",
-        observationIds: [read.first.id],
         line: `${one ?? ""} · internal_service "print room" · 127.0.0.1:4310 · observed · impact demonstrated · through ${PREVIEWS} · there: GET /tags/{id} · ${read.first.id} (impact)`,
       },
       {
         contextId: two ?? "",
         host: "files.test:80",
-        observationIds: [read.first.id],
         line: `${two ?? ""} · file_server "app files" · observed · impact demonstrated · through ${FILES} · there: /etc/hostname · ${read.first.id} (impact)`,
       },
       // The end of a chain is listed under the host the chain starts at.
       {
         contextId: read.chained.contexts[0] ?? "",
         host: "lab.test:80",
-        observationIds: [read.chained.id],
         line: `${read.chained.contexts[0] ?? ""} · internal_service "label store" · address unknown · suspected · impact unknown · through ${one ?? ""} (print room) · ${read.chained.id} (suggests it)`,
       },
     ]);

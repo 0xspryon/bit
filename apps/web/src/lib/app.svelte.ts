@@ -8341,7 +8341,8 @@ export class App {
    * positive's triage moved (round obev), or the operator took one's part in a connection
    * back: the rail's count on any screen, the Observations page — its list and its open
    * record — when it is open, and what was reached through hosts on an open Surface graph:
-   * a connection arrives with its observation and changes with its triage. The same live path
+   * a connection arrives with its observation and changes with its triage, and a goal that
+   * starts or stops reading another sees more or less of them. The same live path
    * as {@link #refreshFindingsFor}: the record frame, debounced by {@link OBSERVATIONS_REFRESH_MS},
    * once the history has arrived.
    */
@@ -8351,6 +8352,7 @@ export class App {
       frame.origin !== "record" ||
       (frame.kind !== "observation.recorded" &&
         !frame.kind.startsWith("triage.") &&
+        !frame.kind.startsWith("goal.reads.") &&
         !withdrawalFrame(frame))
     )
       return;
@@ -8401,7 +8403,11 @@ export class App {
       if (this.navItem !== "surface" || this.surfaceGraph.targetId !== open)
         return;
       if (treeMoved) void this.surfaceGraph.treeMoved();
-      else void this.surfaceGraph.assetsMoved();
+      // An asset can also move a way in: one declared a gRPC method stands elsewhere now.
+      else
+        void this.surfaceGraph
+          .assetsMoved()
+          .then(() => this.surfaceGraph.reachedMoved());
     });
   }
 

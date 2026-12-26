@@ -13,7 +13,11 @@ import {
   type SurfaceContextView,
 } from "@bit/contracts";
 
-import { App, OBSERVATIONS_REFRESH_MS } from "../../src/lib/app.svelte";
+import {
+  App,
+  ASSETS_REFRESH_MS,
+  OBSERVATIONS_REFRESH_MS,
+} from "../../src/lib/app.svelte";
 import { applyPlace, parsePath, pathOf, placeOf } from "../../src/lib/place";
 import SurfaceGraph from "../../src/lib/screens/SurfaceGraph.svelte";
 import { FakeCountdown } from "../fakeCountdown";
@@ -166,7 +170,7 @@ const record = (sequence: number, kind: string, headline = "") =>
   });
 const fire = async (clock: FakeCountdown): Promise<void> => {
   for (const each of clock.live.filter(
-    (one) => one.ms === OBSERVATIONS_REFRESH_MS,
+    (one) => one.ms === OBSERVATIONS_REFRESH_MS || one.ms === ASSETS_REFRESH_MS,
   ))
     each.fire();
   await settle();
@@ -526,6 +530,20 @@ describe("Withdraw (R13)", () => {
     ).toBe("A reason.");
   });
 
+  test("no answer: it is not known whether it was withdrawn, the text kept", async () => {
+    await show((fake) => {
+      fake.onWithdrawConnection = () => unreachable();
+    });
+    await openForm();
+    await write("A reason.");
+    click(button("Withdraw", PANEL));
+    await settle();
+    expect(text(`${PANEL} .refusal`)).toBe(
+      "No server answered, so it is not known whether it was withdrawn. Refresh shows it.",
+    );
+    expect(document.querySelector("textarea")?.value).toBe("A reason.");
+  });
+
   test("a written reason survives a live re-read, a press beside the sheet, and Esc closes only the form", async () => {
     const { app, fake, clock } = await show();
     fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
@@ -612,6 +630,34 @@ describe("keyboard and address (correction 10)", () => {
     expect(pathOf(placeOf(app))).toBe("/t/lab/surface?goal=goal_1");
   });
 
+  test("a link to one recorded since the last visit: no notice while the page is read again, then its rows open down to it", async () => {
+    const { app, fake } = await show();
+    app.toSection("observations");
+    await settle();
+    answer(fake, [
+      ...REACHED,
+      NEW,
+      { ...thing("ctx_deep", "store"), behind: { contextId: "ctx_new" } },
+    ]);
+    const land = fake.holdOne("surfaceContexts");
+    await applyPlace(app, parsePath("/t/lab/surface?reached=ctx_deep"));
+    await settle();
+    expect(app.surfaceGraph.reachedGraph.byId.has("ctx_deep")).toBe(false);
+    expect(document.querySelector('[data-part="unknown"]')).toBeNull();
+    land();
+    await settle();
+    await settle();
+    expect(document.querySelector('[data-part="unknown"]')).toBeNull();
+    expect(text(`${PANEL} h2`)).toContain("store");
+    expect(rowIds()).toContain("ctx_deep");
+    // Opened once: a heading the operator closes stays closed when more comes in.
+    click(rowOf("ctx_new+reached"));
+    await settle();
+    await app.surfaceGraph.reachedMoved();
+    await settle();
+    expect(rowIds()).not.toContain("ctx_deep");
+  });
+
   test("a way in opens that endpoint, from the row and from the sheet", async () => {
     const { app } = await show();
     const link = rowOf("ctx_print").querySelector(".via a")!;
@@ -644,6 +690,10 @@ describe("while the page is open", () => {
     ["observation.recorded", ""],
     ["triage.dismissed", ""],
     ["record.other", CONNECTION_WITHDRAWN_HEADLINE],
+    ["goal.reads.linked", ""],
+    ["goal.reads.unlinked", ""],
+    // One declared a gRPC method moves the way in it was.
+    ["asset.recorded", ""],
   ])("%s %s reads them again, once per burst", async (kind, headline) => {
     const { fake, clock } = await live();
     const before = fake.countOf("surfaceContexts");
@@ -710,6 +760,21 @@ describe("while the page is open", () => {
     await settle();
     await settle();
     expect(rowIds()).toContain("ctx_new");
+  });
+
+  test("one recorded while the page's first read is under way is not lost", async () => {
+    const { app, fake } = await open();
+    const land = fake.holdOne("surfaceContexts");
+    const arriving = applyPlace(app, parsePath("/t/lab/surface"));
+    await settle();
+    expect(app.surfaceGraph.readState).toBe("loading");
+    await app.surfaceGraph.reachedMoved();
+    land();
+    await arriving;
+    answer(fake, [...REACHED, NEW]);
+    await settle();
+    await settle();
+    expect(app.surfaceGraph.reached?.contexts).toHaveLength(8);
   });
 
   test("an older answer that lands last is dropped", async () => {

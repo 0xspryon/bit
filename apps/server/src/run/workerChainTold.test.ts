@@ -558,24 +558,29 @@ describe("a finding intent's worker is told its kind in every brief it can be gi
     try {
       const intentId = await findingIntent(world, 0);
       const REACHED =
-        "What the observations behind this claim reached through an in-scope endpoint, as bit holds it now:";
-      const PREVIEWS = "POST lab.test:80/api/previews";
-      const connected = (operationId: string, name: string, shows: "reached") =>
+        "What the observations behind this claim reached through an in-scope endpoint, as they alone show it now:";
+      const connected = (
+        operationId: string,
+        name: string,
+        shows: "reached" | "impact",
+        context = "new",
+        path = "previews",
+      ) =>
         multiCaseInput({
           operationId,
           outcome: "positive",
           testedClaim: `It answers from ${name}.`,
           assets: [
             {
-              url: "http://lab.test/api/previews",
+              url: `http://lab.test/api/${path}`,
               method: "POST",
               relation: "tested",
             },
           ],
           connections: [
             {
-              via: PREVIEWS,
-              context: "new",
+              via: `POST lab.test:80/api/${path}`,
+              context,
               kind: "internal_service",
               name,
               shows,
@@ -583,8 +588,11 @@ describe("a finding intent's worker is told its kind in every brief it can be gi
           ],
         });
       // One from the exploration intent it builds on, one from an intent it does not.
+      // That one also shows harm on the first one's service, through another endpoint: neither
+      // is this claim's.
       await onStore(world, (store) =>
         Effect.gen(function* () {
+          let room = "";
           for (const [n, on, name] of [
             [1, "int-goal-1", "print room"],
             [2, "int-elsewhere", "mail relay"],
@@ -603,19 +611,26 @@ describe("a finding intent's worker is told its kind in every brief it can be gi
               modelOptions: null,
               harnessSessionId: null,
             });
-            yield* store.recordObservation(
-              {
-                _tag: "attempt",
-                callerScope: `${TARGET}/att-before-${String(n)}`,
-                targetId: TARGET,
-                intentId: on,
-                attemptId: `att-before-${String(n)}`,
-                harnessSessionId: `ses-before-${String(n)}`,
-                workerId: "w",
-                attemptFence: 0,
-              },
+            const caller = {
+              _tag: "attempt" as const,
+              callerScope: `${TARGET}/att-before-${String(n)}`,
+              targetId: TARGET,
+              intentId: on,
+              attemptId: `att-before-${String(n)}`,
+              harnessSessionId: `ses-before-${String(n)}`,
+              workerId: "w",
+              attemptFence: 0,
+            };
+            const made = yield* store.recordObservation(
+              caller,
               connected(`before-${String(n)}`, name, "reached"),
             );
+            if (n === 1) room = made.connections?.[0]?.context ?? "";
+            else
+              yield* store.recordObservation(
+                caller,
+                connected("before-3", "print room", "impact", room, "labels"),
+              );
           }
         }),
       );
@@ -627,7 +642,7 @@ describe("a finding intent's worker is told its kind in every brief it can be gi
         (text) => text.includes(REACHED),
       );
       expect(brief).toMatch(
-        /as bit holds it now:\n- ctx_\w+ · internal_service "print room" · address unknown · observed · impact unknown · through POST lab\.test:80\/api\/previews · obs_\S+ \(reached\)\nThe finding stays on the in-scope endpoint/u,
+        /as they alone show it now:\n- ctx_\w+ · internal_service "print room" · address unknown · observed · impact unknown · through POST lab\.test:80\/api\/previews · obs_\S+ \(reached\)\nThe finding stays on the in-scope endpoint/u,
       );
       // The section ends where the text on its end starts; the other intent's is not in it.
       const section = brief.slice(
