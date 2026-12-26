@@ -2,6 +2,19 @@
 
 Each release of bit, newest first. `bun run release` writes it.
 
+## 0.0.7 (2026-12-26)
+
+Since bit-v0.0.6:
+
+- docs: an MCP registration's name is not unique per attempt any more: planner stages share one per kind, kept apart by session (5d5e91fc)
+- Merge idlechats (a planner stage's MCP server has a fixed name, so rounds share the prompt cache; a goal chat nobody uses for GOAL_CHAT_IDLE_MS, one hour, is closed and the next message reopens it; review 1 Fail with two M, all six findings fixed) onto develop (ee034600)
+- Merge publicpages (a service or files reached through a host limit only what a bug opens up: what the host serves in normal use stays open to tests, unless excluded; 8 of 8 live cases) onto develop (6b6d448b)
+- Merge contexts4 (execution contexts, step 4: what agents may do with a service or files reached through an in-scope host, for the target or one service: read only, report only or excluded; review 1 Pass, both findings fixed) onto develop (9604f78f)
+- Merge contexts3 (execution contexts, step 3: what was reached through a host stands in the Surface graph with its panel and Withdraw, on an observation's page and in the report brief; review 1 Fail with one M, all five findings fixed) onto develop (a9bede6f)
+- Merge contexts2 (execution contexts, step 2: workers record what they reached through an in-scope asset, agents read it, and the report_only rule stands in every scope block; review 1 Fail with one M, all five findings fixed) onto develop (2633a7e5)
+- Merge contexts1 (execution contexts, step 1: services and files behind an in-scope host in the store, migration 0064; a path traversal is no longer recorded as an asset; review 1 Pass, its two Lows fixed) onto develop (08a4379e)
+- Merge docs/execution-contexts (the approved design for services and files reached through an in-scope asset) onto develop (03924f64)
+
 ## 0.0.6 (2026-12-25)
 
 Since bit-v0.0.5:
