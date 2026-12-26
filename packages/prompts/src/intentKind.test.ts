@@ -95,6 +95,39 @@ describe("the worker's brief by intent kind", () => {
     );
   });
 
+  test("a finding intent whose observations reached something is told what, and that the finding stays on the in-scope endpoint; one without says nothing of it (round contexts3)", () => {
+    const base = {
+      intentId: "int_7",
+      kind: "finding" as const,
+      markers: MARKERS,
+      linkedIntentIds: ["int_a"],
+    };
+    const without = intentKindSection(base);
+    expect(intentKindSection({ ...base, reached: [] })).toBe(without);
+    expect(without).not.toContain("reached through");
+    const line =
+      'ctx_1 · internal_service "print room" · 127.0.0.1:4310 · observed · impact demonstrated · through POST lab.test:80/api/previews · there: GET /tags/{id} · obs_1 (impact)';
+    const section = intentKindSection({ ...base, reached: [line] });
+    expect(section).toContain(
+      [
+        "- int_a",
+        "",
+        "What the observations behind this claim reached through an in-scope endpoint, as bit holds it now:",
+        `- ${line}`,
+        "The finding stays on the in-scope endpoint: name that as where the bug is, and what was reached through it as the finding's impact, only as far as it was shown. What lies behind the endpoint is not a finding of its own.",
+        "",
+      ].join("\n"),
+    );
+    // Any other kind has no report, so nothing is said there.
+    expect(
+      intentKindSection({
+        intentId: "int_8",
+        kind: "verification",
+        reached: [line],
+      }),
+    ).toBe(intentKindSection({ intentId: "int_8", kind: "verification" }));
+  });
+
   test("a fact check quotes its statement and names fact_check_result; a verification names verification_result", () => {
     const fact = intentKindSection({
       intentId: "int_c",

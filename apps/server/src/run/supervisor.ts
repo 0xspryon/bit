@@ -222,6 +222,7 @@ import { attemptPart, sessionMarks } from "./sessionSlices";
 import { agentNamed, briefText } from "../agent/promptTexts";
 import { SessionTasks } from "../agent/sessionTasks";
 import { workerTask } from "../agent/taskContent";
+import { findingContextLines } from "../briefing/contexts";
 import { sessionSkills } from "../skills/sessionSkills";
 import { optionalBitSkills } from "../skills/skillStore";
 import { BIT_WORKER_SKILLS } from "../skills/catalogue";
@@ -887,6 +888,30 @@ type OwedVerdict = ReportVerdictTold & {
    */
   readonly again: boolean;
 };
+
+/**
+ * What the claim of a finding intent reached behind an in-scope endpoint, a line each (round
+ * contexts3): from the intents it builds on and its own attempts. Empty for any other kind,
+ * and when it cannot be read: a brief is not held back for it.
+ */
+const reachedByFinding = (
+  store: ObservationStore["Service"],
+  targetId: string,
+  goalId: string,
+  intentId: string,
+): Effect.Effect<readonly string[]> =>
+  Effect.orElseSucceed(
+    Effect.gen(function* () {
+      const intent = yield* store.intent(intentId);
+      return intent?.kind === "finding"
+        ? yield* findingContextLines(store, targetId, goalId, [
+            ...intent.linkedIntentIds,
+            intentId,
+          ])
+        : [];
+    }),
+    () => [],
+  );
 
 /**
  * The verdicts a worker's opening on an intent carries (findings loop F6c), worded as
@@ -2599,6 +2624,13 @@ const make = Effect.fnUntraced(function* (options?: {
             ),
             factChanges,
             pendingReport,
+            // As it stands now: this session's own positive may have reached something.
+            reached: yield* reachedByFinding(
+              store,
+              held.targetId,
+              held.goalId,
+              held.intentId,
+            ),
           };
         }),
       ),
@@ -2615,6 +2647,7 @@ const make = Effect.fnUntraced(function* (options?: {
             constraintChanges: [] as readonly string[],
             factChanges: [] as readonly string[],
             pendingReport: undefined,
+            reached: held.stateBase?.kind.reached ?? [],
           },
         ),
       ),
@@ -2623,7 +2656,10 @@ const make = Effect.fnUntraced(function* (options?: {
       role: "worker" as const,
       attemptId: held.attemptId,
       question: held.stateBase?.question,
-      kind: held.stateBase?.kind,
+      kind:
+        held.stateBase === undefined
+          ? undefined
+          : { ...held.stateBase.kind, reached: read.reached },
       skills: held.stateBase?.skills,
       contested: { lines: read.contested, heading: CONTESTED_NOW_HEADING },
       dismissed: read.dismissed,
@@ -4516,6 +4552,14 @@ const make = Effect.fnUntraced(function* (options?: {
                   ),
                   () => 0,
                 ),
+                // What a finding intent's claim reached behind an in-scope endpoint (round
+                // contexts3): its report names it as the impact.
+                reached: reachedByFinding(
+                  store,
+                  input.targetId,
+                  claim.goalId,
+                  claim.intentId,
+                ),
                 /*
                  * The observations of the intent's earlier attempts that a result check
                  * contests (F5 review 3, L2): what a worker started with no handoff — an
@@ -4578,6 +4622,7 @@ const make = Effect.fnUntraced(function* (options?: {
           offeredSkills,
           earlierDismissed,
           reportedAbsent,
+          reached,
           contestedEarlier,
         } = read.success;
         if (intent === undefined) {
@@ -4798,6 +4843,7 @@ const make = Effect.fnUntraced(function* (options?: {
            * leaves the summary out dropped it).
            */
           reportedAbsent,
+          reached,
         };
         const briefQuestion = withIntentKind(claim.question, kindBrief);
         // The briefing `bit_read_task` hands it (slice F): the brief bit used to send as

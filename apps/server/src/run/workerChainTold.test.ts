@@ -11,6 +11,7 @@ import { SessionTasks } from "../agent/sessionTasks";
 import { afterEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { Deferred, Effect, Stream } from "effect";
+import { FINDING_REACHED_GUIDANCE } from "@bit/contracts";
 import { multiCaseInput } from "../persistence/fixtures";
 import { callerScopeOf, ObservationStore } from "../persistence/store";
 import { buildGoalBriefing } from "../briefing/goalBriefing";
@@ -544,6 +545,140 @@ describe("a finding intent's worker is told its kind in every brief it can be gi
       expect(brief).toContain("- N1 (negative control): alice reads her own");
       expect(brief).toContain("- int-goal-1");
       expect(brief).not.toContain("reported these markers absent");
+      // Its observations reached nothing, so nothing is said of it.
+      expect(brief).not.toContain("reached through an in-scope endpoint");
+      await release(world, started.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a finding whose observations reached a service behind the endpoint: the brief lists it as every agent reads it and says where it belongs; after a compaction as it stands then (round contexts3)", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await findingIntent(world, 0);
+      const REACHED =
+        "What the observations behind this claim reached through an in-scope endpoint, as bit holds it now:";
+      const PREVIEWS = "POST lab.test:80/api/previews";
+      const connected = (operationId: string, name: string, shows: "reached") =>
+        multiCaseInput({
+          operationId,
+          outcome: "positive",
+          testedClaim: `It answers from ${name}.`,
+          assets: [
+            {
+              url: "http://lab.test/api/previews",
+              method: "POST",
+              relation: "tested",
+            },
+          ],
+          connections: [
+            {
+              via: PREVIEWS,
+              context: "new",
+              kind: "internal_service",
+              name,
+              shows,
+            },
+          ],
+        });
+      // One from the exploration intent it builds on, one from an intent it does not.
+      await onStore(world, (store) =>
+        Effect.gen(function* () {
+          for (const [n, on, name] of [
+            [1, "int-goal-1", "print room"],
+            [2, "int-elsewhere", "mail relay"],
+          ] as const) {
+            yield* store.seedAttempt({
+              targetId: TARGET,
+              goalId: "goal-1",
+              goal: "g",
+              intentId: on,
+              question: "Does the preview fetch what it is told to?",
+              attemptId: `att-before-${String(n)}`,
+              workerId: "w",
+              harnessInstanceId: "pi",
+              providerId: "openai",
+              modelId: "gpt",
+              modelOptions: null,
+              harnessSessionId: null,
+            });
+            yield* store.recordObservation(
+              {
+                _tag: "attempt",
+                callerScope: `${TARGET}/att-before-${String(n)}`,
+                targetId: TARGET,
+                intentId: on,
+                attemptId: `att-before-${String(n)}`,
+                harnessSessionId: `ses-before-${String(n)}`,
+                workerId: "w",
+                attemptFence: 0,
+              },
+              connected(`before-${String(n)}`, name, "reached"),
+            );
+          }
+        }),
+      );
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const brief = await until(
+        () => world.briefing(started.attemptId, started.harnessSessionId),
+        (text) => text.includes(REACHED),
+      );
+      expect(brief).toMatch(
+        /as bit holds it now:\n- ctx_\w+ · internal_service "print room" · address unknown · observed · impact unknown · through POST lab\.test:80\/api\/previews · obs_\S+ \(reached\)\nThe finding stays on the in-scope endpoint/u,
+      );
+      // The section ends where the text on its end starts; the other intent's is not in it.
+      const section = brief.slice(
+        brief.indexOf(REACHED),
+        brief.indexOf(FINDING_REACHED_GUIDANCE),
+      );
+      expect(section).not.toContain("mail relay");
+
+      // Its own positive reaches another one, and then its session is compacted.
+      await onStore(world, (store) =>
+        Effect.gen(function* () {
+          const row = yield* store.loadAttempt(started.attemptId, TARGET);
+          yield* store.recordObservation(
+            {
+              _tag: "attempt",
+              callerScope: callerScopeOf({
+                _tag: "attempt",
+                targetId: TARGET,
+                attemptId: started.attemptId,
+              }),
+              targetId: TARGET,
+              intentId,
+              attemptId: started.attemptId,
+              harnessSessionId: started.harnessSessionId,
+              workerId: row?.worker_id ?? "",
+              attemptFence: row?.write_fence ?? 0,
+            },
+            connected("own-1", "app files", "reached"),
+          );
+        }),
+      );
+      await Bun.sleep(30);
+      await narrate(world, started.harnessSessionId, {
+        _tag: "marker",
+        marker: "compacted",
+        text: "A summary that says nothing of it.",
+        compaction: { id: "cmp-1", trigger: "auto" },
+      });
+      const sent = await until(
+        async () =>
+          world.fake
+            .session(started.harnessSessionId)
+            .prompts.find((prompt) =>
+              prompt.text.includes('kind="after-compaction"'),
+            )?.text ?? "",
+        (text) => text !== "",
+      );
+      expect(sent).toContain(REACHED);
+      expect(sent).toContain('internal_service "print room"');
+      expect(sent).toContain('internal_service "app files"');
+      expect(sent).toContain(FINDING_REACHED_GUIDANCE);
       await release(world, started.harnessSessionId);
     } finally {
       await world.runtime.dispose();

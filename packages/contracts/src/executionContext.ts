@@ -93,6 +93,14 @@ export const OBSERVATION_CONNECTIONS_DESCRIPTION =
 export const TRAVERSAL_CONNECTION_GUIDANCE =
   "What it reached goes in the observation's connections: a file_server when it returned a file of the host, an internal_service only when something else answered, and nothing when the server just resolved the path itself";
 
+/**
+ * What the worker that writes a finding's report is told of what the bug reached (round
+ * contexts3): in its brief, after a compaction, and on the receipt of a positive it records
+ * itself. Said only where there is something reached.
+ */
+export const FINDING_REACHED_GUIDANCE =
+  "The finding stays on the in-scope endpoint: name that as where the bug is, and what was reached through it as the finding's impact, only as far as it was shown. What lies behind the endpoint is not a finding of its own.";
+
 /** Why a loopback URL may not become an asset of a target whose scope does not cover it. */
 export const loopbackRefusalOf = (url: string): string =>
   `'${url}' is a loopback address that nothing in scope covers, so it is the target's own and no asset: to you, that address is the operator's machine, so send nothing to it. List the in-scope endpoint your request went to, and put what that reached in the observation's connections: an internal_service with this address when a service answered there, a file_server when it returned a file of the host, and nothing when it is a listener of your own or nothing answered`;

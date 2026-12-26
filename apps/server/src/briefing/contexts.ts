@@ -37,6 +37,8 @@ export interface ReadContext {
   /** The host its way in starts at, as the tree prints it, also at the end of a chain. */
   readonly host: string;
   readonly line: string;
+  /** The reader's observations that point to it or reached it, and still count. */
+  readonly observationIds: readonly string[];
 }
 
 /** An agent's words on one line, with bit's own tag made inert. */
@@ -154,6 +156,9 @@ export const readContexts = Effect.fnUntraced(function* (
     return {
       contextId: context.contextId,
       host: hostOf(context.vantage),
+      observationIds: standing
+        .filter((each) => each.shows !== "not_reached")
+        .map((each) => each.observationId),
       line: [
         identityOf(context),
         ...(evidence.length === 0
@@ -181,6 +186,29 @@ export const contextLines = (
         ]),
   ];
 };
+
+/**
+ * What a finding intent's claim rests on reached (round contexts3), for the worker that
+ * writes its report: the contexts that the observations of the intents it builds on, and of
+ * its own attempts, are connected to. A way in that did not get there connects nothing.
+ */
+export const findingContextLines = Effect.fnUntraced(function* (
+  store: ObservationStore["Service"],
+  targetId: string,
+  goalId: string,
+  intentIds: readonly string[],
+) {
+  const contexts = yield* readContexts(store, targetId, goalId);
+  if (contexts.length === 0) return [];
+  const own = new Set(
+    (yield* Effect.forEach(intentIds, (id) => store.observationsForIntent(id)))
+      .flat()
+      .map((each) => each.observationId),
+  );
+  return contextLines(
+    contexts.filter((each) => each.observationIds.some((id) => own.has(id))),
+  );
+});
 
 /**
  * One observation's own connections, a line each in the order it recorded them: what it
