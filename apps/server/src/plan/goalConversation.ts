@@ -868,11 +868,14 @@ const make = Effect.fnUntraced(function* () {
     );
 
   /**
-   * Whether a chat waits on the operator: a question its agent asked, or a critical action
-   * not yet decided. What cannot be read counts as waiting, so the chat is kept.
+   * Whether a chat unused for its time is kept all the same: its harness holds a message for
+   * the next turn (Pi, after a Stop: only the driver's memory has it, and the operator was
+   * told it will run), or it waits on the operator — a question its agent asked, or a
+   * critical action not yet decided. What cannot be read counts, so the chat is kept.
    */
-  const waitsOnOperator = (entry: LiveConversation): Effect.Effect<boolean> =>
+  const heldOpen = (entry: LiveConversation): Effect.Effect<boolean> =>
     Effect.gen(function* () {
+      if (yield* entry.harness.holding(entry.sessionId)) return true;
       const asked = yield* entry.harness.pendingQuestions(entry.sessionId);
       if (asked.length > 0) return true;
       const store = yield* stores.open(entry.targetId);
@@ -934,7 +937,33 @@ const make = Effect.fnUntraced(function* () {
             ? Effect.void
             : registration.release;
         }),
-      idle: { afterMs: yield* GoalChatIdle, holds: waitsOnOperator },
+      idle: {
+        afterMs: yield* GoalChatIdle,
+        holds: heldOpen,
+        // An open page still shows the chat as held here: nobody asked for this close, so
+        // nothing else tells it.
+        closed: (entry) =>
+          narrations.publish({
+            targetId: entry.targetId,
+            subject: {
+              _tag: "goal",
+              goalId: entry.meta.goalId,
+              goalSessionId: entry.id,
+            },
+            harnessSessionId: entry.sessionId,
+            entry: {
+              type: "bit.connection.closed",
+              sequence: undefined,
+              at: Date.now(),
+              outcome: undefined,
+              detail: {
+                _tag: "connection",
+                state: "closed",
+                reason: "this server stopped holding the session",
+              },
+            },
+          }),
+      },
       words: {
         unregisterRefused:
           "a harness would not take back a goal agent's MCP registration; the credential behind it is revoked either way",

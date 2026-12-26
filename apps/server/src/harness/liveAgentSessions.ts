@@ -312,13 +312,17 @@ export interface LiveSessionRole<Meta> {
    * Closes a session nobody has used for a while, as `idle`, so its agent process goes. The
    * next message reopens it. Absent: a session is held until something else closes it.
    *
-   * "Used" is anything this registry can see: a message or a Stop on its way in, a turn, or
-   * background work. A session whose state the harness will not say is never closed for it.
+   * "Used" is anything this registry can see: a message or a Stop on its way in, a turn,
+   * background work, or something the harness says would end with the process
+   * (`SessionStatus.outstanding`). A session whose state the harness will not say is never
+   * closed for it.
    */
   readonly idle?: {
     readonly afterMs: number;
     /** Whether the session waits on the operator for something only the surface knows of. */
     readonly holds: (entry: LiveAgentSession<Meta>) => Effect.Effect<boolean>;
+    /** Runs once a session is closed for it: nobody asked for this, so nobody else tells. */
+    readonly closed: (entry: LiveAgentSession<Meta>) => Effect.Effect<void>;
   };
   /** The log lines, in the surface's own words. */
   readonly words: {
@@ -1808,8 +1812,11 @@ export const makeLiveAgentSessions = <Meta>(
      * message that reopens the session never resumes it beside the process being ended.
      *
      * The time runs from the first look that found it idle, and any look that finds it at
-     * work starts it again — which is how a turn the harness began by itself, after its
-     * background work, counts as use.
+     * work starts it again. A turn the harness begins by itself can start and end between two
+     * looks; what it begins from — a background task ending, a wake-up — is seen before it.
+     *
+     * A session whose process ended on its own waits its time out too, since nobody is there
+     * to be told sooner, and is then closed as what it is: `process_gone`, not `idle`.
      */
     const sweepIdle = (
       id: string,
@@ -1819,13 +1826,18 @@ export const makeLiveAgentSessions = <Meta>(
         const entry = ready(id);
         if (entry === undefined) return;
         const state = turnsOf(entry.scope);
-        const now = yield* status(id);
+        const asked = yield* Effect.result(
+          entry.harness
+            .sessionStatus(entry.sessionId)
+            .pipe(Effect.timeout(STATUS_ASK)),
+        );
         const inUse =
-          now._tag !== "live" ||
-          now.running ||
-          now.background ||
-          now.uncertain ||
+          asked._tag === "Failure" ||
+          asked.success.activity === "running" ||
+          asked.success.background === true ||
+          asked.success.outstanding === true ||
           (yield* idle.holds(entry));
+        const gone = asked._tag === "Success" && asked.success.gone === true;
         const at = yield* Clock.currentTimeMillis;
         yield* Effect.uninterruptible(
           Effect.suspend(() => {
@@ -1839,10 +1851,15 @@ export const makeLiveAgentSessions = <Meta>(
             state.idledOut = true;
             return Effect.andThen(
               Effect.logInfo(
-                "a session nobody used is being closed; the next message reopens it",
+                gone
+                  ? "a session whose process had ended is being closed; the next message reopens it"
+                  : "a session nobody used is being closed; the next message reopens it",
                 { ...annotate(entry), idleMs: at - state.idleSince },
               ),
-              closeSession(entry, "idle"),
+              Effect.andThen(
+                closeSession(entry, gone ? "process_gone" : "idle"),
+                idle.closed(entry),
+              ),
             );
           }),
         );

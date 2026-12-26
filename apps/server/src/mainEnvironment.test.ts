@@ -47,6 +47,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 import {
+  ALL_KEYS,
   BIT_ONLY_NAMES,
   ENV_NAMES,
   HARNESS_CHOICES,
@@ -275,6 +276,15 @@ describe("the catalogue is the only list of bit's variables", () => {
     );
     // On failure: read it through `@bit/env` (`settingsOrExit([...])`), not here.
     expect(offending).toEqual([]);
+  });
+
+  test("every setting the server loads is used by its composition root", () => {
+    // A setting read and never handed on parses, is documented, and does nothing.
+    // `serverUrl` is the web dev server's, which finds bit by it.
+    const main = readFileSync(join(import.meta.dir, "main.ts"), "utf8");
+    expect(
+      ALL_KEYS.filter((key) => !new RegExp(`SETTINGS\\.${key}\\b`).test(main)),
+    ).toEqual(["serverUrl"]);
   });
 
   test("every other named read in the server's and the web app's code is kept with a reason", () => {

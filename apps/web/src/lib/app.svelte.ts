@@ -8094,6 +8094,17 @@ export class App {
       // only state since goal port D1: the others were OpenCode's narration connection.
       if (usageScope(frame) === undefined) return;
       this.importer.noteConnection(frame);
+      // A goal chat closed because nobody used it: read again, for the line saying that the
+      // next message reopens it, and an earlier reopen's note is over. Not over a message on
+      // its way, whose answer says what it found and reads the chat itself.
+      if (
+        frame.goalId !== null &&
+        this.isOpenGoalChat(frame) &&
+        !this.goalSending
+      ) {
+        this.goalSessionNote = "";
+        void this.loadGoalConversation(frame.goalId);
+      }
       this.#agentSessionsMoved(targetId);
       // Its question, if it had one, is asked by nobody now.
       this.#needsYouStale(targetId);

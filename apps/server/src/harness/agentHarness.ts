@@ -245,6 +245,20 @@ export interface SessionStatus {
    * from a harness that does not report background work.
    */
   readonly background?: boolean | undefined;
+  /**
+   * Whether the session, with no turn and no {@link background} task, still has something
+   * that ends with its process: a command its agent left running (`nohup … &`), or a
+   * wake-up it set for itself (Claude Code's `CronCreate`).
+   *
+   * Read by the idle close alone (`LiveSessionRole.idle`), which would end it unasked. Not
+   * {@link background}: that one offers a Stop, and a Stop does not end these.
+   */
+  readonly outstanding?: boolean | undefined;
+  /**
+   * Set when no process of this server runs the session any more: it ended on its own, or
+   * the session was never opened here. What tells a dead session from one between turns.
+   */
+  readonly gone?: boolean | undefined;
 }
 
 /**

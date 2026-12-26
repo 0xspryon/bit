@@ -1530,6 +1530,12 @@ interface SessionRecord {
    */
   readonly tasks: Map<string, TrackedTask>;
   /**
+   * Whether the agent has set itself a wake-up (`CronCreate`, `ScheduleWakeup`) that has not
+   * fired: the CLI keeps it in its own memory, so it goes with the process
+   * ({@link wakeUpHooks}, `SessionStatus.outstanding`).
+   */
+  wakeUpSet: boolean;
+  /**
    * The background sub-agents this process stopped on their own (`stopSubagent`, a card's
    * Stop), by task id, until a turn opens that their notification is in: the turn the CLI
    * opens to tell the agent (A7-S Step 0). What Stop all reads to arm {@link quellFor}.
@@ -4306,6 +4312,13 @@ const backgroundRunning = (record: SessionRecord): boolean =>
   !record.closed && record.tasks.size > 0;
 
 /**
+ * Whether the agent left a command running that the CLI does not know of, as `nohup … &` in
+ * its shell does (`ScopeHandle.leftBehind`). `false` outside a scope: nothing can say.
+ */
+const leftBehind = (cli: OwnedCli | undefined): boolean =>
+  cli?.child.pid !== undefined && cli.scope?.leftBehind(cli.child.pid) === true;
+
+/**
  * Whether a frame naming run `runId` is late for the task entry `held`: the SDK promises
  * that one task's run ids sort, by plain string comparison, in the order the runs opened,
  * and that a frame naming a run sorting before the one a reader shows is late (0.3.310,
@@ -5700,6 +5713,7 @@ export const claudeCodeHarness = (
           pendingCompaction: undefined,
           interruptMoved: false,
           tasks: new Map<string, TrackedTask>(),
+          wakeUpSet: false,
           stoppedHere: new Set<string>(),
           notified: new Set<string>(),
           quellFor: new Set<string>(),
@@ -6154,6 +6168,11 @@ export const claudeCodeHarness = (
             tokens: record.tokens,
             // Beside `activity`, never in it: see `SessionStatus.background`.
             background: backgroundRunning(record),
+            ...(record.closed
+              ? { gone: true }
+              : record.wakeUpSet || leftBehind(record.cli)
+                ? { outstanding: true }
+                : {}),
           };
         }
         /**
@@ -6227,6 +6246,7 @@ export const claudeCodeHarness = (
           outcome: undefined,
           cost: undefined,
           tokens: undefined,
+          gone: true,
         } satisfies SessionStatus;
       });
 
@@ -7557,16 +7577,51 @@ const readOnlyMcpHook = (record: SessionRecord): HookCallbackMatcher => ({
 });
 
 /**
- * The `PreToolUse` hooks of a session's `query()`: the operator's answers for a question
- * session ({@link answerHook}) and the read-only MCP tools of a `reads` one
- * ({@link readOnlyMcpHook}). Absent, not empty, when the session has neither.
+ * Keeps {@link SessionRecord.wakeUpSet} for a conversation, the only session that can be
+ * closed between turns while it is still wanted. The CLI names no wake-up on its stream; its
+ * `Stop` hook lists those pending at each turn's end (`session_crons`), so that list is the
+ * answer. Setting one counts at once, since a turn the operator stops runs no `Stop` hook.
+ */
+const wakeUpHooks = (record: SessionRecord): NonNullable<Options["hooks"]> => ({
+  PostToolUse: [
+    {
+      matcher: "CronCreate|ScheduleWakeup",
+      hooks: [
+        () => {
+          record.wakeUpSet = true;
+          return Promise.resolve({});
+        },
+      ],
+    },
+  ],
+  Stop: [
+    {
+      hooks: [
+        (hookInput) => {
+          if (hookInput.hook_event_name === "Stop")
+            record.wakeUpSet = (hookInput.session_crons ?? []).length > 0;
+          return Promise.resolve({});
+        },
+      ],
+    },
+  ],
+});
+
+/**
+ * The hooks of a session's `query()`: the operator's answers for a question session
+ * ({@link answerHook}), the read-only MCP tools of a `reads` one ({@link readOnlyMcpHook})
+ * and a conversation's wake-ups ({@link wakeUpHooks}). Absent, not empty, when it has none.
  */
 const sessionHooks = (record: SessionRecord): Pick<Options, "hooks"> => {
   const matchers = [
     ...(asksOperator(record) ? [answerHook(record)] : []),
     ...(record.permissions === "reads" ? [readOnlyMcpHook(record)] : []),
   ];
-  return matchers.length === 0 ? {} : { hooks: { PreToolUse: matchers } };
+  const hooks = {
+    ...(matchers.length === 0 ? {} : { PreToolUse: matchers }),
+    ...(record.multiTurn ? wakeUpHooks(record) : {}),
+  };
+  return Object.keys(hooks).length === 0 ? {} : { hooks };
 };
 
 /**

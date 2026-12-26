@@ -267,6 +267,9 @@ const withImporterSessions = async <A>(
       });
       const ended: string[] = [];
       const reasons: string[] = [];
+      /** Who `idle.closed` ran for, and how many it had when each session's close ended. */
+      const told: string[] = [];
+      const toldAtClose: number[] = [];
       // The layer's scope, closed by hand so the finalizer is observable.
       const layerScope = yield* Scope.make();
       const sessions = yield* makeLiveAgentSessions<undefined>(
@@ -289,6 +292,7 @@ const withImporterSessions = async <A>(
             Effect.sync(() => {
               ended.push(entry.id);
               reasons.push(reason);
+              toldAtClose.push(told.length);
             }),
           ...(options?.idle === undefined
             ? {}
@@ -297,6 +301,10 @@ const withImporterSessions = async <A>(
                   afterMs: options.idle.afterMs,
                   holds: () =>
                     Effect.sync(() => options.idle?.holds?.() ?? false),
+                  closed: (entry) =>
+                    Effect.sync(() => {
+                      told.push(entry.id);
+                    }),
                 },
               }),
           words: {
@@ -324,6 +332,8 @@ const withImporterSessions = async <A>(
         result,
         ended,
         reasons,
+        told,
+        toldAtClose,
         afterRelease: yield* credentials.size,
       };
     }).pipe(
@@ -2170,6 +2180,111 @@ describe("a session nobody uses is closed, and only then", () => {
       why: "idle",
     });
     expect(outcome.reasons).toEqual(["idle"]);
+    // Whoever shows the session is told once, when the close is over.
+    expect(outcome.told).toEqual([IMPORT]);
+    expect(outcome.toldAtClose).toEqual([0]);
+  });
+
+  test("a session whose process had ended is closed as that, not as unused", async () => {
+    const outcome = await withImporterSessions(
+      {
+        ...gatedHarness(freshRecorder(), {}),
+        sessionStatus: () =>
+          Effect.succeed({ activity: "idle" as const, gone: true }),
+      },
+      ({ sessions, plan }) =>
+        Effect.gen(function* () {
+          yield* opened(sessions, plan);
+          yield* pass(HOUR + 2 * MINUTE);
+          return sessions.departure(IMPORT);
+        }),
+      { idle: { afterMs: HOUR } },
+    );
+    expect(outcome.result).toBe("process_gone");
+    expect(outcome.reasons).toEqual(["process_gone"]);
+  });
+
+  test("work seen only by a look, with no message sent, starts the time again", async () => {
+    const state = { on: false };
+    const outcome = await withImporterSessions(
+      {
+        ...gatedHarness(freshRecorder(), {}),
+        sessionStatus: () =>
+          Effect.sync(() => ({
+            activity: state.on ? ("running" as const) : ("idle" as const),
+          })),
+      },
+      ({ sessions, plan }) =>
+        Effect.gen(function* () {
+          yield* opened(sessions, plan);
+          yield* pass(50 * MINUTE);
+          state.on = true;
+          yield* pass(2 * MINUTE);
+          state.on = false;
+          yield* pass(50 * MINUTE);
+          const held = sessions.get(IMPORT) !== undefined;
+          yield* pass(15 * MINUTE);
+          return { held, after: sessions.get(IMPORT) !== undefined };
+        }),
+      { idle: { afterMs: HOUR } },
+    );
+    expect(outcome.result).toEqual({ held: true, after: false });
+  });
+
+  test("a Stop on its way into the harness keeps it, however long the harness takes", async () => {
+    const gate = Effect.runSync(Deferred.make<void>());
+    const outcome = await withImporterSessions(
+      {
+        ...gatedHarness(freshRecorder(), {}),
+        interruptSession: () => Effect.as(Deferred.await(gate), false as const),
+      },
+      ({ sessions, plan }) =>
+        Effect.gen(function* () {
+          yield* opened(sessions, plan);
+          const stop = yield* Effect.forkChild(sessions.interrupt(IMPORT));
+          yield* pass(2 * HOUR);
+          const during = sessions.get(IMPORT) !== undefined;
+          yield* Deferred.succeed(gate, undefined);
+          return { during, stop: (yield* Fiber.join(stop))._tag };
+        }),
+      { idle: { afterMs: HOUR } },
+    );
+    expect(outcome.result).toEqual({ during: true, stop: "idle" });
+  });
+
+  test("a Stop that meets the close is not sent to the ending session", async () => {
+    const base = gatedHarness(freshRecorder(), {});
+    const ending = Effect.runSync(Deferred.make<void>());
+    const gate = Effect.runSync(Deferred.make<void>());
+    let interrupts = 0;
+    const outcome = await withImporterSessions(
+      {
+        ...base,
+        endSession: (session) =>
+          Effect.gen(function* () {
+            yield* Deferred.succeed(ending, undefined);
+            yield* Deferred.await(gate);
+            yield* base.endSession(session);
+          }),
+        interruptSession: () =>
+          Effect.sync(() => {
+            interrupts += 1;
+            return true as const;
+          }),
+      },
+      ({ sessions, plan }) =>
+        Effect.gen(function* () {
+          yield* opened(sessions, plan);
+          yield* pass(HOUR + 2 * MINUTE);
+          yield* Deferred.await(ending);
+          const stop = yield* sessions.interrupt(IMPORT);
+          yield* Deferred.succeed(gate, undefined);
+          return stop._tag;
+        }),
+      { idle: { afterMs: HOUR } },
+    );
+    expect(outcome.result).toBe("not_live");
+    expect(interrupts).toBe(0);
   });
 
   test("without an idle time a session is held", async () => {
@@ -2232,6 +2347,18 @@ describe("a session nobody uses is closed, and only then", () => {
             Effect.sync(() => ({
               activity: "idle" as const,
               background: state.on,
+            })),
+        },
+      }),
+    ],
+    [
+      "something that would end with its process",
+      (state) => ({
+        over: {
+          sessionStatus: () =>
+            Effect.sync(() => ({
+              activity: "idle" as const,
+              outstanding: state.on,
             })),
         },
       }),
