@@ -13,6 +13,7 @@
 import type { ImporterPromptInput } from "../importer";
 import type { StageMessageInput } from "../catalogue";
 import type { RoundPromptInput } from "../round";
+import type { IntentKindBrief } from "../sessionState";
 import { renderScopeBlock, type ScopeAudience } from "../scope";
 import type { WorkerBriefInput } from "../worker";
 
@@ -181,4 +182,28 @@ export const WORKERS: Readonly<Record<string, WorkerBriefInput>> = {
     question: "Q?",
     continuationNote: "You are continuing attempt att-1.",
   },
+};
+
+/** A finding intent whose claim reached a service and files behind the endpoint (contexts3). */
+export const FINDING_THAT_REACHED: IntentKindBrief = {
+  intentId: "int_ssrf",
+  kind: "finding",
+  markers: [
+    {
+      id: "P1",
+      kind: "present",
+      text: "The preview's body is the print room's tag page.",
+    },
+    { id: "A1", kind: "absent", text: "The preview answers 400." },
+    {
+      id: "N1",
+      kind: "negative_control",
+      text: "The preview of the shop's own page works.",
+    },
+  ],
+  linkedIntentIds: ["int_previews"],
+  reached: [
+    'ctx_7c1 · internal_service "print room" · 127.0.0.1:4310 · observed · impact demonstrated · through POST lab.example:443/api/previews, GET lab.example:443/shop/out (unproven) · there: GET /tags/{id} · obs_000064 (impact), obs_000061 (reached)',
+    'ctx_7c2 · internal_service "database" · 127.0.0.1:5432 · suspected · impact unknown · through ctx_7c1 (print room) · obs_000064 (suggests it)',
+  ],
 };

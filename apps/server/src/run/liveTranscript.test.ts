@@ -34,6 +34,7 @@ import {
   LiveItem as LiveItemSchema,
   type LiveItem,
   type RecordedEvent,
+  CONNECTION_WITHDRAWN_HEADLINE,
 } from "@bit/contracts";
 import {
   Duration,
@@ -1137,6 +1138,27 @@ describe("projecting the record", () => {
     expect(saved.headline).toBe("Goal defaults saved");
     expect(saved.body).toContain("v3");
     expect(saved.goalStatus).toBeUndefined();
+  });
+
+  test("a withdrawal is a plain line with what was taken back and the reason (round contexts3)", () => {
+    const item = projectEvent(
+      event({
+        kind: "connection.withdrawn",
+        subjectId: "obs_1",
+        payload: {
+          observationId: "obs_1",
+          reached: "print room",
+          reachedId: "ctx_1",
+          wayIn: "rel_1",
+          reason: "It was cached.",
+        },
+      }),
+    );
+    expect(item.kind).toBe("record.other");
+    expect(item.headline).toBe(CONNECTION_WITHDRAWN_HEADLINE);
+    expect(item.body).toBe(
+      "The operator took back what observation obs_1 shows of print room: “It was cached.”. The observation itself stays.",
+    );
   });
 
   test("the operator's merge and split of surface nodes are plain lines in words, with the paths the change named", () => {

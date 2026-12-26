@@ -296,6 +296,13 @@ export const EventKind = Schema.Literals([
   "surface.merged",
   "surface.split",
   /*
+   * The operator took one observation's part in one way in back (round contexts3), under
+   * `<targetId>/operator`: the subject is the observation, and the payload names the way in
+   * (`wayIn`), what it led to (`reached`, `reachedId`) and the reason. A new connection
+   * has no event of its own: `observation.recorded` is the record of it.
+   */
+  "connection.withdrawn",
+  /*
    * A target's constraints (surface tree ST3b-2). `constraint.proposed` is a worker's
    * `propose_constraint` and `constraint.judged` its goal's butler's `judge_constraint`
    * (each under its own caller scope, subject the constraint). The other seven are the

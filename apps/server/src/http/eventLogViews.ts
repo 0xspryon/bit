@@ -201,6 +201,8 @@ export const chipsOf = (
         text(payload, "outcome"),
         reasonLabel(text(payload, "inconclusiveReason")),
       );
+    case "connection.withdrawn":
+      return words(text(payload, "reached"), text(payload, "reason"));
     case "observation.triage.started": {
       const cited = number("citedRequests");
       return cited === undefined

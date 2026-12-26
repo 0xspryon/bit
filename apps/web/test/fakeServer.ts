@@ -2140,6 +2140,17 @@ export class FakeServer implements ServerClient {
   ) => Answer<"splitSurfaceTemplate"> = () =>
     ok({ paths: [], nodes: this.surfaceTree.nodes });
   /** The node a path names now: by default the tree's own, else refused as unknown. */
+  /** What was reached through the target's hosts: nothing, unless a test says so. */
+  onSurfaceContexts: (
+    ...args: Parameters<ServerClient["surfaceContexts"]>
+  ) => Answer<"surfaceContexts"> = (_url, _targetId, goal) =>
+    ok({ goalId: goal ?? null, contexts: [] });
+
+  onWithdrawConnection: (
+    ...args: Parameters<ServerClient["withdrawConnection"]>
+  ) => Answer<"withdrawConnection"> = () =>
+    ok({ contextId: "ctx_1", withdrawnAt: 0 });
+
   onSurfaceNode: (
     ...args: Parameters<ServerClient["surfaceNode"]>
   ) => Answer<"surfaceNode"> = (_baseUrl, _targetId, path) => {
@@ -2882,6 +2893,15 @@ export class FakeServer implements ServerClient {
     this.record("splitSurfaceTemplate", args, () =>
       this.onSplitSurfaceTemplate(...args),
     );
+  surfaceContexts = (...args: Parameters<ServerClient["surfaceContexts"]>) =>
+    this.record("surfaceContexts", args, () => this.onSurfaceContexts(...args));
+  withdrawConnection = (
+    ...args: Parameters<ServerClient["withdrawConnection"]>
+  ) =>
+    this.record("withdrawConnection", args, () =>
+      this.onWithdrawConnection(...args),
+    );
+
   surface = (...args: Parameters<ServerClient["surface"]>) =>
     this.record("surface", args, () => this.onSurface(...args));
   goalSurface = (...args: Parameters<ServerClient["goalSurface"]>) =>

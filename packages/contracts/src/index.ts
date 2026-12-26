@@ -23,6 +23,7 @@ export * from "./briefing";
 export * from "./asset";
 export * from "./executionContext";
 export * from "./contextAddress";
+export * from "./executionContextViews";
 export * from "./surface";
 export * from "./surfaceGraph";
 export * from "./scope";

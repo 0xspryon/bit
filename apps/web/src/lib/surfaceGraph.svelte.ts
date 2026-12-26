@@ -13,16 +13,22 @@
  * split changes paths all over the tree, so it reads all of it again ({@link treeMoved}), and
  * so does the feed coming back after a gap, which may have missed one.
  *
+ * **What was reached through hosts is live too (round contexts3).** It is a read of its own,
+ * for the chosen goal: the app has it read again ({@link reachedMoved}) when an observation is
+ * recorded, a triage moves or the operator takes a connection back, and Refresh reads it.
+ *
  * The goal, the query and the open node are the page's place (`place.ts`): a link and a
  * reload restore them. Which branches are open is not — it is how the operator arranged
  * the look, and it starts as the design says (G0, G6) on every arrival.
  */
 import type {
   AssetView,
+  ConnectionWithdrawal,
   ConstraintsView,
   GoalSurfaceView,
   GoalView,
   ScopeView,
+  SurfaceContextsView,
   SurfaceNodeRecordsView,
   SurfaceTreeView,
 } from "@bit/contracts";
@@ -45,8 +51,15 @@ import {
   type GoalCounts,
   type Graph,
   type NodeCounts,
+  type Row,
   type ScopeTally,
 } from "./surfaceGraph";
+import {
+  buildReached,
+  headingIdOf,
+  reachedMatches,
+  type ReachedGraph,
+} from "./surfaceReached";
 
 export type SurfaceReadState = "idle" | "loading" | "ready" | "failed";
 
@@ -125,7 +138,24 @@ export class SurfaceGraphState {
   query = $state("");
   /** The open node's path, or "". */
   selected = $state("");
-  /** The node ids whose children are drawn. */
+  /**
+   * What was reached through the target's hosts, as the chosen goal reads it. While a goal
+   * switch reads, it is still the last goal's ({@link reachedPending}): what there is and
+   * where it stands is the target's, only what is said of each differs.
+   */
+  reached = $state.raw<SurfaceContextsView | undefined>(undefined);
+  /** Why the last read of it failed; gone with the next one that answers. */
+  reachedFailure = $state<SurfaceFailure | undefined>(undefined);
+  /** The reads of it, numbered: an answer older than the one on screen is dropped. */
+  #reachedAsked = 0;
+  #reachedLanded = 0;
+  /** It moved during the first read, which may have been answered before the change. */
+  #reachedMovedMeanwhile = false;
+  /** The open one of what was reached, while no read holds it: its rows open when one does. */
+  #awaited = "";
+  /** The open one's id, or "". A node or one of these is open, never both. */
+  selectedReached = $state("");
+  /** The node ids whose children are drawn, and the headings that are not as they start. */
   expanded = $state<ReadonlySet<string>>(new Set());
   readState = $state<SurfaceReadState>("idle");
   /** Why the first read failed; undefined when it did not. */
@@ -217,7 +247,35 @@ export class SurfaceGraphState {
     matchesOf(this.graph, this.query, this.goalCounts, this.counts),
   );
 
-  readonly rows = $derived(rowsOf(this.graph, this.expanded, this.matches));
+  /** What was reached, under the tree's hosts. */
+  readonly reachedGraph: ReachedGraph = $derived(
+    buildReached(this.reached, this.graph, this.scope),
+  );
+
+  /** The rows there are the last goal's: nothing is said of them until this goal's land. */
+  readonly reachedPending: boolean = $derived(
+    this.reached !== undefined &&
+      this.reached.goalId !== (this.wholeTarget ? null : this.goal),
+  );
+
+  readonly reachedMatches: ReadonlySet<string> | undefined = $derived(
+    reachedMatches(this.reachedGraph, this.query),
+  );
+
+  readonly rows = $derived(
+    rowsOf(
+      this.graph,
+      this.expanded,
+      this.matches,
+      this.reachedGraph,
+      this.reachedMatches,
+    ),
+  );
+
+  /** The open one of what was reached, when the target has it. */
+  readonly selectedThing = $derived(
+    this.reachedGraph.byId.get(this.selectedReached),
+  );
 
   /** The open node, when the tree has it. */
   readonly selectedNode = $derived(
@@ -253,6 +311,11 @@ export class SurfaceGraphState {
     this.#askedGoal = "";
     this.query = "";
     this.selected = "";
+    this.selectedReached = "";
+    this.reached = undefined;
+    this.reachedFailure = undefined;
+    this.#reachedMovedMeanwhile = false;
+    this.#awaited = "";
     this.expanded = new Set();
     this.readState = "idle";
     this.failure = undefined;
@@ -299,6 +362,7 @@ export class SurfaceGraphState {
       readonly goal?: string | undefined;
       readonly query?: string | undefined;
       readonly node?: string | undefined;
+      readonly reached?: string | undefined;
     },
   ): void {
     if (this.#host.viewTargetId !== targetId) return;
@@ -309,6 +373,7 @@ export class SurfaceGraphState {
     }
     this.query = asked.query ?? "";
     this.selected = asked.node ?? "";
+    this.selectedReached = this.selected === "" ? (asked.reached ?? "") : "";
     // Already reading: the read takes what was asked when it lands.
     if (!fresh && this.readState === "loading") {
       if (asked.goal !== undefined) this.#askedGoal = asked.goal;
@@ -320,6 +385,7 @@ export class SurfaceGraphState {
       return;
     }
     const goal = this.#resolveGoal(asked.goal ?? "");
+    this.#openToReached(this.selectedReached);
     if (goal !== this.goal) void this.chooseGoal(goal);
     else if (this.selected !== "") {
       this.#openTo(this.selected);
@@ -375,19 +441,24 @@ export class SurfaceGraphState {
     this.constraints =
       constraints._tag === "Ok" ? constraints.value : undefined;
     this.goal = this.#resolveGoal(this.#askedGoal);
-    if (this.goal !== WHOLE_TARGET) {
-      const read = await this.#readGoalTree(this.goal);
-      if (visit !== this.#visit) return;
-      if (read !== undefined) {
-        this.failure = read;
-        this.readState = "failed";
-        return;
-      }
+    // What was reached only adds rows: without it the tree still reads, and a bar says so.
+    const [read] = await Promise.all([
+      this.goal === WHOLE_TARGET
+        ? Promise.resolve(undefined)
+        : this.#readGoalTree(this.goal),
+      this.#readReached(),
+    ]);
+    if (visit !== this.#visit) return;
+    if (read !== undefined) {
+      this.failure = read;
+      this.readState = "failed";
+      return;
     }
     this.#settledGoal = this.goal;
-    this.expanded = initialExpanded(this.graph);
+    this.expanded = initialExpanded(this.graph, this.reachedGraph);
     this.readState = "ready";
     this.#readMoved();
+    this.#openToReached(this.selectedReached);
     if (this.selected !== "") {
       this.#openTo(this.selected);
       void this.loadRecords();
@@ -416,6 +487,85 @@ export class SurfaceGraphState {
   }
 
   /**
+   * Reads what was reached through the target's hosts, for the chosen goal. One that fails
+   * leaves what was there, and {@link reachedFailure} says why.
+   */
+  async #readReached(): Promise<void> {
+    const goal = this.goal;
+    const visit = this.#visit;
+    const targetId = this.targetId;
+    if (goal === "" || targetId === "") return;
+    const asked = (this.#reachedAsked += 1);
+    const call = await this.#host.client.surfaceContexts(
+      this.#host.serverUrl,
+      targetId,
+      goal === WHOLE_TARGET ? undefined : goal,
+    );
+    if (
+      visit !== this.#visit ||
+      this.goal !== goal ||
+      asked < this.#reachedLanded
+    )
+      return;
+    this.#reachedLanded = asked;
+    if (call._tag === "Ok") {
+      this.reached = call.value;
+      this.#openAwaited();
+    }
+    this.reachedFailure = this.#failureOf(
+      call,
+      `GET /targets/${targetId}/surface/contexts`,
+    );
+  }
+
+  /**
+   * What was reached moved: an observation came in, a triage was settled, or a connection
+   * was taken back. Read again quietly, like {@link assetsMoved}: nothing on screen is
+   * cleared. A way in the tree does not hold yet has the tree read again too, so the row
+   * has a host to stand under and its link a node to open.
+   */
+  async reachedMoved(): Promise<void> {
+    if (this.readState === "loading") {
+      this.#reachedMovedMeanwhile = true;
+      return;
+    }
+    if (this.targetId === "" || this.readState !== "ready") return;
+    await this.#readReached();
+    const paths = (this.reached?.contexts ?? []).flatMap((each) =>
+      [each.behind, ...each.waysIn.map((way) => way.from)].flatMap((from) =>
+        "path" in from ? [from.path] : [],
+      ),
+    );
+    if (paths.some((path) => !this.graph.byPath.has(path))) {
+      await this.assetsMoved();
+      this.#openAwaited();
+    }
+  }
+
+  /**
+   * Takes one observation's part in one way in back. Undefined when it was; otherwise the
+   * sentence that says why not, the server's own when it answered.
+   */
+  async withdraw(draft: ConnectionWithdrawal): Promise<string | undefined> {
+    const targetId = this.targetId;
+    const call = await this.#host.client.withdrawConnection(
+      this.#host.serverUrl,
+      targetId,
+      draft,
+    );
+    const failed = this.#failureOf(
+      call,
+      `POST /targets/${targetId}/surface/contexts/withdraw`,
+    );
+    if (failed !== undefined)
+      return failed.status === "no answer"
+        ? "No server answered, so it is not known whether it was withdrawn. Refresh shows it."
+        : failed.detail;
+    if (this.targetId === targetId) await this.#readReached();
+    return undefined;
+  }
+
+  /**
    * Switches whose numbers the page reads; the open node and the query stay.
    *
    * **A row never shows one goal's numbers under another's name.** While the new goal's
@@ -432,6 +582,7 @@ export class SurfaceGraphState {
     this.goal = goal;
     this.switchFailure = undefined;
     this.#untuck(this.selected);
+    void this.#readReached();
     if (goal === WHOLE_TARGET || this.goalTree?.goalId === goal) {
       this.#settledGoal = goal;
       if (this.selected !== "") void this.loadRecords();
@@ -440,8 +591,11 @@ export class SurfaceGraphState {
     if (this.selected !== "") this.recordsState = "loading";
     const failed = await this.#readGoalTree(goal);
     if (ticket !== this.#switchTicket || this.targetId !== targetId) return;
-    if (failed !== undefined) this.#switchFailed(goal, before, failed);
-    else this.#settledGoal = goal;
+    if (failed !== undefined) {
+      this.#switchFailed(goal, before, failed);
+      // The goal it went back to is read again: this one's may have landed already.
+      if (this.goal !== goal) void this.#readReached();
+    } else this.#settledGoal = goal;
     this.#untuck(this.selected);
     if (this.selected !== "") void this.loadRecords();
   }
@@ -602,7 +756,10 @@ export class SurfaceGraphState {
       this.refreshFailure = undefined;
       this.switchFailure = undefined;
       this.#untuck(this.selected);
-      if (this.selected !== "") await this.loadRecords();
+      await Promise.all([
+        this.selected === "" ? Promise.resolve() : this.loadRecords(),
+        this.#readReached(),
+      ]);
     } finally {
       if (visit === this.#visit) {
         this.refreshing = false;
@@ -613,6 +770,10 @@ export class SurfaceGraphState {
 
   /** The one read after a first read or a Refresh, when something moved during it. */
   #readMoved(): void {
+    if (this.#reachedMovedMeanwhile) {
+      this.#reachedMovedMeanwhile = false;
+      void this.reachedMoved();
+    }
     if (this.#treeMovedMeanwhile) {
       this.#treeMovedMeanwhile = false;
       this.#movedMeanwhile = false;
@@ -673,7 +834,8 @@ export class SurfaceGraphState {
     if (scope._tag === "Ok") this.scope = scope.value;
     // The first nodes of a target that had none: arranged as an arrival would arrange
     // them. Any other time the operator's own open and closed branches stand.
-    if (wasEmpty) this.expanded = initialExpanded(this.graph);
+    if (wasEmpty)
+      this.expanded = initialExpanded(this.graph, this.reachedGraph);
   }
 
   /**
@@ -746,10 +908,44 @@ export class SurfaceGraphState {
     this.expanded = next;
   }
 
+  /**
+   * Opens the host, and every heading on the way to one of what was reached through it. One
+   * that is not held yet, recorded since the last read, is opened once it is.
+   */
+  #openToReached(id: string): void {
+    const thing = this.reachedGraph.byId.get(id);
+    this.#awaited = thing === undefined ? id : "";
+    if (thing === undefined) return;
+    const next = new Set(this.expanded);
+    next.add(thing.hostId);
+    next.delete(headingIdOf(thing.hostId));
+    for (
+      let front = thing.frontId;
+      front !== null;
+      front = this.reachedGraph.byId.get(front)?.frontId ?? null
+    )
+      next.add(headingIdOf(front));
+    this.expanded = next;
+  }
+
+  #openAwaited(): void {
+    if (this.#awaited !== "" && this.#awaited === this.selectedReached)
+      this.#openToReached(this.#awaited);
+  }
+
+  /** Opens one of what was reached in its own sheet, in place of whatever is open. */
+  selectReached(id: string): void {
+    if (id === this.selectedReached) return;
+    this.closeSheet();
+    this.selectedReached = id;
+    this.#openToReached(id);
+  }
+
   /** Opens a node in the sheet (or swaps the sheet's node). */
   select(path: string): void {
     if (path === this.selected) return;
     this.selected = path;
+    this.selectedReached = "";
     this.splitRefusal = "";
     this.records = undefined;
     this.#openTo(path);
@@ -758,8 +954,16 @@ export class SurfaceGraphState {
 
   closeSheet(): void {
     this.selected = "";
+    this.selectedReached = "";
     this.records = undefined;
     this.recordsState = "idle";
+  }
+
+  /** Opens or closes a row that has something under it. */
+  setOpen(row: Row, open: boolean): void {
+    // A host's heading starts open, so the open ids name it while it is closed.
+    const named = row.kind === "heading" && row.behind === "host";
+    this.setExpanded(row.id, named ? !open : open);
   }
 
   setExpanded(nodeId: string, open: boolean): void {

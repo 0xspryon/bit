@@ -1,0 +1,23 @@
+POST /api/previews fetches any address it is given, from inside the network.
+
+THIS IS A FINDING INTENT (int_ssrf). The text above is a claim, not a question: you confirm it, or fail to confirm it, against markers the planner declared before you started. They are fixed. Check each one.
+
+Markers:
+- P1 (present): The preview's body is the print room's tag page.
+- A1 (absent): The preview answers 400.
+- N1 (negative control): The preview of the shop's own page works.
+A present marker is what you see when the claim holds. An absent marker is what you see when it is false — not merely that the present marker is missing. The negative control proves your setup worked: run it in this attempt, whatever the answer.
+
+It builds on these exploration intents. Read each one first with read_intent(intent_id) — its question, its attempts and every observation in full. bit refuses what you record until you have read them all:
+- int_previews
+
+What the observations behind this claim reached through an in-scope endpoint, as they alone show it now:
+- ctx_7c1 · internal_service "print room" · 127.0.0.1:4310 · observed · impact demonstrated · through POST lab.example:443/api/previews, GET lab.example:443/shop/out (unproven) · there: GET /tags/{id} · obs_000064 (impact), obs_000061 (reached)
+- ctx_7c2 · internal_service "database" · 127.0.0.1:5432 · suspected · impact unknown · through ctx_7c1 (print room) · obs_000064 (suggests it)
+The finding stays on the in-scope endpoint: name that as where the bug is, and what was reached through it as the finding's impact, only as far as it was shown. What lies behind the endpoint is not a finding of its own.
+
+How it ends, with end_attempt. A finding intent is confirmed only by a report bit's reviewer accepted:
+- You saw a present marker: record it with record_observation as a positive, citing the request. Export your proofs — the requests and responses, screenshots or scripts that show it — as files into proofs/ in your attempt folder (your working folder). Then call submit_report: your claim, its impact and its limitations in a sentence or two each, marker_results (one entry per marker, with the request ids that show it), cited_requests, report_body, and proof_paths (files inside proofs/). It answers at once with a report_id. Call await_report_verdict(report_id) once: it holds up to five minutes. still_reviewing: end your turn now — call no more tools and do not call end_attempt — and bit wakes this session with the verdict. accepted: end with verdict "positive" — finding_result "confirmed", or left out — and marker_results as your report gave them. returned: fix what the reviewer lists and submit again under a new operation_id. dismissed: the triager found your cited requests do not show the marker results you gave; fix the evidence and submit again, and after the third dismissal end inconclusive with inconclusive_reason triage_dismissed. A positive end is refused until a report is accepted.
+- The markers are absent: verdict "negative", finding_result "markers_absent", and marker_results with one entry per marker ("observed", "not_observed" or "not_checked", and a note naming the request). bit accepts it only when every negative control is "observed": an absent result from a setup that did not work says nothing, and is refused. It also needs an observation of this attempt that cites a stored request: record what you saw of the markers and the control with record_observation first, outcome "negative", listing the requests.
+- You could not decide: verdict "inconclusive", finding_result "inconclusive", inconclusive_reason, and marker_results for what you did check.
+Record what you learn on the way with record_observation, as always: an observation is knowledge, and the result goes in end_attempt.

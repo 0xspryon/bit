@@ -25,6 +25,7 @@
   import { agoText, requestLabel } from "../observationsText";
   import { pathOf, placeOf } from "../place";
   import CopyButton from "./CopyButton.svelte";
+  import ObservationConnections from "./ObservationConnections.svelte";
   import ObservationConclusion from "./ObservationConclusion.svelte";
   import ObservationLinks from "./ObservationLinks.svelte";
   import ObservationTest from "./ObservationTest.svelte";
@@ -107,6 +108,9 @@
               ]}</span
             >
           </p>
+        {/if}
+        {#if record.connections.length > 0}
+          <ObservationConnections {app} {record} />
         {/if}
       </div>
 

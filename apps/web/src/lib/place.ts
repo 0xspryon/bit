@@ -259,7 +259,8 @@ export type Place =
    * `whole` for the whole target), the filter query and the open node in the query string,
    * so a copied link and a reload restore all three. None of them is a resource that can be
    * missing: a goal the target does not hold reads as its default goal, a node the tree does
-   * not hold opens nothing.
+   * not hold opens nothing. Instead of a node, what was reached through a host can be open,
+   * by its id (round contexts3); the page says so when it holds no such one.
    */
   | {
       readonly kind: "surface";
@@ -267,6 +268,7 @@ export type Place =
       readonly goal?: string | undefined;
       readonly query?: string | undefined;
       readonly node?: string | undefined;
+      readonly reached?: string | undefined;
     }
   | { readonly kind: "scope"; readonly targetId: string }
   /**
@@ -372,6 +374,7 @@ const SURFACE = "surface";
 const SURFACE_GOAL_PARAM = "goal";
 const SURFACE_QUERY_PARAM = "q";
 const SURFACE_NODE_PARAM = "node";
+const SURFACE_REACHED_PARAM = "reached";
 /** The Observations page's segment and parameters (round obev). */
 const OBSERVATIONS = "observations";
 const EVENTS = "events";
@@ -527,6 +530,9 @@ export const placeOf = (app: App): Place => {
       ...(graph.goal === "" ? {} : { goal: graph.goal }),
       ...(graph.query.trim() === "" ? {} : { query: graph.query }),
       ...(graph.selected === "" ? {} : { node: graph.selected }),
+      ...(graph.selectedReached === ""
+        ? {}
+        : { reached: graph.selectedReached }),
     };
   }
 
@@ -673,6 +679,8 @@ export const pathOf = (place: Place): string => {
         params.set(SURFACE_QUERY_PARAM, place.query);
       if (place.node !== undefined && place.node !== "")
         params.set(SURFACE_NODE_PARAM, place.node);
+      if (place.reached !== undefined && place.reached !== "")
+        params.set(SURFACE_REACHED_PARAM, place.reached);
       const search = params.toString();
       return `${target}/${SURFACE}${search === "" ? "" : `?${search}`}`;
     }
@@ -881,12 +889,16 @@ export const parsePath = (path: string): Place => {
     const goal = params.get(SURFACE_GOAL_PARAM) ?? "";
     const asked = params.get(SURFACE_QUERY_PARAM) ?? "";
     const node = params.get(SURFACE_NODE_PARAM) ?? "";
+    // One of the two is open, never both: a node wins.
+    const reached =
+      node === "" ? (params.get(SURFACE_REACHED_PARAM) ?? "") : "";
     return {
       kind: "surface",
       targetId,
       ...(goal === "" ? {} : { goal }),
       ...(asked === "" ? {} : { query: asked }),
       ...(node === "" ? {} : { node }),
+      ...(reached === "" ? {} : { reached }),
     };
   }
 
@@ -1137,6 +1149,7 @@ export const applyPlace = (app: App, place: Place): Promise<void> => {
         goal: place.goal,
         query: place.query,
         node: place.node,
+        reached: place.reached,
       });
       return SETTLED;
     case "observation":

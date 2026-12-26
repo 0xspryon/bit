@@ -137,6 +137,13 @@ describe("the detail chips", () => {
     ).toEqual(["me", "out of /x/{id}"]);
     expect(
       chipsOf(
+        "connection.withdrawn",
+        { reached: "print room", reason: "It was cached.", wayIn: "rel_1" },
+        none,
+      ),
+    ).toEqual(["print room", "It was cached."]);
+    expect(
+      chipsOf(
         "intent.goal_message",
         { attemptId: "att-1", critical: true },
         (id) => (id === "att-1" ? "idor-worker" : undefined),

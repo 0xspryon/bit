@@ -632,6 +632,7 @@ describe("the whole target", () => {
       "Unfinished intent",
       "Has observations",
       "Untouched",
+      "Reached through hosts 0",
       "In scope 0",
       "Excluded 0",
       "Not covered 0",

@@ -14,6 +14,7 @@
 import { Schema } from "effect";
 
 import { InconclusiveReason } from "./inconclusiveReason";
+import { ObservationConnectionView } from "./executionContextViews";
 import { ObservationDimensionView } from "./intent";
 import {
   Observation,
@@ -125,6 +126,8 @@ export const TargetObservationDetail = Schema.Struct({
    * links to in the Surface graph. Null for one recorded before placements, or with none.
    */
   placedOn: Schema.NullOr(Schema.String),
+  /** What it reached, or did not reach, through an asset (round contexts3); empty: nothing. */
+  connections: Schema.Array(ObservationConnectionView),
   /** The positive's triage claim in full, for the triage card; absent when untriaged. */
   triage: Schema.optionalKey(TriageView),
   intent: Schema.Struct({ intentId: Schema.String, question: Schema.String }),

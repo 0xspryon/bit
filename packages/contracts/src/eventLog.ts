@@ -113,6 +113,7 @@ export const EVENT_KIND_LABELS: Readonly<Record<string, string>> = {
   // Observations
   "observation.recorded": "Observation recorded",
   "observation.moved": "Observation moved",
+  "connection.withdrawn": "Connection withdrawn",
   // Triage
   "observation.triage.started": "Triage started",
   "observation.triage.valid": "Triage valid",
@@ -189,6 +190,7 @@ const GROUP_BY_FIRST_WORD: Readonly<Record<string, EventGroup>> = {
   intent: "intents",
   attempt: "attempts",
   observation: "observations",
+  connection: "observations",
   finding: "findings",
   report: "findings",
   fact: "facts",

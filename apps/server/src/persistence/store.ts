@@ -114,6 +114,7 @@ import {
   ScopeKind,
   ScopeLabelState,
   assetIdentityOf,
+  FINDING_REACHED_GUIDANCE,
   TRAVERSAL_CONNECTION_GUIDANCE,
   isLoopbackHost,
   loopbackRefusalOf,
@@ -3864,7 +3865,7 @@ const makeStore = Effect.fnUntraced(function* () {
     readableGoals: goalReadsOperations.readableGoals,
   });
   /** What was reached through this target's assets (`contextStore.ts`, execution contexts). */
-  const contextOperations = yield* makeContextOperations;
+  const contextOperations = yield* makeContextOperations({ appendEvent });
   const observationConnections = makeObservationConnections({
     contexts: contextOperations,
     surface: surfaceOperations,
@@ -4855,6 +4856,16 @@ const makeStore = Effect.fnUntraced(function* () {
         { observationId, leftOut: connections.leftOut },
       );
 
+    // A finding intent's worker writes the report next, and this positive is what the
+    // finding rests on: it is told where what it reached belongs (round contexts3).
+    const reportsReached =
+      (connections?.recorded.length ?? 0) > 0 &&
+      input.outcome === "positive" &&
+      (yield* sql<{ kind: string }>`SELECT kind FROM intents
+          WHERE id = ${worker.intentId}`.pipe(
+        Effect.mapError(asDatabaseError("transaction")),
+      ))[0]?.kind === "finding";
+
     // The stored proxy requests it cites (findings loop F4), in the order given: plain
     // data, kept as sent.
     for (const [position, request] of (input.requests ?? []).entries()) {
@@ -4881,6 +4892,7 @@ const makeStore = Effect.fnUntraced(function* () {
               ? {}
               : { connectionsLeftOut: connections.leftOut }),
           }),
+      ...(reportsReached ? { inYourReport: FINDING_REACHED_GUIDANCE } : {}),
       ...(unplacedQuestions.length === 0 ? {} : { unplacedQuestions }),
       ...(triage === undefined ? {} : { triage }),
     };
@@ -17154,6 +17166,7 @@ const makeStore = Effect.fnUntraced(function* () {
     observationPlacement: surfaceOperations.observationPlacement,
     targetContexts: contextOperations.targetContexts,
     withdrawConnection: contextOperations.withdrawConnection,
+    connectionObservations: contextOperations.connectionObservations,
     observationNodeCandidates,
     moveObservation,
     mergePlaces: surfaceOperations.mergePlaces,
@@ -17512,7 +17525,10 @@ export class ObservationStore extends Context.Service<
       | "observationWayIn"
       | "recordedNode"
     > &
-    Pick<ContextOperations, "targetContexts" | "withdrawConnection"> &
+    Pick<
+      ContextOperations,
+      "targetContexts" | "withdrawConnection" | "connectionObservations"
+    > &
     TriageOperations &
     ReportOperations &
     Omit<ChainOperations, "insertStages" | "closeOpenStages"> &

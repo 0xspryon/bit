@@ -20,11 +20,13 @@
   import Button from "../components/Button.svelte";
   import CitedRequests from "../components/CitedRequests.svelte";
   import CopyButton from "../components/CopyButton.svelte";
+  import ObservationConnections from "../components/ObservationConnections.svelte";
   import ObservationConclusion from "../components/ObservationConclusion.svelte";
   import ObservationLinks from "../components/ObservationLinks.svelte";
   import ObservationTest from "../components/ObservationTest.svelte";
   import ObservationTriage from "../components/ObservationTriage.svelte";
   import OutcomePill from "../components/OutcomePill.svelte";
+  import RecordSection from "../components/RecordSection.svelte";
   import { agoText } from "../observationsText";
   import { pathOf, placeOf } from "../place";
 
@@ -107,6 +109,11 @@
       <div class="body">
         <div class="concluded">
           <ObservationConclusion {app} {record} page />
+          {#if record.connections.length > 0}
+            <RecordSection title="What it connects">
+              <ObservationConnections {app} {record} />
+            </RecordSection>
+          {/if}
         </div>
         <aside aria-label="Supporting facts">
           {#if triage !== undefined || requests.length > 0}
@@ -249,6 +256,10 @@
     padding: 24px var(--side) 48px;
   }
   .concluded {
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+    min-width: 0;
     grid-area: concluded;
   }
   .tested {

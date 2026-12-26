@@ -187,6 +187,7 @@ export const detailOf = (
     },
   ],
   placedOn: "127.0.0.1:4990/api/orders",
+  connections: [],
   intent: {
     intentId: "int_1",
     question: "Can customer B read customer A's order?",

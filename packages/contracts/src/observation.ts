@@ -922,6 +922,11 @@ export const RecordObservationResult = Schema.Struct({
    */
   connectionsLeftOut: Schema.optionalKey(Schema.Array(Schema.String)),
   /**
+   * On a finding intent, for a positive that reached something: how its report says so
+   * ({@link FINDING_REACHED_GUIDANCE}). Absent otherwise.
+   */
+  inYourReport: Schema.optionalKey(Schema.String),
+  /**
    * Of a positive's untested dimensions, those whose `about` named no node (round
    * graphids): each a line saying which, and why. The question is recorded without a node.
    * Absent when there is none; for any other outcome such an `about` refuses the call.
@@ -967,6 +972,7 @@ export const RecordObservationResultWire = Schema.Struct({
   Schema.encodeKeys({
     observationId: "observation_id",
     connectionsLeftOut: "connections_left_out",
+    inYourReport: "in_your_report",
     unplacedQuestions: "unplaced_questions",
   }),
 );

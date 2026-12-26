@@ -31,6 +31,7 @@
  * Browser-safe.
  */
 import {
+  FINDING_REACHED_GUIDANCE,
   markerLines,
   type IntentKind,
   type IntentMarker,
@@ -57,6 +58,11 @@ export interface IntentKindBrief {
    * Above zero, the section tells this worker to re-run the markers itself.
    */
   readonly reportedAbsent?: number | undefined;
+  /**
+   * What the observations behind a finding intent's claim reached through an in-scope asset
+   * (round contexts3), a line each as every agent reads it. Empty or absent: nothing is said.
+   */
+  readonly reached?: readonly string[] | undefined;
 }
 
 /**
@@ -95,6 +101,14 @@ const kindAsks = (intent: IntentKindBrief): readonly string[] => {
             "",
             "It builds on these exploration intents. Read each one first with read_intent(intent_id) — its question, its attempts and every observation in full. bit refuses what you record until you have read them all:",
             ...linked.map((id) => `- ${id}`),
+          ]),
+      ...(intent.reached === undefined || intent.reached.length === 0
+        ? []
+        : [
+            "",
+            "What the observations behind this claim reached through an in-scope endpoint, as they alone show it now:",
+            ...intent.reached.map((line) => `- ${line}`),
+            FINDING_REACHED_GUIDANCE,
           ]),
     ];
   }

@@ -76,6 +76,7 @@ import {
   TRIAGE_CAUSE_LABELS,
   TRIAGE_CAUSE_SENTENCES,
   TriageCause,
+  CONNECTION_WITHDRAWN_HEADLINE,
   SURFACE_MERGED_HEADLINE,
   SURFACE_SPLIT_HEADLINE,
   ScopeKind,
@@ -1271,6 +1272,15 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
         outcome: null,
       };
     }
+    // The operator's withdrawal (round contexts3). Its page reads its own view again.
+    case "connection.withdrawn":
+      return {
+        ...base,
+        kind: "record.other",
+        headline: CONNECTION_WITHDRAWN_HEADLINE,
+        body: `The operator took back what observation ${text(event.payload, "observationId")} shows of ${text(event.payload, "reached")}: “${text(event.payload, "reason")}”. The observation itself stays.`,
+        outcome: null,
+      };
     case "goal.defaults.saved":
       return {
         ...base,

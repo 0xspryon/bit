@@ -30,6 +30,7 @@ import {
   importerFollowUpMessage,
   importerOpeningMessage,
   importerResumeMessage,
+  withIntentKind,
   momentOf,
   roundMessage,
   splitBitMessage,
@@ -41,6 +42,7 @@ import {
 } from "./index";
 import {
   BUTLERS,
+  FINDING_THAT_REACHED,
   GOAL_OPENING,
   IMPORTER_OPENINGS,
   OPERATOR_MESSAGE,
@@ -181,6 +183,20 @@ describe("bit's built-in text renders what the old builders did", () => {
       expect(untagged(sent).endsWith(input.question)).toBe(true);
     });
   }
+});
+
+/**
+ * What the worker that writes a finding's report reads of its intent when the claim reached
+ * something behind the endpoint (round contexts3): the claim, its markers, what it builds on,
+ * what was reached and where that belongs, and how it ends.
+ */
+test("a finding intent whose claim reached a service behind the endpoint", async () => {
+  expect(
+    withIntentKind(
+      "POST /api/previews fetches any address it is given, from inside the network.",
+      FINDING_THAT_REACHED,
+    ),
+  ).toBe(await golden("finding-intent.reached"));
 });
 
 /**

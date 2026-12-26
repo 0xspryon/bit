@@ -167,6 +167,18 @@ export const nodePlace = (
   node,
 });
 
+/** One of what was reached through a host, open on the Surface graph of the same goal. */
+export const reachedPlace = (
+  targetId: string,
+  goalId: string | null,
+  reached: string,
+): Place => ({
+  kind: "surface",
+  targetId,
+  ...(goalId === null ? {} : { goal: goalId }),
+  reached,
+});
+
 /** The goal, the intent (on the observation) and the attempt's transcript it came from. */
 export const recordPlaces = (
   targetId: string,
