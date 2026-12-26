@@ -14,7 +14,7 @@
  *
  * Browser-safe.
  */
-import type { ServiceOption } from "@bit/contracts";
+import type { HeldPermission, ServiceOption } from "@bit/contracts";
 
 import { heldPermissionWord, type ServiceForPrompt } from "./scope";
 import { wrapBitMessage } from "./tag";
@@ -26,6 +26,12 @@ export interface NamedPermission extends ServiceForPrompt {
   readonly frontId: string | null;
 }
 
+/** An option as a line of a read gives it. "agents may: excluded" alone was not understood. */
+const optionWords = (holds: HeldPermission): string =>
+  holds === "excluded"
+    ? `${holds}, send nothing there`
+    : heldPermissionWord(holds);
+
 /** What agents may do with one service and why, as every read says it. */
 export const permissionWords = (
   service: Pick<NamedPermission, "permission" | "frontId">,
@@ -34,11 +40,12 @@ export const permissionWords = (
   const why = {
     scope_out: "by the target's scope",
     front: `limited by ${service.frontId ?? "the service in front"}, which it is reached through`,
-    own: "its own option",
+    // Not "its own option", as the pages say: an agent took that for the service's choice.
+    own: "set for it by the operator",
     scope_in: "by the target's scope",
     target: "the target's option",
   }[because];
-  return `${heldPermissionWord(holds)} (${why})`;
+  return `${optionWords(holds)} (${why})`;
 };
 
 /** What was set, one line each: the target's option first, then each service's. */
@@ -47,7 +54,9 @@ export const permissionSetLines = (set: {
   readonly target: ServiceOption | undefined;
   readonly services: readonly NamedPermission[];
 }): readonly string[] => [
-  ...(set.target === undefined ? [] : [`- the whole target: ${set.target}`]),
+  ...(set.target === undefined
+    ? []
+    : [`- the whole target: ${optionWords(set.target)}`]),
   ...set.services.map(
     (service) =>
       `- ${service.contextId} "${neutraliseTag(service.name.replace(/\s+/gu, " ").trim())}": ${permissionWords(service)}`,

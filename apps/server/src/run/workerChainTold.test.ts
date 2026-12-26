@@ -2146,7 +2146,7 @@ describe("a worker is told what it may do with a service reached through a host,
       expect(await tell(world, read)).toBe(1);
       const [message] = changedOf(world, started.harnessSessionId);
       expect(message?.text).toContain(
-        `The operator set:\n- ${service} "print room": read_only (its own option)`,
+        `The operator set:\n- ${service} "print room": read_only (set for it by the operator)`,
       );
       expect(message?.text).toContain("read_only, for this one instead");
       expect(message?.text).toContain("report_only, for everything not named");

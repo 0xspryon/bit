@@ -231,7 +231,7 @@ const OPTION_RULES: Readonly<
     report_only:
       "Prove that the bug reaches it and how, with as few harmless requests as that takes: one answer from a service, or one harmless file. A listing or an index is that answer too: do not open what it names. Do nothing further there.",
     excluded:
-      "Send nothing towards it, not even to prove or repeat that the bug reaches it. Test the asset itself only in ways that do not reach it. When your intent can't be settled without it, end it and say that the operator excluded it.",
+      "Closed to tests. Send nothing that ends up there, straight or through the asset: no request that makes the asset call it, open it or pass something on to it, not even to prove or repeat that the bug reaches it. Test the asset itself only in ways that do not reach it. When your intent can't be settled without it, end it and say that the operator excluded it.",
     in_scope:
       "Test it as you would any in-scope host, but only through the asset. Of the limits below, only the one on its address is for it.",
   },
@@ -241,7 +241,7 @@ const OPTION_RULES: Readonly<
     report_only:
       "An intent may prove that the bug reaches it and how, with as few harmless requests as that takes. That proof is the bug's impact, and it is enough. Once something answered or a file came back, plan nothing further there, whatever it is: no other route, file, listing or method, and no other service through it. An open question about it does not change that.",
     excluded:
-      "Plan nothing that sends a request towards it, not even to prove or repeat that the bug reaches it. What is recorded of it stands. Plan tests of the asset itself only where they do not reach it.",
+      "Closed to tests. Plan nothing that sends a request there, straight or through the asset, not even to prove or repeat that the bug reaches it. What is recorded of it stands. Plan tests of the asset itself only where they do not reach it.",
     in_scope:
       "Plan tests of it as of any in-scope host, but only through the asset. Of the limits below, only the one on its address is for it.",
   },
@@ -323,27 +323,60 @@ behind it, or its host's own files (an SSRF, a path traversal, a proxy).`,
       `${services.target}, for ${others.length === 0 ? "all of it" : "everything not named below"}: ${rules[services.target]}`,
     ),
     ...others,
-    ...LIMITS[audience].map(rule),
+    ...(services.target === "excluded" && others.length === 0
+      ? CLOSED_LIMITS
+      : LIMITS)[audience].map(rule),
   ].join("\n");
 };
+
+/**
+ * Seen live: a worker opened an excluded service because its intent, planned while reading
+ * was still allowed, asked for just that, and no constraint said otherwise. Another took the
+ * goal, to find out what can be reached, as leave to do so.
+ */
+const GOES_BEFORE_INTENT =
+  "The operator decides this, and it goes before your intent and the goal, which may have been written when more was allowed. Leave out what they ask beyond it. No constraint has to say so too.";
+
+const QUOTED_AGREEMENT: Readonly<Record<ScopeAudience, string>> = {
+  worker:
+    "An agreement of the operator's that your task quotes holds for that task.",
+  planner:
+    "When a directive or a note quotes the operator agreeing to more, put their words in the intent's question: an agreement quoted in a task holds for that task, and nowhere else.",
+};
+
+const DO_NOT_ASK =
+  "Do not ask the operator about it, nor hold an intent for their approval because of it. Note what you left out and go on.";
 
 /** What holds under every option, how a worker reports, and how one may be allowed more. */
 const LIMITS: Readonly<Record<ScopeAudience, readonly string[]>> = {
   worker: [
-    // Seen live: a worker opened an excluded service because its intent, planned while
-    // reading was still allowed, asked for just that, and no constraint said otherwise.
-    "The operator decides this, and it goes before your intent, which may have been planned when more was allowed. Leave out what your intent asks beyond it. No constraint has to say so too.",
+    GOES_BEFORE_INTENT,
     "Report what the bug reached with that bug, in the connections of record_observation.",
     "Never, under any option: change data there, scan ports or addresses, use credentials found there, or go on in a service that seems to belong to someone else, such as a cloud or SaaS provider.",
     "Never send a request straight to its address, only through the asset: to you, 127.0.0.1 and localhost are the operator's own machine, not the target's.",
-    "An agreement of the operator's that your task quotes holds for that task.",
+    QUOTED_AGREEMENT.worker,
   ],
   planner: [
     "Never, under any option: plan to change data there, scan ports or addresses, use credentials found there, or go on in a service that seems to belong to someone else, such as a cloud or SaaS provider.",
     "No request goes straight to its address, only through the asset: to an agent, 127.0.0.1 and localhost are the operator's own machine, not the target's.",
-    "Do not ask the operator about it, nor hold an intent for their approval because of it. Note what you left out and go on.",
-    "When a directive or a note quotes the operator agreeing to more, put their words in the intent's question: an agreement quoted in a task holds for that task, and nowhere else.",
+    DO_NOT_ASK,
+    QUOTED_AGREEMENT.planner,
   ],
+};
+
+/**
+ * The limits where everything is excluded. The ones above say how to go through the asset,
+ * and what to do and leave there: read next to "excluded" they were taken, live, as leave to
+ * go through it after all.
+ */
+const CLOSED_LIMITS: Readonly<Record<ScopeAudience, readonly string[]>> = {
+  worker: [
+    GOES_BEFORE_INTENT,
+    "What a bug had reached before it was excluded is still reported with that bug, in the connections of record_observation.",
+    "Never send a request straight to its address either: to you, 127.0.0.1 and localhost are the operator's own machine, not the target's.",
+    QUOTED_AGREEMENT.worker,
+  ],
+  planner: [DO_NOT_ASK, QUOTED_AGREEMENT.planner],
 };
 
 /**

@@ -94,6 +94,9 @@ const MIXED = services("report_only", [
   service("ctx_files", "server files", null, null),
 ]);
 
+/** On one line, for a sentence the wrap may break. */
+const flat = (text: string): string => text.replace(/\s+/gu, " ");
+
 const golden = (name: string) =>
   Bun.file(`${import.meta.dir}/testdata/golden/services.${name}.txt`).text();
 
@@ -121,6 +124,27 @@ describe("the scope block for each option", () => {
       expect(block).not.toContain("ctx_files");
     });
   }
+
+  test("where everything is excluded, nothing says to go through the asset or what to do there", () => {
+    for (const audience of AUDIENCES) {
+      const closed = flat(reachedThroughRules(audience, services("excluded")));
+      expect(closed).toContain("straight or through the asset");
+      expect(closed).not.toContain("only through the asset:");
+      expect(closed).not.toContain("under any option");
+      // One service that is allowed more, and the limits are needed again.
+      const one = [service("ctx_1", "print room", null, "read_only" as const)];
+      expect(
+        flat(reachedThroughRules(audience, services("excluded", one))),
+      ).toContain("under any option");
+    }
+  });
+
+  test("a worker reads that it goes before its intent and the goal, under every option", () => {
+    for (const option of OPTIONS)
+      expect(flat(reachedThroughRules("worker", services(option)))).toContain(
+        "it goes before your intent and the goal, which may have been written when more was allowed. Leave out what they ask beyond it. No constraint has to say so too.",
+      );
+  });
 
   test("with nothing in scope there is no block until an option is set, and then only this part", () => {
     for (const audience of AUDIENCES) {
@@ -185,10 +209,10 @@ describe("what an open session is told", () => {
 
   test("what was set, a line each, with what holds and why", () => {
     expect(lines).toEqual([
-      "- the whole target: excluded",
-      '- ctx_print "print room": read_only (its own option)',
-      '- ctx_queue "job queue": excluded (its own option)',
-      '- ctx_mail "mail relay": excluded (limited by ctx_queue, which it is reached through)',
+      "- the whole target: excluded, send nothing there",
+      '- ctx_print "print room": read_only (set for it by the operator)',
+      '- ctx_queue "job queue": excluded, send nothing there (set for it by the operator)',
+      '- ctx_mail "mail relay": excluded, send nothing there (limited by ctx_queue, which it is reached through)',
       '- ctx_admin "admin panel": in scope (by the target\'s scope)',
       '- ctx_files "server files": report_only (the target\'s option)',
     ]);
@@ -197,7 +221,7 @@ describe("what an open session is told", () => {
         permission: { holds: "excluded", because: "scope_out" },
         frontId: null,
       }),
-    ).toBe("excluded (by the target's scope)");
+    ).toBe("excluded, send nothing there (by the target's scope)");
   });
 
   test("a running worker gets what was set and the whole part as it reads now, in a tag of bit's own", async () => {
@@ -210,7 +234,7 @@ describe("what an open session is told", () => {
     // The transcript's bubble, live and from the stored message: what was set, no rules.
     const bubble = permissionNoticeBubble(lines.slice(1, 2));
     expect(bubble).toBe(
-      'Scope: The operator set:\n- ctx_print "print room": read_only (its own option)',
+      'Scope: The operator set:\n- ctx_print "print room": read_only (set for it by the operator)',
     );
     expect(permissionNoticeOf(split?.framing ?? "")).toBe(bubble);
   });

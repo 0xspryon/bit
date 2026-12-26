@@ -2517,7 +2517,7 @@ describe("the goal agent reads what was reached through a host (contexts2)", () 
     const one = await setOption({ service: context, option: "read_only" });
     expect(one.isError ? one.text : "set").toBe("set");
     expect(one.data["changed"]).toBe(true);
-    expect(one.data["holds"]).toBe("read_only (its own option)");
+    expect(one.data["holds"]).toBe("read_only (set for it by the operator)");
     expect(String(one.data["said"])).toContain("every goal of this target");
     expect(one.data["workers_told"]).toBe(optionsTold[0]?.attemptIds.length);
     // The same again writes nothing and tells nobody.
@@ -2534,17 +2534,19 @@ describe("the goal agent reads what was reached through a host (contexts2)", () 
     const scope = await callGoal("read_scope");
     expect(scope.data["services_target"]).toBe("excluded");
     expect(JSON.stringify(scope.data["services"])).toContain(
-      "read_only (its own option)",
+      "read_only (set for it by the operator)",
     );
     const under = await callGoal("read_surface", { path: REACHED_HOST });
     expect(JSON.stringify(under.data["reached_through"])).toContain(
-      "agents may: read_only (its own option)",
+      "agents may: read_only (set for it by the operator)",
     );
     const follows = await setOption({
       service: context,
       option: "follow_target",
     });
-    expect(follows.data["holds"]).toBe("excluded (the target's option)");
+    expect(follows.data["holds"]).toBe(
+      "excluded, send nothing there (the target's option)",
+    );
     const words = "You can read the print room, it is ours.";
     expect(optionRows()).toEqual([
       {

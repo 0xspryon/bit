@@ -17,9 +17,10 @@ behind it, or its host's own files (an SSRF, a path traversal, a proxy).
   with requests that only read. Plan that where it answers a question about this target,
   not to list what is there.
   - ctx_print "print room" 127.0.0.1:4310
-- excluded, for these instead: Plan nothing that sends a request towards it, not even to
-  prove or repeat that the bug reaches it. What is recorded of it stands. Plan tests of
-  the asset itself only where they do not reach it.
+- excluded, for these instead: Closed to tests. Plan nothing that sends a request there,
+  straight or through the asset, not even to prove or repeat that the bug reaches it. What
+  is recorded of it stands. Plan tests of the asset itself only where they do not reach
+  it.
   - ctx_queue "job queue" 10.0.0.9:6379
   - ctx_mail "mail relay" 10.0.0.8:25
 - Never, under any option: plan to change data there, scan ports or addresses, use
