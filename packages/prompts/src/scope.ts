@@ -316,16 +316,22 @@ export const reachedThroughRules = (
       ...its.map(serviceLine),
     ];
   });
+  // Everything is closed: the first sentence says so. Two live workers, asked for a service
+  // no list named, read "excluded" as said of the one service that was listed.
+  const closed = services.target === "excluded" && others.length === 0;
+  const reached = audience === "worker" ? "you reach" : "is reached";
   return [
-    `What ${audience === "worker" ? "you reach" : "is reached"} only through an in-scope asset, and is not in scope itself: a service
+    closed
+      ? `What ${reached} only through an in-scope asset, and is not in scope itself, is closed to
+tests, on every host of this target: each service behind it, and its host's own files
+(an SSRF, a path traversal, a proxy).`
+      : `What ${reached} only through an in-scope asset, and is not in scope itself: a service
 behind it, or its host's own files (an SSRF, a path traversal, a proxy).`,
     rule(
-      `${services.target}, for ${others.length === 0 ? "all of it, recorded yet or not" : "everything not named below, recorded yet or not"}: ${rules[services.target]}`,
+      `${services.target}, for ${others.length === 0 ? "all of it" : "everything not named below"}, recorded yet or not: ${rules[services.target]}`,
     ),
     ...others,
-    ...(services.target === "excluded" && others.length === 0
-      ? CLOSED_LIMITS
-      : LIMITS)[audience].map(rule),
+    ...(closed ? CLOSED_LIMITS : LIMITS)[audience].map(rule),
   ].join("\n");
 };
 

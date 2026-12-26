@@ -10771,7 +10771,9 @@ describe("what was reached through a target's hosts (round contexts3)", () => {
     const scope = await signedIn(`/targets/${T}/scope`).then(read);
     const preview = JSON.stringify(scope.body);
     expect(preview).toContain("What you reach only through an in-scope asset");
-    expect(preview).toContain("- excluded, for all of it, recorded yet or not:");
+    expect(preview).toContain(
+      "- excluded, for all of it, recorded yet or not:",
+    );
   });
 });
 

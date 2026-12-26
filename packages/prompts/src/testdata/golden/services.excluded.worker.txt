@@ -2,8 +2,9 @@
 In scope: acme.test and every subdomain
 Explicitly OUT of scope: pay.acme.test and every subdomain
 
-What you reach only through an in-scope asset, and is not in scope itself: a service
-behind it, or its host's own files (an SSRF, a path traversal, a proxy).
+What you reach only through an in-scope asset, and is not in scope itself, is closed to
+tests, on every host of this target: each service behind it, and its host's own files
+(an SSRF, a path traversal, a proxy).
 - excluded, for all of it, recorded yet or not: Closed to tests. Send nothing that ends up
   there, straight or through the asset: no request that makes the asset call it, open it
   or pass something on to it, not even to prove or repeat that the bug reaches it. Test
