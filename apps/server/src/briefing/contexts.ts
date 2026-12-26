@@ -6,14 +6,15 @@
  *
  * Contexts are the target's, like the tree. What is said of one is a reader's: its status,
  * what was reached and which observations show it come from the observations of the goal and
- * of the goals it reads. One those say nothing of is named as another goal's.
+ * of the goals it reads. One those say nothing of is named as another goal's. What agents
+ * may do with it is the target's, and every line says it (round contexts4).
  */
 import {
   contextStateOf,
   isStanding,
   type ConnectionShows,
 } from "@bit/contracts";
-import { neutraliseTag } from "@bit/prompts";
+import { neutraliseTag, permissionWords } from "@bit/prompts";
 import { Effect } from "effect";
 
 import type {
@@ -107,6 +108,12 @@ export const readContexts = Effect.fnUntraced(function* (
 ) {
   const all = yield* store.targetContexts(targetId);
   if (all.length === 0) return [];
+  const permissions = new Map(
+    (yield* store.targetPermissions(targetId)).services.map((each) => [
+      each.contextId,
+      each,
+    ]),
+  );
   const paths = yield* store.surfaceNodePaths(targetId);
   const goals = new Set(yield* store.readableGoals(goalId));
   const byId = new Map(all.map((each) => [each.contextId, each]));
@@ -157,6 +164,7 @@ export const readContexts = Effect.fnUntraced(function* (
       ),
     ];
     const reached = few(resources);
+    const permitted = permissions.get(context.contextId);
     // Once nothing stands, the ones that fell say why it is unproven.
     const standing = evidence.filter(isStanding);
     const shown = few(
@@ -171,6 +179,9 @@ export const readContexts = Effect.fnUntraced(function* (
           ...(evidence.length === 0
             ? ["recorded by another goal"]
             : [state.status, `impact ${state.impact}`]),
+          ...(permitted === undefined
+            ? []
+            : [`agents may: ${permissionWords(permitted)}`]),
           `through ${few(ways) ?? "nothing recorded"}`,
           ...(reached === undefined ? [] : [`there: ${reached}`]),
           ...(shown === undefined ? [] : [shown]),

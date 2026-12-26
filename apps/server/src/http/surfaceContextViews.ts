@@ -31,6 +31,7 @@ type Store = Pick<
   | "connectionObservations"
   | "surfaceNodePaths"
   | "readableGoals"
+  | "targetPermissions"
 >;
 
 /** Strongest first: what one observation showed on a way in, when it recorded several. */
@@ -97,7 +98,15 @@ export const surfaceContexts = Effect.fnUntraced(function* (
   goalId: string | null,
 ) {
   const all = yield* store.targetContexts(targetId);
-  if (all.length === 0) return { goalId, contexts: [] };
+  const permissions = yield* store.targetPermissions(targetId);
+  const target = {
+    option: permissions.target,
+    lastSet: permissions.targetLastSet,
+  };
+  if (all.length === 0) return { goalId, target, contexts: [] };
+  const permitted = new Map(
+    permissions.services.map((each) => [each.contextId, each]),
+  );
   const origin = originView(yield* store.surfaceNodePaths(targetId));
   const known = new Map(
     (yield* store.connectionObservations(targetId)).map((each) => [
@@ -119,6 +128,7 @@ export const surfaceContexts = Effect.fnUntraced(function* (
     }));
     const evidence = waysIn.flatMap((way) => way.evidence);
     const state = contextStateOf({ waysIn });
+    const its = permitted.get(context.contextId);
     return {
       contextId: context.contextId,
       kind: context.kind,
@@ -145,9 +155,16 @@ export const surfaceContexts = Effect.fnUntraced(function* (
           way.evidence.length === 0 ? null : (state.waysIn[index] ?? null),
         observations: wayInObservations(way.evidence, known),
       })),
+      // One recorded between the two reads follows the target, as every new one does.
+      permission: {
+        own: its?.own ?? null,
+        holds: its?.permission.holds ?? permissions.target,
+        because: its?.permission.because ?? "target",
+        history: [...(its?.history ?? [])],
+      },
     };
   });
-  return { goalId, contexts };
+  return { goalId, target, contexts };
 });
 
 /** What one observation connects, in the order it recorded it. */

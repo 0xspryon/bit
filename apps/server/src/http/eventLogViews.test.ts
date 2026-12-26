@@ -143,6 +143,17 @@ describe("the detail chips", () => {
       ),
     ).toEqual(["print room", "It was cached."]);
     expect(
+      [
+        { service: "print room", serviceId: "ctx_1", option: "read_only" },
+        { service: "print room", serviceId: "ctx_1", option: null },
+        { service: null, serviceId: null, option: "excluded" },
+      ].map((payload) => chipsOf("permission.set", payload, none)),
+    ).toEqual([
+      ["print room", "Read only"],
+      ["print room", "Follows the target"],
+      ["the whole target", "Excluded"],
+    ]);
+    expect(
       chipsOf(
         "intent.goal_message",
         { attemptId: "att-1", critical: true },

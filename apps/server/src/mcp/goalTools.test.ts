@@ -44,7 +44,11 @@ import { TargetStores } from "../persistence/targetStores";
 import { attemptCompactionWire } from "./attemptReads";
 import { McpCredentials } from "./credentials";
 import { GoalBriefingCeiling, GoalPlanning } from "./goalTools";
-import type { GoalWorkerMessageInput } from "../run/steering";
+import type { PermissionChange } from "../persistence/permissionStore";
+import {
+  PermissionNotices,
+  type GoalWorkerMessageInput,
+} from "../run/steering";
 import { McpCallCounter } from "./server";
 import { ControlPlaneEndpoint } from "../http/controlPlane";
 
@@ -250,6 +254,17 @@ const GOAL_WORKERS = {
  * types and no access to the fiber map, the harness or a stop control — so a stub of it is
  * a complete stand-in rather than a partial one.
  */
+/** What was handed on to running workers: options set with the tool (round contexts4). */
+const optionsTold: PermissionChange[] = [];
+
+const permissionNotices = Layer.succeed(PermissionNotices, {
+  tell: (_targetId, change) =>
+    Effect.sync(() => {
+      optionsTold.push(change);
+      return change.attemptIds.length;
+    }),
+});
+
 const planning = Layer.succeed(
   GoalPlanning,
   GoalPlanning.of({
@@ -458,6 +473,7 @@ class Seeded extends Context.Service<
 const testLayer = Layer.mergeAll(
   ControlPlaneEndpoint.layer({
     planning,
+    workers: permissionNotices,
     // The configured ceiling, which is what `main.ts` passes and what this suite exists to
     // check reaches the toolkit at all. See {@link SUITE_BRIEFING_CEILING}.
     briefingCeiling: GoalBriefingCeiling.at(SUITE_BRIEFING_CEILING),
@@ -624,7 +640,7 @@ const readStore = <A>(
 /* ── The toolkit this role is actually given ─────────────────────────────────── */
 
 describe("the goal agent's tool surface", () => {
-  test("it is offered exactly its twenty-five tools (edit_goal since round goaldef, read_task since goal port slice F, read_observation since G2, read_intent since F5, the three surface reads since ST2, read_constraints since ST3b-2, read_facts since ST4, list_findings and read_finding since F6a, read_scope since round uata; register_fact went with ST3b-2) and neither write the other roles have", async () => {
+  test("it is offered exactly its twenty-six tools (set_service_permission since round contexts4, edit_goal since round goaldef, read_task since goal port slice F, read_observation since G2, read_intent since F5, the three surface reads since ST2, read_constraints since ST3b-2, read_facts since ST4, list_findings and read_finding since F6a, read_scope since round uata; register_fact went with ST3b-2) and neither write the other roles have", async () => {
     const names = await toolNames(goalUrl, goalToken);
     expect(names).toEqual([
       "answer_planner_question",
@@ -656,6 +672,8 @@ describe("the goal agent's tool surface", () => {
       "read_task",
       "request_worker_stop",
       "send_planner_note",
+      // What agents may do with a reached service, on the operator's word (contexts4).
+      "set_service_permission",
       "steer_planner",
       "wake_planner",
     ]);
@@ -2413,7 +2431,7 @@ describe("the goal agent reads what was reached through a host (contexts2)", () 
   });
 
   const line = () =>
-    `${context} · internal_service "print room" · 127.0.0.1:4310 · observed · impact demonstrated · through ${OPERATION} · there: GET /tags/{id} · ${recorded} (impact)`;
+    `${context} · internal_service "print room" · 127.0.0.1:4310 · observed · impact demonstrated · agents may: report_only (the target's option) · through ${OPERATION} · there: GET /tags/{id} · ${recorded} (impact)`;
 
   test("read_surface names it under its host, beside the nodes and not among them; a listing without that host does not", async () => {
     const under = await callGoal("read_surface", { path: REACHED_HOST });
@@ -2445,5 +2463,128 @@ describe("the goal agent reads what was reached through a host (contexts2)", () 
     });
     expect(plain.isError ? plain.text : "read").toBe("read");
     expect("connections" in plain.data).toBe(false);
+  });
+
+  /* ── What agents may do with it, on the operator's word (contexts4) ─────────── */
+
+  const setOption = (args: Record<string, unknown>) =>
+    callGoal("set_service_permission", {
+      operator_words: "You can read the print room, it is ours.",
+      ...args,
+    });
+  const optionRows = () => {
+    const file = new Database(databaseFile, { readonly: true });
+    try {
+      return file
+        .query(
+          `SELECT context_id, decision, goal_session_id, operator_words
+             FROM context_permissions ORDER BY id`,
+        )
+        .all();
+    } finally {
+      file.close();
+    }
+  };
+
+  test("read_scope lists the service with what agents may do and why, and the target's option", async () => {
+    const scope = await callGoal("read_scope");
+    expect(scope.isError ? scope.text : "read").toBe("read");
+    expect(scope.data["services_target"]).toBe("report_only");
+    expect(scope.data["services"]).toEqual([
+      {
+        service: context,
+        name: "print room",
+        kind: "internal_service",
+        address: "127.0.0.1:4310",
+        reached_through: null,
+        agents_may: "report_only (the target's option)",
+      },
+    ]);
+  });
+
+  test("one service, then the target, then the service follows again: stored with the session and the words, told to running workers, and in every read after it", async () => {
+    await readStore((store) =>
+      store.recordGoalSession({
+        goalSessionId: GOAL,
+        goalId: GOAL,
+        targetId: TARGET,
+        harnessSessionId: "ses_goal",
+        harnessInstanceId: "pi",
+        model: "m",
+      }),
+    );
+    optionsTold.length = 0;
+    const one = await setOption({ service: context, option: "read_only" });
+    expect(one.isError ? one.text : "set").toBe("set");
+    expect(one.data["changed"]).toBe(true);
+    expect(one.data["holds"]).toBe("read_only (its own option)");
+    expect(String(one.data["said"])).toContain("every goal of this target");
+    expect(one.data["workers_told"]).toBe(optionsTold[0]?.attemptIds.length);
+    // The same again writes nothing and tells nobody.
+    const again = await setOption({ service: context, option: "read_only" });
+    expect([again.data["changed"], again.data["workers_told"]]).toEqual([
+      false,
+      0,
+    ]);
+    const target = await setOption({
+      option: "excluded",
+      operator_words: "  Leave everything behind the hosts alone.  ",
+    });
+    expect(target.data["holds"]).toBe("excluded");
+    const scope = await callGoal("read_scope");
+    expect(scope.data["services_target"]).toBe("excluded");
+    expect(JSON.stringify(scope.data["services"])).toContain(
+      "read_only (its own option)",
+    );
+    const under = await callGoal("read_surface", { path: REACHED_HOST });
+    expect(JSON.stringify(under.data["reached_through"])).toContain(
+      "agents may: read_only (its own option)",
+    );
+    const follows = await setOption({
+      service: context,
+      option: "follow_target",
+    });
+    expect(follows.data["holds"]).toBe("excluded (the target's option)");
+    const words = "You can read the print room, it is ours.";
+    expect(optionRows()).toEqual([
+      {
+        context_id: context,
+        decision: "read_only",
+        goal_session_id: GOAL,
+        operator_words: words,
+      },
+      {
+        context_id: null,
+        decision: "excluded",
+        goal_session_id: GOAL,
+        operator_words: "Leave everything behind the hosts alone.",
+      },
+      {
+        context_id: context,
+        decision: null,
+        goal_session_id: GOAL,
+        operator_words: words,
+      },
+    ]);
+  });
+
+  test("refused, with nothing written: an unknown service, the target following itself, and no words", async () => {
+    const before = optionRows().length;
+    const unknown = await setOption({
+      service: "ctx_nope",
+      option: "read_only",
+    });
+    expect([unknown.isError, unknown.data["reason"]]).toEqual([
+      true,
+      "conflict",
+    ]);
+    expect(String(unknown.data["detail"])).toContain(
+      "'ctx_nope' is no service of this target",
+    );
+    expect((await setOption({ option: "follow_target" })).isError).toBe(true);
+    expect(
+      (await setOption({ option: "read_only", operator_words: "" })).isError,
+    ).toBe(true);
+    expect(optionRows().length).toBe(before);
   });
 });

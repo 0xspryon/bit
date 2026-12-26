@@ -11,7 +11,7 @@ import { SessionTasks } from "../agent/sessionTasks";
 import { afterEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { Deferred, Effect, Stream } from "effect";
-import { FINDING_REACHED_GUIDANCE } from "@bit/contracts";
+import { FINDING_REACHED_GUIDANCE, type ServiceOption } from "@bit/contracts";
 import { multiCaseInput } from "../persistence/fixtures";
 import { callerScopeOf, ObservationStore } from "../persistence/store";
 import { buildGoalBriefing } from "../briefing/goalBriefing";
@@ -642,7 +642,7 @@ describe("a finding intent's worker is told its kind in every brief it can be gi
         (text) => text.includes(REACHED),
       );
       expect(brief).toMatch(
-        /as they alone show it now:\n- ctx_\w+ · internal_service "print room" · address unknown · observed · impact unknown · through POST lab\.test:80\/api\/previews · obs_\S+ \(reached\)\nThe finding stays on the in-scope endpoint/u,
+        /as they alone show it now:\n- ctx_\w+ · internal_service "print room" · address unknown · observed · impact unknown · agents may: report_only \(the target's option\) · through POST lab\.test:80\/api\/previews · obs_\S+ \(reached\)\nThe finding stays on the in-scope endpoint/u,
       );
       // The section ends where the text on its end starts; the other intent's is not in it.
       const section = brief.slice(
@@ -2039,6 +2039,210 @@ describe("a worker is given the constraints that reach its intent, and is told w
         );
         expect(row?.constraints_revision).toBe(b.revision);
         await release(world, resumed.harnessSessionId);
+      } finally {
+        await world.runtime.dispose();
+      }
+    },
+  );
+});
+
+/* ── What it may do with a reached service (round contexts4) ─────────────────── */
+
+describe("a worker is told what it may do with a service reached through a host, and when that changes (round contexts4)", () => {
+  /** The whole of what a worker was given: its instructions, its task and its messages. */
+  const givenTo = async (world: World, attemptId: string, sessionId: string) =>
+    JSON.stringify([
+      world.fake.session(sessionId).systemPrompt,
+      await world.runtime.runPromise(
+        Effect.flatMap(SessionTasks, (tasks) =>
+          tasks.read(`attempt:${attemptId}`),
+        ),
+      ),
+    ]);
+  const changedOf = (world: World, sessionId: string) =>
+    world.fake
+      .session(sessionId)
+      .prompts.filter((prompt) =>
+        prompt.text.includes('kind="permissions-changed"'),
+      );
+  const start = (world: World, intentId: string) =>
+    world.run(
+      Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+    );
+  const set = (
+    world: World,
+    contextId: string | null,
+    option: ServiceOption | null,
+  ) =>
+    onStore(world, (store) =>
+      store.setServicePermission(TARGET, {
+        contextId,
+        option,
+        by: { by: "operator" },
+      }),
+    );
+  const tell = (
+    world: World,
+    change: Parameters<RunSupervisor["Service"]["tellPermissionChange"]>[1],
+  ) =>
+    world.run(
+      Effect.flatMap(RunSupervisor, (s) =>
+        s.tellPermissionChange(TARGET, change),
+      ),
+    );
+  /** The worker reaches a print room through a host, and records it. */
+  const reach = (world: World, attemptId: string) =>
+    onStore(world, (store) =>
+      Effect.gen(function* () {
+        const row = yield* store.loadAttempt(attemptId, TARGET);
+        const recorded = yield* store.recordObservation(
+          {
+            _tag: "attempt",
+            callerScope: `${TARGET}/${attemptId}`,
+            targetId: TARGET,
+            intentId: row?.intent_id ?? "",
+            attemptId,
+            harnessSessionId: row?.harness_session_id ?? "",
+            workerId: row?.worker_id ?? "",
+            attemptFence: row?.write_fence ?? 0,
+          },
+          multiCaseInput({
+            operationId: `reach-${attemptId}`,
+            assets: [
+              {
+                url: "http://shop.test/api/previews",
+                method: "POST",
+                relation: "tested",
+              },
+            ],
+            connections: [
+              {
+                via: "POST shop.test:80/api/previews",
+                kind: "internal_service",
+                name: "print room",
+                address: "http://127.0.0.1:4310",
+                shows: "reached",
+                resource: "GET /tags/{id}",
+              },
+            ],
+          }),
+        );
+        return recorded.connections?.[0]?.context ?? "";
+      }),
+    );
+
+  test("set while it runs: one preemptive message with what was set and the whole part as it now reads; the same one again is not told; a compaction says it again only while it differs from its task", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      const started = await start(world, intentId);
+      const service = await reach(world, started.attemptId);
+      expect(
+        await givenTo(world, started.attemptId, started.harnessSessionId),
+      ).not.toContain("What you reach only through an in-scope asset");
+
+      const read = await set(world, service, "read_only");
+      expect(read.attemptIds).toEqual([started.attemptId]);
+      expect(await tell(world, read)).toBe(1);
+      const [message] = changedOf(world, started.harnessSessionId);
+      expect(message?.text).toContain(
+        `The operator set:\n- ${service} "print room": read_only (its own option)`,
+      );
+      expect(message?.text).toContain("read_only, for this one instead");
+      expect(message?.text).toContain("report_only, for everything not named");
+      expect(message?.delivery).toMatchObject({
+        _tag: "steer",
+        urgency: "preemptive",
+      });
+      // Arriving twice, and an older change arriving after a newer one: neither is told.
+      expect(await tell(world, read)).toBe(0);
+      const out = await set(world, null, "excluded");
+      expect(await tell(world, out)).toBe(1);
+      expect(await tell(world, read)).toBe(0);
+      expect(changedOf(world, started.harnessSessionId)).toHaveLength(2);
+
+      await Bun.sleep(30);
+      await compacted(world, started.harnessSessionId, "cmp-opt-1");
+      const after = await until(
+        async () => afterCompactionOf(world, started.harnessSessionId),
+        (sent) => sent.length === 1,
+      );
+      expect(after[0]?.text).toContain(
+        "One part of your task's scope block was changed since the task was written.",
+      );
+      expect(after[0]?.text).toContain("excluded, for everything not named");
+
+      // Back to what its task says: told, and nothing to say after the next compaction.
+      await tell(world, await set(world, null, "report_only"));
+      await tell(world, await set(world, service, null));
+      expect(changedOf(world, started.harnessSessionId)).toHaveLength(4);
+      await compacted(world, started.harnessSessionId, "cmp-opt-2");
+      const later = await until(
+        async () => afterCompactionOf(world, started.harnessSessionId),
+        (sent) => sent.length === 2,
+      );
+      expect(later[1]?.text).not.toContain("scope block was changed");
+      await release(world, started.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("set before it starts: its scope block says so and it is sent nothing, also when the change arrives late; set between its task and its start: told once", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      const before = await set(world, null, "read_only");
+      const park = Deferred.makeUnsafe<void>();
+      world.fake.knobs.createParked = Deferred.makeUnsafe<void>();
+      world.fake.knobs.parkCreate = park;
+      const starting = start(world, intentId);
+      await world.run(Deferred.await(world.fake.knobs.createParked));
+      // Nobody runs yet, so the write names nobody the supervisor could tell.
+      const between = await set(world, null, "excluded");
+      await tell(world, between);
+      await world.run(Deferred.succeed(park, undefined));
+      const started = await starting;
+      expect(
+        await givenTo(world, started.attemptId, started.harnessSessionId),
+      ).toContain("read_only, for all of it");
+      const told = await until(
+        async () => changedOf(world, started.harnessSessionId),
+        (sent) => sent.length > 0,
+      );
+      expect(
+        told.map((prompt) => prompt.text.includes("excluded, for")),
+      ).toEqual([true]);
+      for (const late of [before, between])
+        expect(
+          await tell(world, { ...late, attemptIds: [started.attemptId] }),
+        ).toBe(0);
+      expect(changedOf(world, started.harnessSessionId)).toHaveLength(1);
+      await release(world, started.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test.each([
+    ["reopened in its own session", true],
+    ["resumed in a fresh session", false],
+  ] as const)(
+    "a paused worker %s reads what holds then in its task, and is sent no message about it",
+    async (_label, reopenable) => {
+      const world = newWorld();
+      try {
+        world.fake.knobs.reopenable = reopenable;
+        const intentId = await seed(world, 1);
+        const paused = await pausedAttempt(world, intentId);
+        const change = await set(world, null, "excluded");
+        expect(change.attemptIds).toEqual([]);
+        const resumed = await resumedOk(world, intentId, paused.attemptId);
+        expect(
+          await givenTo(world, resumed.attemptId, resumed.harnessSessionId),
+        ).toContain("excluded, for all of it");
+        await Bun.sleep(30);
+        expect(changedOf(world, resumed.harnessSessionId)).toHaveLength(0);
       } finally {
         await world.runtime.dispose();
       }

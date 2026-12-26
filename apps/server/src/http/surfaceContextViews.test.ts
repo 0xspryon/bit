@@ -168,6 +168,12 @@ describe("what was reached through a host", () => {
       impact: "demonstrated",
       reached: ["GET /tags/{id}", "GET /tags/7"],
       waysIn: undefined,
+      permission: {
+        own: null,
+        holds: "report_only",
+        because: "target",
+        history: [],
+      },
     } as never);
     expect(front?.waysIn).toHaveLength(1);
     expect(front?.waysIn[0]?.from).toEqual({ path: PREVIEWS });
@@ -424,6 +430,10 @@ describe("what was reached through a host", () => {
     const read = await withStore((store) =>
       surfaceContexts(store, TARGET, null),
     );
-    expect(read).toEqual({ goalId: null, contexts: [] });
+    expect(read).toEqual({
+      goalId: null,
+      target: { option: "report_only", lastSet: null },
+      contexts: [],
+    });
   });
 });
