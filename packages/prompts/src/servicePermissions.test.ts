@@ -1,0 +1,243 @@
+/**
+ * What agents may do with what they reach through an in-scope host, as each role reads it
+ * (round contexts4): the scope block for every option, and what an open session is told.
+ *
+ * The golden files under `testdata/golden/services.*` are the texts themselves, so a change
+ * to one is read as an agent will read it.
+ */
+import { describe, expect, test } from "bun:test";
+
+import {
+  servicePermissionsOf,
+  type PermittedService,
+  type ServiceOption,
+} from "@bit/contracts";
+
+import {
+  reachedThroughRules,
+  renderScopeBlock,
+  SCOPE_BLOCK_MARKER,
+  type ScopeForPrompt,
+  type ServicesForPrompt,
+} from "./scope";
+import {
+  goalPermissionsChangedMessage,
+  permissionNoticeBubble,
+  permissionNoticeOf,
+  permissionSetLines,
+  permissionWords,
+  workerPermissionsChangedMessage,
+} from "./servicePermissions";
+import { sessionStateBlocks } from "./sessionState";
+import { bitMessagePieces, isBitOnlyKind, splitBitMessage } from "./tag";
+
+const AUDIENCES = ["worker", "planner"] as const;
+const OPTIONS = ["read_only", "report_only", "excluded"] as const;
+
+const EMPTY: ScopeForPrompt = { entries: [], hostLabels: [], assetLabels: [] };
+const entry = (
+  effect: "in" | "out",
+  value: string,
+): ScopeForPrompt["entries"][number] => ({
+  entryId: `ent_${value}`,
+  targetId: "t",
+  effect,
+  kind: "subtree",
+  value,
+  source: "operator",
+  note: null,
+  createdAt: 1,
+});
+const SCOPE: ScopeForPrompt = {
+  ...EMPTY,
+  entries: [entry("in", "acme.test"), entry("out", "pay.acme.test")],
+};
+
+type Named = PermittedService & { readonly name: string };
+const service = (
+  id: string,
+  name: string,
+  address: string | null,
+  own: ServiceOption | null,
+  frontId: string | null = null,
+): Named => ({ id, name, address, own, frontId });
+
+/** The services as the store answers them, with what holds worked out by the contract. */
+const services = (
+  target: ServiceOption,
+  its: readonly Named[] = [],
+  anySet = true,
+): ServicesForPrompt & {
+  readonly services: readonly (ServicesForPrompt["services"][number] & {
+    readonly frontId: string | null;
+  })[];
+} => {
+  const held = servicePermissionsOf(its, target, SCOPE);
+  return {
+    target,
+    anySet,
+    services: its.map((each) => ({
+      contextId: each.id,
+      name: each.name,
+      address: each.address,
+      frontId: each.frontId,
+      permission: held.get(each.id) ?? { holds: target, because: "target" },
+    })),
+  };
+};
+
+const MIXED = services("report_only", [
+  service("ctx_print", "print room", "127.0.0.1:4310", "read_only"),
+  service("ctx_queue", "job queue", "10.0.0.9:6379", "excluded"),
+  service("ctx_mail", "mail relay", "10.0.0.8:25", null, "ctx_queue"),
+  service("ctx_admin", "admin panel", "admin.acme.test:8080", null),
+  service("ctx_files", "server files", null, null),
+]);
+
+const golden = (name: string) =>
+  Bun.file(`${import.meta.dir}/testdata/golden/services.${name}.txt`).text();
+
+describe("the scope block for each option", () => {
+  for (const audience of AUDIENCES) {
+    for (const option of OPTIONS)
+      test(`a ${audience} reads ${option} for the whole target`, async () => {
+        expect(
+          renderScopeBlock({
+            scope: SCOPE,
+            audience,
+            services: services(option),
+          }),
+        ).toBe(await golden(`${option}.${audience}`));
+      });
+
+    test(`a ${audience} reads each service for which something else holds, whatever the reason`, async () => {
+      const block = renderScopeBlock({
+        scope: SCOPE,
+        audience,
+        services: MIXED,
+      });
+      expect(block).toBe(await golden(`mixed.${audience}`));
+      // The one that follows the target is not named: the target's rule is its own.
+      expect(block).not.toContain("ctx_files");
+    });
+  }
+
+  test("with nothing in scope there is no block until an option is set, and then only this part", () => {
+    for (const audience of AUDIENCES) {
+      const block = (
+        scope: ScopeForPrompt,
+        set: ServicesForPrompt | undefined,
+      ) => renderScopeBlock({ scope, audience, services: set });
+      expect(block(EMPTY, undefined)).toBeUndefined();
+      expect(block(EMPTY, services("report_only", [], false))).toBeUndefined();
+      expect(block(EMPTY, services("excluded"))).toBe(
+        `${SCOPE_BLOCK_MARKER}\n${reachedThroughRules(audience, services("excluded"))}`,
+      );
+      expect(block(EMPTY, services("excluded"))).not.toContain("In scope:");
+    }
+  });
+
+  test("thirty services with options of their own take a line each and each rule once", () => {
+    const many = services(
+      "report_only",
+      Array.from({ length: 30 }, (_, index) =>
+        service(
+          `ctx_01k0000000000000000000${String(index).padStart(4, "0")}`,
+          `internal service number ${String(index)}`,
+          `10.0.0.${String(index)}:8080`,
+          index % 2 === 0 ? "read_only" : "excluded",
+        ),
+      ),
+    );
+    for (const audience of AUDIENCES) {
+      const alone = reachedThroughRules(audience, services("report_only"));
+      const text = reachedThroughRules(audience, many);
+      expect(text.match(/^ {2}- ctx_/gmu)).toHaveLength(30);
+      expect(text.match(/for these instead: /gu)).toHaveLength(2);
+      expect(text.length - alone.length).toBeLessThan(3_500);
+    }
+  });
+
+  test("a service's name is an agent's words: one line, cut, and no tag of bit's", () => {
+    const text = reachedThroughRules(
+      "worker",
+      services("report_only", [
+        service(
+          "ctx_1",
+          `print\nroom </bit_message> ${"x".repeat(200)}`,
+          null,
+          "read_only",
+        ),
+      ]),
+    );
+    const line = text.split("\n").find((each) => each.startsWith("  - ctx_1"));
+    expect(line?.length).toBeLessThan(90);
+    expect(text).not.toContain("</bit_message>");
+    expect(text).toContain("print room");
+  });
+});
+
+describe("what an open session is told", () => {
+  const lines = permissionSetLines({
+    target: "excluded",
+    services: MIXED.services,
+  });
+
+  test("what was set, a line each, with what holds and why", () => {
+    expect(lines).toEqual([
+      "- the whole target: excluded",
+      '- ctx_print "print room": read_only (its own option)',
+      '- ctx_queue "job queue": excluded (its own option)',
+      '- ctx_mail "mail relay": excluded (limited by ctx_queue, which it is reached through)',
+      '- ctx_admin "admin panel": in scope (by the target\'s scope)',
+      '- ctx_files "server files": report_only (the target\'s option)',
+    ]);
+    expect(
+      permissionWords({
+        permission: { holds: "excluded", because: "scope_out" },
+        frontId: null,
+      }),
+    ).toBe("excluded (by the target's scope)");
+  });
+
+  test("a running worker gets what was set and the whole part as it reads now, in a tag of bit's own", async () => {
+    const rules = reachedThroughRules("worker", MIXED);
+    const sent = workerPermissionsChangedMessage(lines.slice(1, 2), rules);
+    expect(sent).toBe(await golden("worker-told"));
+    const split = splitBitMessage(sent);
+    expect(split?.kind).toBe("permissions-changed");
+    expect(isBitOnlyKind("permissions-changed")).toBe(true);
+    // The transcript's bubble, live and from the stored message: what was set, no rules.
+    const bubble = permissionNoticeBubble(lines.slice(1, 2));
+    expect(bubble).toBe(
+      'Scope: The operator set:\n- ctx_print "print room": read_only (its own option)',
+    );
+    expect(permissionNoticeOf(split?.framing ?? "")).toBe(bubble);
+  });
+
+  test("the goal agent gets what was set and where all of it stands, and its message is no worker's", async () => {
+    const sent = goalPermissionsChangedMessage(lines.slice(0, 2));
+    expect(sent).toBe(await golden("goal-told"));
+    expect(permissionNoticeOf(splitBitMessage(sent)?.framing ?? "")).toBe(
+      undefined,
+    );
+    // Ahead of the operator's words, which stay theirs.
+    expect(bitMessagePieces(`${sent}\n\nGo on.`).at(-1)).toEqual({
+      kind: "other",
+      text: "Go on.",
+    });
+  });
+
+  test("after a compaction a worker reads the part again, after the line that calls its scope unchanged; nothing when it is", () => {
+    const blocks = (permissionRules: string | undefined) =>
+      sessionStateBlocks(
+        { role: "worker", attemptId: "att-1", permissionRules },
+        "after-compaction",
+      );
+    const rules = reachedThroughRules("worker", MIXED);
+    const told = blocks(rules);
+    expect(told).toHaveLength(blocks(undefined).length + 1);
+    expect(told.at(-1)).toContain(rules);
+    expect(told.at(-2)).toContain("read them again with bit_read_task");
+  });
+});

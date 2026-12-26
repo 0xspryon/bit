@@ -20,10 +20,12 @@
  *   gets the prompt it gets today, unchanged. Rendering "In scope: (nothing)" would tell
  *   every existing target's agent it may touch nothing, and migration `0022` creates these
  *   tables empty for every target that already exists. The block appears the moment the
- *   operator puts the first thing in scope.
+ *   operator puts the first thing in scope. Once they set what agents may do with a service
+ *   they reach through a host ({@link ServicesForPrompt.anySet}), a block with that part
+ *   alone appears without it.
  * - **The planner's variant drops the `record_asset` line**, because the planner cannot
  *   call it, and words the rule on what is reached only through an asset for whoever plans
- *   ({@link REACHED_THROUGH_RULES}). The rest is identical, from this same function.
+ *   ({@link reachedThroughRules}). The rest is identical, from this same function.
  * - **It is never truncated.** `GOAL_BRIEFING_MAX_CHARS` bounds the briefing and this sits
  *   outside it. Truncating an in-scope list would be the silent-coverage anti-goal with
  *   extra steps, and truncating the out-list would tell an agent a host is fair game.
@@ -43,11 +45,17 @@
  * own.
  */
 import {
+  DEFAULT_SERVICE_OPTION,
   describeScopeEntry,
   type AssetScopeLabel,
+  type HeldPermission,
   type HostScopeLabel,
   type ScopeEntry,
+  type ServiceOption,
+  type ServicePermission,
 } from "@bit/contracts";
+
+import { neutraliseTag } from "./template";
 
 /** The first line of the block, which is also how a test and a reader recognise one. */
 export const SCOPE_BLOCK_MARKER =
@@ -186,40 +194,153 @@ export const scopeListsOf = (
   return { inScope, outOfScope };
 };
 
+/** One service as the block names it, with what holds for it. */
+export interface ServiceForPrompt {
+  readonly contextId: string;
+  /** An agent's words. */
+  readonly name: string;
+  /** `host:port`, or null when it is not known or it is a host's files. */
+  readonly address: string | null;
+  readonly permission: ServicePermission;
+}
+
+/** What agents may do with what they reach through in-scope hosts, as the store answers it. */
+export interface ServicesForPrompt {
+  /** The target's option. */
+  readonly target: ServiceOption;
+  /** Whether the operator set one, for the target or for a service. */
+  readonly anySet: boolean;
+  /** Every service of the target, oldest first. */
+  readonly services: readonly ServiceForPrompt[];
+}
+
+/** What every target has until the operator sets another. */
+export const NOTHING_SET: ServicesForPrompt = {
+  target: DEFAULT_SERVICE_OPTION,
+  anySet: false,
+  services: [],
+};
+
+/** What each option lets an agent do, in the words of whoever reads it. */
+const OPTION_RULES: Readonly<
+  Record<ScopeAudience, Readonly<Record<HeldPermission, string>>>
+> = {
+  worker: {
+    read_only:
+      "Prove that the bug reaches it and how, then read on there as far as your intent needs: other routes, files and listings, with requests that only read. Stop once your intent's question is answered.",
+    report_only:
+      "Prove that the bug reaches it and how, with as few harmless requests as that takes: one answer from a service, or one harmless file. A listing or an index is that answer too: do not open what it names. Do nothing further there.",
+    excluded:
+      "Send nothing towards it, not even to prove or repeat that the bug reaches it. Test the asset itself only in ways that do not reach it. When your intent can't be settled without it, end it and say that the operator excluded it.",
+    in_scope:
+      "Test it as you would any in-scope host, but only through the asset. Of the limits below, only the one on its address is for it.",
+  },
+  planner: {
+    read_only:
+      "An intent may prove that the bug reaches it and how, and then read on there as far as its question needs: other routes, files and listings, with requests that only read. Plan that where it answers a question about this target, not to list what is there.",
+    report_only:
+      "An intent may prove that the bug reaches it and how, with as few harmless requests as that takes. That proof is the bug's impact, and it is enough. Once something answered or a file came back, plan nothing further there, whatever it is: no other route, file, listing or method, and no other service through it. An open question about it does not change that.",
+    excluded:
+      "Plan nothing that sends a request towards it, not even to prove or repeat that the bug reaches it. What is recorded of it stands. Plan tests of the asset itself only where they do not reach it.",
+    in_scope:
+      "Plan tests of it as of any in-scope host, but only through the asset. Of the limits below, only the one on its address is for it.",
+  },
+};
+
+/** How wide a line of the rules may be. */
+const RULES_WRAP_AT = 90;
+
+/** One rule as a list item, wrapped under its dash. */
+const rule = (text: string): string => {
+  const lines: string[] = [];
+  let current = "-";
+  for (const word of text.split(" ")) {
+    if (current.length + 1 + word.length > RULES_WRAP_AT) {
+      lines.push(current);
+      current = ` `;
+    }
+    current = `${current} ${word}`;
+  }
+  return [...lines, current].join("\n");
+};
+
+/** An option's word as the block and the reads give it. */
+export const heldPermissionWord = (holds: HeldPermission): string =>
+  holds === "in_scope" ? "in scope" : holds;
+
+/** Most allowed first: the order the block names other options in. */
+const HELD_ORDER: readonly HeldPermission[] = [
+  "in_scope",
+  "read_only",
+  "report_only",
+  "excluded",
+];
+
+const NAME_MAX = 60;
+
+const serviceLine = (service: ServiceForPrompt): string => {
+  const name = service.name.replace(/\s+/gu, " ").trim();
+  return `  - ${service.contextId} "${neutraliseTag(
+    name.length > NAME_MAX ? `${name.slice(0, NAME_MAX - 1)}…` : name,
+  )}"${service.address === null ? "" : ` ${service.address}`}`;
+};
+
 /**
  * What an agent may do with a service or files it reaches only through an in-scope asset
- * (execution contexts, the fixed `report_only` rule): the part of the block that says so,
- * most important first. Harness-neutral, and the same for every target until the operator
- * can set another option.
+ * (execution contexts): the part of the block that says so, most important first.
+ * Harness-neutral. The target's option, then each service for which something else holds,
+ * under the option that does, whatever the reason: a service behind an excluded one is
+ * excluded for an agent as if it said so itself.
  *
  * It is here and not in the role prompts because it is authorization: inside the block that
- * is "highest priority" and never cut, and absent with it when nothing is in scope.
+ * is "highest priority" and never cut. A running worker is told a change with this whole
+ * part, so what it holds is always one text and never a difference to apply.
  */
-export const REACHED_THROUGH_RULES: Readonly<Record<ScopeAudience, string>> = {
-  worker: `What you reach only through an in-scope asset, and is not in scope itself: a service
-behind it, or its host's own files (an SSRF, a path traversal, a proxy).
-- Prove that the bug reaches it and how, with as few harmless requests as that takes: one
-  answer from a service, or one harmless file. A listing or an index is that answer too:
-  do not open what it names. Do nothing further there.
-- Report what it reached with that bug, in the connections of record_observation.
-- Never change data there, scan ports or addresses, or use credentials found there.
-- Never send a request straight to its address, only through the asset: to you, 127.0.0.1
-  and localhost are the operator's own machine, not the target's.
-- An agreement of the operator's that your task quotes holds for that task.`,
-  planner: `What is reached only through an in-scope asset, and is not in scope itself: a service
-behind it, or its host's own files (an SSRF, a path traversal, a proxy).
-- An intent may prove that the bug reaches it and how, with as few harmless requests as
-  that takes. That proof is the bug's impact, and it is enough. Once something answered or
-  a file came back, plan nothing further there, whatever it is: no other route, file,
-  listing or method, and no other service through it. An open question about it does not
-  change that.
-- Never plan to change data there, scan ports or addresses, or use credentials found there.
-- No request goes straight to its address, only through the asset: to an agent, 127.0.0.1
-  and localhost are the operator's own machine, not the target's.
-- Do not ask the operator about it, nor hold an intent for their approval because of it.
-  Note what you left out and go on.
-- When a directive or a note quotes the operator agreeing to more, put their words in the
-  intent's question: an agreement quoted in a task holds for that task, and nowhere else.`,
+export const reachedThroughRules = (
+  audience: ScopeAudience,
+  services: ServicesForPrompt = NOTHING_SET,
+): string => {
+  const rules = OPTION_RULES[audience];
+  const others = HELD_ORDER.flatMap((holds) => {
+    const its = services.services.filter(
+      (each) => each.permission.holds === holds && holds !== services.target,
+    );
+    if (its.length === 0) return [];
+    const which = its.length === 1 ? "this one" : "these";
+    return [
+      rule(
+        holds === "in_scope"
+          ? `in scope itself, ${which}: ${rules.in_scope}`
+          : `${holds}, for ${which} instead: ${rules[holds]}`,
+      ),
+      ...its.map(serviceLine),
+    ];
+  });
+  return [
+    `What ${audience === "worker" ? "you reach" : "is reached"} only through an in-scope asset, and is not in scope itself: a service
+behind it, or its host's own files (an SSRF, a path traversal, a proxy).`,
+    rule(
+      `${services.target}, for ${others.length === 0 ? "all of it" : "everything not named below"}: ${rules[services.target]}`,
+    ),
+    ...others,
+    ...LIMITS[audience].map(rule),
+  ].join("\n");
+};
+
+/** What holds under every option, how a worker reports, and how one may be allowed more. */
+const LIMITS: Readonly<Record<ScopeAudience, readonly string[]>> = {
+  worker: [
+    "Report what the bug reached with that bug, in the connections of record_observation.",
+    "Never, under any option: change data there, scan ports or addresses, use credentials found there, or go on in a service that seems to belong to someone else, such as a cloud or SaaS provider.",
+    "Never send a request straight to its address, only through the asset: to you, 127.0.0.1 and localhost are the operator's own machine, not the target's.",
+    "An agreement of the operator's that your task quotes holds for that task.",
+  ],
+  planner: [
+    "Never, under any option: plan to change data there, scan ports or addresses, use credentials found there, or go on in a service that seems to belong to someone else, such as a cloud or SaaS provider.",
+    "No request goes straight to its address, only through the asset: to an agent, 127.0.0.1 and localhost are the operator's own machine, not the target's.",
+    "Do not ask the operator about it, nor hold an intent for their approval because of it. Note what you left out and go on.",
+    "When a directive or a note quotes the operator agreeing to more, put their words in the intent's question: an agreement quoted in a task holds for that task, and nowhere else.",
+  ],
 };
 
 /**
@@ -231,8 +352,11 @@ behind it, or its host's own files (an SSRF, a path traversal, a proxy).
 export const renderScopeBlock = (input: {
   readonly scope: ScopeForPrompt;
   readonly audience: ScopeAudience;
+  /** Left out where nothing can be set: the rule every target starts with. */
+  readonly services?: ServicesForPrompt | undefined;
 }): string | undefined => {
   const { inScope, outOfScope } = scopeListsOf(input.scope);
+  const services = input.services ?? NOTHING_SET;
 
   /*
    * The first of D6's three rules, and the one with teeth.
@@ -246,7 +370,13 @@ export const renderScopeBlock = (input: {
    * for the view. It simply does not get spoken aloud to an agent, because "out by
    * default" is a labelling convention and not an instruction.
    */
-  if (inScope.length === 0) return undefined;
+  if (inScope.length === 0)
+    return services.anySet
+      ? [
+          SCOPE_BLOCK_MARKER,
+          reachedThroughRules(input.audience, services),
+        ].join("\n")
+      : undefined;
 
   const lines: string[] = [
     SCOPE_BLOCK_MARKER,
@@ -257,7 +387,7 @@ export const renderScopeBlock = (input: {
     // OUT of scope:" with nothing after it reads as a truncation.
     lines.push(...renderList("Explicitly OUT of scope", outOfScope));
   }
-  lines.push("", REACHED_THROUGH_RULES[input.audience], "");
+  lines.push("", reachedThroughRules(input.audience, services), "");
   lines.push(
     "Discovering a host outside the in-scope list does not grant authorization.",
     "This is about a host an agent can reach itself.",

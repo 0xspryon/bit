@@ -1,0 +1,9 @@
+<bit_message kind="permissions-changed">
+What agents may do with a service or files they reach only through an in-scope host was changed since you were last told. This message is from bit, not from the operator.
+
+The operator set, for the whole target and all its goals:
+- the whole target: excluded
+- ctx_print "print room": read_only (its own option)
+
+read_scope lists every service with what holds for it now.
+</bit_message>

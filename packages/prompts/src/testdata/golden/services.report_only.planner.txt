@@ -1,0 +1,24 @@
+[Authorized testing scope — highest priority]
+In scope: acme.test and every subdomain
+Explicitly OUT of scope: pay.acme.test and every subdomain
+
+What is reached only through an in-scope asset, and is not in scope itself: a service
+behind it, or its host's own files (an SSRF, a path traversal, a proxy).
+- report_only, for all of it: An intent may prove that the bug reaches it and how, with as
+  few harmless requests as that takes. That proof is the bug's impact, and it is enough.
+  Once something answered or a file came back, plan nothing further there, whatever it is:
+  no other route, file, listing or method, and no other service through it. An open
+  question about it does not change that.
+- Never, under any option: plan to change data there, scan ports or addresses, use
+  credentials found there, or go on in a service that seems to belong to someone else,
+  such as a cloud or SaaS provider.
+- No request goes straight to its address, only through the asset: to an agent, 127.0.0.1
+  and localhost are the operator's own machine, not the target's.
+- Do not ask the operator about it, nor hold an intent for their approval because of it.
+  Note what you left out and go on.
+- When a directive or a note quotes the operator agreeing to more, put their words in the
+  intent's question: an agreement quoted in a task holds for that task, and nowhere else.
+
+Discovering a host outside the in-scope list does not grant authorization.
+This is about a host an agent can reach itself.
+Do not derive intents for it.
