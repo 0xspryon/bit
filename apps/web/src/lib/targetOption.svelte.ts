@@ -10,6 +10,10 @@ import type { ServiceOption, SurfaceContextsView } from "@bit/contracts";
 
 import type { ServerClient } from "./client";
 
+/** No answer came: what holds now is what the next read says, and then this goes. */
+export const PICK_UNKNOWN =
+  "No server answered, so it is not known whether it was set.";
+
 /** Why a pick was not taken, or undefined when it was: beside both controls. */
 export const refusedPick = (
   call: Awaited<ReturnType<ServerClient["setServicePermission"]>>,
@@ -17,7 +21,7 @@ export const refusedPick = (
   call._tag === "Ok"
     ? undefined
     : call._tag === "Unreachable"
-      ? "No server answered, so it is not known whether it was set."
+      ? PICK_UNKNOWN
       : "detail" in call.error && typeof call.error.detail === "string"
         ? call.error.detail
         : "Not set: the server refused it.";
@@ -93,7 +97,9 @@ export class TargetOptionState {
     }
     this.#landed = asked;
     this.failed = call._tag !== "Ok";
-    if (call._tag === "Ok") this.view = call.value;
+    if (call._tag !== "Ok") return;
+    this.view = call.value;
+    if (this.refusal === PICK_UNKNOWN) this.refusal = "";
   }
 
   async set(option: ServiceOption): Promise<void> {

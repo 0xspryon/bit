@@ -120,7 +120,7 @@
    */
   const TALL_NARROW = { heading: 44, reached: 64, bare: 44 };
   /** The widest table that is narrow: a tablet's, or a laptop's beside the rail. */
-  const NARROW = 940;
+  const NARROW = 950;
   /** Rows drawn beyond each edge of the view. */
   const OVERSCAN = 12;
   /** The view's height before it is measured (and in a DOM without layout). */
@@ -1990,7 +1990,7 @@
   }
   .cell.impact {
     flex: none;
-    width: 148px;
+    width: 160px;
   }
   /* What holds, and why under it. In a narrow row the word alone, at the row's end. */
   .cell.agents {

@@ -496,11 +496,19 @@ describe("the control on the panel (R9)", () => {
     expect(agents("ctx_one")).toBe("Excluded its own option");
   });
 
-  test("one set while the feed was down is there once it is back", async () => {
+  test("one set while the feed was down is there once it is back, and answers a pick nobody did", async () => {
     const { fake, clock, held } = await panelOf(may());
     await live(fake);
     fake.watch.close({ _tag: "ended" });
     await settle();
+    const answers = fake.onSurfaceContexts;
+    fake.onSetServicePermission = () => unreachable("gone");
+    fake.onSurfaceContexts = () => unreachable("gone");
+    click(radio("Read only"));
+    await settle();
+    await settle();
+    expect(text(`${MAY} [role="alert"]`)).toContain("it is not known");
+    fake.onSurfaceContexts = answers;
     held.target = { option: "excluded", lastSet: setBy("excluded", 0) };
     held.contexts = [
       thing("ctx_one", "print room", {
@@ -514,6 +522,7 @@ describe("the control on the panel (R9)", () => {
     await settle();
     await settle();
     expect(choices()[0]).toBe("● Follows the target (Excluded)");
+    expect(document.querySelector(`${MAY} [role="alert"]`)).toBeNull();
   });
 });
 
@@ -655,11 +664,17 @@ describe("the target's own, on the Scope page (R10)", () => {
     expect(app.viewScope?.promptBlock).toBe("the new block");
   });
 
-  test("one set while the feed was down is there once it is back", async () => {
+  test("one set while the feed was down is there once it is back, and answers a pick nobody did", async () => {
     const { fake, clock, held } = await open("/t/lab/assets/scope", holding());
     await live(fake);
     fake.watch.close({ _tag: "ended" });
     await settle();
+    fake.onSetServicePermission = () => unreachable("gone");
+    click(radio("Read only"));
+    await settle();
+    await settle();
+    await settle();
+    expect(text(`${TARGET} [role="alert"]`)).toContain("it is not known");
     held.target = { option: "excluded", lastSet: setBy("excluded", 0) };
     clock.latest.fire();
     await settle();
@@ -667,6 +682,7 @@ describe("the target's own, on the Scope page (R10)", () => {
     await settle();
     await settle();
     expect(choices()[2]).toStartWith("● Excluded");
+    expect(document.querySelector(`${TARGET} [role="alert"]`)).toBeNull();
   });
 
   test("a read that fails says so and can be tried again; one after it leaves what is there", async () => {

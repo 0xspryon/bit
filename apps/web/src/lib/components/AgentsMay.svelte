@@ -25,6 +25,7 @@
   import { routedInApp } from "../placeLink";
   import { moveInRadios } from "../radioKeys";
   import { heldLabel, type ReachedThing } from "../surfaceReached";
+  import { PICK_UNKNOWN } from "../targetOption.svelte";
   import OptionSetLine from "./OptionSetLine.svelte";
   import RadioDot from "./RadioDot.svelte";
 
@@ -67,7 +68,16 @@
   let choosing = $state<{ readonly option: ServiceOption | null } | undefined>(
     undefined,
   );
-  let refusal = $state("");
+  let refused = $state.raw<
+    { readonly text: string; readonly read: ReachedThing } | undefined
+  >(undefined);
+  /** That no answer came says nothing once it was read again. */
+  const refusal = $derived(
+    refused === undefined ||
+      (refused.text === PICK_UNKNOWN && refused.read !== thing)
+      ? ""
+      : refused.text,
+  );
   const chosen = $derived(
     choosing === undefined ? permission.own : choosing.option,
   );
@@ -79,10 +89,10 @@
     )
       return;
     choosing = { option };
-    refusal = "";
-    const refused = await onoption(option);
+    refused = undefined;
+    const text = await onoption(option);
     choosing = undefined;
-    refusal = refused ?? "";
+    refused = text === undefined ? undefined : { text, read: thing };
   };
 
   let all = $state(false);
