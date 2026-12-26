@@ -76,7 +76,7 @@
  * DECISIONS.md §24.2 question 1 measured that the weakest of them is weaker than it looks:
  *
  * 1. **The directory.** On a harness whose MCP registration belongs to a *directory*, a
- *    worker in `targets/<id>/workspace/` sees only the `bit-<attemptId>` servers registered
+ *    worker in `targets/<id>/workspace/` sees only the workers' servers registered
  *    there, all of which point at the worker URL. A round's registration lives in
  *    `targets/<id>/planning/<roundId>/`, which is a sibling. §24.2 also showed what this
  *    does **not** do: two workers share one workspace and can use each other's

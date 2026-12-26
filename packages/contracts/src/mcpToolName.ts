@@ -18,7 +18,7 @@
  * Running now — missed Pi sessions.
  *
  * The form is `<server>` plus a separator plus the bare name, and `<server>` is **ours**:
- * `run/supervisor.ts` registers as {@link bitMcpServerName} and `plan/planSupervisor.ts` as
+ * `run/supervisor.ts` registers as {@link WORKER_MCP_SERVER} and `plan/planSupervisor.ts` as
  * {@link plannerStageServerName}. So the reduction below is not a heuristic over tool names in
  * general — it strips a prefix this application chose, and leaves anything else alone. A
  * harness's own `bash` stays `bash`, and a tool a model genuinely called `foo.bar` is not
@@ -41,13 +41,14 @@
 /**
  * The prefix every MCP server this application registers carries.
  *
- * One registration per caller: `bit-<attemptId>` for a worker, named for the caller, and one
- * fixed name per kind of planner stage ({@link plannerStageServerName}).
+ * One registration per caller: a fixed name for a worker ({@link WORKER_MCP_SERVER}) and for
+ * each kind of planner stage ({@link plannerStageServerName}), and `bit-<id>`, named for the
+ * caller, for the rest ({@link bitMcpServerName}).
  */
 export const BIT_MCP_SERVER_PREFIX = "bit-";
 
 /**
- * The MCP server name for one caller: a worker's attempt, a goal chat, an import.
+ * The MCP server name for one caller: a goal chat, an import, a triager, a report reviewer.
  *
  * The single builder for those. Whatever opens them calls it, and {@link bareToolName} is
  * written against it, so a change to the naming cannot leave the reducer matching the old
@@ -55,6 +56,13 @@ export const BIT_MCP_SERVER_PREFIX = "bit-";
  */
 export const bitMcpServerName = (callerId: string): string =>
   `${BIT_MCP_SERVER_PREFIX}${callerId}`;
+
+/**
+ * The MCP server name of every worker: **the same in every attempt**, for the reason
+ * {@link plannerStageServerName} gives. Over 34 real workers, none read anything from the
+ * prompt cache on its first call, though 27 started within an hour of one with the same tools.
+ */
+export const WORKER_MCP_SERVER = `${BIT_MCP_SERVER_PREFIX}worker`;
 
 /** The agents a planner round runs, one session each: the stage's kind. */
 export type PlannerStageRole = "main" | "challenger" | "butler";
@@ -92,7 +100,7 @@ export const claudeCodeToolName = (serverName: string, tool: string): string =>
  * The bare tool name, with this application's own MCP namespacing taken off.
  *
  * `serverName` is the registration this caller was given — {@link bitMcpServerName} of the
- * attempt or the round — and only that server's prefix is removed. `undefined` for a
+ * goal chat or the import — and only that server's prefix is removed. `undefined` for a
  * narration entry the harness named no tool on, which is reachable: Claude Code's
  * `tool_result` block carries the call id and no name at all.
  *
@@ -130,6 +138,20 @@ export const bareRoundToolName = (
     if (older?.[1] !== undefined) return older[1];
   }
   return withoutPiPrefix(raw);
+};
+
+/**
+ * {@link bareToolName} for a worker: the fixed name taken off, and the form older transcripts
+ * carry, `bit-<attemptId>`. Another attempt's old name is left whole.
+ */
+export const bareAttemptToolName = (
+  raw: string | undefined,
+  attemptId: string,
+): string | undefined => {
+  const fixed = claudeCodeToolName(WORKER_MCP_SERVER, "");
+  return raw?.startsWith(fixed) === true
+    ? raw.slice(fixed.length)
+    : bareToolName(raw, bitMcpServerName(attemptId));
 };
 
 /** A Pi name of one of bit's tools without its prefix; any other name unchanged. */

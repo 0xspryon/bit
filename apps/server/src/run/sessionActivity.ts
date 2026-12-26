@@ -91,7 +91,7 @@ export const lastLine = (text: string): string | null => {
  * A tool's name as the list says it: an MCP tool without its server's namespacing.
  *
  * Claude Code names an MCP tool `mcp__<server>__<tool>`, and every server bit registers is
- * bit's own per-session one (`bit-<id>`), so "Running mcp__bit-imp_4f…__read_scope" said the
+ * bit's own (`bit-worker`, `bit-<id>`), so "Running mcp__bit-imp_4f…__read_scope" said the
  * session's id and buried the tool. Any Claude Code server prefix is dropped, and bit's Pi
  * prefix (`bit_<tool>`, goal port D1) — a line on a list names the tool, and the transcript
  * keeps the full name. Any other name — a harness's own tool, a dotted one included — is
