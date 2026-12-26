@@ -764,6 +764,17 @@ describe("while the page is open", () => {
     await settle();
     expect(scroller.scrollTop).toBe(5 * 32 + 11 * 52 + 7);
     expect(active()?.dataset["node"]).toBe("ctx_12");
+    // Between the top of the view and the row in use: that row is the one that stays.
+    answer(fake, [
+      thing("ctx_early", "first of all"),
+      ...many.slice(0, 12),
+      thing("ctx_mid", "in the middle"),
+      ...many.slice(12),
+    ]);
+    await app.surfaceGraph.reachedMoved();
+    await settle();
+    expect(scroller.scrollTop).toBe(5 * 32 + 12 * 52 + 7);
+    expect(active()?.dataset["node"]).toBe("ctx_12");
     // At the top nothing is held back: the new row is simply there.
     scroller.scrollTop = 0;
     scroller.dispatchEvent(new Event("scroll"));

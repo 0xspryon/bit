@@ -426,9 +426,10 @@
   }
 
   /**
-   * The rows change under a reader who has scrolled: the row at the top of the view stays
-   * there, so a live re-read that adds or takes a row above it moves nothing on screen. A
-   * new filter is a new list, and is left as it lands.
+   * The rows change under a reader: a live re-read that adds or takes a row above the one
+   * they are on leaves it where it was on screen. That is the cursor's row while it is in
+   * view, or else the one at the top of a scrolled list. A new filter is a new list, and is
+   * left as it lands.
    */
   let anchored: {
     readonly rows: readonly Row[];
@@ -440,15 +441,26 @@
     untrack(() => {
       const before = anchored;
       anchored = now;
-      if (scrollTop <= 0 || before.query !== now.query) return;
-      const at = rowAt(before.tops, scrollTop);
-      const held = before.rows[at];
-      if (held === undefined) return;
-      const index = now.rows.findIndex((row) => row.id === held.id);
-      if (index === -1) return;
-      const moved = (now.tops[index] ?? 0) - (before.tops[at] ?? 0);
+      if (before.query !== now.query) return;
+      const moves = (at: number): number | undefined => {
+        const id = before.rows[at]?.id;
+        const index = now.rows.findIndex((row) => row.id === id);
+        return index === -1
+          ? undefined
+          : (now.tops[index] ?? 0) - (before.tops[at] ?? 0);
+      };
+      const on = before.rows.findIndex((row) => row.id === cursor);
+      const inView =
+        on !== -1 &&
+        (before.tops[on + 1] ?? 0) > scrollTop &&
+        (before.tops[on] ?? 0) <
+          scrollTop + (viewport > 0 ? viewport : UNMEASURED);
+      const moved =
+        (inView ? moves(on) : undefined) ??
+        (scrollTop > 0 ? moves(rowAt(before.tops, scrollTop)) : undefined) ??
+        0;
       if (moved === 0) return;
-      const target = scrollTop + moved;
+      const target = Math.max(0, scrollTop + moved);
       void tick().then(() => {
         if (scroller === undefined) return;
         scroller.scrollTop = target;

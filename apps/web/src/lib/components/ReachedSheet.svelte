@@ -122,9 +122,16 @@
       ?.querySelector<HTMLElement>(selector)
       ?.focus();
   };
+  /** The whole form in view: its buttons, and the sentence of a refusal. */
+  const showForm = (key: string): void =>
+    void tick().then(() =>
+      sheet
+        ?.querySelector(`[data-seen="${key}"] form`)
+        ?.scrollIntoView?.({ block: "nearest" }),
+    );
   const openForm = (key: string): void => {
     drafts.set(key, { text: "", refusal: "", busy: false });
-    void focusIn(key, "textarea");
+    void focusIn(key, "textarea").then(() => showForm(key));
   };
   const cancel = (key: string): void => {
     drafts.delete(key);
@@ -145,6 +152,7 @@
     });
     if (refusal !== undefined) {
       drafts.set(key, { text: draft.text, refusal, busy: false });
+      showForm(key);
       return;
     }
     drafts.delete(key);
@@ -670,6 +678,7 @@
     text-underline-offset: 3px;
   }
   form {
+    scroll-margin: 14px;
     display: flex;
     flex-direction: column;
     gap: 8px;

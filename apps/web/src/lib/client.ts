@@ -294,6 +294,9 @@ export const REFUSAL_TAGS = new Set([
   // graph's sheet shows both beside the segment it was taking out.
   "SurfacePathUnknown",
   "SurfaceChangeRefused",
+  // A withdrawal not taken (round contexts3): a blank reason, or one taken back in another
+  // tab meanwhile. The form says why in the server's sentence and keeps what was typed.
+  "ConnectionWithdrawRefused",
   // A goal briefing over the configured ceiling. **It has to be here or the panel lies.**
   // The server built the briefing, measured it, and declined to hand it over — that is an
   // answer carrying two numbers the panel prints, and classifying it as transport trouble
