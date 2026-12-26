@@ -141,6 +141,21 @@ describe("the filter", () => {
     expect(toggleReached("host:lab")).toBe("host:lab has:reached");
   });
 
+  test("a filter for nodes or assets leaves them out, beside their chip too", () => {
+    for (const query of [
+      "has:question",
+      "has:untouched",
+      "method:GET",
+      "kind:cookie",
+      "scope:in",
+      "has:reached method:GET",
+      "print has:observations",
+    ])
+      expect(
+        rows(query).flatMap((row) => (row.kind === "node" ? [] : [row.id])),
+      ).toEqual([]);
+  });
+
   test("text finds one by its name, its address or a way in, and keeps its host", () => {
     expect(rows("backend").map(line)).toEqual([
       "n_lab",
