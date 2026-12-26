@@ -86,7 +86,7 @@
  */
 import {
   RunRefused,
-  bitMcpServerName,
+  WORKER_MCP_SERVER,
   defaultPillInstance,
   deriveIntentOutcome,
   type IntentOutcomeStatus,
@@ -2157,9 +2157,10 @@ const make = Effect.fnUntraced(function* (options?: {
       );
     }
 
-    // One builder, in `@bit/contracts`, because the live transcript's tool-name reduction
-    // is written against it — see `mcpToolName.ts`.
-    const serverName = bitMcpServerName(ids.attemptId);
+    // The same name in every attempt, so the next worker finds its tools in the prompt cache;
+    // the credential is what names this attempt. In `@bit/contracts`, because the live
+    // transcript's tool-name reduction is written against it — see `mcpToolName.ts`.
+    const serverName = WORKER_MCP_SERVER;
     // An `acquireRelease`, so the registration is taken away when this scope closes —
     // the same scope that revokes the credential, and for the same reason: a revoked
     // credential that leaves a registration behind is an entry that still reads as

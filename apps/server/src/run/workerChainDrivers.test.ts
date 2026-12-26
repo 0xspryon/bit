@@ -1729,7 +1729,7 @@ describe.skipIf(!hasPi)(
         const server = world.cli.servers.find(
           (each) => each.sessionId === started.harnessSessionId,
         );
-        expect(server?.name).toBe(`bit-${started.attemptId}`);
+        expect(server?.name).toBe("bit-worker");
         expect(server?.url.endsWith("/api/v1/mcp")).toBe(true);
         const grant = await grantOf?.(
           (server?.authorization ?? "").replace(/^Bearer /, ""),

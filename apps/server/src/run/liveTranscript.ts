@@ -83,6 +83,7 @@ import {
   SURFACE_SPLIT_HEADLINE,
   ScopeKind,
   SteerNotDeliveredReason,
+  bareAttemptToolName,
   bareRoundToolName,
   bareToolName,
   bitMcpServerName,
@@ -1512,16 +1513,18 @@ export const projectPart = (
    * The registration whose prefix this subject's tool names carry.
    *
    * Derived from the subject rather than searched for, which is what makes the reduction
-   * below exact: the server was registered as `bit-<id>` — attempt, goal or import — by
-   * whatever opened this session (`harness/liveAgentSessions.ts` for the last two), or
-   * under a planner stage's fixed name (`plannerStageServerName`), so the only prefix
+   * below exact: the server was registered as `bit-<id>` for a goal chat or an import
+   * (`harness/liveAgentSessions.ts`), or under the fixed name of a worker
+   * (`WORKER_MCP_SERVER`) or a planner stage (`plannerStageServerName`), so the only prefix
    * stripped is the one this application chose. A harness's own `bash` is untouched.
    * `mcpToolName.ts` carries the observed wire forms and the evidence for each.
    */
   const nameOf = (raw: string | undefined): string | undefined =>
     subject._tag === "round"
       ? bareRoundToolName(raw, subject.roundId)
-      : bareToolName(raw, bitMcpServerName(subjectKey(subject)));
+      : subject._tag === "attempt"
+        ? bareAttemptToolName(raw, subject.attemptId)
+        : bareToolName(raw, bitMcpServerName(subjectKey(subject)));
   const model =
     detail._tag === "toolResult" || detail.model === undefined
       ? {}

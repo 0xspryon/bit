@@ -27,6 +27,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  WORKER_MCP_SERVER,
   bitMcpServerName,
   plannerStageServerName,
   claudeCodeToolName,
@@ -1622,6 +1623,33 @@ describe("projecting live activity", () => {
     // the reduction is anchored on this round's name rather than on "any bit- prefix", so a
     // name that is not this round's survives intact rather than being claimed.
     expect(foreign?.toolName).toBe(foreign?.tool);
+  });
+
+  test("a worker's tool is reduced under the fixed name and under its own attempt's older one", () => {
+    const attemptId = "att_live";
+    const nameOf = (tool: string) =>
+      projectedItem(
+        narration(
+          { _tag: "toolCall", callId: "c1", tool, input: "{}" },
+          { subject: { _tag: "attempt", attemptId } },
+        ),
+      )?.toolName;
+    for (const wire of [
+      claudeCodeToolName(WORKER_MCP_SERVER, "record_observation"),
+      // An attempt recorded before the name was fixed carries its own id in it.
+      claudeCodeToolName(bitMcpServerName(attemptId), "record_observation"),
+      piToolName("record_observation"),
+    ]) {
+      expect(nameOf(wire)).toBe("record_observation");
+    }
+    // Not this worker's: another attempt's older name, a planner's, a harness's own tool.
+    for (const other of [
+      claudeCodeToolName(bitMcpServerName("att_other"), "record_observation"),
+      claudeCodeToolName(plannerStageServerName("main"), "record_round"),
+      "bash",
+    ]) {
+      expect(nameOf(other)).toBe(other);
+    }
   });
 
   test("a round's narration carries the round and no attempt, and an attempt's the reverse", () => {

@@ -628,7 +628,7 @@ export const LiveItem = Schema.Struct({
    * The tool a `tool.*` or `action.*` item is about, **as the harness named it**.
    *
    * Verbatim, which means namespaced: a tool from an MCP server this application registered
-   * arrives as `mcp__bit-<id>__create_exploration_intent` under Claude Code. That is the string to show a reader who is matching it against a harness's own
+   * arrives as `mcp__bit-planner__create_exploration_intent` under Claude Code. That is the string to show a reader who is matching it against a harness's own
    * log, and it is the wrong string to match on in code — see {@link LiveItem.toolName}.
    */
   tool: Schema.NullOr(Schema.String),

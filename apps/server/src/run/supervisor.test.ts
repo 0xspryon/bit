@@ -778,9 +778,8 @@ describe("starting a run", () => {
     // One credential, delivered in the registration body and nowhere else.
     expect(observed.liveCredentials).toBe(1);
     expect(observed.registrations).toHaveLength(1);
-    expect(observed.registrations[0]?.name).toBe(
-      `bit-${observed.started.attemptId}`,
-    );
+    // The same name in every attempt, so its tools are found in the prompt cache.
+    expect(observed.registrations[0]?.name).toBe("bit-worker");
     expect(observed.registrations[0]?.bearer).toMatch(/^Bearer [0-9a-f]{64}$/);
 
     // Let it finish, so the runtime's teardown is not interrupting a live run.
@@ -904,7 +903,7 @@ describe("starting a run", () => {
     expect(observed.after).toEqual([
       {
         sessionId: observed.started.harnessSessionId,
-        name: `bit-${observed.started.attemptId}`,
+        name: "bit-worker",
       },
     ]);
     // The credential went too, which is the pairing that matters: an entry without a
@@ -2547,7 +2546,7 @@ describe("one supervisor, two harnesses", () => {
 
       // Its grant: the worker endpoint's tools, exactly, from the role list.
       const registration = recorder.registrations[0];
-      expect(registration?.name).toBe(`bit-${started.attemptId}`);
+      expect(registration?.name).toBe("bit-worker");
       const listed = await fetch(registration?.url ?? "", {
         method: "POST",
         headers: {

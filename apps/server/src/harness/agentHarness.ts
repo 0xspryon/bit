@@ -1579,9 +1579,9 @@ export class AgentHarness extends Context.Service<
      * are an extension of that session's own process. Taking the session id explicitly makes
      * the narrow guarantee sayable: one attempt's credential reaches one attempt's session.
      *
-     * `name` need not be unique across sessions: every round's planner stage of one kind
-     * registers under the same one (`plannerStageServerName`), so an implementation keeps a
-     * registration on its session, never in a list shared by name.
+     * `name` need not be unique across sessions: every worker registers under one
+     * (`WORKER_MCP_SERVER`) and every planner stage of a kind under another, so an
+     * implementation keeps a registration on its session, never in a list shared by name.
      */
     readonly registerMcpServer: (
       sessionId: string,
