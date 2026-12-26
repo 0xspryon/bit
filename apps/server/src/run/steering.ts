@@ -11,6 +11,7 @@ import { Context, Effect, Layer, Option, PubSub, Schema } from "effect";
 
 import type { ConstraintChange } from "../persistence/constraintStore";
 import type { FactChange } from "../persistence/factStore";
+import type { PermissionChange } from "../persistence/permissionStore";
 
 /** A steer into a running attempt (goal-loop slice 5a, decision 4). */
 export interface AttemptSteerInput {
@@ -379,3 +380,18 @@ export class FactNotices extends Context.Service<
     ) => Effect.Effect<number>;
   }
 >()("bit/run/FactNotices") {}
+
+/**
+ * Where an option the goal agent set is told to the workers it reaches (round contexts4), as
+ * {@link FactNotices} carries a fact that moved. The operator's own is told by its route.
+ */
+export class PermissionNotices extends Context.Service<
+  PermissionNotices,
+  {
+    /** Tells every running attempt the change names; answers how many took the message. */
+    readonly tell: (
+      targetId: string,
+      change: PermissionChange,
+    ) => Effect.Effect<number>;
+  }
+>()("bit/run/PermissionNotices") {}

@@ -18,7 +18,9 @@
  *   the operator confirms to the planner's questions (slice 4b) and reads the record — its
  *   goal's attempts (`list_attempts`, `read_attempt`) and graph (`read_graph`) too (slice
  *   6a), and the target's scope entries (`read_scope`, round uata: the importer's read, on
- *   the goal's own endpoint; it writes no entry). It may message a running worker of its goal (`message_worker`: a critical message
+ *   the goal's own endpoint; it writes no entry). It sets what agents may do with a service
+ *   reached through an in-scope host when the operator says so (`set_service_permission`,
+ *   round contexts4), which **no other role can**. It may message a running worker of its goal (`message_worker`: a critical message
  *   waits for the operator's Approve once, enforced by bit) and ask the operator to stop one
  *   (`request_worker_stop`: only the operator's yes stops it). It cannot create an intent,
  *   stop a worker itself or end the goal. Endpoint `goal/mcp`, credential `goal`, one per
@@ -103,6 +105,7 @@ export const ROLE_TOOLS = {
     "answer_planner_question",
     // The goal's definition (round goaldef): saved after the operator's yes.
     "edit_goal",
+    "set_service_permission",
     "message_worker",
     "request_worker_stop",
     "get_goal_briefing",

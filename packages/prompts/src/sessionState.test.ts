@@ -70,6 +70,7 @@ describe("the registry", () => {
       // A worker whose constraints changed since its attempt started (surface tree ST3b-2).
       ["constraints", "after-compaction"],
       ["task", "after-compaction"],
+      ["permissions", "after-compaction"],
       ["facts", "after-compaction"],
     ]);
   });

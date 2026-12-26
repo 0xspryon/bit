@@ -118,6 +118,11 @@ export interface StoredGoalSession {
    * prompt at the first open, or ahead of a message since. `null`: told none.
    */
   readonly factsRevision: number | null;
+  /**
+   * The newest set option its agent knows of (round contexts4, `0065`): what was set before
+   * the session was opened, which `read_scope` answers, or told ahead of a message since.
+   */
+  readonly permissionsTold: number | null;
 }
 
 /** One critical action, as stored. */
@@ -191,6 +196,7 @@ const SessionRow = Schema.Struct({
   ended_reason: Schema.NullOr(Schema.Literals(["operator", "goal_ended"])),
   system_prompt: Schema.NullOr(Schema.String),
   facts_revision: Schema.NullOr(Schema.Int),
+  permissions_told: Schema.NullOr(Schema.Int),
 });
 
 const toSession = (row: typeof SessionRow.Type): StoredGoalSession => ({
@@ -207,6 +213,7 @@ const toSession = (row: typeof SessionRow.Type): StoredGoalSession => ({
   endedReason: row.ended_reason,
   systemPrompt: row.system_prompt,
   factsRevision: row.facts_revision,
+  permissionsTold: row.permissions_told,
 });
 
 const ActionRow = Schema.Struct({
@@ -284,7 +291,7 @@ const toMessage = (row: typeof MessageRow.Type): StoredAttemptGoalMessage => ({
 
 const SESSION_COLUMNS = `id, goal_id, target_id, harness_session_id, harness_instance_id,
   model, model_options, opened_at, last_active_at, ended_at, ended_reason, system_prompt,
-  facts_revision`;
+  facts_revision, permissions_told`;
 
 /** The goal-agent session operations, on the target's one connection. */
 export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
@@ -410,12 +417,15 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
           }
           yield* inTx(sql`INSERT INTO goal_sessions (
                 id, goal_id, target_id, harness_session_id, harness_instance_id, model,
-                model_options, opened_at, last_active_at, system_prompt, facts_revision
+                model_options, opened_at, last_active_at, system_prompt, facts_revision,
+                permissions_told
               ) VALUES (
                 ${input.goalSessionId}, ${input.goalId}, ${input.targetId},
                 ${input.harnessSessionId}, ${input.harnessInstanceId}, ${input.model},
                 ${encoded}, ${now}, ${now}, ${input.systemPrompt ?? null},
-                ${input.factsRevision ?? null}
+                ${input.factsRevision ?? null},
+                (SELECT COALESCE(MAX(id), 0) FROM context_permissions
+                  WHERE target_id = ${input.targetId})
               )
               ON CONFLICT(id) DO UPDATE SET
                 harness_session_id = excluded.harness_session_id,
@@ -453,6 +463,17 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
       sql`UPDATE goal_sessions SET facts_revision = ${revision}
           WHERE id = ${goalSessionId}
             AND (facts_revision IS NULL OR facts_revision < ${revision})`,
+    );
+  });
+
+  /** The same for what agents may do with a reached service (round contexts4). */
+  const recordGoalSessionPermissionsTold = Effect.fn(
+    "ObservationStore.recordGoalSessionPermissionsTold",
+  )(function* (goalSessionId: string, revision: number) {
+    yield* query(
+      sql`UPDATE goal_sessions SET permissions_told = ${revision}
+          WHERE id = ${goalSessionId}
+            AND (permissions_told IS NULL OR permissions_told < ${revision})`,
     );
   });
 
@@ -994,6 +1015,7 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
     recordGoalSession,
     touchGoalSession,
     recordGoalSessionFactsTold,
+    recordGoalSessionPermissionsTold,
     recordGoalSessionModel,
     endGoalSession,
     criticalAction,

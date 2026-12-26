@@ -37,6 +37,7 @@ import {
   modelOptionDescriptors,
   SCOPE_IMPORT_MAX_LINKS,
   CONNECTION_WITHDRAWN_HEADLINE,
+  PERMISSION_SET_HEADLINE,
   SURFACE_MERGED_HEADLINE,
   SURFACE_SPLIT_HEADLINE,
   type RunStopped,
@@ -121,6 +122,7 @@ import { ObservationsState } from "./observations.svelte";
 import { NeedsYouState } from "./needsYou.svelte";
 import { ConstraintsState } from "./constraints.svelte";
 import { SurfaceGraphState } from "./surfaceGraph.svelte";
+import { TargetOptionState } from "./targetOption.svelte";
 import { TriageState } from "./triage.svelte";
 import { ReportDecisions } from "./reports.svelte";
 import {
@@ -283,8 +285,7 @@ const sessionFrame = (frame: LiveItem): boolean =>
 const assetFrame = (frame: LiveItem): boolean =>
   frame.kind === "asset.recorded" ||
   frame.kind === "asset.imported" ||
-  frame.kind === "scope.entry.added" ||
-  (frame.kind === "record.other" && frame.headline.startsWith("scope."));
+  scopeFrame(frame);
 
 /** A merge or a split of the surface tree (round graphids). */
 const treeFrame = (frame: LiveItem): boolean =>
@@ -296,6 +297,15 @@ const treeFrame = (frame: LiveItem): boolean =>
 const withdrawalFrame = (frame: LiveItem): boolean =>
   frame.kind === "record.other" &&
   frame.headline === CONNECTION_WITHDRAWN_HEADLINE;
+
+/** What agents may do with a service was set, on a page or by the goal agent (contexts4). */
+const optionFrame = (frame: LiveItem): boolean =>
+  frame.kind === "record.other" && frame.headline === PERMISSION_SET_HEADLINE;
+
+/** The operator's scope moved: an entry, or a label set by hand. */
+const scopeFrame = (frame: LiveItem): boolean =>
+  frame.kind === "scope.entry.added" ||
+  (frame.kind === "record.other" && frame.headline.startsWith("scope."));
 
 /** `setTimeout`, as a {@link Countdown}. What the app runs with. */
 export const realCountdown: Countdown = {
@@ -1058,6 +1068,24 @@ export class App {
           app.viewTargetId
         );
       },
+      signOut(reason: "expired") {
+        app.signOut(reason);
+      },
+    }))(this),
+  );
+  /** What agents may do with what they reach through hosts, on the Scope page (contexts4). */
+  readonly targetOption = new TargetOptionState(
+    ((app: App) => ({
+      get client() {
+        return app.client;
+      },
+      get serverUrl() {
+        return app.serverUrl;
+      },
+      get viewTargetId() {
+        return app.viewTargetId;
+      },
+      optionSet: () => app.#refreshScopeQuietly(app.viewTargetId),
       signOut(reason: "expired") {
         app.signOut(reason);
       },
@@ -3104,6 +3132,7 @@ export class App {
       this.scopeRefusalContradiction = false;
       void this.loadScope(this.viewTargetId);
       void this.loadImporterSessions(this.viewTargetId);
+      void this.targetOption.load(this.viewTargetId);
     }
     // Read on every visit: a goal agent edits its goal while the operator is elsewhere
     // (round goaldef, review 2 L2). Not while the read `openTarget` began is still out.
@@ -3490,6 +3519,32 @@ export class App {
     }
     this.scope = call.value;
     this.scopeState = "ready";
+  }
+
+  /**
+   * Reads the scope again behind the page (round contexts4): the block an agent is given
+   * says what it may do with what it reaches, and that is set elsewhere too. A read that
+   * fails leaves what is there, and nothing on the page says it is reading.
+   */
+  async #refreshScopeQuietly(id: string): Promise<void> {
+    if (this.scopeTargetId !== id || this.scopeState !== "ready") return;
+    const before = this.scope;
+    const call = await this.client.scope(this.serverUrl, id);
+    // An entry the operator added meanwhile answered with a newer scope: that one stays.
+    if (
+      call._tag === "Ok" &&
+      this.viewTargetId === id &&
+      this.scopeState === "ready" &&
+      this.scope === before
+    )
+      this.scope = call.value;
+  }
+
+  /** The open Scope page: its lists and block, and what agents may do with what they reach. */
+  #refreshScopePage(targetId: string): void {
+    if (this.navItem !== "assets") return;
+    void this.#refreshScopeQuietly(targetId);
+    void this.targetOption.refresh();
   }
 
   /**
@@ -7749,6 +7804,8 @@ export class App {
               this.observations.targetId === targetId
             )
               void this.observations.refresh();
+            // And the Scope page: an option set meanwhile came as history too.
+            this.#refreshScopePage(targetId);
           }
           /*
            * Back after a gap (bug-forge C1 fix 1, M1): what changed meanwhile arrived as
@@ -8353,7 +8410,8 @@ export class App {
       (frame.kind !== "observation.recorded" &&
         !frame.kind.startsWith("triage.") &&
         !frame.kind.startsWith("goal.reads.") &&
-        !withdrawalFrame(frame))
+        !withdrawalFrame(frame) &&
+        !optionFrame(frame))
     )
       return;
     if (this.#observationsRefresh !== undefined) return;
@@ -8369,6 +8427,7 @@ export class App {
           this.surfaceGraph.targetId === targetId
         )
           void this.surfaceGraph.reachedMoved();
+        this.#refreshScopePage(targetId);
       },
     );
   }
@@ -8400,6 +8459,8 @@ export class App {
       this.#treeMoved = false;
       if (open === "") return;
       void this.#refreshCountsQuietly(open);
+      // An entry can lift or set a limit, and one written elsewhere belongs on the page.
+      this.#refreshScopePage(open);
       if (this.navItem !== "surface" || this.surfaceGraph.targetId !== open)
         return;
       if (treeMoved) void this.surfaceGraph.treeMoved();

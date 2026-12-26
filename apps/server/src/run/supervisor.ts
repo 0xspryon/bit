@@ -199,7 +199,10 @@ import {
   PLANNER_SENDER,
   senderLine,
   handoffBriefText,
-  renderScopeBlock,
+  permissionNoticeBubble,
+  permissionSetLines,
+  reachedThroughRules,
+  workerPermissionsChangedMessage,
   resumeAfterPauseBriefText,
   resumedSessionMessage,
   reportVerdictBlock,
@@ -223,6 +226,7 @@ import { agentNamed, briefText } from "../agent/promptTexts";
 import { SessionTasks } from "../agent/sessionTasks";
 import { workerTask } from "../agent/taskContent";
 import { findingContextLines } from "../briefing/contexts";
+import { readScopeBlock } from "../briefing/scopeBlock";
 import { sessionSkills } from "../skills/sessionSkills";
 import { optionalBitSkills } from "../skills/skillStore";
 import { BIT_WORKER_SKILLS } from "../skills/catalogue";
@@ -236,6 +240,7 @@ import { WorkerActivity, makeWorkerActivity } from "./workerActivity";
 import { AttemptMessageRefused } from "@bit/contracts";
 import type { ConstraintChange } from "../persistence/constraintStore";
 import type { FactChange } from "../persistence/factStore";
+import type { PermissionChange } from "../persistence/permissionStore";
 import {
   AttemptEnds,
   AttemptSettlements,
@@ -667,6 +672,12 @@ interface Dispatch extends RunInput {
    * the start compares this against what reaches the intent then and tells the difference.
    */
   readonly constraintsSent?: AttemptConstraintsInput | undefined;
+  /**
+   * What its task's scope block says of a service or files reached through a host, and the
+   * newest option that was set when it was read (round contexts4): what the start, a notice
+   * and a compaction's message compare with what holds then. Absent: it has no scope read.
+   */
+  readonly permissionsSent?: PermissionsSent | undefined;
   /** What its brief says of its intent, kept to say again after a compaction (PC). */
   readonly stateBase?: SessionStateBase | undefined;
   readonly fallback: HarnessChoice["fallback"];
@@ -810,6 +821,16 @@ interface Supervised extends RunningAttempt {
   constraintsTold: number | undefined;
   /** The same for the target's facts revision (surface tree ST4). */
   factsTold: number | undefined;
+  /** The same for what agents may do with a reached service (round contexts4). */
+  permissionsTold: number | undefined;
+  /** What its task says of that ({@link Dispatch.permissionsSent}). */
+  readonly permissionsSent: PermissionsSent | undefined;
+}
+
+/** The rules a worker's task was written with, and the option revision they were read at. */
+interface PermissionsSent {
+  readonly rules: string;
+  readonly revision: number;
 }
 
 /**
@@ -1079,6 +1100,15 @@ export class RunSupervisor extends Context.Service<
       change: FactChange,
     ) => Effect.Effect<number>;
     /**
+     * Tells the running attempts a set option reaches (round contexts4), as
+     * {@link tellConstraintChange}: one `permissions-changed` message each, with that part
+     * of their scope block as it reads now.
+     */
+    readonly tellPermissionChange: (
+      targetId: string,
+      change: PermissionChange,
+    ) => Effect.Effect<number>;
+    /**
      * A goal-agent session's message into a running attempt of its own goal (goal-loop
      * slice 6a, `message_worker`): the steer's delivery — preemptive, under the attempt's
      * lock — then recorded with the session. A critical one arrives here only once the
@@ -1343,6 +1373,7 @@ export class RunSupervisor extends Context.Service<
       // No harness, so no worker runs here: nobody to tell.
       tellConstraintChange: () => Effect.succeed(0),
       tellFactChange: () => Effect.succeed(0),
+      tellPermissionChange: () => Effect.succeed(0),
       goalMessage: (input) =>
         Effect.fail(
           new AttemptSteerRefused({
@@ -2615,7 +2646,11 @@ const make = Effect.fnUntraced(function* (options?: {
           // A report it has not had the verdict of (findings loop F6b-1): a compaction
           // can drop the report_id it was answered.
           const pendingReport = yield* store.pendingReportOf(held.attemptId);
+          // What its task says of a service reached through a host, when that is not what
+          // holds now (round contexts4): it was told in a message.
+          const permissions = yield* permissionsSince(store, held);
           return {
+            permissionRules: permissions?.rules,
             contested: contested.map((line) => `- ${line}`).join("\n"),
             dismissed: dismissed.join("\n"),
             constraintChanges: constraintChangeLines(
@@ -2642,6 +2677,7 @@ const make = Effect.fnUntraced(function* (options?: {
             { attemptId: held.attemptId, cause },
           ),
           {
+            permissionRules: undefined,
             contested: "",
             dismissed: "",
             constraintChanges: [] as readonly string[],
@@ -2665,6 +2701,7 @@ const make = Effect.fnUntraced(function* (options?: {
       dismissed: read.dismissed,
       constraintChanges: read.constraintChanges,
       factChanges: read.factChanges,
+      permissionRules: read.permissionRules,
       pendingReport: read.pendingReport,
       windDown:
         held.windingDown === undefined
@@ -4005,6 +4042,8 @@ const make = Effect.fnUntraced(function* (options?: {
           handOffAsked: false,
           constraintsTold: undefined,
           factsTold: undefined,
+          permissionsTold: undefined,
+          permissionsSent: input.permissionsSent,
         };
         supervised.set(ids.attemptId, entry);
         yield* activity.begin({
@@ -4055,6 +4094,7 @@ const make = Effect.fnUntraced(function* (options?: {
             entry.started = true;
             yield* catchUpConstraints(entry, input.constraintsSent);
             yield* catchUpFacts(entry, input.factsSent);
+            yield* catchUpPermissions(entry);
           }),
         );
         // The verdicts its opening carried have reached a worker (findings loop F6c): the
@@ -4488,7 +4528,9 @@ const make = Effect.fnUntraced(function* (options?: {
                       ? "resume-after-pause"
                       : "next-worker-handoff",
                 ),
-                scope: Effect.result(store.targetScope(input.targetId)),
+                scope: Effect.result(
+                  readScopeBlock(store, input.targetId, "worker"),
+                ),
                 // A reopened session's task is the worker brief, read afresh (bug-forge C4).
                 attemptTemplate: briefText(
                   store,
@@ -4797,9 +4839,7 @@ const make = Effect.fnUntraced(function* (options?: {
           );
         }
         const scopeBlock =
-          scope._tag === "Failure"
-            ? undefined
-            : renderScopeBlock({ scope: scope.success, audience: "worker" });
+          scope._tag === "Failure" ? undefined : scope.success.block;
 
         // Its own folder inside the target's (goal port W1), or none for a target without a
         // folder of its own, which runs in the server's workspace root as before.
@@ -5177,6 +5217,13 @@ const make = Effect.fnUntraced(function* (options?: {
                 },
           constraints: constraints.success.stamp,
           constraintsSent: constraints.success.sent,
+          permissionsSent:
+            scope._tag === "Failure"
+              ? undefined
+              : {
+                  rules: scope.success.rules,
+                  revision: scope.success.permissionRevision,
+                },
           fallback: choice.fallback,
           chain: {
             run: claim.chainRun,
@@ -7254,12 +7301,145 @@ const make = Effect.fnUntraced(function* (options?: {
   });
 
   /**
+   * What reads otherwise for one running attempt than its task says of a service reached
+   * through a host (round contexts4): what was set since that reaches it, and the rules as
+   * they are now. Undefined where nothing did, or where what holds came back to the same.
+   */
+  const permissionsSince = Effect.fnUntraced(function* (
+    store: ObservationStore["Service"],
+    held: Supervised,
+  ) {
+    const sent = held.permissionsSent;
+    if (
+      sent === undefined ||
+      !(yield* store.permissionsReachedSince(
+        held.targetId,
+        held.attemptId,
+        sent.revision,
+      ))
+    )
+      return undefined;
+    const since = yield* store.permissionsSetSince(
+      held.targetId,
+      sent.revision,
+    );
+    const rules = reachedThroughRules("worker", since.now);
+    return rules === sent.rules
+      ? undefined
+      : {
+          rules,
+          revision: since.now.revision,
+          lines: permissionSetLines({
+            target: since.target ? since.now.target : undefined,
+            services: since.services,
+          }),
+        };
+  });
+
+  /** Sends one such change into a running attempt, under its lock. False: not taken. */
+  const sendPermissions = Effect.fnUntraced(function* (
+    held: Supervised,
+    change: {
+      readonly lines: readonly string[];
+      readonly rules: string;
+      readonly revision: number;
+    },
+  ) {
+    // One id per attempt and revision: a change told twice is dropped by the harness.
+    const messageId = derivedMessageId(
+      `${held.attemptId}/permission`,
+      String(change.revision),
+    );
+    const accepted = yield* Effect.result(
+      held.harness.prompt(
+        held.harnessSessionId,
+        workerPermissionsChangedMessage(change.lines, change.rules),
+        { _tag: "steer", urgency: "preemptive", messageId },
+      ),
+    );
+    if (accepted._tag === "Failure") {
+      yield* Effect.logWarning(
+        "a harness would not take what an agent may now do with a reached service; the attempt's next compaction covers it",
+        { attemptId: held.attemptId, detail: accepted.failure.message },
+      );
+      return false;
+    }
+    held.permissionsTold = change.revision;
+    yield* publishSent(
+      held,
+      "scope",
+      permissionNoticeBubble(change.lines),
+      messageId,
+    );
+    yield* Effect.logInfo(
+      "a worker was told what it may now do with a reached service",
+      { attemptId: held.attemptId, revision: change.revision },
+    );
+    return true;
+  });
+
+  /** The start's catch-up for set options, as {@link catchUpFacts}. */
+  const catchUpPermissions = (held: Supervised): Effect.Effect<void> =>
+    Effect.scoped(
+      Effect.flatMap(stores.open(held.targetId), (store) =>
+        permissionsSince(store, held),
+      ),
+    ).pipe(
+      Effect.flatMap((change) =>
+        change === undefined
+          ? Effect.void
+          : Effect.asVoid(sendPermissions(held, change)),
+      ),
+      Effect.catchCause((cause) =>
+        Effect.logWarning(
+          "what a starting attempt may do with reached services could not be read again; a change since its dispatch reaches it at its next compaction",
+          { attemptId: held.attemptId, cause },
+        ),
+      ),
+    );
+
+  const tellPermissionChange: RunSupervisor["Service"]["tellPermissionChange"] =
+    Effect.fn("RunSupervisor.tellPermissionChange")(
+      function* (targetId, change) {
+        const told = {
+          revision: change.revision,
+          rules: reachedThroughRules("worker", change.now),
+          lines: permissionSetLines({
+            target: change.service === null ? change.now.target : undefined,
+            services: change.service === null ? [] : [change.service],
+          }),
+        };
+        let count = 0;
+        for (const attemptId of change.attemptIds) {
+          const held = supervised.get(attemptId);
+          if (held === undefined || held.targetId !== targetId) continue;
+          const taken = yield* held.lock.withPermit(
+            Effect.gen(function* () {
+              if (held.ending || held.runOver || !held.started) return false;
+              // Its start, or a later change that got here first, told it this one too.
+              if (
+                held.permissionsTold !== undefined &&
+                change.revision <= held.permissionsTold
+              )
+                return false;
+              if (yield* endRecorded(held)) return false;
+              return yield* sendPermissions(held, told);
+            }),
+          );
+          if (taken) count += 1;
+        }
+        return count;
+      },
+    );
+
+  /**
    * A message bit put into a running attempt's session, on the live stream (bug-forge C3):
    * the bubble a watched worker transcript draws. Published only, never stored.
    */
   const publishSent = (
     held: Supervised,
-    sender: "operator" | "goal_chat" | "planner" | "constraints" | "facts",
+    sender:
+      "operator" | "goal_chat" | "planner" | "constraints" | "facts" | "scope",
     text: string,
     messageId: string,
   ): Effect.Effect<void> =>
@@ -8294,6 +8474,7 @@ const make = Effect.fnUntraced(function* (options?: {
     steer,
     tellConstraintChange,
     tellFactChange,
+    tellPermissionChange,
     goalMessage,
     operatorMessage,
     untakenMessages,

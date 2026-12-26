@@ -22,6 +22,7 @@ export * from "./task";
 export * from "./template";
 export * from "./tag";
 export * from "./scope";
+export * from "./servicePermissions";
 export * from "./facts";
 export * from "./constraints";
 export * from "./importer";

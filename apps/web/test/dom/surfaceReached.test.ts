@@ -178,7 +178,7 @@ const fire = async (clock: FakeCountdown): Promise<void> => {
 };
 
 describe("the rows (R1, R2)", () => {
-  test("they stand after the endpoints, with kind, address, status and impact", async () => {
+  test("they stand after the endpoints, with kind, address, status, impact and what agents may do", async () => {
     await show();
     expect(rowIds().slice(0, 9)).toEqual([
       "n_lab",
@@ -192,19 +192,21 @@ describe("the rows (R1, R2)", () => {
       "ctx_files",
     ]);
     expect(flat(rowOf("n_lab+reached"))).toBe(
-      "Reached through this host 3 Kind Address Status Impact",
+      "Reached through this host 3 Kind Address Status Impact Agents may",
     );
     expect(cells("ctx_print")).toEqual([
       "Internal service",
       "127.0.0.1:4310",
       "Observed",
       "Impact demonstrated",
+      "Read only its own option",
     ]);
     expect(cells("ctx_backend")).toEqual([
       "Internal service",
       "address unknown",
       "Suspected",
       "Impact unknown",
+      "Report only follows the target",
     ]);
     // A file server has no address to know.
     expect(cells("ctx_files").slice(0, 2)).toEqual(["File server", ""]);
@@ -221,12 +223,12 @@ describe("the rows (R1, R2)", () => {
     );
   });
 
-  test("they are in no count, and carry no Exclude, Include or later column", async () => {
+  test("they are in no count, and carry no Exclude or Include, nor the words kept for the code", async () => {
     await show();
     expect(text(".size")).toBe("2 hosts · 6 nodes · 2 assets");
     expect(document.querySelector(".row.reached .row-act")).toBeNull();
     expect(document.body.textContent).not.toMatch(
-      /Agents may|vantage|relationship|\bcontexts?\b/iu,
+      /permission|vantage|relationship|\bcontexts?\b/iu,
     );
   });
 
@@ -247,7 +249,11 @@ describe("the rows (R1, R2)", () => {
     expect(text('[data-node="ctx_images"] .other-goal')).toBe(
       "recorded by another goal",
     );
-    expect(cells("ctx_images").slice(2)).toEqual(["", ""]);
+    expect(cells("ctx_images").slice(2)).toEqual([
+      "",
+      "",
+      "Report only follows the target",
+    ]);
     expect(flat(chip())).toBe("Reached through hosts 7");
   });
 
@@ -435,7 +441,17 @@ describe("the sheet (R6, R7)", () => {
     const land = fake.hold("surfaceContexts");
     void app.surfaceGraph.chooseGoal("goal_2");
     await settle();
-    expect(cells("ctx_print").slice(2)).toEqual(["", ""]);
+    // What agents may do with it is the target's, whichever goal is chosen.
+    expect(cells("ctx_print").slice(2)).toEqual([
+      "",
+      "",
+      "Read only its own option",
+    ]);
+    click(rowOf("ctx_print"));
+    await settle();
+    expect(text(`${PANEL} [aria-labelledby="agents-may"] .now`)).toBe(
+      "Read through the way in, as far as a test needs.",
+    );
     expect(
       rowOf("ctx_print").querySelectorAll('[aria-label="loading"]').length,
     ).toBe(2);

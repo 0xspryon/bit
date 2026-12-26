@@ -83,6 +83,8 @@ export const BIT_MESSAGE_KINDS = [
   // The goal's open planner questions, ahead of an operator's message to the goal agent
   // (round uata, UAT item 4).
   "planner-questions",
+  // What agents may do with a service reached through an in-scope host was set (contexts4).
+  "permissions-changed",
 ] as const;
 export type BitMessageKind = (typeof BIT_MESSAGE_KINDS)[number];
 
@@ -154,6 +156,7 @@ const BIT_ONLY_KINDS: ReadonlySet<BitMessageKind> = new Set([
   "report-review",
   "report-verdict-notice",
   "planner-questions",
+  "permissions-changed",
 ]);
 
 /**

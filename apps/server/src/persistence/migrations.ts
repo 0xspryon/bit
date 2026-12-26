@@ -4100,6 +4100,45 @@ const executionContexts = statements(
 );
 
 /**
+ * `0065`: **what agents may do with a service or files reached through an in-scope host**
+ * (round contexts4; step 4 of the same design).
+ *
+ * - `context_permissions` — one row per option as it was set, never updated: the newest row
+ *   by `id` holds. `context_id` null is the target's own. `decision` null lets a service
+ *   follow the target again, so the target itself never has one. `goal_id`,
+ *   `goal_session_id` and `operator_words` are there when the goal agent set it on the
+ *   operator's word. No row at all: `report_only`, where every target starts.
+ * - `goal_sessions.permissions_told` — the newest row the session's agent was told of, as
+ *   `facts_revision` is for facts. Null: a session from before this, which is told what is
+ *   set with its next message.
+ */
+const contextPermissions = statements(
+  `CREATE TABLE context_permissions (
+     id INTEGER PRIMARY KEY,
+     target_id TEXT NOT NULL,
+     context_id TEXT REFERENCES execution_contexts(id),
+     decision TEXT,
+     set_by TEXT NOT NULL,
+     goal_id TEXT REFERENCES goals(id),
+     goal_session_id TEXT REFERENCES goal_sessions(id),
+     operator_words TEXT,
+     set_at INTEGER NOT NULL,
+     CHECK (decision IS NOT NULL OR context_id IS NOT NULL),
+     CHECK ((set_by = 'operator') = (goal_session_id IS NULL)),
+     CHECK ((goal_session_id IS NULL) = (goal_id IS NULL)),
+     CHECK ((goal_session_id IS NULL) = (operator_words IS NULL))
+   )`,
+  `CREATE INDEX context_permissions_by_target ON context_permissions (target_id, id)`,
+  `CREATE TRIGGER context_permissions_are_immutable
+     BEFORE UPDATE ON context_permissions
+     BEGIN SELECT RAISE(ABORT, 'context_permissions is append-only'); END`,
+  `CREATE TRIGGER context_permissions_are_append_only
+     BEFORE DELETE ON context_permissions
+     BEGIN SELECT RAISE(ABORT, 'context_permissions is append-only'); END`,
+  `ALTER TABLE goal_sessions ADD COLUMN permissions_told INTEGER`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -4182,6 +4221,7 @@ export const MIGRATIONS: Record<
   "0062_goal_definition": goalDefinition,
   "0063_intent_order": intentOrder,
   "0064_execution_contexts": executionContexts,
+  "0065_context_permissions": contextPermissions,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

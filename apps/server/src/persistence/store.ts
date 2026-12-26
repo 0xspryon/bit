@@ -213,6 +213,10 @@ import {
   makeContextOperations,
   type ContextOperations,
 } from "./contextStore";
+import {
+  makePermissionOperations,
+  type PermissionOperations,
+} from "./permissionStore";
 import { makeObservationConnections } from "./observationConnections";
 import {
   GOAL_ENDED_PROPOSAL_REMARK,
@@ -3866,6 +3870,14 @@ const makeStore = Effect.fnUntraced(function* () {
   });
   /** What was reached through this target's assets (`contextStore.ts`, execution contexts). */
   const contextOperations = yield* makeContextOperations({ appendEvent });
+  /** What agents may do with it (`permissionStore.ts`, round contexts4). */
+  const permissionOperations = yield* makePermissionOperations({
+    appendEvent,
+    targetContexts: contextOperations.targetContexts,
+    surface: surfaceOperations,
+    // Declared further down this generator; called only once the store is built.
+    targetScope: (targetId) => targetScope(targetId),
+  });
   const observationConnections = makeObservationConnections({
     contexts: contextOperations,
     surface: surfaceOperations,
@@ -17167,6 +17179,7 @@ const makeStore = Effect.fnUntraced(function* () {
     targetContexts: contextOperations.targetContexts,
     withdrawConnection: contextOperations.withdrawConnection,
     connectionObservations: contextOperations.connectionObservations,
+    ...permissionOperations,
     observationNodeCandidates,
     moveObservation,
     mergePlaces: surfaceOperations.mergePlaces,
@@ -17529,6 +17542,7 @@ export class ObservationStore extends Context.Service<
       ContextOperations,
       "targetContexts" | "withdrawConnection" | "connectionObservations"
     > &
+    PermissionOperations &
     TriageOperations &
     ReportOperations &
     Omit<ChainOperations, "insertStages" | "closeOpenStages"> &

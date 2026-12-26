@@ -863,7 +863,12 @@ export type NarrationDetail =
        */
       readonly _tag: "sent";
       readonly sender:
-        "operator" | "goal_chat" | "planner" | "constraints" | "facts";
+        | "operator"
+        | "goal_chat"
+        | "planner"
+        | "constraints"
+        | "facts"
+        | "scope";
       readonly text: string;
       readonly messageId: string;
     }

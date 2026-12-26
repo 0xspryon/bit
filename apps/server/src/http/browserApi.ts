@@ -79,6 +79,7 @@ import {
   TargetNotFound,
   TargetRefused,
   ConnectionWithdrawRefused,
+  PermissionRefused,
   SurfaceChangeRefused,
   SurfacePathUnknown,
   TargetUnavailable,
@@ -214,6 +215,7 @@ import type { StoredStage } from "../persistence/chainStore";
 import {
   answerQuestionMessage,
   renderScopeBlock,
+  type ServicesForPrompt,
   renderWhatChanged,
 } from "@bit/prompts";
 import { isWithin } from "../harness/roleDirectory";
@@ -1269,15 +1271,18 @@ const assetView = (
  * lists. The `worker` variant is previewed because it is the longer of the two; the
  * planner's differs only in dropping the `record_asset` line.
  */
-const scopeView = (scope: {
-  readonly entries: readonly ScopeEntry[];
-  readonly hostLabels: readonly HostScopeLabel[];
-  readonly assetLabels: readonly {
-    readonly label: AssetScopeLabel;
-    readonly identity: string;
-    readonly host: string;
-  }[];
-}): ScopeView => ({
+const scopeView = (
+  scope: {
+    readonly entries: readonly ScopeEntry[];
+    readonly hostLabels: readonly HostScopeLabel[];
+    readonly assetLabels: readonly {
+      readonly label: AssetScopeLabel;
+      readonly identity: string;
+      readonly host: string;
+    }[];
+  },
+  services: ServicesForPrompt,
+): ScopeView => ({
   entries: scope.entries.map((entry) => ({
     entryId: entry.entryId,
     effect: entry.effect,
@@ -1310,8 +1315,16 @@ const scopeView = (scope: {
         assetLabels: scope.assetLabels,
       },
       audience: "worker",
+      services,
     }) ?? null,
 });
+
+/** The whole view, read after a change on the connection that made it. */
+const readScopeView = (store: ObservationStore["Service"], targetId: string) =>
+  Effect.all([
+    store.targetScope(targetId),
+    store.targetPermissions(targetId),
+  ]).pipe(Effect.map(([scope, permissions]) => scopeView(scope, permissions)));
 
 /**
  * What a refused scope change becomes at the HTTP surface.
@@ -3917,6 +3930,32 @@ const fleetHandlers = HttpApiBuilder.group(
       }),
 
       /**
+       * The operator sets what agents may do with what they reach through a host. Written
+       * first; the running workers it reaches are told after the commit, also when the
+       * browser has gone meanwhile.
+       */
+      setServicePermission: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const change = yield* withTargetStore(stores, row.targetId, (store) =>
+          store.setServicePermission(row.targetId, {
+            ...payload,
+            by: { by: "operator" },
+          }),
+        ).pipe(
+          Effect.tap((set) =>
+            supervisor.tellPermissionChange(row.targetId, set),
+          ),
+          Effect.uninterruptible,
+          Effect.catchTag("OptionRefused", (refused) =>
+            Effect.fail(new PermissionRefused({ detail: refused.detail })),
+          ),
+          Effect.catchTag("FleetError", Effect.die),
+          Effect.catchTag("DatabaseError", Effect.die),
+        );
+        return { changed: change.changed };
+      }),
+
+      /**
        * The operator's two corrections to the tree. Each is one transaction in the store,
        * and the tree is read after it, on the same connection: what the browser gets back
        * is the tree the correction left.
@@ -3965,10 +4004,9 @@ const fleetHandlers = HttpApiBuilder.group(
       /** One target's authored scope, and the block an agent would be given now. */
       scope: Effect.fn(function* ({ params }) {
         const row = yield* openableTarget(fleet, params.targetId);
-        const scope = yield* withTargetStore(stores, row.targetId, (store) =>
-          store.targetScope(row.targetId),
+        return yield* withTargetStore(stores, row.targetId, (store) =>
+          readScopeView(store, row.targetId),
         ).pipe(Effect.orDie);
-        return scopeView(scope);
       }),
 
       /**
@@ -4000,7 +4038,7 @@ const fleetHandlers = HttpApiBuilder.group(
                   Effect.fail(scopeRefusal(error)),
                 ),
               );
-            return yield* store.targetScope(row.targetId);
+            return yield* readScopeView(store, row.targetId);
           }),
         ).pipe(
           // Not `orDie` over the whole thing: that would turn the refusal just produced
@@ -4009,7 +4047,7 @@ const fleetHandlers = HttpApiBuilder.group(
           Effect.catchTag("DatabaseError", Effect.die),
           Effect.catchTag("StoredRowError", Effect.die),
         );
-        return scopeView(scope);
+        return scope;
       }),
 
       removeScopeEntry: Effect.fn(function* ({ params }) {
@@ -4029,14 +4067,14 @@ const fleetHandlers = HttpApiBuilder.group(
                   Effect.fail(scopeRefusal(error)),
                 ),
               );
-            return yield* store.targetScope(row.targetId);
+            return yield* readScopeView(store, row.targetId);
           }),
         ).pipe(
           Effect.catchTag("FleetError", Effect.die),
           Effect.catchTag("DatabaseError", Effect.die),
           Effect.catchTag("StoredRowError", Effect.die),
         );
-        return scopeView(scope);
+        return scope;
       }),
 
       /**
@@ -4116,14 +4154,14 @@ const fleetHandlers = HttpApiBuilder.group(
                   ),
                 );
             }
-            return yield* store.targetScope(row.targetId);
+            return yield* readScopeView(store, row.targetId);
           }),
         ).pipe(
           Effect.catchTag("FleetError", Effect.die),
           Effect.catchTag("DatabaseError", Effect.die),
           Effect.catchTag("StoredRowError", Effect.die),
         );
-        return scopeView(scope);
+        return scope;
       }),
 
       /**

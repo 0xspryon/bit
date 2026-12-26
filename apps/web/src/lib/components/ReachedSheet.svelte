@@ -8,11 +8,16 @@
    * back, with a reason, in place under that observation. A refusal is the server's own
    * sentence, and the text stays. The observation itself is not touched.
    *
+   * What agents may do with it is set here too ({@link AgentsMay}, round contexts4), whatever
+   * the chosen goal reads: that is the target's matter.
+   *
    * A goal that may read none of its observations sees what the target knows of it and one
    * sentence; the whole target has them all, each with its goal's name.
    */
   import type {
     ConnectionWithdrawal,
+    ServiceOption,
+    TargetOptionView,
     WayInObservationView,
     WayInView,
   } from "@bit/contracts";
@@ -21,6 +26,7 @@
 
   import { IconClose, IconWarning } from "../icons";
   import { agoText } from "../observationsText";
+  import type { Place } from "../place";
   import { routedInApp } from "../placeLink";
   import { SCOPE_CHIP_LABELS } from "../surfaceGraph";
   import {
@@ -31,6 +37,7 @@
     type ReachedGraph,
     type ReachedThing,
   } from "../surfaceReached";
+  import AgentsMay from "./AgentsMay.svelte";
   import Button from "./Button.svelte";
   import CopyButton from "./CopyButton.svelte";
   import ReachedArrow from "./ReachedArrow.svelte";
@@ -44,6 +51,8 @@
     reached,
     pending,
     wholeTarget,
+    target,
+    targetId,
     link,
     writing = $bindable(false),
     nodeHref,
@@ -53,6 +62,8 @@
     onreached,
     onobservation,
     onwithdraw,
+    onoption,
+    onplace,
     onclose,
   }: {
     thing: ReachedThing;
@@ -60,6 +71,9 @@
     /** The chosen goal's own view of it has not landed: nothing is said of it yet. */
     pending: boolean;
     wholeTarget: boolean;
+    /** The target's own option, which this one follows unless it has its own. */
+    target: TargetOptionView;
+    targetId: string;
     link: string;
     /** A reason is typed and not sent: a press beside the sheet does not close it. */
     writing?: boolean;
@@ -71,6 +85,9 @@
     onobservation: (observationId: string, event: MouseEvent) => void;
     /** Resolves to why it was refused, or undefined once it is withdrawn. */
     onwithdraw: (draft: ConnectionWithdrawal) => Promise<string | undefined>;
+    /** Resolves to why it was not set, or undefined once it is. */
+    onoption: (option: ServiceOption | null) => Promise<string | undefined>;
+    onplace: (place: Place) => void;
     onclose: () => void;
   } = $props();
 
@@ -398,6 +415,16 @@
         </article>
       {/each}
     </section>
+
+    <AgentsMay
+      {thing}
+      front={fronts.at(-1)}
+      {target}
+      {targetId}
+      {now}
+      {onoption}
+      {onplace}
+    />
   </div>
 </aside>
 

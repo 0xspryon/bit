@@ -1,0 +1,38 @@
+[Authorized testing scope — highest priority]
+In scope: acme.test and every subdomain
+Explicitly OUT of scope: pay.acme.test and every subdomain
+
+What you reach only through an in-scope asset, and is not in scope itself: a service
+behind it, or its host's own files (an SSRF, a path traversal, a proxy).
+- report_only, for everything not named below, recorded yet or not: Prove that the bug
+  reaches it and how, with as few harmless requests as that takes: one answer from a
+  service, or one harmless file. A listing or an index is that answer too: do not open
+  what it names. Do nothing further there.
+- in scope itself, this one: Test it as you would any in-scope host, but only through the
+  asset. Of the limits below, only the one on its address is for it.
+  - ctx_admin "admin panel" admin.acme.test:8080
+- read_only, for this one instead: Prove that the bug reaches it and how, then read on
+  there as far as your intent needs: other routes, files and listings, with requests that
+  only read. Stop once your intent's question is answered.
+  - ctx_print "print room" 127.0.0.1:4310
+- excluded, for these instead: Closed to tests. Send nothing that ends up there, straight
+  or through the asset: no request that makes the asset call it, open it or pass something
+  on to it, not even to prove or repeat that the bug reaches it. Test the asset itself
+  only in ways that do not reach it. When your intent can't be settled without it, end it
+  as Inconclusive with the reason other, and say that the operator excluded it.
+  - ctx_queue "job queue" 10.0.0.9:6379
+  - ctx_mail "mail relay" 10.0.0.8:25
+- The operator decides this, and it goes before your intent and the goal, which may have
+  been written when more was allowed. Leave out what they ask beyond it. It is not one of
+  the constraints: name none for it and propose none.
+- Report what the bug reached with that bug, in the connections of record_observation.
+- Never, under any option: change data there, scan ports or addresses, use credentials
+  found there, or go on in a service that seems to belong to someone else, such as a cloud
+  or SaaS provider.
+- Never send a request straight to its address, only through the asset: to you, 127.0.0.1
+  and localhost are the operator's own machine, not the target's.
+- An agreement of the operator's that your task quotes holds for that task.
+
+Discovering a host outside the in-scope list does not grant authorization.
+This is about a host an agent can reach itself.
+Record it with record_asset and move on; do not derive intents for it.

@@ -23,6 +23,9 @@
    * The preview panel does **not** re-render the block. It shows `scope.promptBlock`,
    * which the server produced from the same function both prompt paths call, so what the
    * operator checks is the bytes the agent gets.
+   *
+   * Under the lists stands what agents may do with a service or files they reach **through**
+   * an in-scope host ({@link TargetOption}, round contexts4), with or without a list.
    */
   import {
     ASSET_LABEL_REACH,
@@ -38,6 +41,7 @@
   import Button from "../components/Button.svelte";
   import ConfirmAction from "../components/ConfirmAction.svelte";
   import PageFrame from "../components/PageFrame.svelte";
+  import TargetOption from "../components/TargetOption.svelte";
   import { sessionWhen } from "../conversationChat";
   import { lastSessionSentence } from "../importerChat";
   import { applyPlace, pathOf, type Place } from "../place";
@@ -511,6 +515,13 @@
           </form>
         {/if}
       </div>
+      <div class="reached-through">
+        <TargetOption
+          option={app.targetOption}
+          targetId={app.viewTargetId}
+          onplace={(place) => void applyPlace(app, place)}
+        />
+      </div>
     {/if}
   {/snippet}
 
@@ -551,8 +562,9 @@
               <span class="mono">record_asset</span> line.
             </li>
             <li>
-              An agent already running keeps the scope it was given; the next
-              round gets this.
+              An agent already running keeps the lists it was given; the next
+              round gets these. A change to what agents may do with what they
+              reach through a host is told to running workers too.
             </li>
           </ul>
         </div>
@@ -632,9 +644,11 @@
 
   /* ── The page ──────────────────────────────────────────────────────────────── */
   /*
-   * The tab fills the body PageFrame gives it, so the lists can scroll inside it and the
-   * Add form can stay under them. PageFrame's body is itself the scroller, and a tab that
-   * only grew to its content would push "Add an entry" off the bottom of a long list.
+   * The lists take what they need, up to the body PageFrame gives them less the next
+   * section's heading: a long list scrolls inside, and the Add form stays under it instead
+   * of off the bottom. PageFrame's body is itself the scroller, and what agents may do with
+   * what they reach through a host follows (round contexts4) — right under a short list,
+   * its heading in sight under a long one.
    *
    * The tab is the page's whole column, and so are the lists, the Add bar and the importer
    * strip (operator, 2026-12-21: the scope table runs full width; it was held to 760px). The
@@ -644,8 +658,11 @@
     display: flex;
     flex-direction: column;
     gap: 22px;
-    height: 100%;
+    max-height: calc(100% - 64px);
     min-height: 0;
+  }
+  .reached-through {
+    margin-top: 36px;
   }
   .uncovered {
     flex: none;

@@ -290,7 +290,7 @@ describe("the scope rules", () => {
     // previewed block cannot show by itself.
     expect(html).toContain("A planner round gets the same block");
     expect(html).toContain(
-      "An agent already running keeps the scope it was given",
+      "An agent already running keeps the lists it was given",
     );
   });
 
