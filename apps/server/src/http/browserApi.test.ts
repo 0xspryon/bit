@@ -10447,6 +10447,232 @@ describe("a target's facts (findings loop F2)", () => {
   });
 });
 
+describe("what was reached through a target's hosts (round contexts3)", () => {
+  const T = "reached";
+  const OTHER = "reached-other";
+  const PREVIEWS = "POST lab.test:80/api/previews";
+  const goals = new Map<string, string>();
+  const ids = new Map<string, { observation: string; wayIn: string }>();
+
+  /** A target with one goal, and one worker's positive that reached a service. */
+  const seedTarget = async (targetId: string) => {
+    mkdirSync(join(workspaceRoot, targetId), { recursive: true });
+    const created = await read(
+      await signedIn("/targets", {
+        method: "POST",
+        body: {
+          workspacePath: join(workspaceRoot, targetId),
+          name: targetId,
+          scopeNote: "",
+        },
+      }),
+    );
+    expect(created.status).toBe(200);
+    const goal = await read(
+      await signedIn(`/targets/${targetId}/goals`, {
+        method: "POST",
+        body: { title: "Solve this lab." },
+      }),
+    );
+    const goalId = String(goal.body["goalId"]);
+    goals.set(targetId, goalId);
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const store = yield* ObservationStore;
+          const n = targetId;
+          yield* store.seedAttempt({
+            targetId,
+            goalId,
+            goal: "g",
+            intentId: `int_${n}`,
+            question: "Does the preview fetch what it is told to?",
+            attemptId: `att_${n}`,
+            workerId: `wk_${n}`,
+            harnessInstanceId: "pi",
+            providerId: "openai",
+            modelId: "gpt",
+            modelOptions: null,
+            harnessSessionId: null,
+          });
+          const recorded = yield* store.recordObservation(
+            {
+              _tag: "attempt",
+              callerScope: `${targetId}/att_${n}`,
+              targetId,
+              intentId: `int_${n}`,
+              attemptId: `att_${n}`,
+              harnessSessionId: `ses_${n}`,
+              workerId: `wk_${n}`,
+              attemptFence: 0,
+            },
+            multiCaseInput({
+              operationId: `reached-${n}`,
+              testedClaim: "The preview answers with the print room.",
+              outcome: "positive",
+              assets: [
+                {
+                  url: "http://lab.test/api/previews",
+                  method: "POST",
+                  relation: "tested",
+                },
+              ],
+              connections: [
+                {
+                  via: PREVIEWS,
+                  kind: "internal_service",
+                  name: "print room",
+                  address: "http://127.0.0.1:4310",
+                  shows: "reached",
+                  resource: "GET /tags/{id}",
+                },
+              ],
+            }),
+          );
+          ids.set(targetId, {
+            observation: recorded.observationId,
+            wayIn:
+              (yield* store.targetContexts(targetId))[0]?.waysIn[0]
+                ?.relationshipId ?? "",
+          });
+        }).pipe(
+          Effect.provide(
+            ObservationStore.layer(
+              join(fleetRoot, "targets", targetId, HUNT_FILE),
+            ),
+          ),
+        ),
+      ),
+    );
+  };
+
+  beforeAll(async () => {
+    await seedTarget(T);
+    await seedTarget(OTHER);
+  });
+
+  type Reached = {
+    goalId: string | null;
+    contexts: { name: string; status: string | null }[];
+  };
+  const contexts = (query = "") =>
+    signedIn(`/targets/${T}/surface/contexts${query}`).then(read);
+  const states = (body: Record<string, unknown>) =>
+    (body as unknown as Reached).contexts.map((each) => [
+      each.name,
+      each.status,
+    ]);
+  const withdraw = (body: {
+    relationshipId: string;
+    observationId: string;
+    reason: string;
+  }) =>
+    signedIn(`/targets/${T}/surface/contexts/withdraw`, {
+      method: "POST",
+      body,
+    }).then(read);
+
+  test("the whole target's and one goal's; a goal another target holds is not found", async () => {
+    const goalId = goals.get(T) ?? "";
+    const whole = await contexts();
+    expect([whole.status, whole.body["goalId"]]).toEqual([200, null]);
+    expect(states(whole.body)).toEqual([["print room", "observed"]]);
+    const one = await contexts(`?goal=${goalId}`);
+    expect([one.status, one.body["goalId"]]).toEqual([200, goalId]);
+    const foreign = await contexts(`?goal=${goals.get(OTHER) ?? ""}`);
+    expect([foreign.status, foreign.body["_tag"]]).toEqual([
+      404,
+      "GoalNotFound",
+    ]);
+  });
+
+  test("an observation says what it connects; the operator takes that back once, with a reason; another target's ids, a blank reason and a second time are refused in the store's own sentence and change nothing", async () => {
+    const mine = ids.get(T) ?? { observation: "", wayIn: "" };
+    const theirs = ids.get(OTHER) ?? { observation: "", wayIn: "" };
+    const detail = () =>
+      signedIn(`/targets/${T}/observations/${mine.observation}`)
+        .then(read)
+        .then((answer) => answer.body["connections"]);
+    const connection = {
+      name: "print room",
+      shows: "reached",
+      resource: "GET /tags/{id}",
+      through: { path: PREVIEWS },
+      withdrawnReason: null,
+    };
+    expect(await detail()).toMatchObject([connection]);
+
+    const body = {
+      relationshipId: mine.wayIn,
+      observationId: mine.observation,
+      reason: "It was cached.",
+    };
+    const refusals = [
+      await withdraw({ ...body, reason: "  " }),
+      await withdraw({
+        ...body,
+        relationshipId: theirs.wayIn,
+        observationId: theirs.observation,
+      }),
+      await withdraw({ ...body, relationshipId: theirs.wayIn }),
+    ];
+    expect(
+      refusals.map((each) => [
+        each.status,
+        each.body["_tag"],
+        each.body["detail"],
+      ]),
+    ).toEqual([
+      [
+        409,
+        "ConnectionWithdrawRefused",
+        "Not withdrawn: it needs a reason, which stays with the observation.",
+      ],
+      [
+        409,
+        "ConnectionWithdrawRefused",
+        "Not withdrawn: this observation has no part in this connection on this target.",
+      ],
+      [
+        409,
+        "ConnectionWithdrawRefused",
+        "Not withdrawn: this observation has no part in this connection on this target.",
+      ],
+    ]);
+    expect(states((await contexts()).body)).toEqual([
+      ["print room", "observed"],
+    ]);
+
+    const done = await withdraw(body);
+    expect(done.status).toBe(200);
+    expect(done.body["contextId"]).toStartWith("ctx_");
+    expect(states((await contexts()).body)).toEqual([
+      ["print room", "unproven"],
+    ]);
+    expect(await detail()).toMatchObject([
+      { ...connection, withdrawnReason: "It was cached." },
+    ]);
+    const again = await withdraw({ ...body, reason: "Another." });
+    expect([again.status, again.body["detail"]]).toEqual([
+      409,
+      "Not withdrawn: it was taken back already, with the reason “It was cached.”.",
+    ]);
+    // The other target's own is as it was, and this one's log says what happened.
+    const other = await signedIn(`/targets/${OTHER}/surface/contexts`).then(
+      read,
+    );
+    expect(states(other.body)).toEqual([["print room", "observed"]]);
+    const log = await signedIn(`/targets/${T}/events?q=withdrawn`).then(read);
+    expect(log.body["events"]).toMatchObject([
+      {
+        kind: "connection.withdrawn",
+        about: { observation: { observationId: mine.observation } },
+        chips: ["print room", "It was cached."],
+      },
+    ]);
+  });
+});
+
 describe("facts by node and goal links (surface tree ST4)", () => {
   const T = "facts-nodes";
   const HOST = "shop.test:8080";

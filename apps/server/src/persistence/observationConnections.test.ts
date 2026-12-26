@@ -15,6 +15,7 @@ import {
   type ObservationConnectionInput,
   type ObservationOutcome,
   type RecordObservationResult,
+  FINDING_REACHED_GUIDANCE,
 } from "@bit/contracts";
 import { Effect, Layer, Result } from "effect";
 import { SqlClient } from "effect/sql";
@@ -1043,9 +1044,35 @@ describe("a loopback address no scope covers is no asset", () => {
   });
 });
 
+describe("a finding intent's worker, which writes the report next (round contexts3)", () => {
+  test("a positive that reached something is told where it belongs in the report; a negative, one with no connection and any other kind of intent are not", async () => {
+    const read = await withKit(({ record, sql }) =>
+      Effect.gen(function* () {
+        const exploring = yield* record([room()]);
+        yield* sql`UPDATE intents SET kind = 'finding' WHERE id = ${TWO.intentId}`;
+        return [
+          exploring,
+          yield* record([room({ context: idOf(exploring) })], { caller: TWO }),
+          yield* record([], { caller: TWO }),
+          yield* record(
+            [room({ context: idOf(exploring), shows: "not_reached" })],
+            { caller: TWO, outcome: "negative" },
+          ),
+        ].map((each) => each.inYourReport);
+      }),
+    );
+    expect(read).toEqual([
+      undefined,
+      FINDING_REACHED_GUIDANCE,
+      undefined,
+      undefined,
+    ]);
+  });
+});
+
 describe("the operator takes a connection back", () => {
   test("one observation's part stops counting with its reason kept, the observation stays, and an address only it gave goes; a second time, a blank reason and another target are refused", async () => {
-    const read = await withKit(({ store, record, lines }) =>
+    const read = await withKit(({ store, sql, record, lines }) =>
       Effect.gen(function* () {
         const first = yield* record([
           room({ shows: "impact", resource: "/a" }),
@@ -1080,6 +1107,15 @@ describe("the operator takes a connection back", () => {
         yield* take(later.observationId);
         const twice = yield* take(first.observationId);
         return {
+          relationshipId,
+          contextId: idOf(first),
+          taken: [first.observationId, later.observationId],
+          events: yield* sql<{
+            caller_scope: string;
+            subject_id: string;
+            payload: string;
+          }>`SELECT caller_scope, subject_id, payload FROM events
+              WHERE kind = 'connection.withdrawn' ORDER BY sequence`,
           before,
           blank,
           foreign,
@@ -1101,14 +1137,40 @@ describe("the operator takes a connection back", () => {
     expect(read.before).toEqual([
       `print room @127.0.0.1:4310 observed/demonstrated ${ways}`,
     ]);
-    expect(read.blank).toContain("needs a reason");
-    expect(read.foreign).toContain("nothing was withdrawn");
+    expect(read.blank).toBe(
+      "Not withdrawn: it needs a reason, which stays with the observation.",
+    );
+    expect(read.foreign).toBe(
+      "Not withdrawn: this observation has no part in this connection on this target.",
+    );
     expect(read.done).toBe("recorded");
     expect(read.one).toEqual([
       `print room @127.0.0.1:4310 suspected/unknown ${ways}`,
     ]);
     expect(read.both).toEqual([`print room @? unproven/unknown ${ways}`]);
-    expect(read.twice).toContain("that still stands, so nothing was withdrawn");
+    expect(read.twice).toBe(
+      "Not withdrawn: it was taken back already, with the reason “it was the lab's own page”.",
+    );
+    // One event for each that was taken back, none for a refusal, in the change's own
+    // transaction: every open page follows it (round contexts3).
+    expect(
+      read.events.map((each) => ({
+        ...each,
+        payload: JSON.parse(each.payload) as unknown,
+      })),
+    ).toEqual(
+      read.taken.map((observationId) => ({
+        caller_scope: "target-1/operator",
+        subject_id: observationId,
+        payload: {
+          observationId,
+          reached: "print room",
+          reachedId: read.contextId,
+          wayIn: read.relationshipId,
+          reason: "it was the lab's own page",
+        },
+      })),
+    );
     expect(read.evidence).toEqual([
       [true, "it was the lab's own page"],
       [true, "it was the lab's own page"],

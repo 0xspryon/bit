@@ -281,7 +281,14 @@ const withKit = <T, E>(
             modelOptions: null,
             harnessSessionId: null,
           });
-        return yield* use(makeKit(store, sql, yield* makeContextOperations));
+        return yield* use(
+          makeKit(
+            store,
+            sql,
+            // Nothing here withdraws, so no event is ever appended.
+            yield* makeContextOperations({ appendEvent: () => Effect.void }),
+          ),
+        );
       }).pipe(
         Effect.provide(
           ObservationStore.layerWithClient.pipe(

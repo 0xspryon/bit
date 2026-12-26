@@ -38,6 +38,7 @@ import {
   ConnectionShows,
   ContextRelationshipKind,
   ExecutionContextKind,
+  TriageDecider,
   contextAddressOf,
 } from "@bit/contracts";
 import { Clock, Effect, Option, Schema } from "effect";
@@ -186,6 +187,35 @@ export interface StoredContext {
   readonly waysIn: readonly ContextRelationship[];
 }
 
+/** One observation that speaks of a target's contexts, as the pages name it. */
+export interface ConnectionObservation {
+  readonly observationId: string;
+  readonly sequence: number;
+  readonly claim: string;
+  readonly goalId: string | null;
+  readonly goalTitle: string | null;
+  readonly recordedAt: number;
+  /** Set once its triage dismissed it. */
+  readonly dismissed: {
+    readonly decidedBy: TriageDecider | null;
+    readonly reason: string | null;
+  } | null;
+}
+
+/** Appends one event inside the transaction in progress; the store's own. */
+type AppendEvent = (input: {
+  readonly kind: string;
+  readonly targetId: string;
+  readonly callerScope: string | null;
+  readonly intentId: string | null;
+  readonly attemptId: string | null;
+  readonly operation: string;
+  readonly operationId: string | null;
+  readonly subjectId: string;
+  readonly payload: unknown;
+  readonly recordedAt: number;
+}) => Effect.Effect<unknown, unknown>;
+
 /** A way in or a vantage as the two nullable columns hold it. */
 interface OriginColumns {
   readonly node: string | null;
@@ -233,7 +263,9 @@ const dbFailure =
             cause: error,
           });
 
-export const makeContextOperations = Effect.gen(function* () {
+export const makeContextOperations = Effect.fnUntraced(function* (deps: {
+  readonly appendEvent: AppendEvent;
+}) {
   const sql = yield* SqlClient.SqlClient;
 
   const inTx = <A>(
@@ -713,11 +745,91 @@ export const makeContextOperations = Effect.gen(function* () {
     Effect.mapError(dbFailure("query")),
   );
 
+  const selectConnectionObservations = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: Schema.Struct({
+      id: Schema.String,
+      sequence: Schema.Int,
+      claim: Schema.String,
+      recorded_at: Schema.Finite,
+      goal_id: Schema.NullOr(Schema.String),
+      goal_title: Schema.NullOr(Schema.String),
+      dismissed: Schema.Int,
+      decided_by: Schema.NullOr(TriageDecider),
+      reason: Schema.NullOr(Schema.String),
+    }),
+    execute: (targetId) =>
+      sql`SELECT o.id AS id, o.sequence AS sequence, o.tested_claim AS claim,
+                 o.recorded_at AS recorded_at, i.goal_id AS goal_id,
+                 g.title AS goal_title, COALESCE(t.status = 'dismissed', 0) AS dismissed,
+                 t.decided_by AS decided_by, t.verdict_reason AS reason
+            FROM observations /* operator read: dismissed included */ AS o
+            LEFT JOIN intents AS i ON i.id = o.intent_id
+            LEFT JOIN goals AS g ON g.id = i.goal_id
+            LEFT JOIN observation_triage AS t
+              ON t.observation_id = o.id AND t.subject = 'observation'
+           WHERE o.id IN (SELECT e.observation_id FROM relationship_evidence e
+                            JOIN context_relationships r ON r.id = e.relationship_id
+                           WHERE r.target_id = ${targetId})
+           ORDER BY o.sequence`,
+  });
+
+  /** Every observation that speaks of a target's contexts, dismissed ones included. */
+  const connectionObservations = Effect.fn(
+    "ContextStore.connectionObservations",
+  )(
+    function* (targetId: string) {
+      const rows = yield* selectConnectionObservations(targetId);
+      return rows.map((row): ConnectionObservation => ({
+        observationId: row.id,
+        sequence: row.sequence,
+        claim: row.claim,
+        goalId: row.goal_id,
+        goalTitle: row.goal_title,
+        recordedAt: row.recorded_at,
+        dismissed:
+          row.dismissed === 1
+            ? { decidedBy: row.decided_by, reason: row.reason }
+            : null,
+      }));
+    },
+    Effect.mapError(dbFailure("query")),
+  );
+
+  /** One observation's part in one relationship of a target, and what that leads to. */
+  const selectPart = SqlSchema.findAll({
+    Request: Schema.Struct({
+      targetId: Schema.String,
+      relationshipId: Schema.String,
+      observationId: Schema.String,
+    }),
+    Result: Schema.Struct({
+      context_id: Schema.String,
+      name: Schema.String,
+      withdrawn_at: Schema.NullOr(Schema.Finite),
+      withdrawn_reason: Schema.NullOr(Schema.String),
+    }),
+    execute: (input) =>
+      sql`SELECT c.id AS context_id, c.name AS name, e.withdrawn_at AS withdrawn_at,
+                 e.withdrawn_reason AS withdrawn_reason
+            FROM relationship_evidence e
+            JOIN context_relationships r ON r.id = e.relationship_id
+            JOIN execution_contexts c ON c.id = r.to_context_id
+           WHERE e.relationship_id = ${input.relationshipId}
+             AND e.observation_id = ${input.observationId}
+             AND r.target_id = ${input.targetId}
+           ORDER BY e.withdrawn_at IS NOT NULL
+           LIMIT 1`,
+  });
+
   /**
    * Takes one observation's part in a relationship back, as the operator: every connection
    * it recorded there stops counting, and stays in the history with the reason. The
    * observation itself is not touched, and what the relationship, its context and an address
    * it gave come to is worked out by the next read. No agent has a way here.
+   *
+   * Each refusal is a sentence the operator reads as it is, under what was typed. The event
+   * (`connection.withdrawn`) goes with the change, so every open page follows it.
    */
   const withdrawConnection = Effect.fn("ContextStore.withdrawConnection")(
     function* (
@@ -731,22 +843,61 @@ export const makeContextOperations = Effect.gen(function* () {
       const reason = input.reason.trim();
       if (reason === "")
         return yield* refuse(
-          "withdrawing a connection needs a reason, which its history keeps",
+          "Not withdrawn: it needs a reason, which stays with the observation.",
         );
       const at = yield* Clock.currentTimeMillis;
-      const changed = yield* inTx(sql<{ observation_id: string }>`
-          UPDATE relationship_evidence
-             SET withdrawn_at = ${at}, withdrawn_reason = ${reason}
-           WHERE relationship_id = ${input.relationshipId}
-             AND observation_id = ${input.observationId}
-             AND withdrawn_at IS NULL
-             AND EXISTS (SELECT 1 FROM context_relationships r
-                          WHERE r.id = relationship_id
-                            AND r.target_id = ${host.targetId})
-          RETURNING observation_id`);
-      if (changed.length === 0)
-        return yield* refuse(
-          `observation ${input.observationId} has no part in ${input.relationshipId} on this target that still stands, so nothing was withdrawn`,
+      return yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const [part] = yield* inTx(
+              selectPart({
+                targetId: host.targetId,
+                relationshipId: input.relationshipId,
+                observationId: input.observationId,
+              }),
+            );
+            if (part === undefined)
+              return yield* refuse(
+                "Not withdrawn: this observation has no part in this connection on this target.",
+              );
+            if (part.withdrawn_at !== null)
+              return yield* refuse(
+                `Not withdrawn: it was taken back already, with the reason “${part.withdrawn_reason ?? ""}”.`,
+              );
+            yield* inTx(sql`UPDATE relationship_evidence
+                 SET withdrawn_at = ${at}, withdrawn_reason = ${reason}
+               WHERE relationship_id = ${input.relationshipId}
+                 AND observation_id = ${input.observationId}
+                 AND withdrawn_at IS NULL`);
+            yield* inTx(
+              deps.appendEvent({
+                kind: "connection.withdrawn",
+                targetId: host.targetId,
+                callerScope: `${host.targetId}/operator`,
+                intentId: null,
+                attemptId: null,
+                operation: "withdraw_connection",
+                operationId: null,
+                subjectId: input.observationId,
+                payload: {
+                  observationId: input.observationId,
+                  reached: part.name,
+                  reachedId: part.context_id,
+                  wayIn: input.relationshipId,
+                  reason,
+                },
+                recordedAt: at,
+              }),
+            );
+            return { contextId: part.context_id, withdrawnAt: at };
+          }),
+        )
+        .pipe(
+          Effect.mapError((error) =>
+            error._tag === "ConnectionRefused"
+              ? error
+              : dbFailure("transaction")(error),
+          ),
         );
     },
   );
@@ -758,8 +909,11 @@ export const makeContextOperations = Effect.gen(function* () {
     writeConnection,
     withdrawConnection,
     targetContexts,
+    connectionObservations,
   };
 });
 
 /** What {@link makeContextOperations} yields. */
-export type ContextOperations = Effect.Success<typeof makeContextOperations>;
+export type ContextOperations = Effect.Success<
+  ReturnType<typeof makeContextOperations>
+>;

@@ -78,6 +78,7 @@ import {
   SessionGuard,
   TargetNotFound,
   TargetRefused,
+  ConnectionWithdrawRefused,
   SurfaceChangeRefused,
   SurfacePathUnknown,
   TargetUnavailable,
@@ -200,6 +201,7 @@ import { parkedStopRefusal } from "../persistence/parked";
 import { sentBackCounts } from "../persistence/reportStore";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { proofsOnDisk, readProofFile } from "./findingProofs";
+import { observationConnections, surfaceContexts } from "./surfaceContextViews";
 import { surfaceNodeRecords } from "./surfaceGraphViews";
 import type { SurfaceRefused } from "../persistence/surfaceStore";
 import type { FactChange, FactWriteRefused } from "../persistence/factStore";
@@ -3874,6 +3876,46 @@ const fleetHandlers = HttpApiBuilder.group(
         );
       }),
 
+      /** What was reached through the target's hosts, for one goal or all of it. */
+      surfaceContexts: Effect.fn(function* ({ params, query }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const goalId = query.goal ?? null;
+        const view = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            if (goalId !== null) {
+              const goal = yield* store.loadGoal(goalId);
+              if (goal === undefined || goal.targetId !== row.targetId)
+                return undefined;
+            }
+            return yield* surfaceContexts(store, row.targetId, goalId);
+          }),
+        ).pipe(Effect.orDie);
+        if (view === undefined) {
+          return yield* new GoalNotFound({
+            targetId: row.targetId,
+            goalId: goalId ?? "",
+            detail: `no goal '${goalId ?? ""}' is recorded in this target`,
+          });
+        }
+        return view;
+      }),
+
+      /** The operator takes one observation's part in one way in back. */
+      withdrawConnection: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* withTargetStore(stores, row.targetId, (store) =>
+          store.withdrawConnection({ targetId: row.targetId }, payload),
+        ).pipe(
+          Effect.catchTag("ConnectionRefused", (refused) =>
+            Effect.fail(
+              new ConnectionWithdrawRefused({ detail: refused.detail }),
+            ),
+          ),
+          Effect.catchTag("FleetError", Effect.die),
+          Effect.catchTag("DatabaseError", Effect.die),
+        );
+      }),
+
       /**
        * The operator's two corrections to the tree. Each is one transaction in the store,
        * and the tree is read after it, on the same connection: what the browser gets back
@@ -4381,7 +4423,21 @@ const fleetHandlers = HttpApiBuilder.group(
       observation: Effect.fn(function* ({ params }) {
         const row = yield* openableTarget(fleet, params.targetId);
         const detail = yield* withTargetStore(stores, row.targetId, (store) =>
-          store.targetObservationDetail(params.observationId),
+          Effect.gen(function* () {
+            const found = yield* store.targetObservationDetail(
+              params.observationId,
+            );
+            return found === undefined
+              ? undefined
+              : {
+                  ...found,
+                  connections: yield* observationConnections(
+                    store,
+                    row.targetId,
+                    params.observationId,
+                  ),
+                };
+          }),
         ).pipe(Effect.orDie);
         if (detail === undefined)
           return yield* new ObservationNotFound({
@@ -4394,6 +4450,7 @@ const fleetHandlers = HttpApiBuilder.group(
           dimensions: detail.dimensions,
           assets: detail.assets,
           placedOn: detail.placedOn,
+          connections: detail.connections,
           ...(detail.triage === undefined
             ? {}
             : { triage: triageView(detail.triage) }),

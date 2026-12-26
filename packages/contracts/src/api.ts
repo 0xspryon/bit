@@ -130,6 +130,12 @@ import {
   SurfaceSplitDraft,
   SurfaceTreeView,
 } from "./surface";
+import {
+  ConnectionWithdrawRefused,
+  ConnectionWithdrawal,
+  ConnectionWithdrawn,
+  SurfaceContextsView,
+} from "./executionContextViews";
 import { GoalSurfaceView, SurfaceNodeRecordsView } from "./surfaceGraph";
 import { ScopeEntryDraft, ScopeLabelDraft, ScopeView } from "./scope";
 import { GoalDraft, GoalEndDraft, GoalPauseDraft, GoalView } from "./goal";
@@ -2395,6 +2401,36 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       success: SurfaceNodeView,
       error: [SurfacePathUnknown, TargetNotFound, TargetUnavailable],
     }),
+    /**
+     * What was reached through the target's hosts (round contexts3): every service and file
+     * server behind them with its ways in, its status and its impact — as one goal reads them,
+     * or, with no `goal`, by every goal's observations. Read-only.
+     */
+    HttpApiEndpoint.get(
+      "surfaceContexts",
+      "/targets/:targetId/surface/contexts",
+      {
+        params: { targetId: Schema.String },
+        query: { goal: Schema.optional(Schema.String) },
+        success: SurfaceContextsView,
+        error: [GoalNotFound, TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /**
+     * The operator takes one observation's part in one way in back, with a reason. It stops
+     * counting there and stays in the history; the observation itself is not touched. No
+     * agent has a tool for it.
+     */
+    HttpApiEndpoint.post(
+      "withdrawConnection",
+      "/targets/:targetId/surface/contexts/withdraw",
+      {
+        params: { targetId: Schema.String },
+        payload: ConnectionWithdrawal,
+        success: ConnectionWithdrawn,
+        error: [ConnectionWithdrawRefused, TargetNotFound, TargetUnavailable],
+      },
+    ),
     /**
      * The operator merges path segments into one template.
      *
