@@ -265,3 +265,32 @@ Decided with the operator on 2026-12-08, scheduled for v2.
   - how often Haiku and GLM actually update the list (measure);
   - its look on the worker card at tablet width;
   - whether an ended attempt keeps showing its last list.
+
+## 11. Waiting out a usage limit (2026-12-26)
+
+Carried over from day 26 of the deleted `sprint-roadmap.html`. Not designed, not started. What was accepted in 2026-10 is in
+`DECISIONS.md` §6, "`UsageLimitRecoveryWorker`" and "usage-limit fallback across models and harnesses";
+those notes name OpenCode, which bit no longer drives.
+
+- **Today:** nothing in bit knows a spent quota from any other failure. A planner stage or worker that runs
+  into one fails, and nothing starts it again when the limit resets.
+- **Wanted:** the attempt ends as a usage limit with its reset time, the operator sees it, and after the
+  reset a **new** attempt takes the work. The wait survives a server restart.
+- **Open:**
+  - what Claude Code and Pi each report when a quota is spent, and whether the reset time is in it (z.ai:
+    code 1308 is a spent quota, 1302 only the request rate; its reset times are GMT+8);
+  - whether waiting is on by default;
+  - moving to another model or harness instead of waiting. Accepted in `DECISIONS.md` as an ordered list,
+    the roadmap kept it for later.
+
+## 12. Discord notifications (2026-12-26)
+
+Carried over from day 28 of the deleted `sprint-roadmap.html`. Not designed, not started. Accepted on 2026-10-18 in
+`DECISIONS.md`, "notification subsystem": Discord first and only, sent through the existing outbox.
+
+- **Why:** the operator learns that something waits for them only by having bit open.
+- **Wanted:** a message for a new finding, for something that joins the Needs you page, and for a spent
+  quota (item 11), each with a link back to bit. A message that could not be sent is kept, sent after a
+  restart, and shown as failed meanwhile.
+- **Open:** webhook or bot; one channel per target or per kind of message; what the link points to when
+  Discord is read on another device.
