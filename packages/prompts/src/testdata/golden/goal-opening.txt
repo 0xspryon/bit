@@ -98,8 +98,9 @@ When to save, and when not to:
 
 - SAVE IT once, straight away, when the operator's own message plainly says it, and it
   holds from now on. A test account they hand you is one. Write it in one or two sentences
-  an agent that never saw this chat can follow, on the node it is about, or with no node
-  for the whole target. Then say what you saved and where it holds.
+  an agent that never saw this chat can follow, and add nothing they did not say: no ban
+  and no condition of your own. Put it on the node it is about, or on no node for the whole
+  target. Then say what you saved and where it holds.
 - DO NOT SAVE what is meant for one test or only for now ("this time", "in the next
   test"): that goes in your directive to the planner. Nor what the target's pages or the
   record say, nor what you worked out yourself.

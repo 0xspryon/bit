@@ -38,3 +38,15 @@
     }}>your message</a
   ></span
 >
+
+<style>
+  a {
+    color: var(--text-muted);
+    text-decoration: underline;
+    text-decoration-color: var(--border-strong);
+    text-underline-offset: 2px;
+  }
+  a:hover {
+    text-decoration-color: currentColor;
+  }
+</style>

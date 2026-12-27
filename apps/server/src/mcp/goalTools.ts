@@ -1257,7 +1257,7 @@ export const SAVE_FACT_DESCRIPTION = [
 
 export const SaveFactArgs = Schema.Struct({
   fact: Schema.NonEmptyString.annotate({
-    description: `The fact, in one or two sentences an agent that never saw this chat can use. At most ${String(MAX_FACT_CHARS)} characters.`,
+    description: `The fact, in one or two sentences an agent that never saw this chat can use. Only what the operator said. At most ${String(MAX_FACT_CHARS)} characters.`,
   }),
   node: optionalNone(Schema.String, { description: SAVE_NODE_DESCRIPTION }),
   operator_words: Schema.NonEmptyString.annotate({
@@ -1312,7 +1312,7 @@ export const SaveConstraintArgs = Schema.Struct({
       "policy: what the operator wants done or left alone. behavioural: how the target behaves.",
   }),
   rule: Schema.NonEmptyString.annotate({
-    description: `The rule, in one or two sentences an agent that never saw this chat can follow. At most ${String(MAX_CONSTRAINT_RULE_CHARS)} characters.`,
+    description: `The rule, in one or two sentences an agent that never saw this chat can follow. Only what the operator said: add no ban and no condition of your own. At most ${String(MAX_CONSTRAINT_RULE_CHARS)} characters.`,
   }),
   node: optionalNone(Schema.String, { description: SAVE_NODE_DESCRIPTION }),
   operator_words: Schema.NonEmptyString.annotate({

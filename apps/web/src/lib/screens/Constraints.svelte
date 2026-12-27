@@ -8,10 +8,10 @@
    * shown beside the approved rule it repeats. Given to no agent until approved. **Approved**:
    * what agents are given, grouped by node in tree order, the whole target first.
    *
-   * The operator writes a rule here too, or says one in a goal chat, where the goal agent
-   * saves it for them (round savepause1) and it shows their words (approved on save), edits one in place, moves it to
-   * another node, retires it (the next planning round is told the intents it blocked can be
-   * explored again) or deletes it (nobody is told). Every write answers with the whole view.
+   * The operator writes a rule here too (approved on save), or says one in a goal chat, where
+   * the goal agent saves it for them and it shows their words (round savepause1). They edit
+   * one in place, move it to another node, retire it (the next planning round is told the
+   * intents it blocked can be explored again) or delete it (nobody is told). Every write answers with the whole view.
    * Which running workers are told is the server's work, after the write: nothing here
    * steers anybody.
    */
