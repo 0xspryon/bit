@@ -484,8 +484,14 @@
     background: var(--bg-deep);
     color: var(--icon-base);
   }
+  /* A long reason must not squeeze the icon away. */
+  .record > :global(svg) {
+    flex: none;
+    margin-top: 3px;
+  }
   .record-text {
     display: flex;
+    min-width: 0;
     flex-direction: column;
     gap: 4px;
   }
