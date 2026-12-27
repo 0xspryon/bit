@@ -27,12 +27,12 @@ was down, or leaves the operator unable to see what was decided for them.
 
 ## Approaches
 
-| Question                     | Considered                                                                           | Decided                                                                                                                           |
-| ---------------------------- | ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
-| Who decides in YOLO          | The main agent alone; a new stand-in agent; each decision where the knowledge is     | **Where the knowledge is** (operator). The main agent alone would judge its own claims; a stand-in costs a session and knows less |
-| Filter stops                 | Challengers on several providers; a challenger takes over; a set fallback main agent | **A set fallback** (operator). A challenger only saves drafts, and nothing promotes them when the main agent stops                |
-| Turning YOLO on in chat      | The goal agent turns it on; it asks and bit turns it on                              | **It asks, bit turns it on** (operator), as for a critical action                                                                 |
-| Conditions that pause a goal | A list of its own; constraints                                                       | **Constraints, for now** (operator)                                                                                               |
+| Question                     | Considered                                                                                                                                  | Decided                                                                                                                                  |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Who decides in YOLO          | The main agent alone; a new stand-in agent; each decision where the knowledge is                                                            | **Where the knowledge is** (operator). The main agent alone would judge its own claims; a stand-in costs a session and knows less        |
+| Filter stops                 | Challengers on several providers; a challenger takes over; a set fallback, only after a stop bit sees; a set fallback that checks every run | **A set fallback that checks every run** (operator). A challenger only saves drafts, and bit cannot see a model decline in its own words |
+| Turning YOLO on in chat      | The goal agent turns it on; it asks and bit turns it on                                                                                     | **It asks, bit turns it on** (operator), as for a critical action                                                                        |
+| Conditions that pause a goal | A list of its own; constraints                                                                                                              | **Constraints, for now** (operator)                                                                                                      |
 
 ## 1. Access: `report_only`, `full_access`, `excluded`
 
@@ -63,20 +63,27 @@ was down, or leaves the operator unable to see what was decided for them.
   When the real model cannot be told, the check fails and says so. bit does not open an instance's `settings.json`.
 - Both on one instance is allowed, and the settings say its cost: when that instance is down, both are.
 - Only these two are compared. Challengers and the butler play no part in the check.
-- **When it runs:** the main agent's answer was stopped by a safety filter. _(My call:)_ also when its harness is down or
-  its quota is spent, since the round is lost in the same way.
-- **How:** at the first stop bit ends the main agent's stage and its credential. A disposition it still tries to record
-  is refused, because today it closes the round with "waiting" seconds after the stop. The fallback opens as a stage of
-  its own, with its own session and credential and the ordinary main-agent task. It is not given the stopped answer.
-  Intents the first agent had created stay, and count against the round's limit.
-- **When there is none, or it is stopped too:** the round ends as **stopped**, with who stopped it and why. It never
-  counts towards "End as not met", and it shows under Needs you. In YOLO, two stopped rounds in a row pause the goal.
+- **When it runs:** where one is set, after every main-agent run (operator, 2026-12-27). A model that declines in its own
+  words ends its answer normally and still records how the round ended, so bit cannot tell from outside. The price is one
+  more agent run per round.
+- **What it does:** it first reads what the main agent recorded in the round and that agent's transcript, and bit tells it
+  what bit itself saw: a filter stop, a harness that was down, a spent quota, no recorded end.
+  - The main agent was not stopped and declined nothing: it says so and changes nothing. That it would have planned
+    otherwise is no reason to step in.
+  - It was stopped, or declined all or part of its work: the fallback takes over the main agent's job, with its tools and
+    task, and corrects what was recorded. Intents already created stay, unless it withdraws one, and count against the
+    round's limit.
+- **How:** a stage of its own after the main agent, with its own session and credential. The main agent's credential ends
+  first. Its intents start as usual, but the end it recorded is held until the fallback is done, so a goal is never ended
+  or put to waiting on a stopped agent's word. The transcript is given as a record to read, never as instructions.
+- **When there is none, or both are stopped:** the round ends as **stopped**, with who stopped it and why. It never counts
+  towards "End as not met", and it shows under Needs you. In YOLO, two stopped rounds in a row pause the goal. When only
+  the check fails and bit saw nothing wrong with the main agent, what the main agent recorded stands, marked "not checked".
 - Butler and challengers that are stopped are skipped, as today.
 - **How a stop looks.** Claude Code: `stop_reason: refusal` with a category. Pi (1.11.0, replayed 2026-12-27): the answer
   ends with `stopReason: error` and is not retried. The reason is in the error text: `cyber_policy`, `content_filter`,
   or, when OpenAI stops mid-answer, only the sentence "This content was flagged for possible cybersecurity risk".
-- A text bit does not recognise still starts the fallback, because any failed main-agent answer does. Only the reason shown
-  is then the provider's own words.
+- A text bit does not recognise is passed on in the provider's own words. The fallback runs either way.
 
 ## 3. The goal agent saves facts and constraints
 
