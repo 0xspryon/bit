@@ -55,14 +55,14 @@ was down, or leaves the operator unable to see what was decided for them.
 ## 2. A fallback main agent
 
 - Goal settings get **Fallback main agent**, a harness, model and thinking level. It is optional, and required for YOLO.
-- **It must run on another harness instance and another model provider than the main agent.** Two Claude Code instances on
-  Anthropic share one filter, so a different instance alone is not enough. bit compares two things it already has:
-  - **The provider name.** Pi states it in the model's name (`zai/glm-5.4`). For a Claude Code instance it is the
-    `provider` label in the instance file, which the operator writes and which reads `anthropic` when left out.
-  - **The real model behind the choice**, which Claude Code's own list states (`opus` is `glm-5.3` on z.ai). Two Claude
-    models count as the same provider whatever the labels say, so a wrong label or a reseller does not pass.
-- When the names are equal but the real models are not both Claude, the refusal says that a `provider` label may be missing
-  from the instance file. bit does not open an instance's `settings.json` to find out: it can hold keys.
+- **It must run a model of another family than the main agent's**: Claude and GLM, or GPT and GLM. The family decides
+  because the filter goes with it. The harness instance does not matter: one Pi instance signed in to OpenAI and z.ai can
+  hold both, and two Claude Code instances on Anthropic cannot.
+- bit reads the family from the first word of the real model's name (`claude-`, `gpt-`, `glm-`), with no list of its own. Pi
+  names the model outright (`zai/glm-5.4`); Claude Code's own list says what a choice runs (`opus` is `glm-5.3` on z.ai).
+  When the real model cannot be told, the check fails and says so. bit does not open an instance's `settings.json`.
+- Both on one instance is allowed, and the settings say its cost: when that instance is down, both are.
+- Only these two are compared. Challengers and the butler play no part in the check.
 - **When it runs:** the main agent's answer was stopped by a safety filter. _(My call:)_ also when its harness is down or
   its quota is spent, since the round is lost in the same way.
 - **How:** at the first stop bit ends the main agent's stage and its credential. A disposition it still tries to record
@@ -124,7 +124,7 @@ waits is decided first.
    a tool that is down, it says where to fix it.
 3. It then calls `request_yolo_mode`. bit shows the question, **Turn on** or **Not yet**. The agent never turns it on, and
    no other role has the tool.
-4. On yes, in either way, bit checks the fallback main agent: set, ready, another instance and another provider. If the
+4. On yes, in either way, bit checks the fallback main agent: set, ready, a model of another family. If the
    check fails, YOLO stays off and the operator and the agent are told what is missing.
 
 A request still open when the server stops is withdrawn, as a critical action is. Turning YOLO off is the switch alone.
