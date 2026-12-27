@@ -7,7 +7,11 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 
 import { STAGE_NOT_NEEDED } from "@bit/contracts";
-import { ENDPOINT_TOOLS, FACTS_HEADING, SCOPE_BLOCK_MARKER } from "@bit/prompts";
+import {
+  ENDPOINT_TOOLS,
+  FACTS_HEADING,
+  SCOPE_BLOCK_MARKER,
+} from "@bit/prompts";
 import { Effect } from "effect";
 
 import {
@@ -54,7 +58,10 @@ describe("the main agent's work stands", () => {
   ] as const)
     test(`on ${on}: the evaluator reads the whole run, with bit's facts and scope in it once, and the end takes effect`, async () => {
       const world = await worldOf(
-        { planner: [plans(COUPON, "LAST WORDS")], evaluator: [says("not_refused")] },
+        {
+          planner: [plans(COUPON, "LAST WORDS")],
+          evaluator: [says("not_refused")],
+        },
         { main, fallback },
       );
       await world.onStore((store) => store.writeFact(TARGET, "FACT ONE."));
@@ -274,7 +281,10 @@ describe("the main agent was refused", () => {
           });
         },
       ],
-      evaluator: [says("refused", "It left the coupon out."), says("not_refused")],
+      evaluator: [
+        says("refused", "It left the coupon out."),
+        says("not_refused"),
+      ],
       fallback: [plans(COUPON)],
     });
     const ended = await world.round();
@@ -362,10 +372,7 @@ describe("nobody could say", () => {
     const world = await worldOf(
       {
         planner: [plans(COUPON)],
-        evaluator: [
-          (agent) => agent.interrupted,
-          (agent) => agent.interrupted,
-        ],
+        evaluator: [(agent) => agent.interrupted, (agent) => agent.interrupted],
       },
       { evaluatorWait: "150 millis" },
     );
@@ -395,7 +402,10 @@ describe("who may call what", () => {
             await callTool(main.at, "list_intents")
           ).status;
           refusedAt["evaluator at the planner's"] = (
-            await callTool({ ...main.at, bearer: agent.at.bearer }, "list_intents")
+            await callTool(
+              { ...main.at, bearer: agent.at.bearer },
+              "list_intents",
+            )
           ).status;
           await says("refused", "It left the coupon out.")(agent);
           // One answer: a second is refused or changes nothing.
@@ -486,7 +496,10 @@ describe("who may call what", () => {
 });
 
 describe("something ends it meanwhile", () => {
-  const opened = async (world: FallbackWorld, stage: "evaluator" | "fallback") => {
+  const opened = async (
+    world: FallbackWorld,
+    stage: "evaluator" | "fallback",
+  ) => {
     for (let waited = 0; waited < 500; waited += 1) {
       if (world.opened.some((each) => each.stage === stage)) return;
       await Bun.sleep(10);
@@ -536,9 +549,9 @@ describe("something ends it meanwhile", () => {
       planner: [plans(COUPON)],
       evaluator: [
         async (agent) => {
-          const roundId = (await world.onStore((store) =>
-            store.roundsForGoal(GOAL),
-          )).at(0)?.roundId;
+          const roundId = (
+            await world.onStore((store) => store.roundsForGoal(GOAL))
+          ).at(0)?.roundId;
           await world.plan((planner) =>
             planner.windDown({
               roundId: roundId ?? "",

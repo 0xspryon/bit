@@ -578,9 +578,9 @@ export const fallbackWorld = async (
       if (round !== undefined && round.status !== "running")
         return {
           round,
-          stages: (
-            await onStore((store) => store.roundStages(roundId))
-          ).filter((stage) => stage.kind !== "butler"),
+          stages: (await onStore((store) => store.roundStages(roundId))).filter(
+            (stage) => stage.kind !== "butler",
+          ),
           goal: await onStore((store) => store.loadGoal(GOAL)),
         };
       await Bun.sleep(10);
