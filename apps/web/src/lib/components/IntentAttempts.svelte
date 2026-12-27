@@ -50,6 +50,8 @@
   import AttemptNotes from "./AttemptNotes.svelte";
   import MenuButton, { type MenuItem } from "./MenuButton.svelte";
 
+  import { LEFT_UNCHECKED_TITLE, leftUnchecked } from "../triageWords";
+
   let {
     app,
     intent,
@@ -155,7 +157,7 @@
       title="Its worker waits inside record_observation while the triager checks a positive"
       >Waiting for the triager</span
     >
-  {:else if (attempt.triage ?? []).some((claim) => claim.status === "pending")}
+  {:else if (attempt.triage ?? []).some((claim) => claim.status === "pending" && !leftUnchecked(claim))}
     <span
       class="triage-chip pending"
       title={(attempt.triage ?? []).some(
@@ -165,6 +167,8 @@
         : "A positive of this attempt could not be checked: it holds the intent open"}
       >Triage pending</span
     >
+  {:else if (attempt.triage ?? []).some(leftUnchecked)}
+    <span class="triage-chip" title={LEFT_UNCHECKED_TITLE}>Unchecked</span>
   {/if}
   {#if reportChip(intent, attempt) !== undefined}
     <!-- Where its newest report stands while it runs (F6b-2, A9b K3b/K3c). A

@@ -1109,6 +1109,26 @@ describe("a butler judges constraints itself", () => {
 });
 
 describe("what could not be checked", () => {
+  test("one whose check runs is not given up: that check still settles it", async () => {
+    const read = await withStore((store, sql) =>
+      Effect.gen(function* () {
+        yield* goal(store, sql);
+        yield* intent(sql, "i-1", "open", 1);
+        yield* attempt(sql, "att", "i-1", "succeeded", 1, 2);
+        yield* triage(sql, "tri-1", "i-1", "pending", 5);
+        yield* turnOn(store);
+        yield* sql`INSERT INTO triage_runs (id, triage_id, target_id, number, trigger, started_at)
+            VALUES ('run-1', 'tri-1', ${TARGET}, 1, 'operator', 6)`;
+        const claim = { kind: "triage_pending", id: "tri-1" } as const;
+        const running = yield* store.markUnchecked(claim, "No verdict twice.");
+        yield* sql`UPDATE triage_runs SET ended_at = 7 WHERE id = 'run-1'`;
+        const ended = yield* store.markUnchecked(claim, "No verdict twice.");
+        return [running, ended?.intentId];
+      }),
+    );
+    expect(read).toEqual([undefined, "i-1"]);
+  });
+
   test("marked unchecked it leaves every list of what waits, says so, and the operator can still settle it", async () => {
     const read = await withStore((store, sql) =>
       Effect.gen(function* () {

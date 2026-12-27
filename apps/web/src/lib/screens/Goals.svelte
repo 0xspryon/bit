@@ -306,17 +306,19 @@
     </td>
     <td class="intents">{intentsLine(goal)}</td>
     <td class="status">
-      <span class={["state", goal.status]}>
-        {#if goal.status === "running"}
-          <span class="dot" aria-hidden="true"></span>
-        {:else if goal.status === "paused"}
-          <IconPause width="10" height="10" />
-        {:else if goal.status === "completed_met"}
-          <IconCheck width="11" height="11" />
-        {:else}
-          <IconFlag width="11" height="11" />
-        {/if}
-        {goalStatusLabel(goal)}
+      <span class="states">
+        <span class={["state", goal.status]}>
+          {#if goal.status === "running"}
+            <span class="dot" aria-hidden="true"></span>
+          {:else if goal.status === "paused"}
+            <IconPause width="10" height="10" />
+          {:else if goal.status === "completed_met"}
+            <IconCheck width="11" height="11" />
+          {:else}
+            <IconFlag width="11" height="11" />
+          {/if}
+          {goalStatusLabel(goal)}
+        </span>
         {#if goal.yolo !== undefined}<YoloMark yolo={goal.yolo} plain />{/if}
       </span>
       {#if goal.attention.needed}
@@ -1172,6 +1174,13 @@
   }
   .status {
     font: 500 13px/18px var(--font-sans);
+  }
+  /* The YOLO mark goes under the status where the column is narrow (round yolo1). */
+  .states {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 6px;
   }
   .state,
   .attention {

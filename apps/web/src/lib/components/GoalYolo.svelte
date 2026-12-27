@@ -81,8 +81,8 @@
         <p>
           On since <When at={goal.yolo.since} />{goal.yolo.by === "chat"
             ? ", turned on in the chat"
-            : ""}. Nothing of this goal waits for you, except critical actions
-          and questions in a chat.
+            : ""}. Nothing of this goal waits for your decision, except critical
+          actions and questions in a chat.
         </p>
         {#if goal.yolo.fallbackProblem !== undefined}
           <p class="problem" role="status">

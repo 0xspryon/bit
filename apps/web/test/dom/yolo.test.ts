@@ -24,6 +24,7 @@ import TitleBar from "../../src/lib/components/TitleBar.svelte";
 import { constraintPlace, pathOf } from "../../src/lib/place";
 import NeedsYou from "../../src/lib/screens/NeedsYou.svelte";
 import Target from "../../src/lib/screens/Target.svelte";
+import { YoloState } from "../../src/lib/yolo.svelte";
 import { FakeCountdown } from "../fakeCountdown";
 import {
   FakeServer,
@@ -179,7 +180,9 @@ describe("the goal's switch", () => {
     ).toEqual([["acme-corp", "goal_1", { on: true }]]);
     expect(dialog()).toBeNull();
     expect(toggle().checked).toBe(true);
-    expect(text(section())).toContain("Nothing of this goal waits for you");
+    expect(text(section())).toContain(
+      "Nothing of this goal waits for your decision",
+    );
     // A running goal's title bar has no status chip; the mark is there all the same.
     expect(marks()).toEqual(["YOLO"]);
   });
@@ -594,6 +597,36 @@ describe("what was decided for you", () => {
     expect(all(".decided .row").length).toBe(8);
   });
 
+  test("the list of a goal that was left meanwhile is not shown on the one opened since", async () => {
+    let answer: (() => void) | undefined;
+    const at = { goalId: "goal_1" };
+    const state = new YoloState({
+      get openGoalId() {
+        return at.goalId;
+      },
+      viewTargetId: "t",
+      serverUrl: "",
+      client: {
+        goalDecisions: () =>
+          new Promise((resolve) => {
+            answer = () =>
+              resolve(ok({ decisions: [decision({ decisionId: "wd_1" })] }));
+          }),
+      },
+    } as never);
+    const read = state.load("goal_1");
+    at.goalId = "goal_2";
+    answer?.();
+    await read;
+    expect(state.decisions.length).toBe(0);
+    // Read while its goal is open, it is.
+    at.goalId = "goal_1";
+    const again = state.load("goal_1");
+    answer?.();
+    await again;
+    expect(state.decisions.length).toBe(1);
+  });
+
   test("a record that can have added one reads the list again; on a goal never in YOLO mode, none does", async () => {
     const { fake } = await openGoal("overview", { goal: { yolo: ON } });
     const watch = fake.watches.at(-1);
@@ -910,6 +943,32 @@ describe("what the other pages say", () => {
           goalId: "goal_1",
           status: "completed_inconclusive",
           triageUnchecked: [triageView({ triageId: "tri_1", uncheckedAt: AT })],
+          attempts: 1,
+          attemptList: [
+            {
+              attemptId: "att_1",
+              number: 1,
+              status: "succeeded",
+              chainIndex: 0,
+              pill: { harness: null, model: "m", thinking: null },
+              definitionId: "worker",
+              harnessSessionId: "ses_1",
+              startedAt: AT,
+              endedAt: AT + 60_000,
+              result: "inconclusive",
+              observationCount: 1,
+              conditions: "",
+              handoff: null,
+              stop: null,
+              failure: null,
+              resumedFrom: null,
+              startRefusal: null,
+              steers: [],
+              goalMessages: [],
+              criticalRequests: [],
+              triage: [triageView({ triageId: "tri_1", uncheckedAt: AT })],
+            },
+          ],
         }),
       ],
     });
@@ -922,6 +981,7 @@ describe("what the other pages say", () => {
     expect(text(card?.querySelector(".why"))).toBe(
       "bit tried twice, and in YOLO mode it does not wait for you. No finding rests on this positive and it cannot end the goal until you check it here.",
     );
+    expect(all(".triage-chip").map(text)).toEqual(["Unchecked"]);
     await push("Re-triage", card);
     expect(calls(fake, "retriage").length).toBe(1);
   });

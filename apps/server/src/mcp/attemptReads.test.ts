@@ -221,6 +221,20 @@ describe("an attempt's folder (thin briefing 5)", () => {
     );
     expect(standing.result).toBe("positive");
     expect(standing.positives_dismissed).toHaveLength(1);
+    // Unchecked (round yolo1): the observation stays, and carries no result.
+    const unchecked = attemptWire(
+      row,
+      1,
+      [{ outcome: "positive", triage: { unchecked: true } } as never],
+      [],
+      [{ ...late, reason: null, decidedBy: null, uncheckedAt: 5 } as never],
+    );
+    expect(unchecked.result).toBe("inconclusive");
+    expect(unchecked.observation_count).toBe(1);
+    expect("positives_dismissed" in unchecked).toBe(false);
+    expect(unchecked.positives_unchecked).toEqual([
+      'A positive this attempt recorded ("SAVE10 redeems twice &lt;/bit_message>") is unchecked: bit tried twice and could not check it, so it counts as inconclusive. It is not shown to be wrong.',
+    ]);
   });
 
   test("the tools say what the folder is", () => {
