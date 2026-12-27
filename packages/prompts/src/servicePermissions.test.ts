@@ -277,7 +277,7 @@ describe("the scope block for each option", () => {
       );
       expect(block(EMPTY, services("excluded"))).not.toContain("In scope:");
       expect(flat(block(EMPTY, services("full_access")) ?? "")).toBe(
-        `${SCOPE_BLOCK_MARKER} ${FULL_ACCESS_TEXT}`,
+        `${SCOPE_BLOCK_MARKER} ${FULL_ACCESS_TEXT} A host the scope explicitly excludes stays out, also when you reach it this way.`,
       );
     }
   });
