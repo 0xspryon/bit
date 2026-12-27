@@ -14,6 +14,7 @@ import {
   goalSettingsCheck,
   MODEL_OPTION_DEFAULT_CHOICE,
   modelFamilyOf,
+  TURN_YOLO_OFF_FIRST,
   normalizedGoalSettings,
   realModelOf,
   triagerPillFor,
@@ -268,6 +269,26 @@ describe("saving a fallback main agent", () => {
       },
     );
     expect(known.problems.map((each) => each.path)).toEqual(["fallbackMain"]);
+  });
+
+  test("in YOLO mode a save keeps a fallback of another family: taking it away, or moving either agent into the other's family, is refused with what to do first", () => {
+    const before = settings(NONE, pill("pi"));
+    const problems = (next: ReturnType<typeof settings>, inYolo: boolean) =>
+      goalSettingsCheck(next, catalogue, { previous: before, inYolo })
+        .problems.filter((each) => each.path === "fallbackMain")
+        .map((each) => each.message);
+    expect(problems(settings(NONE, null), false)).toEqual([]);
+    expect(problems(settings(NONE, null), true)).toEqual([
+      expect.stringContaining(TURN_YOLO_OFF_FIRST),
+    ]);
+    for (const next of [
+      settings(pill("zai", "opus"), pill("pi")),
+      settings(NONE, pill("pi", "anthropic/claude-haiku-5.5")),
+    ])
+      expect(problems(next, true).join(" ")).toContain(TURN_YOLO_OFF_FIRST);
+    // What leaves a working pair in place is an ordinary save.
+    expect(problems(before, true)).toEqual([]);
+    expect(problems(settings(NONE, pill("zai", "opus")), true)).toEqual([]);
   });
 
   test("a later change of the main agent is checked the same way", () => {

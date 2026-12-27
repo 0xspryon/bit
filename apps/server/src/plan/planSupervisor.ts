@@ -2306,7 +2306,10 @@ const make = Effect.fnUntraced(function* (options?: {
           : waitingItemsSection({
               items: yield* store.waitingItems(input.goalId, yoloUpTo),
               overruled: (yield* store.decisionsOf(input.goalId)).filter(
-                (made) => made.overruledAt !== null,
+                // A positive checked after all was checked by the triager, not decided by
+                // the operator: the briefing's own lines say what it is now.
+                (made) =>
+                  made.overruledAt !== null && made.decision !== "unchecked",
               ),
             });
       const work = yield* store.workInFlight(input.goalId);

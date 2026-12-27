@@ -118,8 +118,7 @@ export interface BriefedOverruled {
   readonly overruledBy: string | null;
 }
 
-/** How many of each are listed; the rest wait for the next round, or are counted. */
-export const WAITING_ITEMS_MAX = 40;
+/** How many overruled decisions are listed; the rest are counted. What waits is listed whole. */
 export const OVERRULED_MAX = 15;
 /** How much of a question, a reason and an answer a line holds. */
 const QUESTION_MAX = 400;

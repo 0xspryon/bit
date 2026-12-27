@@ -53,6 +53,8 @@ import {
   type AgentSessionsView,
   type NeedsYouCounts,
   type NeedsYouView,
+  TURN_YOLO_OFF_FIRST,
+  YoloRefused,
   API_PREFIX,
   BitApi,
 } from "@bit/contracts";
@@ -95,7 +97,7 @@ import {
   type StoredGoal,
   type StoredIntent,
 } from "../persistence/store";
-import { TargetStores } from "../persistence/targetStores";
+import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { InstanceId } from "../harness/identity";
 import { HARNESS_ANSWER_WAIT, HarnessResolver } from "../harness/resolver";
 import { stubHarness, STUB_INSTANCE } from "../harness/stubHarness";
@@ -110,6 +112,8 @@ import { RunNarrations, type NarrationSubject } from "../run/narration";
 import { GoalConversations } from "../plan/goalConversation";
 import { GoalWindDowns } from "../plan/goalWindDown";
 import { GoalCriticalActions } from "../plan/criticalActions";
+import { YoloMode } from "../plan/yoloMode";
+import { YoloRequests } from "../plan/yoloRequests";
 import { PlanSupervisor, type PlanInput } from "../plan/planSupervisor";
 import {
   AttemptSteerRefused,
@@ -584,6 +588,83 @@ const conversationsRecordingClose = Layer.effect(
   ),
 );
 
+/** What `POST …/yolo` asked, and the refusal the next one gets (round yolo1). */
+const yoloAsked: string[] = [];
+let yoloRefusal: YoloRefused | undefined;
+let yoloFallbackProblem: string | undefined;
+/** What reached the question about YOLO mode, and how it was answered. */
+const yoloAnswered: unknown[] = [];
+
+/** YOLO mode over the real stores; only what its check says is scripted. */
+const yoloScripted = Layer.mergeAll(
+  Layer.effect(
+    YoloMode,
+    Effect.map(TargetStores, (stores) =>
+      YoloMode.of({
+        turnOn: (place, how) =>
+          Effect.gen(function* () {
+            yoloAsked.push(`${place.goalId} on ${how.by}`);
+            if (yoloRefusal !== undefined) return yield* yoloRefusal;
+            return yield* withTargetStore(stores, place.targetId, (store) =>
+              Effect.andThen(
+                store.turnOnYolo(
+                  {
+                    targetId: place.targetId,
+                    callerScope: operatorScope(place.targetId),
+                  },
+                  place.goalId,
+                  how,
+                ),
+                store.yoloOf(place.goalId),
+              ),
+            ).pipe(
+              Effect.map((yolo) => yolo!),
+              Effect.orDie,
+            );
+          }),
+        turnOff: (place) =>
+          Effect.andThen(
+            Effect.sync(() => yoloAsked.push(`${place.goalId} off`)),
+            withTargetStore(stores, place.targetId, (store) =>
+              store.turnOffYolo(
+                {
+                  targetId: place.targetId,
+                  callerScope: operatorScope(place.targetId),
+                },
+                place.goalId,
+              ),
+            ).pipe(Effect.asVoid, Effect.orDie),
+          ),
+        check: () => Effect.void,
+        checkWaiting: () => Effect.void,
+        fallbackProblem: () => Effect.sync(() => yoloFallbackProblem),
+      }),
+    ),
+  ).pipe(Layer.provide(TargetStores.layer.pipe(Layer.provide(fleet)))),
+  Layer.succeed(
+    YoloRequests,
+    YoloRequests.of({
+      request: () => Effect.die(new Error("no agent asks here")),
+      answer: (input) =>
+        Effect.sync(() => {
+          yoloAnswered.push(input);
+          return {
+            questionId: input.requestId,
+            settled: "answered" as const,
+            notice: "This goal has no fallback main agent.",
+          };
+        }),
+      dismiss: (input) =>
+        Effect.sync(() => {
+          yoloAnswered.push(input);
+          return { questionId: input.requestId, settled: "dismissed" as const };
+        }),
+      withdrawForSession: () => Effect.void,
+      sweep: () => Effect.succeed([]),
+    }),
+  ),
+);
+
 const importerHoldingOne = Layer.effect(
   ScopeImporter,
   Effect.gen(function* () {
@@ -654,6 +735,7 @@ const endpoint = Layer.unwrap(
         Layer.provide(BrowserSessions.layer),
         Layer.provide(GoalWindDowns.none),
         Layer.provide(GoalCriticalActions.unavailable),
+        Layer.provide(yoloScripted),
         // No harness in this suite, so no import can be started. `unavailable` refuses one
         // by name, which is exactly what a server without a harness answers — and keeps
         // `createTarget` on one code path, since D15 makes a failed import a value rather
@@ -13970,5 +14052,199 @@ describe("what waits for the operator on a target (round needsyou)", () => {
     expect((await list("not-a-target")).status).toBe(404);
     expect((await call(`/targets/${WAITS}/needs-you`)).status).toBe(401);
     expect((await call("/needs-you")).status).toBe(401);
+  });
+});
+
+describe("YOLO mode on the wire (round yolo1)", () => {
+  const ON = "yolo-a";
+  const OTHER = "yolo-b";
+  let goalId = "";
+  const at = (path: string) => `/targets/${ON}/goals/${goalId}${path}`;
+  const post = (path: string, body: unknown = {}) =>
+    signedIn(path, { method: "POST", body }).then(read);
+  const onFile = (use: (database: Database) => void) => {
+    const database = new Database(join(fleetRoot, "targets", ON, HUNT_FILE));
+    database.exec("PRAGMA foreign_keys = OFF");
+    try {
+      use(database);
+    } finally {
+      database.close();
+    }
+  };
+
+  beforeAll(async () => {
+    for (const name of [ON, OTHER]) {
+      mkdirSync(join(workspaceRoot, name), { recursive: true });
+      await signedIn("/targets", {
+        method: "POST",
+        body: {
+          workspacePath: join(workspaceRoot, name),
+          name,
+          scopeNote: "",
+        },
+      });
+    }
+    const goal = await post(`/targets/${ON}/goals`, {
+      title: "Orders are private.",
+    });
+    goalId = String(goal.body["goalId"]);
+  });
+
+  test("the switch: on with who and when on the goal and in the list, off again; a refusal is the page's to read", async () => {
+    yoloRefusal = new YoloRefused({
+      reason: "no_fallback",
+      detail: "This goal has no fallback main agent.",
+    });
+    const refused = await post(at("/yolo"), { on: true });
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({
+      _tag: "YoloRefused",
+      reason: "no_fallback",
+      detail: "This goal has no fallback main agent.",
+    });
+    expect((await signedIn(at("")).then(read)).body["yolo"]).toBeUndefined();
+    yoloRefusal = undefined;
+
+    const on = await post(at("/yolo"), { on: true });
+    expect(on.status).toBe(200);
+    expect(on.body["yolo"]).toEqual({
+      since: expect.any(Number),
+      by: "switch",
+    });
+    const listed = (await signedIn(`/targets/${ON}/goals`).then(read)).body as {
+      goals?: { goalId: string; yolo?: unknown }[];
+    };
+    expect(
+      listed.goals?.find((each) => each.goalId === goalId)?.yolo,
+    ).toMatchObject({ by: "switch" });
+    // A fallback that is down turns nothing off: the goal says so.
+    yoloFallbackProblem = "its harness could not be used: Pi is not installed";
+    expect((await signedIn(at("")).then(read)).body["yolo"]).toMatchObject({
+      by: "switch",
+      fallbackProblem: yoloFallbackProblem,
+    });
+    yoloFallbackProblem = undefined;
+    const off = await post(at("/yolo"), { on: false });
+    expect(off.status).toBe(200);
+    expect(off.body["yolo"]).toBeUndefined();
+    expect(yoloAsked).toEqual([
+      `${goalId} on switch`,
+      `${goalId} on switch`,
+      `${goalId} off`,
+    ]);
+    // Another target's address reaches none of it.
+    expect(
+      (await post(`/targets/${OTHER}/goals/${goalId}/yolo`, { on: true }))
+        .status,
+    ).toBe(404);
+    expect(yoloAsked).toHaveLength(3);
+  });
+
+  test("while it is on, neither a save nor a reset takes the fallback away; off, both do", async () => {
+    const settings = async () =>
+      (await signedIn(at("/settings")).then(read)).body as unknown as {
+        version: number;
+        settings: Record<string, unknown>;
+      };
+    const save = async () => {
+      const now = await settings();
+      return signedIn(at("/settings"), {
+        method: "PUT",
+        body: {
+          version: now.version,
+          settings: { ...now.settings, fallbackMain: null },
+        },
+      }).then(read);
+    };
+    await post(at("/yolo"), { on: true });
+    for (const refused of [
+      await save(),
+      await post(at("/settings/reset"), {
+        version: (await settings()).version,
+      }),
+    ]) {
+      expect(refused.status).toBeGreaterThanOrEqual(400);
+      expect(JSON.stringify(refused.body)).toContain(TURN_YOLO_OFF_FIRST);
+    }
+    await post(at("/yolo"), { on: false });
+    expect((await save()).status).toBe(200);
+    expect(
+      (
+        await post(at("/settings/reset"), {
+          version: (await settings()).version,
+        })
+      ).status,
+    ).toBe(200);
+  });
+
+  test("what was decided is listed with what overrules it, an answer of an agent's can be answered over, and the chat's question reaches its own service", async () => {
+    onFile((database) => {
+      database.exec(`INSERT INTO intents (id, goal_id, target_id, question, created_at, status)
+        VALUES ('yi-1', '${goalId}', '${ON}', 'Does a coupon stack?', 1, 'open')`);
+      database.exec(`INSERT INTO planner_rounds (id, goal_id, target_id, status,
+          started_at_sequence, budget, started_at, ended_at)
+        VALUES ('rnd', '${goalId}', '${ON}', 'settled', 0, 3, 1, 2)`);
+      database.exec(`INSERT INTO planner_questions (id, goal_id, target_id, number, round_id,
+          stage, caller_scope, operation_id, question, why, asked_at, state)
+        VALUES ('yq-1', '${goalId}', '${ON}', 1, 'rnd', 1, 's', 'op', 'Which account?', '', 1,
+          'answered')`);
+      database.exec(`INSERT INTO planner_question_answers (id, question_id, answer, caller_scope,
+          operation_id, answered_at, agent, round_id)
+        VALUES ('ya-1', 'yq-1', 'alice', 's', 'op', 20, 'main', 'rnd')`);
+      const decide = (
+        id: string,
+        kind: string,
+        subject: string,
+        what: string,
+        at: number,
+      ) =>
+        database.exec(`INSERT INTO waiting_decisions (id, goal_id, target_id, round_id, agent,
+            kind, subject_id, decision, answer, reason, decided_at)
+          VALUES ('${id}', '${goalId}', '${ON}', 'rnd', 'main', '${kind}', '${subject}',
+            '${what}', ${what === "answer" ? "'alice'" : "NULL"}, 'It fits.', ${String(at)})`);
+      decide("yd-1", "approval", "yi-1", "run", 10);
+      decide("yd-2", "planner_question", "yq-1", "answer", 20);
+    });
+    const listed = await signedIn(at("/decisions")).then(read);
+    expect(listed.status).toBe(200);
+    expect(
+      (
+        listed.body["decisions"] as {
+          subjectId: string;
+          overrule: string | null;
+        }[]
+      ).map((each) => [each.subjectId, each.overrule]),
+    ).toEqual([
+      ["yq-1", "change_answer"],
+      ["yi-1", "withdraw_intent"],
+    ]);
+    const answering = await post(at("/planner-questions/yq-1/answer"));
+    expect(answering.status).toBe(202);
+    expect(bitMessagesSent.at(-1)?.text).toContain("Which account?");
+
+    const answered = await post(
+      at("/conversation/questions/yrq_1/answer?session=gas_1"),
+      {
+        answers: { yolo_mode: ["Turn on"] },
+      },
+    );
+    expect(answered.body).toMatchObject({
+      settled: "answered",
+      notice: "This goal has no fallback main agent.",
+    });
+    const dismissed = await post(
+      at("/conversation/questions/yrq_1/dismiss?session=gas_1"),
+    );
+    expect(dismissed.body).toMatchObject({ settled: "dismissed" });
+    expect(yoloAnswered).toEqual([
+      {
+        targetId: ON,
+        goalId,
+        goalSessionId: "gas_1",
+        requestId: "yrq_1",
+        answers: { yolo_mode: ["Turn on"] },
+      },
+      { targetId: ON, goalId, goalSessionId: "gas_1", requestId: "yrq_1" },
+    ]);
   });
 });

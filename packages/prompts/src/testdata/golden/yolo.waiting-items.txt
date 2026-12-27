@@ -1,0 +1,32 @@
+WAITING FOR YOUR DECISION (5)
+
+Decide each of these with decide_waiting(item_id, decision, reason) before you record the round's disposition. Nobody else decides them.
+
+1. item_id int_41aa: a proposed intent that needs an approval
+   "Does redeeming a coupon change the stock of a sold-out item?"
+   Why it waits: "It changes the stock of a real item."
+   Decide "run" or "decline": "run" starts it, "decline" rejects it.
+2. item_id int_52bb: a proposed side-quest
+   "Does the gift page list every customer's orders?"
+   Why it waits: "Seen while testing coupons."
+   Decide "run" or "decline": "run" starts it after the goal's own intents, "decline" rejects it.
+3. item_id pq_7c01: a question to the operator, not answered
+   "Which of the two test accounts may be charged?"
+   Why it waits: "Both have a card on file."
+   Answers suggested with it: "alice" or "bob"
+   Decide "answer" or "decline": "answer" settles it with your answer, "decline" puts it away.
+4. item_id int_63cc: an intent whose worker stopped
+   "Does the login limit count per account or per address?"
+   How the last worker ended: "The connection to the model was lost."
+   Decide "resume" or "withdraw": "resume" lets a worker go on with it, "withdraw" gives it up.
+5. item_id int_74dd: an intent whose worker ended without saying how it went
+   "Does a refund restore a used coupon?"
+   Decide "resume" or "withdraw": "resume" lets a worker go on with it, "withdraw" gives it up.
+
+OVERRULED BY THE OPERATOR (3)
+
+An agent of this goal decided these, and the operator then decided otherwise. The operator's word stands: plan by it, and do not decide it again.
+
+- int_41aa, "Does redeeming a coupon change the stock of a sold-out item?": the main agent of round 4 had decided to run it. The operator withdrew it.
+- pq_6b00, "May the shop's newsletter be sent?": the fallback main agent of round 3 had decided its answer. The operator answered it themselves.
+- con_19, "Do not send more than ten requests a second.": the butler of round 2 had decided to reject it. The operator approved the rule.

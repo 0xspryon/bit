@@ -1254,6 +1254,44 @@ describe("projecting the record", () => {
     );
   });
 
+  test("YOLO mode: the switch names its goal for the page, and what an agent decided says for whom (round yolo1)", () => {
+    const at = (
+      kind: string,
+      payload: unknown = {},
+      callerScope = "t/operator",
+    ) => projectEvent(event({ kind, subjectId: "g-1", callerScope, payload }));
+    expect(at("goal.yolo_on", { by: "switch" })).toMatchObject({
+      kind: "record.other",
+      headline: "YOLO mode turned on",
+      goalYolo: { goalId: "g-1", on: true },
+    });
+    expect(at("goal.yolo_off")).toMatchObject({
+      headline: "YOLO mode turned off",
+      goalYolo: { goalId: "g-1", on: false },
+    });
+    const declined = { from: "proposed", reason: "It changes stock." };
+    expect(at("intent.rejected", declined).body).toContain(
+      "declined by the operator",
+    );
+    expect(at("intent.rejected", declined, "t/round/rnd_1").body).toContain(
+      "declined by the main agent, for the operator (YOLO mode)",
+    );
+    const given = { reason: "No verdict twice." };
+    expect(at("observation.triage.unchecked", given)).toMatchObject({
+      kind: "triage.unchecked",
+      headline: "Left unchecked",
+    });
+    expect(at("observation.triage.unchecked", given).body).toContain(
+      "No verdict twice. The positive supports no finding and cannot end the goal until it is checked.",
+    );
+    expect(at("report.unchecked", given).kind).toBe("report.unchecked");
+    // A goal bit paused itself, and one its main agent did.
+    const paused = (by: string) =>
+      at("goal.paused", { by, reason: "Three rounds." }, "host/t").body;
+    expect(paused("bit")).toContain("paused by bit");
+    expect(paused("main")).toContain("paused by its main agent");
+  });
+
   test("the operator's merge and split of surface nodes are plain lines in words, with the paths the change named", () => {
     const merged = projectEvent(
       event({

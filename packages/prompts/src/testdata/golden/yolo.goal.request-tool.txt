@@ -1,0 +1,13 @@
+Ask the operator whether to turn on YOLO mode for this goal. In YOLO mode nobody is asked
+while the goal runs: the planner decides what would wait for the operator.
+
+You cannot turn it on. This shows the operator a question in this chat with Turn on and
+Not yet, and bit tells you in a message what they chose. Until then nothing has changed.
+
+Call it last, when the operator wants YOLO mode and you have saved what the goal needs to
+go on without them. If it is refused, nothing was asked: tell the operator what is missing.
+operation_id is yours: reuse it to retry safely.
+
+summary: Two to four short sentences for the operator, who reads them in the question: what you saved for this goal, and what is still open, if anything.
+
+answer: Asked. YOLO mode is still off. The operator sees Turn on and Not yet in this chat, and bit tells you in a message what they chose. End your turn now.

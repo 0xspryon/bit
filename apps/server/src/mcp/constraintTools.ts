@@ -430,6 +430,12 @@ export const judgeConstraintFor = (
         "unauthorized",
         "judge_constraint is a planner round's butler's tool, and this credential is not a butler's; nothing was judged",
       );
+    // Not offered in YOLO mode, where nothing goes to the operator (round yolo1).
+    if (caller.yolo === true && !inYolo)
+      return yield* constraintRefused(
+        "unauthorized",
+        "judge_constraint is not yours in this round: the goal is in YOLO mode, so you decide each constraint with decide_constraint. Nothing was judged",
+      );
     const duplicateOf = blankOrNull(input.duplicate_of)
       ? null
       : (input.duplicate_of?.trim() ?? null);

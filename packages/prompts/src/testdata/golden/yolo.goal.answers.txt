@@ -1,0 +1,30 @@
+<bit_message kind="yolo-answer">
+The operator chose Turn on: YOLO mode is on for this goal.
+From the next round on, the planner decides what would wait for the operator. Tell the operator so in one sentence. There is nothing else for you to do.
+</bit_message>
+
+<bit_message kind="yolo-answer">
+The operator chose Turn on, but bit could not turn YOLO mode on: This goal has no fallback main agent. YOLO mode needs one, of another model family than the main agent. Choose it in the goal's Settings, then turn YOLO on.
+YOLO mode is off. Tell the operator what is missing. When it is fixed and they still want it, call request_yolo_mode again.
+</bit_message>
+
+<bit_message kind="yolo-answer">
+The operator chose Not yet: YOLO mode is off.
+Do not ask again by yourself. Call request_yolo_mode again when the operator says that they want it.
+</bit_message>
+
+<bit_message kind="yolo-answer">
+The operator chose Not yet: YOLO mode is off.
+Act on what they wrote. Call request_yolo_mode again when that is done.
+Their own words: First save bob's login too.
+</bit_message>
+
+<bit_message kind="yolo-answer">
+Your question about YOLO mode was withdrawn: bit's server restarted before the operator answered.
+YOLO mode is off. Call request_yolo_mode again only when the operator still wants it.
+</bit_message>
+
+<bit_message kind="yolo-answer">
+Your question about YOLO mode was withdrawn: the operator turned YOLO mode on with the goal's switch meanwhile.
+YOLO mode is on for this goal. There is nothing for you to do.
+</bit_message>

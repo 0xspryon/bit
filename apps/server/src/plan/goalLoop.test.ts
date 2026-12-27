@@ -36,6 +36,7 @@ import { LoopSignals, type LoopSignal } from "../run/steering";
 import { GoalLoop, WAKE_RETRY_MAX_MS, WAKE_RETRY_MS } from "./goalLoop";
 import { PlanSupervisor } from "./planSupervisor";
 import { RoundOpener, type RoundRequest } from "./roundOpener";
+import { YoloMode } from "./yoloMode";
 import {
   GoalLoopMonitor,
   type GoalLoopMonitorShape,
@@ -72,6 +73,8 @@ interface FakeGoal {
   intents: FakeIntent[];
   /** The list its planner saved last (round intentorder); absent: none. */
   order?: readonly string[];
+  /** In YOLO mode (round yolo1); `due` until a round was opened since it went on. */
+  yolo?: "due" | "had_its_round";
 }
 
 /** What a start does: run, or be refused with a reason; optionally parked until released. */
@@ -119,6 +122,8 @@ const makeWorld = (
   const order: string[] = [];
   /** How many times the loop read the wakes that are due: once per check of the target. */
   const checks = { count: 0 };
+  /** Every goal YOLO mode's `checkWaiting` was called for (round yolo1), in order. */
+  const checked: string[] = [];
   /** Set: opening a round dies, as a bug in the opener would (the round check fails). */
   let roundDefect = false;
   let roundRefusal:
@@ -182,6 +187,16 @@ const makeWorld = (
               if (intent.intentId === each.intentId)
                 intent.turnAt = each.turnAt;
       }),
+    yoloRoundDue: (goalId: string) =>
+      Effect.sync(
+        () =>
+          goals[goalId]?.yolo === "due" && goals[goalId]?.status === "running",
+      ),
+    goalsInYolo: Effect.sync(() =>
+      Object.entries(goals)
+        .filter(([, goal]) => goal.yolo !== undefined)
+        .map(([goalId]) => goalId),
+    ),
     runningGoals: () =>
       Effect.sync(() =>
         Object.entries(goals)
@@ -303,6 +318,8 @@ const makeWorld = (
             rounds += 1;
             const roundId = `rnd-${String(rounds)}`;
             running.push({ roundId, goalId: request.goalId });
+            const own = goals[request.goalId];
+            if (own?.yolo === "due") own.yolo = "had_its_round";
             if (hub.pubsub !== undefined)
               yield* PubSub.publish(hub.pubsub, {
                 _tag: "roundStarted",
@@ -317,6 +334,15 @@ const makeWorld = (
             } as unknown as PlanRoundStarted;
           }),
       }),
+    ),
+    Layer.succeed(
+      YoloMode,
+      YoloMode.of({
+        checkWaiting: ({ goalId }: { readonly goalId: string }) =>
+          Effect.sync(() => {
+            checked.push(goalId);
+          }),
+      } as unknown as YoloMode["Service"]),
     ),
     Layer.succeed(
       RunSupervisor,
@@ -435,6 +461,7 @@ const makeWorld = (
     wakeScript,
     checks,
     order,
+    checked,
     refusals,
     running,
     active,
@@ -2012,5 +2039,138 @@ describe("a parked worker's wake", () => {
         }),
       );
     }
+  });
+});
+
+/* ── YOLO mode (round yolo1) ────────────────────────────────────────────────── */
+
+describe("the round YOLO mode begins with", () => {
+  const on: LoopSignal = {
+    _tag: "yoloTurnedOn",
+    targetId: TARGET,
+    goalId: "g1",
+  };
+
+  test("turned on in a running goal: a round opens at once, once, also with Plan automatically off", async () => {
+    for (const planAutomatically of [true, false]) {
+      const world = makeWorld({ g1: goal({ planAutomatically }) });
+      await withLoop(world, ({ loop, signal, advance }) =>
+        Effect.gen(function* () {
+          yield* loop.begin;
+          yield* settle;
+          expect(world.opened).toHaveLength(0);
+          world.goals["g1"]!.yolo = "due";
+          yield* signal(on);
+          yield* advance(1);
+          expect(world.opened.map((each) => each.trigger.startedBy)).toEqual([
+            "plan_next",
+          ]);
+          expect(world.checked).toEqual(["g1"]);
+          yield* signal(on);
+          yield* advance(1);
+          expect(world.opened).toHaveLength(1);
+        }),
+      );
+    }
+  });
+
+  test("turned on while a round runs: that round's end opens it, and with Plan automatically off nothing opens after it", async () => {
+    const world = makeWorld({ g1: goal({ planAutomatically: false }) });
+    world.running.push({ roundId: "rnd-before", goalId: "g1" });
+    await withLoop(world, ({ loop, signal, endRound, advance }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        world.goals["g1"]!.yolo = "due";
+        yield* signal(on);
+        yield* advance(1);
+        expect(world.opened).toHaveLength(0);
+        yield* endRound("g1");
+        yield* advance(1);
+        expect(world.opened).toHaveLength(1);
+        yield* endRound("g1");
+        yield* advance(HEARTBEAT * 2);
+        expect(world.opened).toHaveLength(1);
+      }),
+    );
+  });
+
+  test("a paused goal gets its round when it is resumed, one never started at its first Start", async () => {
+    const world = makeWorld({
+      g1: goal({ status: "paused", yolo: "due", planAutomatically: false }),
+    });
+    await withLoop(world, ({ loop, signal, advance }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        yield* signal(on);
+        yield* advance(1);
+        expect(world.opened).toHaveLength(0);
+        world.goals["g1"]!.status = "running";
+        yield* signal({ _tag: "goalChanged", targetId: TARGET, goalId: "g1" });
+        yield* advance(1);
+        expect(world.opened).toHaveLength(1);
+      }),
+    );
+    const fresh = makeWorld({
+      g1: goal({ yolo: "due", planAutomatically: false }),
+    });
+    await withLoop(fresh, ({ signal, advance, loop }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        yield* signal({ _tag: "goalStarted", targetId: TARGET, goalId: "g1" });
+        yield* advance(1);
+        expect(fresh.opened).toHaveLength(1);
+      }),
+    );
+  });
+
+  test("a restart opens the round that was due and looks again at what could not be checked; a goal out of YOLO mode gets neither", async () => {
+    const world = makeWorld({
+      g1: goal({ yolo: "due" }),
+      g2: goal({ yolo: "had_its_round" }),
+      g3: goal(),
+    });
+    await withLoop(world, ({ loop, advance }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        yield* advance(1);
+        expect(world.opened.map((each) => each.goalId)).toEqual(["g1"]);
+        expect([...world.checked].sort()).toEqual(["g1", "g2"]);
+      }),
+    );
+  });
+
+  test("a round's end looks at what could not be checked meanwhile", async () => {
+    const world = makeWorld({ g1: goal({ yolo: "had_its_round" }) });
+    await withLoop(world, ({ loop, endRound, advance }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        yield* advance(1);
+        world.checked.length = 0;
+        world.running.push({ roundId: "rnd-x", goalId: "g1" });
+        yield* endRound("g1");
+        yield* advance(1);
+        expect(world.checked).toEqual(["g1"]);
+      }),
+    );
+  });
+
+  test("a refused round is recorded and stays due for the next signal", async () => {
+    const world = makeWorld({ g1: goal({ planAutomatically: false }) });
+    world.refuseRounds({ reason: "harness_not_ready", detail: "Pi is down" });
+    await withLoop(world, ({ loop, signal, advance }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        world.goals["g1"]!.yolo = "due";
+        yield* signal(on);
+        yield* advance(1);
+        expect(world.refusals.map((each) => each.detail)).toEqual([
+          "Pi is down",
+        ]);
+        world.refuseRounds(undefined);
+        yield* signal({ _tag: "goalChanged", targetId: TARGET, goalId: "g1" });
+        yield* advance(1);
+        expect(world.running).toHaveLength(1);
+      }),
+    );
   });
 });
