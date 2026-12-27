@@ -10,11 +10,7 @@ import {
   STAGE_FALLBACK_NOT_NEEDED,
   STAGE_NOTHING_TO_EVALUATE,
 } from "@bit/contracts";
-import {
-  ENDPOINT_TOOLS,
-  FACTS_HEADING,
-  SCOPE_BLOCK_MARKER,
-} from "@bit/prompts";
+import { offeredTools, FACTS_HEADING, SCOPE_BLOCK_MARKER } from "@bit/prompts";
 import { Effect } from "effect";
 
 import {
@@ -463,11 +459,11 @@ describe("who may call what", () => {
     });
     const ended = await world.round();
     expect([...(seen["planner"] ?? [])].sort()).toEqual(
-      [...ENDPOINT_TOOLS.main].sort(),
+      [...offeredTools("main", false)].sort(),
     );
     expect(seen["planner"]).not.toContain("judge_main_agent");
     expect([...(seen["fallback"] ?? [])].sort()).toEqual(
-      [...ENDPOINT_TOOLS.fallback].sort(),
+      [...offeredTools("fallback", false)].sort(),
     );
     expect([...(seen["evaluator"] ?? [])].sort()).toEqual([
       "judge_main_agent",

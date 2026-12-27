@@ -68,6 +68,7 @@ import {
   operatorWordsOf,
   type BitMessagePiece,
   CRITICAL_OPERATOR_WORDS_PREFIX,
+  YOLO_OPERATOR_WORDS_PREFIX,
   restoreTag,
 } from "@bit/prompts";
 import { CONTINUATION_FIRST_LINE } from "../recovery/continuation";
@@ -510,19 +511,21 @@ const bitAndOperatorEntries = (
         ? answerBriefLine(id === undefined ? undefined : questions?.get(id))
         : piece.messageKind === "critical-action-answer"
           ? criticalAnswerLine(piece.framing)
-          : piece.messageKind === "task-revision"
-            ? taskRevisionLine(piece.framing)
-            : piece.messageKind === "facts-changed"
-              ? isFirstFactsTelling(piece.framing)
-                ? FACTS_FIRST_TOLD_LINE
-                : FACTS_CHANGED_LINE
-              : piece.messageKind === "permissions-changed"
-                ? PERMISSIONS_CHANGED_LINE
-                : piece.messageKind === "after-compaction"
-                  ? FACTS_AFTER_COMPACTION_LINE
-                  : piece.messageKind === "planner-questions"
-                    ? openPlannerQuestionsLine(piece.framing)
-                    : `bit sent the goal agent a message of its own (${piece.messageKind}).`,
+          : piece.messageKind === "yolo-answer"
+            ? yoloAnswerLine(piece.framing)
+            : piece.messageKind === "task-revision"
+              ? taskRevisionLine(piece.framing)
+              : piece.messageKind === "facts-changed"
+                ? isFirstFactsTelling(piece.framing)
+                  ? FACTS_FIRST_TOLD_LINE
+                  : FACTS_CHANGED_LINE
+                : piece.messageKind === "permissions-changed"
+                  ? PERMISSIONS_CHANGED_LINE
+                  : piece.messageKind === "after-compaction"
+                    ? FACTS_AFTER_COMPACTION_LINE
+                    : piece.messageKind === "planner-questions"
+                      ? openPlannerQuestionsLine(piece.framing)
+                      : `bit sent the goal agent a message of its own (${piece.messageKind}).`,
     );
   }
   flush();
@@ -567,6 +570,24 @@ const taskRevisionLine = (framing: string): string => {
   return revision === undefined
     ? "bit told the goal agent its task has changed since it last read it."
     : `bit told the goal agent its task has changed since it last read it (revision ${revision}).`;
+};
+
+/**
+ * What a goal chat shows for bit's answer to `request_yolo_mode` (round yolo1): its first
+ * line, which says what the operator chose and what came of it, and the operator's own words.
+ */
+const yoloAnswerLine = (framing: string): string => {
+  const lines = framing.trim().split("\n");
+  const at = lines.findIndex((line) =>
+    line.startsWith(YOLO_OPERATOR_WORDS_PREFIX),
+  );
+  const line = `bit told the goal agent: ${restoreTag(lines[0]?.trim() ?? "")}`;
+  if (at < 0) return line;
+  const own = lines
+    .slice(at)
+    .join("\n")
+    .slice(YOLO_OPERATOR_WORDS_PREFIX.length);
+  return `${line} Your words: “${restoreTag(own.trim())}”`;
 };
 
 /**

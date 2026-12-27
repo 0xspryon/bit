@@ -18,7 +18,9 @@ import {
   type StageCheck,
   type StageKind,
 } from "@bit/contracts";
-import { cutToLine, type MainAgentRun } from "@bit/prompts";
+import { cutToLine, decidedLine, type MainAgentRun } from "@bit/prompts";
+
+import type { StoredDecision } from "../persistence/yoloStore";
 import { Effect } from "effect";
 
 import { askModels } from "../harness/modelOptions";
@@ -187,6 +189,8 @@ export const mainAgentRun = (input: {
   readonly records: readonly MainAgentRecord[];
   /** Its replies, oldest first, or null when they could not be read. */
   readonly wrote: readonly string[] | null;
+  /** What it decided for the operator, newest first: in YOLO mode alone (round yolo1). */
+  readonly decided?: readonly StoredDecision[] | undefined;
 }): MainAgentRun => {
   const { check, recordedEnd, harnessSessionId } = input.main;
   return {
@@ -194,7 +198,10 @@ export const mainAgentRun = (input: {
     words: check?.words ?? "",
     quote: check?.quote ?? null,
     ran: harnessSessionId !== null,
-    recorded: input.records.map(mainRecordLine),
+    recorded: [
+      ...input.records.map(mainRecordLine),
+      ...[...(input.decided ?? [])].reverse().map(decidedLine),
+    ],
     wrote: input.wrote,
     end:
       recordedEnd === null

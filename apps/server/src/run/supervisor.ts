@@ -270,6 +270,7 @@ import {
   lateDismissalLine,
   contestedLines,
   positiveVerdictVoided,
+  stoppedCounting,
   unendedOutcomes,
 } from "./workerChain";
 import { inBrackets } from "./sentences";
@@ -2617,10 +2618,7 @@ const make = Effect.fnUntraced(function* (options?: {
             self: "this attempt",
           });
           const dismissed = (yield* store.triagesForIntent(held.intentId))
-            .filter(
-              (each) =>
-                each.status === "dismissed" && each.observationId !== null,
-            )
+            .filter(stoppedCounting)
             .map(
               (each) =>
                 `- ${lateDismissalLine(each, numbered(each.attemptId))}`,
@@ -4567,11 +4565,7 @@ const make = Effect.fnUntraced(function* (options?: {
                   Effect.gen(function* () {
                     const claims = (yield* store.triagesForIntent(
                       claim.intentId,
-                    )).filter(
-                      (each) =>
-                        each.status === "dismissed" &&
-                        each.observationId !== null,
-                    );
+                    )).filter(stoppedCounting);
                     if (claims.length === 0) return undefined;
                     const attempts = yield* store.attemptsForIntent(
                       claim.intentId,
@@ -5170,6 +5164,13 @@ const make = Effect.fnUntraced(function* (options?: {
         );
         if (constraints._tag === "Failure")
           return yield* refuse(constraints.failure);
+        const inYolo = yield* stores.open(input.targetId).pipe(
+          Effect.flatMap((store) => store.yoloOf(claim.goalId)),
+          Effect.scoped,
+          Effect.map((yolo) => yolo !== undefined),
+          // A worker told too little still works: it is not refused over this.
+          Effect.orElseSucceed(() => false),
+        );
         // The task protocol, then what a worker's observations link (goal port G1): the
         // builder Target settings' preview renders part 1 with (bug-forge D fix 1, L3).
         const systemPrompt = roleSystemPrompt(agent.success.persona, {
@@ -5179,6 +5180,9 @@ const make = Effect.fnUntraced(function* (options?: {
               ? null
               : { given: facts.success.given, below: facts.success.below },
           constraints: constraints.success.prompt,
+          // Nobody answers it, as its goal stands now (round yolo1); a worker that runs
+          // already is told of no switch.
+          ...(inYolo ? { yolo: true } : {}),
         });
 
         const dispatch: Dispatch = {
@@ -5567,6 +5571,7 @@ const make = Effect.fnUntraced(function* (options?: {
         const resultHeld = (yield* store.triagesForIntent(intentId)).some(
           (claim) =>
             claim.subject === "result" &&
+            claim.uncheckedAt === null &&
             (claim.status === "running" || claim.status === "pending"),
         );
         const holdForTriage = Effect.gen(function* () {
@@ -5674,7 +5679,10 @@ const make = Effect.fnUntraced(function* (options?: {
         const voided = positiveVerdictVoided({
           endVerdict: ended?.verdict ?? null,
           outcomes,
-          dismissed: claims.some((claim) => claim.status === "dismissed"),
+          dismissed: claims.some(
+            (claim) =>
+              claim.status === "dismissed" || claim.uncheckedAt !== null,
+          ),
           // A positive result the triager or the operator took away after the end
           // (findings loop F5): the verdict rests on it, whatever else stands.
           resultDismissed: claims.some(isDismissedResult),
@@ -5693,6 +5701,7 @@ const make = Effect.fnUntraced(function* (options?: {
           claims.some(
             (claim) =>
               claim.subject === "result" &&
+              claim.uncheckedAt === null &&
               (claim.status === "running" || claim.status === "pending"),
           )
         )
@@ -5723,8 +5732,9 @@ const make = Effect.fnUntraced(function* (options?: {
           yield* store.recordHandoff(attempt.id, {
             state: "not_asked",
             summary: null,
-            reason:
-              "it ended Positive, and its positive result was dismissed afterwards; the next worker reads the attempt itself",
+            reason: claims.some((claim) => claim.uncheckedAt !== null)
+              ? "it ended Positive, and its positive result could not be checked; the next worker reads the attempt itself"
+              : "it ended Positive, and its positive result was dismissed afterwards; the next worker reads the attempt itself",
           });
         }
 
@@ -6002,6 +6012,19 @@ const make = Effect.fnUntraced(function* (options?: {
               reason: null,
               from: "end_attempt",
             },
+          });
+        } else if (
+          attempt.parked_at !== null &&
+          (attempt.handoff_state === null ||
+            attempt.handoff_state === "pending")
+        ) {
+          // Its session ended when it was parked, and the report it waited for is unchecked
+          // (round yolo1): no verdict will wake it, and there is nobody to ask for a summary.
+          yield* store.recordHandoff(attempt.id, {
+            state: "not_asked",
+            summary: null,
+            reason:
+              "it was parked on a report that bit could not check; the next worker reads the attempt itself",
           });
         } else if (
           attempt.handoff_state === null ||
@@ -7580,7 +7603,27 @@ const make = Effect.fnUntraced(function* (options?: {
         Effect.gen(function* () {
           const reclaimed = yield* Effect.scoped(
             Effect.flatMap(stores.open(place.targetId), (store) =>
-              store.reclaimTriageHeld(place.intentId, LEAVE_KINDS),
+              Effect.gen(function* () {
+                const given = yield* store.reclaimTriageHeld(
+                  place.intentId,
+                  LEAVE_KINDS,
+                );
+                if (given !== undefined) return given;
+                // Its worker is parked on a report bit gave up checking (round yolo1): no
+                // verdict will wake it, so its chain goes on from here.
+                const intent = yield* store.intent(place.intentId);
+                if (intent?.claimedByAttemptId == null) return undefined;
+                const parked = yield* store.loadAttempt(
+                  intent.claimedByAttemptId,
+                  place.targetId,
+                );
+                return parked !== undefined &&
+                  isParkedNow(parked, intent) &&
+                  (yield* store.reportHoldingIntent(place.intentId)) ===
+                    undefined
+                  ? { attemptId: parked.id, targetId: place.targetId }
+                  : undefined;
+              }),
             ),
           );
           if (reclaimed === undefined) return;

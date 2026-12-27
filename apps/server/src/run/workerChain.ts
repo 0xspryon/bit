@@ -424,10 +424,14 @@ export const lateDismissalLine = (
     readonly decidedBy: "triager" | "operator" | null;
     /** A result the attempt ended with (findings loop F5), not a positive it recorded. */
     readonly subject?: "observation" | "result" | undefined;
+    /** Set when bit gave up checking it instead (round yolo1): nobody dismissed it. */
+    readonly uncheckedAt?: number | null | undefined;
   },
   of = "this attempt",
 ): string =>
-  `${claim.subject === "result" ? `The result ${of} ended with` : `A positive ${of} recorded`} ("${oneLine(claim.testedClaim, 160)}") was dismissed afterwards by ${claim.decidedBy === "operator" ? "the operator" : "the triager"}, so it does not count: ${oneLine(claim.reason ?? "no reason recorded", 400)}`;
+  claim.uncheckedAt != null
+    ? `${claim.subject === "result" ? `The result ${of} ended with` : `A positive ${of} recorded`} ("${oneLine(claim.testedClaim, 160)}") is unchecked: bit tried twice and could not check it, so it counts as inconclusive. It is not shown to be wrong.`
+    : `${claim.subject === "result" ? `The result ${of} ended with` : `A positive ${of} recorded`} ("${oneLine(claim.testedClaim, 160)}") was dismissed afterwards by ${claim.decidedBy === "operator" ? "the operator" : "the triager"}, so it does not count: ${oneLine(claim.reason ?? "no reason recorded", 400)}`;
 
 /**
  * One observation its worker's own result check contests, as another agent is told it
@@ -600,11 +604,33 @@ export const unendedOutcomes = (
   kind !== undefined && settledByResultOnly(kind) ? [] : outcomes;
 
 /** Whether a settled claim is an attempt's own result, dismissed after its end. */
+/**
+ * Whether a recorded positive stopped counting after it was recorded: triage dismissed it, or
+ * bit could not check it and gave up (round yolo1).
+ */
+export const stoppedCounting = (claim: {
+  readonly status: string;
+  readonly observationId: string | null;
+  readonly uncheckedAt: number | null;
+}): boolean =>
+  claim.observationId !== null &&
+  (claim.status === "dismissed" || claim.uncheckedAt !== null);
+
+/** What an observation counts as: a positive bit gave up checking is inconclusive. */
+export const countedOutcome = (observation: {
+  readonly outcome: string;
+  readonly triage?: { readonly unchecked?: true | undefined } | undefined;
+}): string =>
+  observation.outcome === "positive" && observation.triage?.unchecked === true
+    ? "inconclusive"
+    : observation.outcome;
+
 export const isDismissedResult = (claim: {
   readonly status: string;
   readonly subject?: "observation" | "result" | undefined;
   readonly observationId: string | null;
+  readonly uncheckedAt?: number | null | undefined;
 }): boolean =>
   claim.subject === "result" &&
-  claim.status === "dismissed" &&
+  (claim.status === "dismissed" || claim.uncheckedAt != null) &&
   claim.observationId !== null;
