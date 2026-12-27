@@ -138,6 +138,8 @@ import {
   STOPPED_BY_SAFETY_FILTER,
   stageRole,
   STAGE_FORCE_STOPPED,
+  STAGE_FALLBACK_NOT_NEEDED,
+  STAGE_NOTHING_TO_EVALUATE,
   STAGE_NOT_NEEDED,
   STAGE_STOPPED_BY_OPERATOR,
   STAGE_STOPPED_BY_SERVER,
@@ -2386,7 +2388,16 @@ const make = Effect.fnUntraced(function* (options?: {
     plan: StagePlan,
   ): Effect.Effect<void> =>
     store
-      .finishStage(ctx.roundId, plan.stage, "skipped", STAGE_NOT_NEEDED)
+      .finishStage(
+        ctx.roundId,
+        plan.stage,
+        "skipped",
+        plan.kind === "fallback"
+          ? STAGE_FALLBACK_NOT_NEEDED
+          : plan.kind === "evaluator"
+            ? STAGE_NOTHING_TO_EVALUATE
+            : STAGE_NOT_NEEDED,
+      )
       .pipe(
         Effect.catch((failure) =>
           Effect.logError(

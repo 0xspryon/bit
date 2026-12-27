@@ -364,12 +364,21 @@ export const STAGE_FORCE_STOPPED =
  */
 export const STAGE_NOT_NEEDED =
   "nothing to do: no worker of this goal was running and no operator note was waiting";
+/** The same for the stages after a round's main agent (round fallback1). */
+export const STAGE_FALLBACK_NOT_NEEDED =
+  "nothing to do: the main agent was not refused";
+export const STAGE_NOTHING_TO_EVALUATE =
+  "nothing to do: there was no finished run to read";
 
 /** Whether a stage was skipped because it had nothing to do, not because it failed. */
 export const stageNotNeeded = (stage: {
   readonly status: StageStatus;
   readonly failure: string | null;
-}): boolean => stage.status === "skipped" && stage.failure === STAGE_NOT_NEEDED;
+}): boolean =>
+  stage.status === "skipped" &&
+  (stage.failure === STAGE_NOT_NEEDED ||
+    stage.failure === STAGE_FALLBACK_NOT_NEEDED ||
+    stage.failure === STAGE_NOTHING_TO_EVALUATE);
 
 /**
  * Whether a round's butler ended without finishing (surface tree ST3b-1, fix round 1): its

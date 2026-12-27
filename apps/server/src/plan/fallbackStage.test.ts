@@ -6,7 +6,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 
-import { STAGE_NOT_NEEDED } from "@bit/contracts";
+import {
+  STAGE_FALLBACK_NOT_NEEDED,
+  STAGE_NOTHING_TO_EVALUATE,
+} from "@bit/contracts";
 import {
   ENDPOINT_TOOLS,
   FACTS_HEADING,
@@ -71,8 +74,8 @@ describe("the main agent's work stands", () => {
       expect(stagesOf(ended)).toEqual([
         ["main", "done", null],
         ["evaluator", "done", null],
-        ["fallback", "skipped", STAGE_NOT_NEEDED],
-        ["evaluator", "skipped", STAGE_NOT_NEEDED],
+        ["fallback", "skipped", STAGE_FALLBACK_NOT_NEEDED],
+        ["evaluator", "skipped", STAGE_NOTHING_TO_EVALUATE],
       ]);
       expect(ended.stages[0]?.check).toMatchObject({ answer: "not_refused" });
       const read = world.session("evaluator").prompt;
@@ -328,7 +331,7 @@ describe("nobody planned it", () => {
     expect(world.session("evaluator").on).toBe("claude");
     expect(ended.stages[2]?.status).toBe("skipped");
     expect(ended.stages[2]?.failure).toContain("its key is missing");
-    expect(ended.stages[3]?.failure).toBe(STAGE_NOT_NEEDED);
+    expect(ended.stages[3]?.failure).toBe(STAGE_NOTHING_TO_EVALUATE);
     expect(ended.round.stopped).toMatchObject({
       by: "model",
       words: "It left the coupon out.",
