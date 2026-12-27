@@ -702,7 +702,7 @@ describe("three rounds in a row stopped", () => {
       pausedByPlanner: { agent: "bit", constraint: null },
     });
     expect(third.goal?.pausedByPlanner?.reason).toContain(
-      "3 planner rounds in a row were stopped, the last because a safety filter stopped its agent",
+      "The last 3 planner rounds were stopped, the latest because a safety filter stopped its agent",
     );
     expect(world.signals).toContainEqual(
       expect.objectContaining({ _tag: "goalChanged", goalId: GOAL }),

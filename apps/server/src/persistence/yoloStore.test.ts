@@ -725,10 +725,21 @@ describe("a round decides what waits", () => {
             ),
             () => statusOf(store, id),
           );
+        const side = yield* add("i-side", true, true);
+        yield* later;
+        const plain = yield* add("i-plain", false);
+        yield* later;
+        const flagged = yield* add("i-flagged", true);
+        const queue = yield* store.dispatchableIntents("g");
+        yield* store.turnOffYolo(YOU, "g");
+        const queueOff = yield* store.dispatchableIntents("g");
+        yield* turnOn(store);
         return {
-          plain: yield* add("i-plain", false),
-          flagged: yield* add("i-flagged", true),
-          side: yield* add("i-side", true, true),
+          side,
+          plain,
+          flagged,
+          queue,
+          queueOff,
           made: (yield* store.decisionsOf("g")).map((made) => [
             made.kind,
             made.subjectId,
@@ -744,8 +755,19 @@ describe("a round decides what waits", () => {
     expect(read.side).toBe("open");
     // The one that only the setting would have held was nobody's decision.
     expect(read.made).toEqual([
-      ["side_quest", "i-side", "run", "It changes stock."],
       ["approval", "i-flagged", "run", "It changes stock."],
+      ["side_quest", "i-side", "run", "It changes stock."],
+    ]);
+    // Proposed first, a side-quest still runs after the goal's own; out of YOLO in its turn.
+    expect(read.queue.map((each) => each.intentId)).toEqual([
+      "i-plain",
+      "i-flagged",
+      "i-side",
+    ]);
+    expect(read.queueOff.map((each) => each.intentId)).toEqual([
+      "i-side",
+      "i-plain",
+      "i-flagged",
     ]);
     expect(read.ended).toBe("ok");
   });
@@ -953,6 +975,45 @@ describe("the fallback main agent", () => {
       ["i-run", "run", "main"],
     ]);
     expect(read.kept).toEqual([{ n: 3 }]);
+  });
+
+  test("what the operator overruled meanwhile, and what the main agent of an earlier round decided, is not its to decide anew", async () => {
+    const read = await withStore((store, sql) =>
+      Effect.gen(function* () {
+        yield* everything(store, sql);
+        yield* turnOn(store);
+        yield* open(store, "r1");
+        for (const [id, what] of [
+          ["i-proposed", "decline"],
+          ["i-side", "run"],
+          ["i-paused", "withdraw"],
+          ["i-unknown", "withdraw"],
+          ["q-1", "decline"],
+        ] as const)
+          yield* decide(store, agentOf("r1"), id, what);
+        yield* store.reopenIntent(YOU, "i-proposed");
+        const overruled = yield* refusal(
+          decide(store, agentOf("r1", true), "i-proposed", "decline"),
+        );
+        yield* conclude(store, agentOf("r1"));
+        yield* store.settleRound("r1", "settled", { _tag: "supervisor" });
+        yield* later;
+        yield* open(store, "r2");
+        return {
+          overruled,
+          earlier: yield* refusal(
+            decide(store, agentOf("r2", true), "i-side", "decline"),
+          ),
+          states: [
+            yield* statusOf(store, "i-proposed"),
+            yield* statusOf(store, "i-side"),
+          ],
+        };
+      }),
+    );
+    expect(read.overruled).toStartWith("not_waiting: the operator has decided");
+    expect(read.earlier).toStartWith("not_waiting: ");
+    expect(read.states).toEqual(["open", "open"]);
   });
 });
 
@@ -1183,7 +1244,7 @@ describe("three rounds in a row stopped", () => {
       pausedByPlanner: { agent: "bit", roundId: "r9", constraint: null },
     });
     expect(read.paused?.pausedByPlanner?.reason).toContain(
-      "3 planner rounds in a row were stopped",
+      "The last 3 planner rounds were stopped",
     );
     expect(read.needs).toEqual(["goal_paused"]);
     // Still in YOLO mode: the pause is the goal's.

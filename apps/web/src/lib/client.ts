@@ -341,6 +341,7 @@ export const REFUSAL_TAGS = new Set([
   // already answered, one with no answer to reopen, an ended goal. Each is a sentence
   // Overview prints beside the question.
   "PlannerQuestionRefused",
+  // Turning YOLO mode on (round yolo1): what the goal needs first, which the dialog prints.
   "YoloRefused",
   // Saying something to a goal's agent. **Every reason is a sentence the composer prints
   // beside itself**: no harness configured, a harness that would not take a session, a goal

@@ -381,7 +381,7 @@ export const STOPS_BEFORE_PAUSE = 3;
 
 /** What the operator reads of such a pause: what happened, and what they can do. */
 const threeStopsWords = (stop: RoundStop): string =>
-  `${String(STOPS_BEFORE_PAUSE)} planner rounds in a row were stopped, the last because ${stop.by === "filter" ? "a safety filter stopped its agent" : "its agent refused the work"}: “${clippedWords(stop.words, 300)}”. No round got further, so another would end the same way. Reword the goal, or give it another main agent or fallback in its settings, then resume it.`;
+  `The last ${String(STOPS_BEFORE_PAUSE)} planner rounds were stopped, the latest because ${stop.by === "filter" ? "a safety filter stopped its agent" : "its agent refused the work"} (“${clippedWords(stop.words, 300)}”). No round got further, so another would end the same way. Reword the goal, or give it another main agent or fallback in its settings, then resume it.`;
 
 const clippedWords = (text: string, most: number): string => {
   const one = text.replace(/\s+/g, " ").trim();
