@@ -73,8 +73,9 @@ was down, or leaves the operator unable to see what was decided for them.
   there is one.
   - **It reads the whole transcript of the round's main agent** (operator), from what bit sent it to its last word. That is
     enough to see a refusal, and it is given nothing else. The facts and the scope are in there: bit sends them in the
-    main agent's system prompt. Claude Code leaves that prompt out of the transcript it saves, so bit puts the copy it
-    stored when it sent it at the start.
+    main agent's system prompt. Claude Code leaves that prompt out of the transcript it saves, so for a Claude Code
+    main agent bit always adds the message it sent, at the start. Pi's transcript already holds it, so for Pi nothing is
+    added (operator, 2026-12-27).
   - It has one answer to give: refused or not, and if so what was refused, quoted, or what was left out. When unsure it says
     refused. It judges nothing else: a plan it would not have made is no refusal. bit labels the round with the answer, and
     "refused" starts the fallback.
