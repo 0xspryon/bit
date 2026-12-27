@@ -242,6 +242,8 @@ export const GoalBriefingIntent = Schema.Struct({
         inconclusiveReason: Schema.optionalKey(InconclusiveReason),
         /** The constraint an end `constraint_prohibited` named (round savepause1). */
         constraintId: Schema.optionalKey(Schema.String),
+        /** It ended before the operator last resumed the goal (round savepause1). */
+        beforeResume: Schema.optionalKey(Schema.Literal(true)),
         reason: Schema.String,
       }),
     ),
