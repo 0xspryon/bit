@@ -98,6 +98,8 @@ export const PromptRole = Schema.Literals([
   "butler",
   // Checks a worker's report against its proofs, read-only (findings loop F6b).
   "report_reviewer",
+  // Reads a main agent's run and says whether its model refused (round fallback1).
+  "main_evaluator",
 ]);
 export type PromptRole = typeof PromptRole.Type;
 

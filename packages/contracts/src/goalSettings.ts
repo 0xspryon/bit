@@ -26,7 +26,7 @@
  */
 import { Effect, Schema } from "effect";
 
-import { fallbackFamilyProblem, realModelOf } from "./modelFamily";
+import { fallbackFamilyProblem, modelFamilyOf, realModelOf } from "./modelFamily";
 import { listedModelOf, MODEL_OPTION_DEFAULT_CHOICE } from "./modelOption";
 
 /** Epoch milliseconds. `Schema.Finite` so NaN and Infinity are refused, not shipped. */
@@ -57,6 +57,12 @@ export const BUTLER_DEFINITION_ID = "butler";
  * its proofs, read-only, and accepts it or returns it with what is missing.
  */
 export const REPORT_REVIEWER_DEFINITION_ID = "report-reviewer";
+
+/**
+ * The main agent evaluator's definition id (round fallback1): reads a main agent's run in a
+ * round whose goal names a fallback, and says whether its model refused.
+ */
+export const MAIN_EVALUATOR_DEFINITION_ID = "main-agent-evaluator";
 
 /** The most challengers one chain holds, before its main agent. */
 export const MAX_CHALLENGERS = 6;
@@ -187,6 +193,12 @@ export const builtInReportReviewer = (): WorkerChoice => ({
   pill: defaultModelPill(),
 });
 
+/** The main agent evaluator a new goal starts with: bit's own, on its default model. */
+export const builtInMainEvaluator = (): WorkerChoice => ({
+  definitionId: MAIN_EVALUATOR_DEFINITION_ID,
+  pill: defaultModelPill(),
+});
+
 /**
  * The butler a new record names (surface tree ST3b-1): bit's built-in definition on the
  * default pill, which for this one role means **the main agent's pill**
@@ -290,6 +302,16 @@ const GoalSettingsFields = Schema.Struct({
    */
   fallbackMain: Schema.NullOr(ModelPill).pipe(
     Schema.withDecodingDefaultKey(Effect.sync((): ModelPill | null => null)),
+  ),
+  /**
+   * The *Main agent evaluator* (round fallback1): the agent that reads a main agent's run
+   * and says whether its model refused, and where it runs. Used only where
+   * {@link fallbackMain} is set. A pill that names nothing runs where the triager's default
+   * would, on another model family than the main agent's ({@link evaluatorPillFor}). A
+   * record stored before it existed reads the built-in one. Applies from the next round.
+   */
+  mainEvaluator: WorkerChoice.pipe(
+    Schema.withDecodingDefaultKey(Effect.sync(() => builtInMainEvaluator())),
   ),
   /**
    * After a compaction (findings loop PC): whether bit re-sends a session's state, and after
@@ -929,7 +951,33 @@ export const goalSettingsCheck = (
       ),
     );
   }
+  const evaluatorRole = roleOf(settings.mainEvaluator.definitionId);
+  if (catalogue === undefined) {
+    // No roles are judged without the loaded set (`roleOf`).
+  } else if (evaluatorRole === undefined) {
+    // Without a fallback no evaluator runs: a target whose set was loaded before the role
+    // existed keeps saving its goals, as the round it changes nothing for keeps running.
+    if (settings.fallbackMain !== null)
+      add(
+        "mainEvaluator.definitionId",
+        `The main agent evaluator names ${quoted(settings.mainEvaluator.definitionId)}, which is not in this target's loaded agent definitions.`,
+      );
+  } else if (evaluatorRole !== "main_evaluator") {
+    add(
+      "mainEvaluator.definitionId",
+      `The main agent evaluator names ${quoted(settings.mainEvaluator.definitionId)}, a ${evaluatorRole} agent, not a main agent evaluator.`,
+    );
+  }
   if (catalogue !== undefined && settings.fallbackMain !== null) {
+    problems.push(
+      ...pillProblems(
+        settings.mainEvaluator.pill,
+        "mainEvaluator.pill",
+        "The main agent evaluator",
+        catalogue.instances,
+        scope.previous?.mainEvaluator.pill,
+      ),
+    );
     problems.push(
       ...fallbackProblems(
         settings.fallbackMain,
@@ -1048,6 +1096,10 @@ export const normalizedGoalSettings = <S extends GoalSettingsShape>(
     settings.fallbackMain === null
       ? null
       : normalizedPill(settings.fallbackMain),
+  mainEvaluator: {
+    ...settings.mainEvaluator,
+    pill: normalizedPill(settings.mainEvaluator.pill),
+  },
 });
 
 /** The main agent of a chain: the last entry, which validation guarantees is the main agent. */
@@ -1124,6 +1176,7 @@ export const builtInGoalSettings = (): GoalSettings => ({
   reportReviewer: builtInReportReviewer(),
   butler: builtInButler(),
   fallbackMain: null,
+  mainEvaluator: builtInMainEvaluator(),
   compaction: builtInCompaction(),
 });
 
@@ -1189,8 +1242,13 @@ const sectionValue = (
       return settings.goalAgent;
     case "planner_chain":
       // The butler is the chain's stage before the challengers (surface tree ST3b-1).
-      // Its fallback main agent is the stage after it (round fallback1).
-      return [settings.plannerChain, settings.butler, settings.fallbackMain];
+      // Its evaluator and its fallback main agent are the stages after it (round fallback1).
+      return [
+        settings.plannerChain,
+        settings.butler,
+        settings.fallbackMain,
+        settings.mainEvaluator,
+      ];
     case "planner":
       return [
         settings.intentsPerRound,
@@ -1252,6 +1310,7 @@ export const AgentDefinitionRole = Schema.Literals([
   "triager",
   "butler",
   "report_reviewer",
+  "main_evaluator",
 ]);
 export type AgentDefinitionRole = typeof AgentDefinitionRole.Type;
 
@@ -1301,6 +1360,10 @@ export const missingAgentDefinitions = (
     settings.triager.definitionId,
     settings.reportReviewer.definitionId,
     settings.butler.definitionId,
+    // Runs only beside a fallback main agent (round fallback1).
+    ...(settings.fallbackMain === null
+      ? []
+      : [settings.mainEvaluator.definitionId]),
   ];
   return named.filter(
     (id, index) => !known.has(id) && named.indexOf(id) === index,
@@ -1528,4 +1591,35 @@ export const triagerPillFor = (
   return pill.thinking === null
     ? chosen
     : { ...chosen, thinking: pill.thinking };
+};
+
+/**
+ * The pill a main agent evaluator runs on (round fallback1): its own when it names a harness
+ * or a model, else the triager's default among the models of **another family** than the
+ * main agent's, whose own family would read its refusals with the same eyes. Where no such
+ * model is configured, or the main agent's family cannot be told, the triager's default.
+ */
+export const evaluatorPillFor = (
+  pill: ModelPill,
+  instances: SettingsCatalogue["instances"],
+  mainFamily: string | undefined,
+): ModelPill => {
+  const others =
+    mainFamily === undefined
+      ? []
+      : instances
+          .filter(
+            (instance) =>
+              instance.ready !== false && instance.catalogueKnown !== false,
+          )
+          .map((instance) => ({
+            ...instance,
+            models: instance.models.filter((model) => {
+              const real = realModelOf(instance.models, model.id);
+              const family = real === undefined ? undefined : modelFamilyOf(real);
+              return family !== undefined && family !== mainFamily;
+            }),
+          }))
+          .filter((instance) => instance.models.length > 0);
+  return triagerPillFor(pill, others.length > 0 ? others : instances);
 };

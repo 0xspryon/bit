@@ -71,7 +71,7 @@ export const NeedsYouCriticalItem = Schema.Struct({
 });
 export type NeedsYouCriticalItem = typeof NeedsYouCriticalItem.Type;
 
-/** A round no agent planned to its end, because a safety filter stopped it (round fallback1). */
+/** A round no agent planned to its end: a safety filter or the model refused (round fallback1). */
 export const NeedsYouRoundItem = Schema.Struct({
   ...common,
   kind: Schema.Literal("round_stopped"),

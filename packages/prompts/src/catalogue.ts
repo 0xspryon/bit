@@ -41,6 +41,7 @@ import {
   CHALLENGER_DEFINITION_ID,
   GOAL_AGENT_DEFINITION_ID,
   MAIN_AGENT_DEFINITION_ID,
+  MAIN_EVALUATOR_DEFINITION_ID,
   REPORT_REVIEWER_DEFINITION_ID,
   TRIAGER_DEFINITION_ID,
   WORKER_DEFINITION_ID,
@@ -111,6 +112,7 @@ import {
   mainAgentRunSection,
   type MainAgentRun,
 } from "./fallback";
+import { MAIN_EVALUATOR_DESCRIPTION } from "./mainEvaluator";
 import {
   ANSWER_QUESTION_BRIEF,
   ANSWER_QUESTION_BRIEF_SPEC,
@@ -358,6 +360,16 @@ export const BUILT_IN_DEFINITIONS: readonly DefinitionSpec[] = [
     moments: [],
     noMomentsNote:
       "bit sends a report reviewer one message: the report's claim, impact, limitations and marker results, and the files — report.md and the proofs — it copied into the reviewer's folder. Its rules are bit's own.",
+  },
+  {
+    id: MAIN_EVALUATOR_DEFINITION_ID,
+    role: "main_evaluator",
+    description: MAIN_EVALUATOR_DESCRIPTION,
+    // Its rules are bit's own (`mainEvaluator.ts`), in its system prompt after its file's
+    // body; the one message it is sent is the transcript it reads.
+    moments: [],
+    noMomentsNote:
+      "bit sends a main agent evaluator one message: the whole transcript of the main agent it looks at, from what bit sent that agent to its last word. Its rules are bit's own.",
   },
   {
     id: BUTLER_DEFINITION_ID,
@@ -979,11 +991,14 @@ export const STAGE_MESSAGE_KIND = {
   fallback: "planner-fallback",
   challenger: "planner-challenger",
   butler: "planner-butler",
-} as const satisfies Record<StageKind, BitMessageKind>;
+} as const satisfies Record<Exclude<StageKind, "evaluator">, BitMessageKind>;
+
+/** The stages that are sent a brief: all but an evaluator, whose message is a transcript. */
+export type BriefedStage = Exclude<StageKind, "evaluator">;
 
 /** What one stage of a round's chain is sent (goal-loop slice 4a). */
 export interface StageMessageInput {
-  readonly role: StageKind;
+  readonly role: BriefedStage;
   /**
    * The chain's first stage gets the planner round brief; every later one the challenger
    * stage brief. The butler, which runs before the chain, is always `first`: the brief

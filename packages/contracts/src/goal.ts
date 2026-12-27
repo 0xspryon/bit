@@ -247,8 +247,8 @@ export type IntentStatusCounts = typeof IntentStatusCounts.Type;
  *   chain stopped or paused it (goal port G1): run or resume it;
  * - `planner_question` — a round's main agent asked with `ask_operator` (goal-loop 4b);
  * - `critical_action` — a goal-agent session asks to approve a critical action (slice 6a);
- * - `round_stopped` — a safety filter stopped the newest round of a running goal, so nothing
- *   planned it (round fallback1).
+ * - `round_stopped` — the newest round of a running goal was refused, by a safety filter or
+ *   by the model itself, so nothing planned it (round fallback1).
  */
 export const NeedsYouKind = Schema.Literals([
   "approval",

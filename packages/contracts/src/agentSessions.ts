@@ -203,7 +203,7 @@ export const AgentSessionView = Schema.Struct({
   roundId: Schema.optionalKey(Schema.String),
   round: Schema.optionalKey(Schema.Int),
   stageRole: Schema.optionalKey(
-    Schema.Literals(["main", "challenger", "butler", "fallback"]),
+    Schema.Literals(["main", "challenger", "butler", "fallback", "evaluator"]),
   ),
   /**
    * The harness instance that minted the session, or null where none was recorded. Resolved
