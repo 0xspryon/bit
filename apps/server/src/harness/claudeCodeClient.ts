@@ -418,8 +418,8 @@ const effortOfRow = (row: ModelInfo): ModelOptionDescriptor | undefined => {
  * levels, as the CLI gives them. **No `reportedAs`**: the model it resolves to today is also
  * an alias's (`opus` → `claude-opus-5-5`), and a stored `claude-opus-5-5` must keep finding
  * that one row ({@link listedModelOf} takes only a unique match), as the browser's
- * `catalogueEntryOf` must keep naming a frame by it. `undefined` when the CLI gave no such
- * row.
+ * `catalogueEntryOf` must keep naming a frame by it. What it runs is said in `runs`, which
+ * nothing finds an entry by (round fallback1). `undefined` when the CLI gave no such row.
  */
 export const claudeCodeDefaultEntry = (
   rows: readonly ModelInfo[],
@@ -428,9 +428,11 @@ export const claudeCodeDefaultEntry = (
   if (row === undefined) return undefined;
   const descriptor = effortOfRow(row);
   const label = row.displayName.trim();
+  const resolved = row.resolvedModel?.trim() ?? "";
   return {
     id: CLAUDE_CODE_DEFAULT_ROW,
     ...(label === "" || label === row.value ? {} : { label }),
+    ...(resolved === "" ? {} : { runs: resolved }),
     ...(descriptor === undefined ? {} : { optionDescriptors: [descriptor] }),
   };
 };
@@ -450,6 +452,7 @@ export const claudeCodeOfferedModels = (
       id,
       ...(label === "" || label === id ? {} : { label }),
       ...(resolved === "" || resolved === id ? {} : { reportedAs: resolved }),
+      ...(resolved === "" ? {} : { runs: resolved }),
       ...(descriptor === undefined ? {} : { optionDescriptors: [descriptor] }),
     });
   }
@@ -4585,6 +4588,7 @@ export const claudeCodeHarness = (
           resolved === model.id
             ? {}
             : { reportedAs: resolved }),
+          ...(resolved === "" ? {} : { runs: resolved }),
           ...(said.descriptor === undefined
             ? {}
             : { optionDescriptors: [said.descriptor] }),
@@ -4644,12 +4648,12 @@ export const claudeCodeHarness = (
             // The CLI's own pick names no model of its own (fuq, R1-L6): what a session on
             // it reported is an alias's model too, and naming it here would make a stored
             // full id match two entries.
-            if (
-              model.reportedAs !== undefined ||
-              model.id === CLAUDE_CODE_DEFAULT_ROW
-            )
-              return model;
+            if (model.reportedAs !== undefined) return model;
             const reported = spellings.providerName(model.id);
+            if (model.id === CLAUDE_CODE_DEFAULT_ROW)
+              return model.runs !== undefined || reported === undefined
+                ? model
+                : { ...model, runs: reported };
             return reported === undefined
               ? model
               : { ...model, reportedAs: reported };

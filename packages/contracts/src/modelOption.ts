@@ -149,6 +149,13 @@ export const HarnessModelView = Schema.Struct({
    */
   reportedAs: Schema.optional(Schema.NonEmptyString),
   /**
+   * The model the harness says this choice runs **now** (round fallback1), on every entry it
+   * says it for: the `default` entry and one whose {@link id} is already that name included,
+   * where {@link reportedAs} is absent on purpose. Read by the family check alone
+   * (`modelFamily.ts`), never to find an entry by. Absent: the harness did not say.
+   */
+  runs: Schema.optional(Schema.NonEmptyString),
+  /**
    * What this model can be asked for beyond itself.
    *
    * Absent and empty mean the same thing and both are the common case: most models offer

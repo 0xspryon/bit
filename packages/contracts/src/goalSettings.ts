@@ -26,6 +26,7 @@
  */
 import { Effect, Schema } from "effect";
 
+import { fallbackFamilyProblem, realModelOf } from "./modelFamily";
 import { listedModelOf, MODEL_OPTION_DEFAULT_CHOICE } from "./modelOption";
 
 /** Epoch milliseconds. `Schema.Finite` so NaN and Infinity are refused, not shipped. */
@@ -281,6 +282,16 @@ const GoalSettingsFields = Schema.Struct({
     Schema.withDecodingDefaultKey(Effect.sync(() => builtInButler())),
   ),
   /**
+   * *Fallback main agent* (round fallback1): where a second main agent runs after the main
+   * agent in every round, to take over what that one declined or was stopped in. `null` is
+   * none, and a record stored before it existed reads `null`. It runs the main agent's
+   * definition on a model of another family (`modelFamily.ts`). A pill of three `null`s is
+   * a fallback on the server's default, not none. Applies from the goal's next round.
+   */
+  fallbackMain: Schema.NullOr(ModelPill).pipe(
+    Schema.withDecodingDefaultKey(Effect.sync((): ModelPill | null => null)),
+  ),
+  /**
    * After a compaction (findings loop PC): whether bit re-sends a session's state, and after
    * how many compactions a worker hands off. A record stored before them reads the built-in
    * ones.
@@ -327,6 +338,8 @@ export interface SettingsCatalogue {
       readonly id: string;
       /** The model an alias resolves to, which a goal saved under it still finds. */
       readonly reportedAs?: string | undefined;
+      /** What the harness says it runs now: `HarnessModelView.runs`. */
+      readonly runs?: string | undefined;
       readonly optionDescriptors?:
         | readonly { readonly options: readonly { readonly id: string }[] }[]
         | undefined;
@@ -585,6 +598,55 @@ const pillProblems = (
           ...(unchanged ? { warning: true } : {}),
         },
       ];
+};
+
+/**
+ * The fallback main agent's pill, and that its model is of another family than the main
+ * agent's (round fallback1). A save that leaves both choices as they were stored is warned
+ * and not refused, as for every other pill: what the harness says today must not hold back
+ * an unrelated change, and the round finds the same problem when it opens.
+ */
+const fallbackProblems = (
+  given: ModelPill,
+  mainGiven: ModelPill,
+  instances: SettingsCatalogue["instances"],
+  previous: GoalSettingsShape | undefined,
+): Finding[] => {
+  const before = previous?.fallbackMain ?? undefined;
+  const own = pillProblems(
+    given,
+    "fallbackMain",
+    "The fallback main agent",
+    instances,
+    before,
+  );
+  if (own.some((each) => each.warning !== true)) return own;
+  const choiceOf = (pill: ModelPill) => {
+    const instance =
+      pill.harness === null
+        ? defaultPillInstance(instances)
+        : instances.find((each) => each.instanceId === pill.harness);
+    const model = pill.model ?? instance?.defaultModel ?? "";
+    return { model, real: realModelOf(instance?.models ?? [], model) };
+  };
+  const problem = fallbackFamilyProblem(choiceOf(mainGiven), choiceOf(given));
+  if (problem === undefined) return own;
+  const mainBefore = previous?.plannerChain.at(-1)?.pill;
+  const unchanged =
+    before !== undefined &&
+    samePill(normalizedPill(before), normalizedPill(given)) &&
+    mainBefore !== undefined &&
+    samePill(normalizedPill(mainBefore), normalizedPill(mainGiven));
+  return [
+    ...own,
+    {
+      path: "fallbackMain",
+      message: unchanged
+        ? `${problem.message} It is kept as saved, and skipped in every round until this changes.`
+        : problem.message,
+      ...(unchanged ? { warning: true as const } : {}),
+    },
+  ];
 };
 
 /**
@@ -867,6 +929,16 @@ export const goalSettingsCheck = (
       ),
     );
   }
+  if (catalogue !== undefined && settings.fallbackMain !== null) {
+    problems.push(
+      ...fallbackProblems(
+        settings.fallbackMain,
+        last?.pill ?? defaultModelPill(),
+        catalogue.instances,
+        scope.previous,
+      ),
+    );
+  }
   const whole = (value: number, min: number, max: number) =>
     Number.isInteger(value) && value >= min && value <= max;
   if (
@@ -972,6 +1044,10 @@ export const normalizedGoalSettings = <S extends GoalSettingsShape>(
     ...settings.butler,
     pill: normalizedPill(settings.butler.pill),
   },
+  fallbackMain:
+    settings.fallbackMain === null
+      ? null
+      : normalizedPill(settings.fallbackMain),
 });
 
 /** The main agent of a chain: the last entry, which validation guarantees is the main agent. */
@@ -1047,6 +1123,7 @@ export const builtInGoalSettings = (): GoalSettings => ({
   triager: builtInTriager(),
   reportReviewer: builtInReportReviewer(),
   butler: builtInButler(),
+  fallbackMain: null,
   compaction: builtInCompaction(),
 });
 
@@ -1112,7 +1189,8 @@ const sectionValue = (
       return settings.goalAgent;
     case "planner_chain":
       // The butler is the chain's stage before the challengers (surface tree ST3b-1).
-      return [settings.plannerChain, settings.butler];
+      // Its fallback main agent is the stage after it (round fallback1).
+      return [settings.plannerChain, settings.butler, settings.fallbackMain];
     case "planner":
       return [
         settings.intentsPerRound,
