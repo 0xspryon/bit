@@ -10,11 +10,13 @@ import {
   builtInGoalSettings,
   fallbackFamilyProblem,
   changedSections,
+  evaluatorPillFor,
   goalSettingsCheck,
   MODEL_OPTION_DEFAULT_CHOICE,
   modelFamilyOf,
   normalizedGoalSettings,
   realModelOf,
+  triagerPillFor,
   type ModelPill,
   type SettingsCatalogue,
 } from "@bit/contracts";
@@ -250,5 +252,38 @@ describe("saving a fallback main agent", () => {
     expect(
       changedSections(settings(NONE, null), settings(NONE, pill("pi"))),
     ).toEqual(["planner_chain"]);
+  });
+});
+
+describe("the model the evaluator runs on", () => {
+  const on = (own: ModelPill, main: string | undefined) => {
+    const { harness, model } = evaluatorPillFor(
+      own,
+      catalogue.instances,
+      main === undefined ? undefined : modelFamilyOf(main),
+    );
+    return `${harness ?? ""} ${model ?? ""}`;
+  };
+
+  test("its own choice, whatever family it is of", () => {
+    expect(on(pill("claude-code", "opus"), "claude-opus-5-5")).toBe(
+      "claude-code opus",
+    );
+  });
+
+  test("left on its default, a model of another family than the main agent's; the triager's default when that cannot be told", () => {
+    const family = (choice: string) => {
+      const at = choice.indexOf(" ");
+      const instance = catalogue.instances.find(
+        (each) => each.instanceId === choice.slice(0, at),
+      );
+      return modelFamilyOf(
+        realModelOf(instance?.models ?? [], choice.slice(at + 1)) ?? "",
+      );
+    };
+    expect(family(on(NONE, "claude-opus-5-5"))).toBe("glm");
+    expect(family(on(NONE, "glm-5.3"))).toBe("claude");
+    const { harness, model } = triagerPillFor(NONE, catalogue.instances);
+    expect(on(NONE, undefined)).toBe(`${harness ?? ""} ${model ?? ""}`);
   });
 });

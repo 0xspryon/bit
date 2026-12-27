@@ -664,6 +664,75 @@ describe("who may write what", () => {
     expect(read.spent).toContain("budget of 2 intent(s) is spent");
     expect([read.added, read.page]).toEqual([2, 2]);
   });
+
+  test("a note the main agent resolved may be decided again by the fallback alone, once, with a reason, and the first answer stays readable", async () => {
+    const read = await withStore((store) =>
+      Effect.gen(function* () {
+        yield* goal(store);
+        yield* store.sendNote(
+          {
+            callerScope: `${TARGET}/goal/g`,
+            targetId: TARGET,
+            goalId: "g",
+          },
+          {
+            operationId: "op-note",
+            text: "Look at the refund form.",
+            intentIds: [],
+          },
+        );
+        const noteId = (yield* store.plannerNotes("g"))[0]?.noteId ?? "no note";
+        yield* store.openRound(HOST, {
+          goalId: "g",
+          roundId: "r1",
+          budget: 5,
+          harnessInstanceId: null,
+          providerId: null,
+          modelId: null,
+          harnessSessionId: null,
+          chain: CHECKED,
+          notes: [noteId],
+        });
+        yield* start(store, "r1", MAIN);
+        let n = 0;
+        const resolve = (as: RoundCaller, reason: string) =>
+          Effect.result(
+            store.resolveNote(as, {
+              operationId: `op-${String((n += 1))}`,
+              noteId,
+              outcome: "declined",
+              reason,
+              intentIds: [],
+            }),
+          ).pipe(
+            Effect.map((each) =>
+              each._tag === "Success" ? "done" : each.failure.message,
+            ),
+          );
+        const main = yield* resolve(caller("r1"), "I can't help with that.");
+        const mainAgain = yield* resolve(caller("r1"), "Never mind.");
+        yield* handOver(store, "r1");
+        const bare = yield* resolve(caller("r1", true), " ");
+        const again = yield* resolve(
+          caller("r1", true),
+          "The form is not on a page of this goal.",
+        );
+        const third = yield* resolve(caller("r1", true), "Once more.");
+        const note = (yield* store.plannerNotes("g"))[0];
+        return { main, mainAgain, bare, again, third, note };
+      }),
+    );
+    expect([read.main, read.again]).toEqual(["done", "done"]);
+    expect(read.mainAgain).toContain("a note is resolved once");
+    expect(read.bare).toContain("needs a reason the operator can read");
+    expect(read.third).toContain("a note is resolved once");
+    expect(JSON.stringify(read.note)).toContain(
+      "The form is not on a page of this goal.",
+    );
+    expect(JSON.stringify(read.note)).toContain(
+      "The main agent had declined it: I can't help with that.",
+    );
+  });
 });
 
 describe("a round that was stopped", () => {
