@@ -909,6 +909,31 @@ describe("projecting the record", () => {
       }),
     );
     expect(concluded.body).toContain("actionable");
+
+    // A refused round says who refused and why, and never "stopped" alone (round fallback1).
+    const refused = projectEvent(
+      event({
+        kind: "plan.round.settled",
+        attemptId: null,
+        subjectId: "rnd_live",
+        payload: {
+          status: "settled",
+          settledBy: "supervisor",
+          disposition: null,
+          stopped: {
+            stage: 3,
+            kind: "fallback",
+            by: "filter",
+            words: "This content was flagged.",
+            quote: null,
+          },
+        },
+      }),
+    );
+    expect(refused.headline).toBe("Planner round: stopped by a safety filter");
+    expect(refused.body).toBe(
+      "Round rnd_live's fallback main agent was refused: This content was flagged.",
+    );
     // And both carry the round itself, which is the planner chat's grouping key. It is the
     // subject on these two because they are host-originated with no caller at all.
     expect(started.roundId).toBe("rnd_live");

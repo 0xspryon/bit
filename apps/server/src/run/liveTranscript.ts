@@ -88,6 +88,9 @@ import {
   bareToolName,
   bitMcpServerName,
   describeScopeEntry,
+  RoundStop,
+  roundStopHeadline,
+  stageWords,
   steerNotDeliveredWords,
   type LiveCursor,
   type LiveFrame,
@@ -628,6 +631,23 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
         settledBy === ""
           ? `Round ${event.subjectId} ended as ${status}.`
           : `Round ${event.subjectId} ended as ${status}, settled by ${settledBy}.`;
+      // Refused by a filter or its model (round fallback1): who and why, in place of the
+      // disposition it never got.
+      const { stopped, notChecked } = (event.payload ?? {}) as {
+        stopped?: unknown;
+        notChecked?: unknown;
+      };
+      const stop = Option.getOrUndefined(
+        Schema.decodeUnknownOption(RoundStop)(stopped),
+      );
+      if (stop !== undefined)
+        return {
+          ...base,
+          kind: "plan.round.settled",
+          headline: `Planner round: ${roundStopHeadline(stop).toLowerCase()}`,
+          body: `Round ${event.subjectId}'s ${stageWords(stop)} was refused: ${stop.words}`,
+          outcome: status === "" ? null : status,
+        };
       return {
         ...base,
         kind: "plan.round.settled",
@@ -635,7 +655,7 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
         body:
           disposition === ""
             ? `${sentence} It recorded no disposition.`
-            : `${sentence} It concluded ${disposition}.`,
+            : `${sentence} It concluded ${disposition}.${notChecked === true ? " Whether its main agent was refused anything could not be checked." : ""}`,
         outcome: status === "" ? null : status,
       };
     }
