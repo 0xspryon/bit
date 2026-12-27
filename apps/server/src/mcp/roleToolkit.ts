@@ -13,21 +13,23 @@
  * `roleToolkit.test.ts` holds every endpoint's toolkit and handler layer to the list: a
  * listed name with no handler, or a handler that is not listed, fails it.
  */
-import { ROLE_TOOLS } from "@bit/prompts";
+import { ENDPOINT_TOOLS } from "@bit/prompts";
 import { Toolkit, type Tool } from "effect/ai";
 
-/** The roles that have an MCP endpoint. */
+/** The roles that have an MCP endpoint, and the fallback main agent, which is none. */
 export type EndpointRole =
   | "importer"
   | "goal"
   | "main"
+  | "fallback"
   | "worker"
   | "challenger"
   | "triager"
   | "butler"
   | "report_reviewer";
 
-type RoleNames<Role extends EndpointRole> = (typeof ROLE_TOOLS)[Role][number];
+type RoleNames<Role extends EndpointRole> =
+  (typeof ENDPOINT_TOOLS)[Role][number];
 
 /** The definitions one role's toolkit is made of: exactly its names, each named for its key. */
 type RoleTools<Role extends EndpointRole> = {
@@ -43,7 +45,7 @@ export const roleToolkit = <
   tools: Tools & Record<Exclude<keyof Tools, RoleNames<Role>>, never>,
 ): Toolkit.Toolkit<Toolkit.ToolsByName<Tools>> =>
   Toolkit.make(
-    ...ROLE_TOOLS[role].map(
+    ...ENDPOINT_TOOLS[role].map(
       (name: RoleNames<Role>) => (tools as RoleTools<Role>)[name],
     ),
   ) as unknown as Toolkit.Toolkit<Toolkit.ToolsByName<Tools>>;
@@ -72,7 +74,7 @@ export const handlerMismatch = (
   role: EndpointRole,
   names: readonly string[],
 ): string | undefined => {
-  const listed: readonly string[] = ROLE_TOOLS[role];
+  const listed: readonly string[] = ENDPOINT_TOOLS[role];
   const missing = listed.filter((name) => !names.includes(name));
   const extra = names.filter((name) => !listed.includes(name));
   if (missing.length === 0 && extra.length === 0) return undefined;

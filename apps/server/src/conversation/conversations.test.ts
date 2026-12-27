@@ -70,6 +70,7 @@ const OWNER = "goal_probe";
 const URLS = {
   mcp: "http://127.0.0.1:9/mcp",
   plannerMcp: "http://127.0.0.1:9/planner",
+  fallbackMcp: "http://127.0.0.1:9/fallback",
   challengerMcp: "http://127.0.0.1:9/challenger",
   butlerMcp: "http://127.0.0.1:9/butler",
   triagerMcp: "http://127.0.0.1:9/triager",

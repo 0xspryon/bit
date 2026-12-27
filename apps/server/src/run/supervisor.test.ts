@@ -399,6 +399,7 @@ const world = (
               urls: Effect.succeed({
                 mcp: "http://127.0.0.1:9/api/v1/mcp",
                 plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
+                fallbackMcp: "http://127.0.0.1:9/api/v1/fallback/mcp",
                 challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
                 butlerMcp: "http://127.0.0.1:9/api/v1/butler/mcp",
                 triagerMcp: "http://127.0.0.1:9/api/v1/triager/mcp",
@@ -954,6 +955,7 @@ describe("starting a run", () => {
                 urls: Effect.succeed({
                   mcp: "http://127.0.0.1:9/api/v1/mcp",
                   plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
+                  fallbackMcp: "http://127.0.0.1:9/api/v1/fallback/mcp",
                   challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
                   butlerMcp: "http://127.0.0.1:9/api/v1/butler/mcp",
                   triagerMcp: "http://127.0.0.1:9/api/v1/triager/mcp",
@@ -1043,6 +1045,7 @@ describe("starting a run", () => {
                 urls: Effect.succeed({
                   mcp: "http://127.0.0.1:9/api/v1/mcp",
                   plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
+                  fallbackMcp: "http://127.0.0.1:9/api/v1/fallback/mcp",
                   challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
                   butlerMcp: "http://127.0.0.1:9/api/v1/butler/mcp",
                   triagerMcp: "http://127.0.0.1:9/api/v1/triager/mcp",
@@ -1761,6 +1764,7 @@ describe("when the harness stops being readable", () => {
                 urls: Effect.succeed({
                   mcp: "http://127.0.0.1:9/api/v1/mcp",
                   plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
+                  fallbackMcp: "http://127.0.0.1:9/api/v1/fallback/mcp",
                   challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
                   butlerMcp: "http://127.0.0.1:9/api/v1/butler/mcp",
                   triagerMcp: "http://127.0.0.1:9/api/v1/triager/mcp",
@@ -2956,6 +2960,7 @@ describe("two configured instances", () => {
               urls: Effect.succeed({
                 mcp: "http://127.0.0.1:9/api/v1/mcp",
                 plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
+                fallbackMcp: "http://127.0.0.1:9/api/v1/fallback/mcp",
                 challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
                 butlerMcp: "http://127.0.0.1:9/api/v1/butler/mcp",
                 triagerMcp: "http://127.0.0.1:9/api/v1/triager/mcp",
@@ -3504,6 +3509,7 @@ describe("settlement keeps no transcript", () => {
               urls: Effect.succeed({
                 mcp: "http://127.0.0.1:9/api/v1/mcp",
                 plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
+                fallbackMcp: "http://127.0.0.1:9/api/v1/fallback/mcp",
                 challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
                 butlerMcp: "http://127.0.0.1:9/api/v1/butler/mcp",
                 triagerMcp: "http://127.0.0.1:9/api/v1/triager/mcp",
@@ -4253,6 +4259,7 @@ describe("running an existing intent", () => {
       pending.publish({
         mcp: "http://127.0.0.1:9/api/v1/mcp",
         plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
+        fallbackMcp: "http://127.0.0.1:9/api/v1/fallback/mcp",
         challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
         butlerMcp: "http://127.0.0.1:9/api/v1/butler/mcp",
         triagerMcp: "http://127.0.0.1:9/api/v1/triager/mcp",
@@ -4322,6 +4329,7 @@ describe("a worker start the harness refuses is reported (er fix 1, M3)", () => 
                 urls: Effect.succeed({
                   mcp: "http://127.0.0.1:9/api/v1/mcp",
                   plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
+                  fallbackMcp: "http://127.0.0.1:9/api/v1/fallback/mcp",
                   challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
                   butlerMcp: "http://127.0.0.1:9/api/v1/butler/mcp",
                   triagerMcp: "http://127.0.0.1:9/api/v1/triager/mcp",

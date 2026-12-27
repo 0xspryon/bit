@@ -261,6 +261,7 @@ export const roundNarration = Effect.fnUntraced(function* (input: {
       (operatorWordsOf(entry.text)?.kinds.some(
         (kind) =>
           kind === "planner-round" ||
+          kind === "planner-fallback" ||
           kind === "planner-challenger" ||
           kind === "planner-butler",
       ) ??

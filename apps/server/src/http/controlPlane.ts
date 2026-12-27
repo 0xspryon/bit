@@ -59,6 +59,7 @@ import {
   GOAL_MCP_PATH,
   IMPORTER_MCP_PATH,
   MCP_PATH,
+  FALLBACK_MCP_PATH,
   PLANNER_MCP_PATH,
   BUTLER_MCP_PATH,
   CHALLENGER_MCP_PATH,
@@ -205,6 +206,8 @@ export interface ControlPlaneHandle {
    * toolkit.
    */
   readonly plannerMcpUrl: string;
+  /** Where a round's **fallback main agent**'s MCP client connects (round fallback1). */
+  readonly fallbackMcpUrl: string;
   /** Where a **challenger stage**'s MCP client connects (goal-loop slice 4a). */
   readonly challengerMcpUrl: string;
   /** Where a round's **butler stage**'s MCP client connects (surface tree ST3b-1). */
@@ -557,6 +560,7 @@ export class ControlPlaneEndpoint extends Context.Service<
           listening: Effect.sync(listeningNow),
           mcpUrl: `${origin}${MCP_PATH}`,
           plannerMcpUrl: `${origin}${PLANNER_MCP_PATH}`,
+          fallbackMcpUrl: `${origin}${FALLBACK_MCP_PATH}`,
           challengerMcpUrl: `${origin}${CHALLENGER_MCP_PATH}`,
           butlerMcpUrl: `${origin}${BUTLER_MCP_PATH}`,
           triagerMcpUrl: `${origin}${TRIAGER_MCP_PATH}`,

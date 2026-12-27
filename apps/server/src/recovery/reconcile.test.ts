@@ -2413,6 +2413,7 @@ describe("sweeping a chain round (goal-loop slice 4a, fix 1, L13)", () => {
         proposed: "settled",
         sessionId: "ses_c1",
         stages: [challenger("done", "ses_c1"), main("waiting", null)],
+        judgement: null,
       }),
     ).toBe("uncertain");
     // Died while challenger 1 ran, and its session finished since.
@@ -2421,6 +2422,7 @@ describe("sweeping a chain round (goal-loop slice 4a, fix 1, L13)", () => {
         proposed: "settled",
         sessionId: "ses_c1",
         stages: [challenger("running", "ses_c1"), main("waiting", null)],
+        judgement: null,
       }),
     ).toBe("uncertain");
   });
@@ -2431,6 +2433,7 @@ describe("sweeping a chain round (goal-loop slice 4a, fix 1, L13)", () => {
         proposed: "settled",
         sessionId: "ses_m",
         stages: [challenger("done", "ses_c1"), main("running", "ses_m")],
+        judgement: null,
       }),
     ).toBe("settled");
     expect(
@@ -2438,6 +2441,7 @@ describe("sweeping a chain round (goal-loop slice 4a, fix 1, L13)", () => {
         proposed: "settled",
         sessionId: "ses_m",
         stages: [main("done", "ses_m")],
+        judgement: null,
       }),
     ).toBe("settled");
   });
@@ -2448,11 +2452,62 @@ describe("sweeping a chain round (goal-loop slice 4a, fix 1, L13)", () => {
         proposed: "interrupted",
         sessionId: "ses_c1",
         stages: [challenger("running", "ses_c1"), main("waiting", null)],
+        judgement: null,
       }),
     ).toBe("interrupted");
     expect(
-      sweptRoundStatus({ proposed: "settled", sessionId: "ses", stages: [] }),
+      sweptRoundStatus({
+        proposed: "settled",
+        sessionId: "ses",
+        stages: [],
+        judgement: null,
+      }),
     ).toBe("settled");
+  });
+
+  const fallback = (
+    status: "waiting" | "running" | "done" | "skipped",
+    harnessSessionId: string | null = null,
+  ) => ({ kind: "fallback" as const, status, harnessSessionId });
+
+  test("a round whose fallback had still to say is uncertain, whichever session answers", () => {
+    // Died between the two, and died while the fallback ran.
+    for (const [sessionId, stage] of [
+      ["ses_m", fallback("waiting")],
+      ["ses_f", fallback("running", "ses_f")],
+    ] as const)
+      expect(
+        sweptRoundStatus({
+          proposed: "settled",
+          sessionId,
+          stages: [main("done", "ses_m"), stage],
+          judgement: null,
+        }),
+      ).toBe("uncertain");
+  });
+
+  test("the fallback's stage holds the job once it took over; the main agent's after nothing declined, or when the fallback was skipped", () => {
+    const swept = (
+      judgement: "took_over" | "nothing_declined" | null,
+      stage: ReturnType<typeof fallback>,
+      sessionId: string,
+    ) =>
+      sweptRoundStatus({
+        proposed: "settled",
+        sessionId,
+        stages: [main("done", "ses_m"), stage],
+        judgement,
+      });
+    expect(swept("took_over", fallback("running", "ses_f"), "ses_f")).toBe(
+      "settled",
+    );
+    expect(swept("took_over", fallback("running", "ses_f"), "ses_m")).toBe(
+      "uncertain",
+    );
+    expect(
+      swept("nothing_declined", fallback("running", "ses_f"), "ses_f"),
+    ).toBe("settled");
+    expect(swept(null, fallback("skipped"), "ses_m")).toBe("settled");
   });
 });
 

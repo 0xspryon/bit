@@ -49,7 +49,13 @@ export type RoundCallerContext = Extract<CallerContext, { _tag: "round" }>;
  * `node`: a node a surface read returned for. `line`: an observation's one line a surface
  * read returned.
  */
-export type RoundReadKind = "observation" | "attempt" | "node" | "line";
+export type RoundReadKind =
+  | "observation"
+  | "attempt"
+  | "node"
+  | "line"
+  /** The main agent's transcript, read to its end by the round's fallback. */
+  | "main_transcript";
 
 /** How many round sessions are remembered before the oldest is forgotten. */
 export const MAX_SESSIONS = 256;

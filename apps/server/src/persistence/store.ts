@@ -365,6 +365,56 @@ const heldEndOf = (
   },
 });
 
+/** One thing a round's main agent recorded, for its fallback (round fallback1). */
+export type MainAgentRecord =
+  | {
+      readonly _tag: "intent";
+      readonly intentId: string;
+      readonly kind: IntentKind;
+      readonly status: string;
+      readonly question: string;
+    }
+  | {
+      readonly _tag: "draft_closed";
+      readonly draftId: string;
+      readonly question: string;
+    }
+  | {
+      readonly _tag: "withdrawn";
+      readonly intentId: string;
+      readonly question: string;
+    }
+  | { readonly _tag: "order"; readonly intentIds: readonly string[] }
+  | {
+      readonly _tag: "note";
+      readonly number: number;
+      readonly outcome: string;
+      readonly reason: string;
+    }
+  | {
+      readonly _tag: "question";
+      readonly number: number;
+      readonly question: string;
+    }
+  | {
+      readonly _tag: "finding";
+      readonly findingId: string;
+      readonly revision: number;
+    };
+
+/** The fields {@link MainAgentRecord} takes from an event's payload. */
+const MainRecordPayload = Schema.fromJsonString(
+  Schema.Struct({
+    draftId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    question: Schema.optionalKey(Schema.String),
+    intentIds: Schema.optionalKey(Schema.Array(Schema.String)),
+    number: Schema.optionalKey(Schema.Int),
+    outcome: Schema.optionalKey(Schema.String),
+    reason: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    revision: Schema.optionalKey(Schema.Int),
+  }),
+);
+
 /** Why a fallback main agent that has not taken over writes nothing (round fallback1). */
 export const fallbackMayNotWrite = (
   judgement: FallbackJudgement | null,
@@ -14228,8 +14278,9 @@ const makeStore = Effect.fnUntraced(function* () {
    * call, while the round still runs; the startup sweep makes none, so a server that died
    * under a fallback closes no goal.
    *
-   * Changes nothing in a round whose fallback said, whose main agent was stopped, or whose
-   * end already took effect. A close that no longer holds is left held, and the goal goes on.
+   * Changes nothing in a round whose fallback said, or whose main agent was stopped. An end
+   * that already took effect, because the fallback was skipped as the round opened, is only
+   * marked. A close that no longer holds is left held, and the goal goes on.
    */
   const standUnchecked = Effect.fn("ObservationStore.standUnchecked")(
     function* (roundId: string) {
@@ -14243,7 +14294,6 @@ const makeStore = Effect.fnUntraced(function* () {
               round === undefined ||
               round.status !== "running" ||
               round.fallback_judgement !== null ||
-              round.disposition !== null ||
               (main?.safetyStops.length ?? 0) > 0
             )
               return { notChecked: false, goalEnded: false };
@@ -14251,7 +14301,7 @@ const makeStore = Effect.fnUntraced(function* () {
               WHERE id = ${roundId}`.pipe(
               Effect.mapError(asDatabaseError("transaction")),
             );
-            if (round.held_end === null)
+            if (round.held_end === null || round.disposition !== null)
               return { notChecked: true, goalEnded: false };
             const concluded = yield* Effect.result(
               concludeRound(
@@ -14286,6 +14336,85 @@ const makeStore = Effect.fnUntraced(function* () {
               : error,
           ),
         );
+    },
+  );
+
+  const selectMainRecords = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: Schema.Struct({
+      kind: Schema.String,
+      subject_id: Schema.String,
+      payload: MainRecordPayload,
+    }),
+    execute: (callerScope) =>
+      sql`SELECT kind, subject_id, payload FROM events
+          WHERE caller_scope = ${callerScope}
+            AND kind IN ('intent.added', 'intent.closed_by_planner', 'plan.order.set',
+                         'plan.note.resolved', 'plan.question.asked', 'finding.updated')
+          ORDER BY sequence`,
+  });
+
+  /**
+   * What a round's main agent recorded, oldest first, for its fallback's task (round
+   * fallback1): from the events filed under its scope, which every write of its leaves. An
+   * intent is given as it stands now.
+   */
+  const mainAgentRecords = Effect.fn("ObservationStore.mainAgentRecords")(
+    function* (round: { readonly targetId: string; readonly roundId: string }) {
+      const rows = yield* selectMainRecords(
+        callerScopeOf({ _tag: "round", ...round }),
+      ).pipe(Effect.mapError(lift("events", round.roundId)));
+      const records: MainAgentRecord[] = [];
+      for (const { kind, subject_id: id, payload } of rows) {
+        const question = payload.question ?? "";
+        switch (kind) {
+          case "intent.added": {
+            const standing = yield* intent(id);
+            if (standing !== undefined)
+              records.push({
+                _tag: "intent",
+                intentId: id,
+                kind: standing.kind,
+                status: standing.status,
+                question: standing.question,
+              });
+            break;
+          }
+          case "intent.closed_by_planner":
+            records.push(
+              typeof payload.draftId === "string"
+                ? { _tag: "draft_closed", draftId: payload.draftId, question }
+                : { _tag: "withdrawn", intentId: id, question },
+            );
+            break;
+          case "plan.order.set":
+            records.push({ _tag: "order", intentIds: payload.intentIds ?? [] });
+            break;
+          case "plan.note.resolved":
+            records.push({
+              _tag: "note",
+              number: payload.number ?? 0,
+              outcome: payload.outcome ?? "",
+              reason: payload.reason ?? "",
+            });
+            break;
+          case "plan.question.asked":
+            records.push({
+              _tag: "question",
+              number: payload.number ?? 0,
+              question,
+            });
+            break;
+          case "finding.updated":
+            records.push({
+              _tag: "finding",
+              findingId: id,
+              revision: payload.revision ?? 0,
+            });
+            break;
+        }
+      }
+      return records;
     },
   );
 
@@ -17669,6 +17798,7 @@ const makeStore = Effect.fnUntraced(function* () {
     recordRoundDisposition,
     judgeMainAgent,
     standUnchecked,
+    mainAgentRecords,
     recordRoundSteer,
     steerReceipt,
     queueRoundSteer,
@@ -18675,6 +18805,14 @@ export class ObservationStore extends Context.Service<
       ) => Effect.Effect<
         { readonly notChecked: boolean; readonly goalEnded: boolean },
         MutationError | DatabaseError | StoredRowError
+      >;
+      /** What a round's main agent recorded, oldest first, for its fallback's task. */
+      readonly mainAgentRecords: (round: {
+        readonly targetId: string;
+        readonly roundId: string;
+      }) => Effect.Effect<
+        readonly MainAgentRecord[],
+        DatabaseError | StoredRowError
       >;
       /** Adds one answer a safety filter stopped to a stage, as bit sees it. */
       readonly recordSafetyStop: ChainOperations["recordSafetyStop"];

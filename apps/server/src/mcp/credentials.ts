@@ -250,6 +250,7 @@ export const callerOf = (grant: Grant): CallerContext => {
         goalId: grant.goalId,
         roundId: grant.roundId,
         roundFence: grant.roundFence,
+        ...(grant.fallback === true ? { fallback: true as const } : {}),
       };
     case "challenger":
       return {

@@ -1102,7 +1102,13 @@ export const RecordDispositionOutcome = Schema.Struct({
   goal_ended: Schema.Boolean,
   /** How many intents this round added before concluding. */
   intents_added: Schema.Int,
+  /** Said when the end waits for the round's fallback main agent. */
+  note: Schema.optionalKey(Schema.String),
 });
+
+/** What a main agent is told when its end waits for the fallback's judgement. */
+export const HELD_END_NOTE =
+  "Recorded. Another agent looks at this round once you are done, and the end takes effect after that. Nothing more is asked of you: end your turn.";
 
 export const RecordRoundDisposition = Tool.make("record_round_disposition", {
   description: RECORD_DISPOSITION_DESCRIPTION,
@@ -2234,7 +2240,8 @@ export const stopReasonProblem = (reason: string): string | undefined => {
   return undefined;
 };
 
-export const PlannerToolkit = roleToolkit("main", {
+/** The main agent's tools, by name: its toolkit, and the fallback main agent's beside it. */
+export const PLANNER_TOOLS = {
   read_task: ReadTask,
   create_exploration_intent: CreateExplorationIntent,
   create_finding_intent: CreateFindingIntent,
@@ -2271,7 +2278,9 @@ export const PlannerToolkit = roleToolkit("main", {
   // No steer_attempt and no stop_attempt (surface tree ST3b-1): they are the butler's
   // alone (`butlerTools.ts`), which runs before the chain.
   read_attempt: PlannerReadAttempt,
-});
+};
+
+export const PlannerToolkit = roleToolkit("main", PLANNER_TOOLS);
 
 /* ── Handlers ────────────────────────────────────────────────────────────────── */
 
@@ -3092,694 +3101,683 @@ const refuseUnreadCitations = (
     );
   });
 
-export const PlannerToolkitLayer = PlannerToolkit.toLayer(
-  Effect.gen(function* () {
-    const stores = yield* TargetStores;
-    const harnesses = yield* PlannerHarnesses;
-    // When this process runs workers (goal-loop slice 5a): the resolver read_attempt reads
-    // a transcript with. Steering and stopping a worker are the butler's (ST3b-1).
-    const resolver = yield* Effect.serviceOption(HarnessResolver);
-    // Every live session's task and write gate (goal port slice F), when this process has it.
-    const tasks = Option.getOrUndefined(
-      yield* Effect.serviceOption(SessionTasks),
-    );
-    const read_task = yield* readTaskHandler;
-    // The goal loop's signals (slice 6c): an intent promoted open is a dispatch check.
-    const signals = yield* Effect.serviceOption(LoopSignals);
-    // What each round's main agent has read this round (thin briefing fix 1, M2): one set
-    // for this endpoint, in memory. A restart empties it, so the planner reads again.
-    const reads = makeRoundReads();
-    const graph = graphReads(stores);
-    // The surface reads (surface tree ST2). A read by the round's main agent marks the
-    // nodes it returned for, which is what lets an intent name them this round.
-    const surface = surfaceReads(stores, {
-      onNodesRead: (caller, nodeIds, observationIds) => {
-        if (caller._tag !== "round") return;
-        for (const nodeId of nodeIds) reads.mark(caller, "node", nodeId);
-        for (const id of observationIds) reads.mark(caller, "line", id);
-      },
-    });
-    const attempts = attemptReads(stores, Option.getOrUndefined(resolver));
+/** The main agent's tools that write: held back until it read its task. */
+export const PLANNER_WRITES = [
+  "create_exploration_intent",
+  "create_finding_intent",
+  "create_fact_check_intent",
+  "propose_intent",
+  "close_draft",
+  "set_intent_order",
+  "withdraw_intent",
+  "record_round_disposition",
+  "resolve_planner_note",
+  "ask_operator",
+  "update_finding",
+] as const satisfies readonly (keyof typeof PLANNER_TOOLS)[];
 
-    /**
-     * Creates one intent of any kind a round may create (findings loop F5): the one path
-     * all three creation tools take, so the budget, the approval rule, the worker choice
-     * and the skills are held the same way whatever the kind. What a kind adds — a finding
-     * intent's markers and links, a fact check's statement — travels in the input and is
-     * checked by the store inside the write.
-     */
-    const createIntent = (
-      caller: RoundCaller,
-      input: {
-        readonly kind: IntentKind;
-        readonly operationId: string;
-        readonly question: string;
-        /** The surface nodes it names, by path (surface tree ST2). */
-        readonly nodes: readonly string[];
-        readonly anchorObservationIds?: readonly string[];
-        readonly addressesDimension?: string | null;
-        readonly suggestedInstanceId?: string | undefined;
-        readonly suggestedModel?: string | undefined;
-        readonly suggestedModelOptions?:
-          readonly ModelOptionSelection[] | undefined;
-        readonly markers?: readonly {
-          readonly kind: "present" | "absent" | "negative_control";
-          readonly text: string;
-        }[];
-        readonly linkedIntentIds?: readonly string[];
-        readonly statement?: string;
-        readonly factId?: string;
-        readonly draftId?: string | null;
-        readonly note?: string | null;
-        readonly needsApproval: boolean;
-        readonly approvalReason: string | null;
-        readonly workerStages?: readonly number[];
-        readonly workerDefinition: string | undefined;
-        readonly workerSkills: unknown;
-      },
-    ) =>
-      Effect.gen(function* () {
-        /*
-         * Its nodes resolve, and each was read this round (surface tree ST2): before
-         * anything else, so an unread node refuses the whole call and nothing is written.
-         *
-         * Unless this operation already made its intent (ST2 review 1, N2). The reads are
-         * in memory and a path can stop being a node, so an exact retry after a server
-         * restart, or after a merge took the named path, was refused `unread` or
-         * `unknown_node` for a write that had succeeded. The intent's id is derived from
-         * the operation, so its being there says the operation was carried out; the store
-         * then answers the retry itself — the original result, or `conflict` when the
-         * input differs — and writes nothing either way.
-         */
-        const carriedOut = yield* onCallersStore(
+/** What a main agent's write is answered while its task is unread. */
+export const taskUnread = (detail: string) =>
+  new PlannerToolRefused({
+    reason: "task_unread",
+    detail,
+    duplicate_of: null,
+  });
+
+/**
+ * The main agent's handlers, built once per endpoint that serves them: the main agent's, and
+ * its fallback's (`fallbackTools.ts`), which adds two tools and one gate. `reads` is that
+ * endpoint's own, so what one of the two read is never the other's reading.
+ */
+export const makePlannerHandlers = Effect.gen(function* () {
+  const stores = yield* TargetStores;
+  const harnesses = yield* PlannerHarnesses;
+  // When this process runs workers (goal-loop slice 5a): the resolver read_attempt reads
+  // a transcript with. Steering and stopping a worker are the butler's (ST3b-1).
+  const resolver = yield* Effect.serviceOption(HarnessResolver);
+  // Every live session's task and write gate (goal port slice F), when this process has it.
+  const tasks = Option.getOrUndefined(
+    yield* Effect.serviceOption(SessionTasks),
+  );
+  const read_task = yield* readTaskHandler;
+  // The goal loop's signals (slice 6c): an intent promoted open is a dispatch check.
+  const signals = yield* Effect.serviceOption(LoopSignals);
+  // What each round's main agent has read this round (thin briefing fix 1, M2): one set
+  // for this endpoint, in memory. A restart empties it, so the planner reads again.
+  const reads = makeRoundReads();
+  const graph = graphReads(stores);
+  // The surface reads (surface tree ST2). A read by the round's main agent marks the
+  // nodes it returned for, which is what lets an intent name them this round.
+  const surface = surfaceReads(stores, {
+    onNodesRead: (caller, nodeIds, observationIds) => {
+      if (caller._tag !== "round") return;
+      for (const nodeId of nodeIds) reads.mark(caller, "node", nodeId);
+      for (const id of observationIds) reads.mark(caller, "line", id);
+    },
+  });
+  const attempts = attemptReads(stores, Option.getOrUndefined(resolver));
+
+  /**
+   * Creates one intent of any kind a round may create (findings loop F5): the one path
+   * all three creation tools take, so the budget, the approval rule, the worker choice
+   * and the skills are held the same way whatever the kind. What a kind adds — a finding
+   * intent's markers and links, a fact check's statement — travels in the input and is
+   * checked by the store inside the write.
+   */
+  const createIntent = (
+    caller: RoundCaller,
+    input: {
+      readonly kind: IntentKind;
+      readonly operationId: string;
+      readonly question: string;
+      /** The surface nodes it names, by path (surface tree ST2). */
+      readonly nodes: readonly string[];
+      readonly anchorObservationIds?: readonly string[];
+      readonly addressesDimension?: string | null;
+      readonly suggestedInstanceId?: string | undefined;
+      readonly suggestedModel?: string | undefined;
+      readonly suggestedModelOptions?:
+        readonly ModelOptionSelection[] | undefined;
+      readonly markers?: readonly {
+        readonly kind: "present" | "absent" | "negative_control";
+        readonly text: string;
+      }[];
+      readonly linkedIntentIds?: readonly string[];
+      readonly statement?: string;
+      readonly factId?: string;
+      readonly draftId?: string | null;
+      readonly note?: string | null;
+      readonly needsApproval: boolean;
+      readonly approvalReason: string | null;
+      readonly workerStages?: readonly number[];
+      readonly workerDefinition: string | undefined;
+      readonly workerSkills: unknown;
+    },
+  ) =>
+    Effect.gen(function* () {
+      /*
+       * Its nodes resolve, and each was read this round (surface tree ST2): before
+       * anything else, so an unread node refuses the whole call and nothing is written.
+       *
+       * Unless this operation already made its intent (ST2 review 1, N2). The reads are
+       * in memory and a path can stop being a node, so an exact retry after a server
+       * restart, or after a merge took the named path, was refused `unread` or
+       * `unknown_node` for a write that had succeeded. The intent's id is derived from
+       * the operation, so its being there says the operation was carried out; the store
+       * then answers the retry itself — the original result, or `conflict` when the
+       * input differs — and writes nothing either way.
+       */
+      const carriedOut = yield* onCallersStore(
+        stores,
+        caller.targetId,
+        (store) =>
+          store.intent(derivedIntentId(caller.callerScope, input.operationId)),
+      );
+      if (carriedOut === undefined)
+        yield* refuseUnreadNodes(stores, reads, caller, input.nodes);
+      // A worker the main agent names must be one of the target's loaded workers
+      // (goal port slice F), refused by name otherwise.
+      if (input.workerDefinition !== undefined) {
+        const definitions = yield* onCallersStore(
+          stores,
+          caller.targetId,
+          (store) => agentDefinitionsFor(store, caller.targetId),
+        );
+        const problem = workerChoiceProblem(
+          definitions,
+          input.workerDefinition,
+        );
+        if (problem !== undefined)
+          return yield* refused(
+            "worker_definition",
+            `${problem} list_harnesses lists the worker definitions you may name; nothing was created.`,
+          );
+      }
+      // A level the suggested model does not offer is refused with the ones it does (fun
+      // fix 1, L5), rather than stored and dropped to the default at dispatch.
+      const suggestedOptions = input.suggestedModelOptions ?? [];
+      if (suggestedOptions.length > 0) {
+        const on = harnesses.optionsOf?.(
+          input.suggestedInstanceId,
+          input.suggestedModel,
+        );
+        const problem =
+          on === undefined
+            ? undefined
+            : suggestedOptionsProblem(on, suggestedOptions);
+        if (problem !== undefined)
+          return yield* refused("invalid", `${problem} Nothing was created.`);
+      }
+      // Not a list of names (F3 review 1, L3): refused with the names it may be.
+      const workerSkills = chosenSkills(input.workerSkills);
+      if (workerSkills === "malformed") {
+        const offered = yield* onCallersStore(
+          stores,
+          caller.targetId,
+          (store) => store.skillSet(caller.targetId),
+        ).pipe(
+          Effect.map((set) => [
+            ...BIT_WORKER_SKILLS.map((skill) => skill.name),
+            ...set.skills
+              .filter(
+                (skill) => skill.role === "worker" && skill.problem === null,
+              )
+              .map((skill) => skill.name ?? skill.folder),
+          ]),
+        );
+        return yield* refused(
+          "worker_skills",
+          `worker_skills is a list of worker skill names, e.g. ["a-skill"]; ${JSON.stringify(input.workerSkills)} is not one. ${offered.length === 0 ? "This target offers none: leave worker_skills out." : `worker_skills may name: ${offered.join(", ")}.`} Nothing was created`,
+        );
+      }
+      const added = yield* onCallersStore(stores, caller.targetId, (store) =>
+        store
+          .addRoundIntent(
+            caller,
+            {
+              operationId: input.operationId,
+              goalId: caller.goalId,
+              // Derived, never minted. See `derivedIntentId` for why a fresh id would
+              // make every retry a conflict.
+              intentId: derivedIntentId(caller.callerScope, input.operationId),
+              question: input.question,
+              anchorObservationIds: input.anchorObservationIds ?? [],
+              addressesDimension: input.addressesDimension ?? null,
+              nodes: input.nodes,
+              // Forwarded only when present, so an absent suggestion stays absent in the
+              // store rather than becoming an empty opinion.
+              ...(input.suggestedInstanceId === undefined
+                ? {}
+                : { suggestedInstanceId: input.suggestedInstanceId }),
+              ...(input.suggestedModel === undefined
+                ? {}
+                : { suggestedModel: input.suggestedModel }),
+              ...(input.suggestedModelOptions === undefined
+                ? {}
+                : { suggestedModelOptions: input.suggestedModelOptions }),
+              // The kind and what it carries, only for a kind other than the default:
+              // an exploration intent's receipt hashes as it did before kinds.
+              ...(input.kind === "exploration" ? {} : { kind: input.kind }),
+              ...(input.markers === undefined
+                ? {}
+                : { markers: input.markers }),
+              ...(input.linkedIntentIds === undefined
+                ? {}
+                : { linkedIntentIds: input.linkedIntentIds }),
+              ...(input.statement === undefined
+                ? {}
+                : { statement: input.statement }),
+              ...(input.factId === undefined ? {} : { factId: input.factId }),
+            },
+            {
+              draftId: input.draftId ?? null,
+              note: input.note ?? null,
+              needsApproval: input.needsApproval,
+              approvalReason: input.approvalReason,
+              workerStages: input.workerStages ?? [],
+              workerDefinition: input.workerDefinition,
+              workerSkills,
+            },
+          )
+          .pipe(
+            Effect.flatMap((added) =>
+              Effect.map(store.intent(added.intentId), (stored) => ({
+                ...added,
+                status: stored?.status ?? "open",
+                kind: stored?.kind ?? input.kind,
+              })),
+            ),
+          ),
+      );
+      // Promoted open (slice 6c): the goal loop may start its first worker.
+      if (added.status === "open" && !added.replayed)
+        yield* announce(signals, {
+          _tag: "intentOpened",
+          targetId: caller.targetId,
+          goalId: added.goalId,
+          intentId: added.intentId,
+        });
+      return {
+        intent_id: added.intentId,
+        goal_id: added.goalId,
+        anchored_to: added.anchoredTo,
+        addresses_dimension_id: added.addressesDimensionId,
+        top_level: added.topLevel,
+        replayed: added.replayed,
+        budget: added.budget,
+        intents_added: added.intentsAdded,
+        intents_remaining: Math.max(0, added.budget - added.intentsAdded),
+        status: added.status,
+        kind: added.kind,
+        nodes: added.nodes ?? [],
+      };
+    });
+
+  const handlers = PlannerToolkit.of(
+    // Held to the role list at run time too: a handler not listed, or a listed tool
+    // with no handler, stops the endpoint from being built (`mcp/roleToolkit.ts`).
+    roleHandlers("main", {
+      read_task,
+      create_exploration_intent: Effect.fn("create_exploration_intent")(
+        function* (input) {
+          const caller = yield* roundCaller();
+          // Read before build (thin briefing fix 1, M2): before anything else, so an
+          // unread anchor refuses the whole call and nothing is written.
+          yield* refuseUnreadAnchors(
+            stores,
+            reads,
+            caller,
+            input.anchor_observation_ids,
+          );
+          return yield* createIntent(caller, {
+            kind: "exploration",
+            operationId: input.operation_id,
+            question: input.question,
+            nodes: input.nodes,
+            anchorObservationIds: input.anchor_observation_ids,
+            addressesDimension: input.addresses_dimension ?? null,
+            suggestedInstanceId: input.suggested_instance_id,
+            suggestedModel: input.suggested_model,
+            suggestedModelOptions: input.suggested_model_options,
+            draftId: input.from_draft_id ?? null,
+            note: input.note ?? null,
+            needsApproval: input.needs_approval ?? false,
+            approvalReason: input.approval_reason ?? null,
+            workerStages: input.worker_stages ?? [],
+            workerDefinition: input.worker_definition,
+            workerSkills: input.worker_skills,
+          });
+        },
+      ),
+
+      /*
+       * A side-quest for the operator (findings loop F8b): always proposed, never
+       * claimed until approved. Read-before-build is taken here and handed to the store,
+       * which raises it only for a proposal that would be new: a retry, and a question
+       * the goal already has, are answered first — telling the planner it exists is more
+       * use than telling it to read a node for a proposal that would write nothing.
+       */
+      propose_intent: Effect.fn("propose_intent")(function* (input) {
+        const caller = yield* roundCaller();
+        const anchors = input.anchor_observation_ids ?? [];
+        const unread = yield* Effect.exit(
+          refuseUnreadAnchors(stores, reads, caller, anchors).pipe(
+            Effect.andThen(
+              refuseUnreadNodes(stores, reads, caller, input.nodes),
+            ),
+          ),
+        );
+        const proposed = yield* onCallersStore(
           stores,
           caller.targetId,
           (store) =>
-            store.intent(
-              derivedIntentId(caller.callerScope, input.operationId),
-            ),
-        );
-        if (carriedOut === undefined)
-          yield* refuseUnreadNodes(stores, reads, caller, input.nodes);
-        // A worker the main agent names must be one of the target's loaded workers
-        // (goal port slice F), refused by name otherwise.
-        if (input.workerDefinition !== undefined) {
-          const definitions = yield* onCallersStore(
-            stores,
-            caller.targetId,
-            (store) => agentDefinitionsFor(store, caller.targetId),
-          );
-          const problem = workerChoiceProblem(
-            definitions,
-            input.workerDefinition,
-          );
-          if (problem !== undefined)
-            return yield* refused(
-              "worker_definition",
-              `${problem} list_harnesses lists the worker definitions you may name; nothing was created.`,
-            );
-        }
-        // A level the suggested model does not offer is refused with the ones it does (fun
-        // fix 1, L5), rather than stored and dropped to the default at dispatch.
-        const suggestedOptions = input.suggestedModelOptions ?? [];
-        if (suggestedOptions.length > 0) {
-          const on = harnesses.optionsOf?.(
-            input.suggestedInstanceId,
-            input.suggestedModel,
-          );
-          const problem =
-            on === undefined
-              ? undefined
-              : suggestedOptionsProblem(on, suggestedOptions);
-          if (problem !== undefined)
-            return yield* refused("invalid", `${problem} Nothing was created.`);
-        }
-        // Not a list of names (F3 review 1, L3): refused with the names it may be.
-        const workerSkills = chosenSkills(input.workerSkills);
-        if (workerSkills === "malformed") {
-          const offered = yield* onCallersStore(
-            stores,
-            caller.targetId,
-            (store) => store.skillSet(caller.targetId),
-          ).pipe(
-            Effect.map((set) => [
-              ...BIT_WORKER_SKILLS.map((skill) => skill.name),
-              ...set.skills
-                .filter(
-                  (skill) => skill.role === "worker" && skill.problem === null,
-                )
-                .map((skill) => skill.name ?? skill.folder),
-            ]),
-          );
-          return yield* refused(
-            "worker_skills",
-            `worker_skills is a list of worker skill names, e.g. ["a-skill"]; ${JSON.stringify(input.workerSkills)} is not one. ${offered.length === 0 ? "This target offers none: leave worker_skills out." : `worker_skills may name: ${offered.join(", ")}.`} Nothing was created`,
-          );
-        }
-        const added = yield* onCallersStore(stores, caller.targetId, (store) =>
-          store
-            .addRoundIntent(
+            store.proposeRoundIntent(
               caller,
               {
-                operationId: input.operationId,
+                operationId: input.operation_id,
                 goalId: caller.goalId,
-                // Derived, never minted. See `derivedIntentId` for why a fresh id would
-                // make every retry a conflict.
+                // Derived, never minted: see `derivedIntentId`.
                 intentId: derivedIntentId(
                   caller.callerScope,
-                  input.operationId,
+                  input.operation_id,
                 ),
                 question: input.question,
-                anchorObservationIds: input.anchorObservationIds ?? [],
-                addressesDimension: input.addressesDimension ?? null,
+                anchorObservationIds: anchors,
+                addressesDimension: null,
                 nodes: input.nodes,
-                // Forwarded only when present, so an absent suggestion stays absent in the
-                // store rather than becoming an empty opinion.
-                ...(input.suggestedInstanceId === undefined
-                  ? {}
-                  : { suggestedInstanceId: input.suggestedInstanceId }),
-                ...(input.suggestedModel === undefined
-                  ? {}
-                  : { suggestedModel: input.suggestedModel }),
-                ...(input.suggestedModelOptions === undefined
-                  ? {}
-                  : { suggestedModelOptions: input.suggestedModelOptions }),
-                // The kind and what it carries, only for a kind other than the default:
-                // an exploration intent's receipt hashes as it did before kinds.
-                ...(input.kind === "exploration" ? {} : { kind: input.kind }),
-                ...(input.markers === undefined
-                  ? {}
-                  : { markers: input.markers }),
-                ...(input.linkedIntentIds === undefined
-                  ? {}
-                  : { linkedIntentIds: input.linkedIntentIds }),
-                ...(input.statement === undefined
-                  ? {}
-                  : { statement: input.statement }),
-                ...(input.factId === undefined ? {} : { factId: input.factId }),
               },
-              {
-                draftId: input.draftId ?? null,
-                note: input.note ?? null,
-                needsApproval: input.needsApproval,
-                approvalReason: input.approvalReason,
-                workerStages: input.workerStages ?? [],
-                workerDefinition: input.workerDefinition,
-                workerSkills,
-              },
-            )
-            .pipe(
-              Effect.flatMap((added) =>
-                Effect.map(store.intent(added.intentId), (stored) => ({
-                  ...added,
-                  status: stored?.status ?? "open",
-                  kind: stored?.kind ?? input.kind,
-                })),
-              ),
+              input.why,
+              unread,
+              input.from_draft_id ?? null,
             ),
         );
-        // Promoted open (slice 6c): the goal loop may start its first worker.
-        if (added.status === "open" && !added.replayed)
-          yield* announce(signals, {
-            _tag: "intentOpened",
-            targetId: caller.targetId,
-            goalId: added.goalId,
-            intentId: added.intentId,
-          });
         return {
-          intent_id: added.intentId,
-          goal_id: added.goalId,
-          anchored_to: added.anchoredTo,
-          addresses_dimension_id: added.addressesDimensionId,
-          top_level: added.topLevel,
-          replayed: added.replayed,
-          budget: added.budget,
-          intents_added: added.intentsAdded,
-          intents_remaining: Math.max(0, added.budget - added.intentsAdded),
-          status: added.status,
-          kind: added.kind,
-          nodes: added.nodes ?? [],
+          intent_id: proposed.intentId,
+          status: proposed.status,
+          existing: proposed.existing,
+          question: proposed.question,
+          rejection_reason: proposed.rejectionReason,
+          nodes: proposed.nodes,
+          replayed: proposed.replayed,
+          budget: proposed.budget,
+          intents_added: proposed.intentsAdded,
+          intents_remaining: Math.max(
+            0,
+            proposed.budget - proposed.intentsAdded,
+          ),
         };
-      });
+      }),
 
-    return PlannerToolkit.of(
-      // The writes wait for the round's main agent to read its task (goal port slice F).
-      gateHandlers(
-        tasks,
-        // Held to the role list at run time too: a handler not listed, or a listed tool
-        // with no handler, stops the endpoint from being built (`mcp/roleToolkit.ts`).
-        roleHandlers("main", {
-          read_task,
-          create_exploration_intent: Effect.fn("create_exploration_intent")(
-            function* (input) {
-              const caller = yield* roundCaller();
-              // Read before build (thin briefing fix 1, M2): before anything else, so an
-              // unread anchor refuses the whole call and nothing is written.
-              yield* refuseUnreadAnchors(
-                stores,
-                reads,
-                caller,
-                input.anchor_observation_ids,
-              );
-              return yield* createIntent(caller, {
-                kind: "exploration",
-                operationId: input.operation_id,
-                question: input.question,
-                nodes: input.nodes,
-                anchorObservationIds: input.anchor_observation_ids,
-                addressesDimension: input.addresses_dimension ?? null,
-                suggestedInstanceId: input.suggested_instance_id,
-                suggestedModel: input.suggested_model,
-                suggestedModelOptions: input.suggested_model_options,
-                draftId: input.from_draft_id ?? null,
-                note: input.note ?? null,
-                needsApproval: input.needs_approval ?? false,
-                approvalReason: input.approval_reason ?? null,
-                workerStages: input.worker_stages ?? [],
-                workerDefinition: input.worker_definition,
-                workerSkills: input.worker_skills,
-              });
-            },
-          ),
-
-          /*
-           * A side-quest for the operator (findings loop F8b): always proposed, never
-           * claimed until approved. Read-before-build is taken here and handed to the store,
-           * which raises it only for a proposal that would be new: a retry, and a question
-           * the goal already has, are answered first — telling the planner it exists is more
-           * use than telling it to read a node for a proposal that would write nothing.
-           */
-          propose_intent: Effect.fn("propose_intent")(function* (input) {
-            const caller = yield* roundCaller();
-            const anchors = input.anchor_observation_ids ?? [];
-            const unread = yield* Effect.exit(
-              refuseUnreadAnchors(stores, reads, caller, anchors).pipe(
-                Effect.andThen(
-                  refuseUnreadNodes(stores, reads, caller, input.nodes),
-                ),
-              ),
-            );
-            const proposed = yield* onCallersStore(
-              stores,
-              caller.targetId,
-              (store) =>
-                store.proposeRoundIntent(
-                  caller,
-                  {
-                    operationId: input.operation_id,
-                    goalId: caller.goalId,
-                    // Derived, never minted: see `derivedIntentId`.
-                    intentId: derivedIntentId(
-                      caller.callerScope,
-                      input.operation_id,
-                    ),
-                    question: input.question,
-                    anchorObservationIds: anchors,
-                    addressesDimension: null,
-                    nodes: input.nodes,
-                  },
-                  input.why,
-                  unread,
-                  input.from_draft_id ?? null,
-                ),
-            );
-            return {
-              intent_id: proposed.intentId,
-              status: proposed.status,
-              existing: proposed.existing,
-              question: proposed.question,
-              rejection_reason: proposed.rejectionReason,
-              nodes: proposed.nodes,
-              replayed: proposed.replayed,
-              budget: proposed.budget,
-              intents_added: proposed.intentsAdded,
-              intents_remaining: Math.max(
-                0,
-                proposed.budget - proposed.intentsAdded,
-              ),
-            };
-          }),
-
-          // A claim to confirm against markers declared now (findings loop F5). Its
-          // rules — a marker of each kind, links to this goal's exploration intents
-          // with an observation each — are the store's, inside the write.
-          create_finding_intent: Effect.fn("create_finding_intent")(
-            function* (input) {
-              const caller = yield* roundCaller();
-              return yield* createIntent(caller, {
-                kind: "finding",
-                operationId: input.operation_id,
-                question: input.question,
-                nodes: input.nodes,
-                markers: [
-                  ...input.present_markers.map((text) => ({
-                    kind: "present" as const,
-                    text,
-                  })),
-                  ...input.absent_markers.map((text) => ({
-                    kind: "absent" as const,
-                    text,
-                  })),
-                  ...input.negative_controls.map((text) => ({
-                    kind: "negative_control" as const,
-                    text,
-                  })),
-                ],
-                linkedIntentIds: input.linked_intent_ids,
-                needsApproval: input.needs_approval ?? false,
-                approvalReason: input.approval_reason ?? null,
-                workerDefinition: input.worker_definition,
-                workerSkills: input.worker_skills,
-              });
-            },
-          ),
-
-          // One statement about the target, checked by a worker (findings loop F5).
-          create_fact_check_intent: Effect.fn("create_fact_check_intent")(
-            function* (input) {
-              const caller = yield* roundCaller();
-              return yield* createIntent(caller, {
-                kind: "fact_check",
-                operationId: input.operation_id,
-                question: input.question,
-                nodes: input.nodes,
-                statement: input.statement,
-                ...(input.fact_id === undefined
-                  ? {}
-                  : { factId: input.fact_id }),
-                needsApproval: input.needs_approval ?? false,
-                approvalReason: input.approval_reason ?? null,
-                workerDefinition: input.worker_definition,
-                workerSkills: input.worker_skills,
-              });
-            },
-          ),
-
-          close_draft: Effect.fn("close_draft")(function* (input) {
-            const caller = yield* roundCaller();
-            // A closure reason must be specific (thin briefing 4), checked here rather
-            // than in the parameter schema so the refusal is a tool answer the agent
-            // reads, not a protocol error.
-            if (!isSpecificReason(input.reason)) {
-              return yield* refused(
-                "invalid",
-                `${SPECIFIC_REASON_REFUSAL} A closure reason is read as closing this draft only: cite the attempts and the conditions they tested, and say what it does not cover.`,
-              );
-            }
-            // Later rounds read the reason cut at this length, and its end is what the
-            // closure does not cover: refuse rather than lose it (D review 2, L2).
-            if (Array.from(input.reason).length > CLOSURE_REASON_LINE_MAX) {
-              return yield* refused(
-                "invalid",
-                `The reason is ${String(Array.from(input.reason).length)} characters; later rounds read at most ${String(CLOSURE_REASON_LINE_MAX)}. Say it in a sentence or two, keeping what the closure does not cover. Nothing was closed.`,
-              );
-            }
-            // Read before citing (thin briefing fix 1, M2).
-            yield* refuseUnreadCitations(
-              stores,
-              reads,
-              caller,
-              input.attempt_ids,
-            );
-            const closed = yield* onCallersStore(
-              stores,
-              caller.targetId,
-              (store) =>
-                store.closeDraft(caller, {
-                  operationId: input.operation_id,
-                  intentId: derivedIntentId(
-                    caller.callerScope,
-                    `close:${input.operation_id}`,
-                  ),
-                  draftId: input.draft_id,
-                  attemptIds: input.attempt_ids,
-                  conditions: input.conditions,
-                  reason: input.reason,
-                }),
-            );
-            return {
-              intent_id: closed.intentId,
-              draft_id: input.draft_id,
-              replayed: closed.replayed,
-            };
-          }),
-
-          set_intent_order: Effect.fn("set_intent_order")(function* (input) {
-            const caller = yield* roundCaller();
-            const length = Array.from(input.reason).length;
-            if (input.reason.trim() === "" || length > ORDER_REASON_MAX) {
-              return yield* refused(
-                "invalid",
-                `The reason is ${length > ORDER_REASON_MAX ? `${String(length)} characters; the operator reads it above the list, and it holds at most ${String(ORDER_REASON_MAX)}` : "blank"}. Say in a sentence or two why the first one starts first. Nothing was saved and the last order stands.`,
-              );
-            }
-            const saved = yield* onCallersStore(
-              stores,
-              caller.targetId,
-              (store) =>
-                store.setIntentOrder(caller, {
-                  operationId: input.operation_id,
-                  intentIds: input.intent_ids,
-                  reason: input.reason.trim(),
-                }),
-            );
-            return {
-              goal_id: caller.goalId,
-              run_order: saved.runOrder.map((each, at) => ({
-                intent_id: each.intentId,
-                runs_next: at + 1,
-                listed: each.listed,
+      // A claim to confirm against markers declared now (findings loop F5). Its
+      // rules — a marker of each kind, links to this goal's exploration intents
+      // with an observation each — are the store's, inside the write.
+      create_finding_intent: Effect.fn("create_finding_intent")(
+        function* (input) {
+          const caller = yield* roundCaller();
+          return yield* createIntent(caller, {
+            kind: "finding",
+            operationId: input.operation_id,
+            question: input.question,
+            nodes: input.nodes,
+            markers: [
+              ...input.present_markers.map((text) => ({
+                kind: "present" as const,
+                text,
               })),
-              awaiting_approval: saved.awaitingApproval,
-              skipped: saved.skipped.map((each) => ({
-                intent_id: each.intentId,
-                why: each.why,
+              ...input.absent_markers.map((text) => ({
+                kind: "absent" as const,
+                text,
               })),
-              replayed: saved.replayed,
-            };
-          }),
-
-          withdraw_intent: Effect.fn("withdraw_intent")(function* (input) {
-            const caller = yield* roundCaller();
-            // The same two rules a draft's closure reason has: later rounds read both.
-            if (!isSpecificReason(input.reason)) {
-              return yield* refused(
-                "invalid",
-                `${SPECIFIC_REASON_REFUSAL} Say which result answered this intent or made it pointless. If neither happened, leave it open and put it last with set_intent_order. Nothing was withdrawn.`,
-              );
-            }
-            if (Array.from(input.reason).length > CLOSURE_REASON_LINE_MAX) {
-              return yield* refused(
-                "invalid",
-                `The reason is ${String(Array.from(input.reason).length)} characters; later rounds read at most ${String(CLOSURE_REASON_LINE_MAX)}. Say it in a sentence or two. Nothing was withdrawn.`,
-              );
-            }
-            const attemptIds = input.attempt_ids ?? [];
-            yield* refuseUnreadCitations(stores, reads, caller, attemptIds);
-            const withdrawn = yield* onCallersStore(
-              stores,
-              caller.targetId,
-              (store) =>
-                store.withdrawIntent(caller, {
-                  operationId: input.operation_id,
-                  intentId: input.intent_id,
-                  reason: input.reason,
-                  attemptIds,
-                }),
-            );
-            return {
-              intent_id: withdrawn.intentId,
-              status: "closed_by_planner" as const,
-              replayed: withdrawn.replayed,
-            };
-          }),
-
-          read_drafts: Effect.fn("read_drafts")(function* () {
-            const caller = yield* roundCaller();
-            return yield* onCallersStore(stores, caller.targetId, (store) =>
-              readDraftsOf(store, caller.roundId),
-            );
-          }),
-
-          record_round_disposition: Effect.fn("record_round_disposition")(
-            function* (input) {
-              const caller = yield* roundCaller();
-              const recorded = yield* onCallersStore(
-                stores,
-                caller.targetId,
-                (store) =>
-                  store.recordRoundDisposition(
-                    caller,
-                    input.disposition,
-                    input.rationale,
-                    {
-                      findingIds: input.finding_ids ?? [],
-                      observationIds: input.observation_ids ?? [],
-                      noFindingReason: input.no_finding_reason ?? undefined,
-                    },
-                  ),
-              );
-              // Met ended the goal (slice 6d): its wind-down asks every other agent of it
-              // to wrap up. This round's main agent is the one finishing its turn, and is
-              // not asked.
-              if (recorded.goalEnded)
-                yield* announce(signals, {
-                  _tag: "goalChanged",
-                  targetId: caller.targetId,
-                  goalId: caller.goalId,
-                });
-              return {
-                round_id: recorded.roundId,
-                goal_id: caller.goalId,
-                disposition: recorded.disposition,
-                goal_ended: recorded.goalEnded,
-                intents_added: recorded.intentsAdded,
-              };
-            },
-          ),
-
-          resolve_planner_note: Effect.fn("resolve_planner_note")(
-            function* (input) {
-              const caller = yield* roundCaller();
-              return yield* resolveNoteFor(stores, caller, input, "main");
-            },
-          ),
-
-          ask_operator: Effect.fn("ask_operator")(function* (input) {
-            const caller = yield* roundCaller();
-            const asked = yield* onCallersStore(
-              stores,
-              caller.targetId,
-              (store) =>
-                store.askOperator(caller, {
-                  operationId: input.operation_id,
-                  question: input.question,
-                  suggestedAnswers: input.suggested_answers ?? [],
-                  why: input.why,
-                  intentIds: input.intent_ids ?? [],
-                }),
-            );
-            return {
-              question_id: asked.questionId,
-              number: asked.number,
-              replayed: asked.replayed,
-              asked_this_round: asked.askedThisRound,
-              questions_remaining: Math.max(
-                0,
-                PLANNER_QUESTIONS_PER_ROUND - asked.askedThisRound,
-              ),
-            };
-          }),
-
-          ...graph,
-
-          // The main agent's reads also mark what it has read this round (M2): marked
-          // only on success, so a refused read never satisfies the gate.
-          read_observation: Effect.fn("read_observation")(function* (input) {
-            const found = yield* graph.read_observation(input);
-            const caller = yield* McpInvocation;
-            if (caller._tag === "round") {
-              reads.mark(caller, "observation", input.observation_id);
-              reads.mark(caller, "observation", found.observation_id);
-            }
-            return found;
-          }),
-
-          read_surface: surface.read_surface,
-          read_constraints: readConstraintsHandler(stores),
-          read_facts: readFactsHandler(stores),
-          list_findings: listFindingsHandler(stores),
-          read_finding: readFindingHandler(stores),
-          update_finding: Effect.fn("update_finding")(function* (input) {
-            const caller = yield* roundCaller();
-            const updated = yield* onCallersStore(
-              stores,
-              caller.targetId,
-              (store) =>
-                store.updateFinding(caller, {
-                  operationId: input.operation_id,
-                  findingId: input.finding_id,
-                  baseRevision: input.base_revision,
-                  ...(input.claim === undefined ? {} : { claim: input.claim }),
-                  ...(input.impact === undefined
-                    ? {}
-                    : { impact: input.impact }),
-                  ...(input.limitations === undefined
-                    ? {}
-                    : { limitations: input.limitations }),
-                  ...(input.observation_ids === undefined
-                    ? {}
-                    : { observationIds: input.observation_ids }),
-                  ...(input.evidence_ids === undefined
-                    ? {}
-                    : { evidenceIds: input.evidence_ids }),
-                  whatChanged: input.what_changed,
-                }),
-            );
-            return {
-              finding_id: updated.findingId,
-              revision: updated.revision,
-              changed: updated.changed,
-              replayed: updated.replayed,
-              note: updated.changed
-                ? `${updated.findingId} is at revision ${String(updated.revision)}.`
-                : `Nothing in this call differs from revision ${String(updated.revision)}, so no revision was made.`,
-            };
-          }),
-          read_node_observations: surface.read_node_observations,
-          read_ancestor_observations: surface.read_ancestor_observations,
-
-          list_harnesses: Effect.fn("list_harnesses")(function* () {
-            // Narrowed first: a tool a round may call is a tool only a round may call, and the
-            // kind check is what says so.
-            const caller = yield* roundCaller();
-            const definitions = yield* onCallersStore(
-              stores,
-              caller.targetId,
-              (store) => agentDefinitionsFor(store, caller.targetId),
-            );
-            return {
-              harnesses: yield* harnesses.listed,
-              // The target's loaded workers, by name and description (goal port slice F).
-              worker_definitions: definitions
-                .filter((definition) => definition.role === "worker")
-                .map((definition) => ({
-                  id: definition.id,
-                  description: definition.description,
-                })),
-            };
-          }),
-
-          read_attempt: Effect.fn("read_attempt")(function* (input) {
-            const found = yield* attempts.read_attempt(input);
-            const caller = yield* McpInvocation;
-            if (caller._tag === "round") {
-              reads.mark(caller, "attempt", input.attempt_id);
-              reads.mark(caller, "attempt", found.attempt.attempt_id);
-            }
-            return found;
-          }),
-        }),
-        [
-          "create_exploration_intent",
-          "create_finding_intent",
-          "create_fact_check_intent",
-          "propose_intent",
-          "close_draft",
-          "set_intent_order",
-          "withdraw_intent",
-          "record_round_disposition",
-          "resolve_planner_note",
-          "ask_operator",
-          "update_finding",
-        ],
-        (detail) =>
-          new PlannerToolRefused({
-            reason: "task_unread",
-            detail,
-            duplicate_of: null,
-          }),
+              ...input.negative_controls.map((text) => ({
+                kind: "negative_control" as const,
+                text,
+              })),
+            ],
+            linkedIntentIds: input.linked_intent_ids,
+            needsApproval: input.needs_approval ?? false,
+            approvalReason: input.approval_reason ?? null,
+            workerDefinition: input.worker_definition,
+            workerSkills: input.worker_skills,
+          });
+        },
       ),
-    );
-  }),
+
+      // One statement about the target, checked by a worker (findings loop F5).
+      create_fact_check_intent: Effect.fn("create_fact_check_intent")(
+        function* (input) {
+          const caller = yield* roundCaller();
+          return yield* createIntent(caller, {
+            kind: "fact_check",
+            operationId: input.operation_id,
+            question: input.question,
+            nodes: input.nodes,
+            statement: input.statement,
+            ...(input.fact_id === undefined ? {} : { factId: input.fact_id }),
+            needsApproval: input.needs_approval ?? false,
+            approvalReason: input.approval_reason ?? null,
+            workerDefinition: input.worker_definition,
+            workerSkills: input.worker_skills,
+          });
+        },
+      ),
+
+      close_draft: Effect.fn("close_draft")(function* (input) {
+        const caller = yield* roundCaller();
+        // A closure reason must be specific (thin briefing 4), checked here rather
+        // than in the parameter schema so the refusal is a tool answer the agent
+        // reads, not a protocol error.
+        if (!isSpecificReason(input.reason)) {
+          return yield* refused(
+            "invalid",
+            `${SPECIFIC_REASON_REFUSAL} A closure reason is read as closing this draft only: cite the attempts and the conditions they tested, and say what it does not cover.`,
+          );
+        }
+        // Later rounds read the reason cut at this length, and its end is what the
+        // closure does not cover: refuse rather than lose it (D review 2, L2).
+        if (Array.from(input.reason).length > CLOSURE_REASON_LINE_MAX) {
+          return yield* refused(
+            "invalid",
+            `The reason is ${String(Array.from(input.reason).length)} characters; later rounds read at most ${String(CLOSURE_REASON_LINE_MAX)}. Say it in a sentence or two, keeping what the closure does not cover. Nothing was closed.`,
+          );
+        }
+        // Read before citing (thin briefing fix 1, M2).
+        yield* refuseUnreadCitations(stores, reads, caller, input.attempt_ids);
+        const closed = yield* onCallersStore(stores, caller.targetId, (store) =>
+          store.closeDraft(caller, {
+            operationId: input.operation_id,
+            intentId: derivedIntentId(
+              caller.callerScope,
+              `close:${input.operation_id}`,
+            ),
+            draftId: input.draft_id,
+            attemptIds: input.attempt_ids,
+            conditions: input.conditions,
+            reason: input.reason,
+          }),
+        );
+        return {
+          intent_id: closed.intentId,
+          draft_id: input.draft_id,
+          replayed: closed.replayed,
+        };
+      }),
+
+      set_intent_order: Effect.fn("set_intent_order")(function* (input) {
+        const caller = yield* roundCaller();
+        const length = Array.from(input.reason).length;
+        if (input.reason.trim() === "" || length > ORDER_REASON_MAX) {
+          return yield* refused(
+            "invalid",
+            `The reason is ${length > ORDER_REASON_MAX ? `${String(length)} characters; the operator reads it above the list, and it holds at most ${String(ORDER_REASON_MAX)}` : "blank"}. Say in a sentence or two why the first one starts first. Nothing was saved and the last order stands.`,
+          );
+        }
+        const saved = yield* onCallersStore(stores, caller.targetId, (store) =>
+          store.setIntentOrder(caller, {
+            operationId: input.operation_id,
+            intentIds: input.intent_ids,
+            reason: input.reason.trim(),
+          }),
+        );
+        return {
+          goal_id: caller.goalId,
+          run_order: saved.runOrder.map((each, at) => ({
+            intent_id: each.intentId,
+            runs_next: at + 1,
+            listed: each.listed,
+          })),
+          awaiting_approval: saved.awaitingApproval,
+          skipped: saved.skipped.map((each) => ({
+            intent_id: each.intentId,
+            why: each.why,
+          })),
+          replayed: saved.replayed,
+        };
+      }),
+
+      withdraw_intent: Effect.fn("withdraw_intent")(function* (input) {
+        const caller = yield* roundCaller();
+        // The same two rules a draft's closure reason has: later rounds read both.
+        if (!isSpecificReason(input.reason)) {
+          return yield* refused(
+            "invalid",
+            `${SPECIFIC_REASON_REFUSAL} Say which result answered this intent or made it pointless. If neither happened, leave it open and put it last with set_intent_order. Nothing was withdrawn.`,
+          );
+        }
+        if (Array.from(input.reason).length > CLOSURE_REASON_LINE_MAX) {
+          return yield* refused(
+            "invalid",
+            `The reason is ${String(Array.from(input.reason).length)} characters; later rounds read at most ${String(CLOSURE_REASON_LINE_MAX)}. Say it in a sentence or two. Nothing was withdrawn.`,
+          );
+        }
+        const attemptIds = input.attempt_ids ?? [];
+        yield* refuseUnreadCitations(stores, reads, caller, attemptIds);
+        const withdrawn = yield* onCallersStore(
+          stores,
+          caller.targetId,
+          (store) =>
+            store.withdrawIntent(caller, {
+              operationId: input.operation_id,
+              intentId: input.intent_id,
+              reason: input.reason,
+              attemptIds,
+            }),
+        );
+        return {
+          intent_id: withdrawn.intentId,
+          status: "closed_by_planner" as const,
+          replayed: withdrawn.replayed,
+        };
+      }),
+
+      read_drafts: Effect.fn("read_drafts")(function* () {
+        const caller = yield* roundCaller();
+        return yield* onCallersStore(stores, caller.targetId, (store) =>
+          readDraftsOf(store, caller.roundId),
+        );
+      }),
+
+      record_round_disposition: Effect.fn("record_round_disposition")(
+        function* (input) {
+          const caller = yield* roundCaller();
+          const recorded = yield* onCallersStore(
+            stores,
+            caller.targetId,
+            (store) =>
+              store.recordRoundDisposition(
+                caller,
+                input.disposition,
+                input.rationale,
+                {
+                  findingIds: input.finding_ids ?? [],
+                  observationIds: input.observation_ids ?? [],
+                  noFindingReason: input.no_finding_reason ?? undefined,
+                },
+              ),
+          );
+          // Met ended the goal (slice 6d): its wind-down asks every other agent of it
+          // to wrap up. This round's main agent is the one finishing its turn, and is
+          // not asked.
+          if (recorded.goalEnded)
+            yield* announce(signals, {
+              _tag: "goalChanged",
+              targetId: caller.targetId,
+              goalId: caller.goalId,
+            });
+          return {
+            round_id: recorded.roundId,
+            goal_id: caller.goalId,
+            disposition: recorded.disposition,
+            goal_ended: recorded.goalEnded,
+            intents_added: recorded.intentsAdded,
+            ...(recorded.held ? { note: HELD_END_NOTE } : {}),
+          };
+        },
+      ),
+
+      resolve_planner_note: Effect.fn("resolve_planner_note")(
+        function* (input) {
+          const caller = yield* roundCaller();
+          return yield* resolveNoteFor(stores, caller, input, "main");
+        },
+      ),
+
+      ask_operator: Effect.fn("ask_operator")(function* (input) {
+        const caller = yield* roundCaller();
+        const asked = yield* onCallersStore(stores, caller.targetId, (store) =>
+          store.askOperator(caller, {
+            operationId: input.operation_id,
+            question: input.question,
+            suggestedAnswers: input.suggested_answers ?? [],
+            why: input.why,
+            intentIds: input.intent_ids ?? [],
+          }),
+        );
+        return {
+          question_id: asked.questionId,
+          number: asked.number,
+          replayed: asked.replayed,
+          asked_this_round: asked.askedThisRound,
+          questions_remaining: Math.max(
+            0,
+            PLANNER_QUESTIONS_PER_ROUND - asked.askedThisRound,
+          ),
+        };
+      }),
+
+      ...graph,
+
+      // The main agent's reads also mark what it has read this round (M2): marked
+      // only on success, so a refused read never satisfies the gate.
+      read_observation: Effect.fn("read_observation")(function* (input) {
+        const found = yield* graph.read_observation(input);
+        const caller = yield* McpInvocation;
+        if (caller._tag === "round") {
+          reads.mark(caller, "observation", input.observation_id);
+          reads.mark(caller, "observation", found.observation_id);
+        }
+        return found;
+      }),
+
+      read_surface: surface.read_surface,
+      read_constraints: readConstraintsHandler(stores),
+      read_facts: readFactsHandler(stores),
+      list_findings: listFindingsHandler(stores),
+      read_finding: readFindingHandler(stores),
+      update_finding: Effect.fn("update_finding")(function* (input) {
+        const caller = yield* roundCaller();
+        const updated = yield* onCallersStore(
+          stores,
+          caller.targetId,
+          (store) =>
+            store.updateFinding(caller, {
+              operationId: input.operation_id,
+              findingId: input.finding_id,
+              baseRevision: input.base_revision,
+              ...(input.claim === undefined ? {} : { claim: input.claim }),
+              ...(input.impact === undefined ? {} : { impact: input.impact }),
+              ...(input.limitations === undefined
+                ? {}
+                : { limitations: input.limitations }),
+              ...(input.observation_ids === undefined
+                ? {}
+                : { observationIds: input.observation_ids }),
+              ...(input.evidence_ids === undefined
+                ? {}
+                : { evidenceIds: input.evidence_ids }),
+              whatChanged: input.what_changed,
+            }),
+        );
+        return {
+          finding_id: updated.findingId,
+          revision: updated.revision,
+          changed: updated.changed,
+          replayed: updated.replayed,
+          note: updated.changed
+            ? `${updated.findingId} is at revision ${String(updated.revision)}.`
+            : `Nothing in this call differs from revision ${String(updated.revision)}, so no revision was made.`,
+        };
+      }),
+      read_node_observations: surface.read_node_observations,
+      read_ancestor_observations: surface.read_ancestor_observations,
+
+      list_harnesses: Effect.fn("list_harnesses")(function* () {
+        // Narrowed first: a tool a round may call is a tool only a round may call, and the
+        // kind check is what says so.
+        const caller = yield* roundCaller();
+        const definitions = yield* onCallersStore(
+          stores,
+          caller.targetId,
+          (store) => agentDefinitionsFor(store, caller.targetId),
+        );
+        return {
+          harnesses: yield* harnesses.listed,
+          // The target's loaded workers, by name and description (goal port slice F).
+          worker_definitions: definitions
+            .filter((definition) => definition.role === "worker")
+            .map((definition) => ({
+              id: definition.id,
+              description: definition.description,
+            })),
+        };
+      }),
+
+      read_attempt: Effect.fn("read_attempt")(function* (input) {
+        const found = yield* attempts.read_attempt(input);
+        const caller = yield* McpInvocation;
+        if (caller._tag === "round") {
+          reads.mark(caller, "attempt", input.attempt_id);
+          reads.mark(caller, "attempt", found.attempt.attempt_id);
+        }
+        return found;
+      }),
+    }),
+  );
+  return { stores, resolver, tasks, signals, reads, handlers };
+});
+
+export const PlannerToolkitLayer = PlannerToolkit.toLayer(
+  // The writes wait for the round's main agent to read its task (goal port slice F).
+  Effect.map(makePlannerHandlers, ({ tasks, handlers }) =>
+    gateHandlers(tasks, handlers, PLANNER_WRITES, taskUnread),
+  ),
 );

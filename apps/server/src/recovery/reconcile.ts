@@ -51,6 +51,7 @@
  * reconciliation runs in a process that is also serving, so a late call from a session
  * we have just given up on cannot still write.
  */
+import type { FallbackJudgement } from "@bit/contracts";
 import { Effect, Option } from "effect";
 
 import { McpCredentials } from "../mcp/credentials";
@@ -65,6 +66,7 @@ import {
   type StoredRound,
 } from "../persistence/store";
 import type { StoredStage } from "../persistence/chainStore";
+import { fallbackWillCheck } from "../persistence/roundFallback";
 import {
   HarnessSessionStatus,
   type HarnessObservedStatus,
@@ -348,6 +350,11 @@ export const mapObservedRound = (
  * nothing about the round — a process that died between two stages left a round whose main
  * agent never ran, which is `uncertain`, as it already is on Claude Code. A round from
  * before the chain (no stages) keeps the plain mapping.
+ *
+ * With a fallback main agent (round fallback1) it is the stage that held the job: the
+ * fallback's once it took over, else the main agent's. A round whose fallback had still to
+ * say is `uncertain`: nobody checked the main agent's run, its end stays held, and a sweep
+ * never applies one.
  */
 export const sweptRoundStatus = (input: {
   readonly proposed: RoundTerminalStatus;
@@ -356,15 +363,19 @@ export const sweptRoundStatus = (input: {
     StoredStage,
     "kind" | "status" | "harnessSessionId"
   >[];
+  readonly judgement: FallbackJudgement | null;
 }): RoundTerminalStatus => {
   if (input.proposed !== "settled" || input.stages.length === 0)
     return input.proposed;
-  const main = input.stages.find((stage) => stage.kind === "main");
-  if (main === undefined) return "uncertain";
-  if (main.status === "done") return "settled";
-  return main.status === "running" &&
-    main.harnessSessionId !== null &&
-    main.harnessSessionId === input.sessionId
+  if (input.judgement === null && fallbackWillCheck(input.stages))
+    return "uncertain";
+  const job = input.judgement === "took_over" ? "fallback" : "main";
+  const stage = input.stages.find((each) => each.kind === job);
+  if (stage === undefined) return "uncertain";
+  if (stage.status === "done") return "settled";
+  return stage.status === "running" &&
+    stage.harnessSessionId !== null &&
+    stage.harnessSessionId === input.sessionId
     ? "settled"
     : "uncertain";
 };
@@ -483,6 +494,7 @@ export const reconcileRound = Effect.fn("reconcileRound")(function* (
     proposed,
     sessionId: round.harnessSessionId,
     stages,
+    judgement: round.fallbackJudgement,
   });
   const settlement = yield* store.settleRound(round.roundId, status, {
     _tag: "recovery",
