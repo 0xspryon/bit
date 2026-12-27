@@ -623,6 +623,21 @@ describe("something ends it meanwhile", () => {
     expect(ended.round.stopped).toBeNull();
   });
 
+  test("the main agent wound down without an end was not refused: its round reads as any wound-down round", async () => {
+    const world: FallbackWorld = await worldOf({
+      planner: [
+        async (agent) => {
+          await windsDown(world);
+          agent.say("Enough.");
+        },
+      ],
+    });
+    const { round, stages } = await world.round();
+    expect(world.opened.map((each) => each.stage)).toEqual(["planner"]);
+    expect(stages[0]?.check).toBeNull();
+    expect([round.status, round.stopped]).toEqual(["interrupted", null]);
+  });
+
   test("the server shuts down while the evaluator reads: the round is interrupted and the end stays held", async () => {
     const world = await fallbackWorld({
       planner: [plans(COUPON)],
