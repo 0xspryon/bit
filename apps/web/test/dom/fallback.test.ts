@@ -3,7 +3,7 @@
  * the Planner tab after each thing that can happen to a round's main agent, and a refused
  * round under Needs you.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import {
   STAGE_NOT_NEEDED,
@@ -35,6 +35,18 @@ let mounted: Mounted[] = [];
 afterEach(() => {
   for (const each of mounted) each.destroy();
   mounted = [];
+});
+
+let broughtIntoView: string[] = [];
+const scrollIntoView = Element.prototype.scrollIntoView;
+beforeEach(() => {
+  broughtIntoView = [];
+  Element.prototype.scrollIntoView = function (this: Element) {
+    broughtIntoView.push(text(this));
+  };
+});
+afterEach(() => {
+  Element.prototype.scrollIntoView = scrollIntoView;
 });
 
 const text = (root: ParentNode | null = document.body): string =>
@@ -278,6 +290,11 @@ const openStage = async (name: string): Promise<string> => {
 };
 const said = (): string =>
   text(document.querySelector('[data-part="round-check"]'));
+/** The stages that carry the warning mark in place of their status's own. */
+const marked = () =>
+  [...document.querySelectorAll(".stepper .step")]
+    .filter((step) => step.querySelector(".refused-icon") !== null)
+    .map((step) => text(step.querySelector(".step-name")));
 const chosen = (): string =>
   text(document.querySelector('.step[aria-selected="true"] .step-name'));
 
@@ -345,7 +362,12 @@ describe("the Planner tab", () => {
     expect(said()).toBe(
       "The main agent was refused (its model refused). The fallback main agent planned the round.",
     );
+    // A refused stage finished its session, and no tick says so; a round that was planned has one.
+    expect(marked()).toEqual(["Main agent"]);
+    expect(document.querySelector(".round-icon .refused") === null).toBe(true);
     expect(chosen()).toBe("Fallback main agent");
+    // At 768 px the fourth stage is out of the stepper's view until it is brought there.
+    expect(broughtIntoView.at(-1)).toContain("Fallback main agent");
     expect(text()).toContain("Coupons are open.");
     const panel = await openStage("Main agent");
     expect(panel).toContain(
@@ -381,6 +403,8 @@ describe("the Planner tab", () => {
       ],
     });
     expect(steps()).toEqual(["Main agent: stopped by a safety filter"]);
+    expect(marked()).toEqual(["Main agent"]);
+    expect(document.querySelector(".round-icon .refused") === null).toBe(false);
     expect(said()).toContain("Stopped by a safety filter.");
     expect(said()).toContain("Main agent: “This content was flagged.”");
     expect(said()).toContain("does not count toward Not met");

@@ -73,6 +73,7 @@
     stageMarker,
     stageModel,
     stagePanels,
+    stageRefused,
     stageWord,
     type StagePanel,
   } from "../plannerView.svelte";
@@ -84,6 +85,9 @@
   const number = new Intl.NumberFormat();
   /** How often a running round and its open stage are re-read. */
   const REFRESH_MS = 2500;
+  /** A round opens on the stage that planned it: the fourth, once a fallback did. */
+  const intoView = (step: HTMLElement) =>
+    step.scrollIntoView?.({ block: "nearest", inline: "nearest" });
 
   let goal = $derived(app.openGoalView);
   let inFlight = $derived(app.openGoalRunningRound);
@@ -912,12 +916,17 @@
                 aria-selected={chosen}
                 aria-controls="stage-panel"
                 tabindex={chosen ? 0 : -1}
+                {@attach chosen ? intoView : undefined}
                 onclick={() => {
                   view.pickStage(each);
                 }}
               >
                 <span class="step-icon" aria-hidden="true">
-                  {#if each.status === "done"}
+                  {#if stageRefused(each)}
+                    <span class="refused-icon"
+                      ><IconWarning width="11" height="11" /></span
+                    >
+                  {:else if each.status === "done"}
                     <IconCheck width="11" height="11" />
                   {:else if each.status === "interrupted"}
                     <IconClose width="11" height="11" />
@@ -1603,6 +1612,10 @@
   }
   .step.done .step-icon {
     color: var(--state-fg-success);
+  }
+  .step .refused-icon {
+    display: inline-flex;
+    color: var(--state-fg-warning);
   }
   .step.interrupted .step-icon {
     color: var(--state-fg-danger);
