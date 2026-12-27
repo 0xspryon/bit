@@ -224,6 +224,25 @@ export const ROLE_TOOLS = {
 } as const satisfies Record<PromptRole, readonly string[]>;
 
 /**
+ * The tools of a round's **fallback main agent** (round fallback1): its two own, then the
+ * main agent's. It is no role of its own — it runs the main agent's definition — but it has
+ * an endpoint and a credential of its own (`fallback/mcp`), so nobody else is ever offered
+ * `judge_main_agent`, the main agent whose run it judges included. The main agent's writes
+ * among them are refused until it said it takes over.
+ */
+export const FALLBACK_TOOLS = [
+  "judge_main_agent",
+  "read_main_transcript",
+  ...ROLE_TOOLS.main,
+] as const;
+
+/** Each MCP endpoint's tools: every role's, and the fallback main agent's. */
+export const ENDPOINT_TOOLS = {
+  ...ROLE_TOOLS,
+  fallback: FALLBACK_TOOLS,
+} as const;
+
+/**
  * What a stale `register_fact` is answered (surface tree ST3b-2), for a role that is not a
  * worker: it has neither replacement itself, so it is told whose they are.
  */

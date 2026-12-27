@@ -188,7 +188,7 @@ export const butlerTaskBody = (input: {
  * is one revision for the whole stage, and `list_intents` reads the graph live.
  */
 export const plannerTaskBody = (input: {
-  readonly role: "main" | "challenger";
+  readonly role: "main" | "fallback" | "challenger";
   readonly goal: TaskGoal;
   readonly roundId: string;
   readonly stage: number;
