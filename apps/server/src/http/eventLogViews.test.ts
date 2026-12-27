@@ -355,6 +355,8 @@ const NOT_KINDS = new Set([
   "observations.id",
   "attempts.id",
   "standing.id",
+  "intents.id",
+  "waits.subject_id",
 ]);
 
 /** A dotted literal that names a file, not an event. */
