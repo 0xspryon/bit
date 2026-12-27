@@ -1,6 +1,6 @@
 # YOLO mode, a fallback main agent and full access — design
 
-Status: waiting for the operator's approval. Changes `2026-12-25-execution-contexts-design.md`, "Permission": its three
+Status: approved by the operator, 2026-12-27. Changes `2026-12-25-execution-contexts-design.md`, "Permission": its three
 options and "Beyond `read_only`".
 
 ## Why
