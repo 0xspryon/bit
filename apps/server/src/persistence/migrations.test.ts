@@ -382,6 +382,7 @@ describe("a fresh database", () => {
       "goal_pauses",
       "goal_reads",
       "goal_sessions",
+      "goal_yolo",
       "goals",
       "host_scope_labels",
       "import_sessions",
@@ -425,6 +426,8 @@ describe("a fresh database", () => {
       "target_settings",
       "triage_dismissals",
       "triage_runs",
+      "waiting_decisions",
+      "yolo_requests",
     ]);
   });
 
@@ -1559,6 +1562,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [68, "main_evaluator_role"],
       [69, "saved_from_chat"],
       [70, "goal_pauses"],
+      [71, "yolo_mode"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -7299,5 +7303,126 @@ describe("0070: who paused a goal, and why (round savepause1)", () => {
     ]).toEqual(["Failure", "Failure", "Failure", "Success", "Failure"]);
     expect<unknown>(after.integrity).toEqual([{ integrity_check: "ok" }]);
     expect(after.keys).toEqual([]);
+  });
+});
+
+describe("0071: YOLO mode (round yolo1)", () => {
+  test("on a 0070 database every check and every pause is kept as it was, no goal is in YOLO, nothing is unchecked, and an answer is the operator's; bit may pause a goal and check once more, and one YOLO a goal is on", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 71,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    const read = (sql: SqlClient.SqlClient) =>
+      Effect.gen(function* () {
+        return {
+          triage: yield* sql<
+            Record<string, unknown>
+          >`SELECT * FROM triage_runs ORDER BY id`,
+          report: yield* sql<
+            Record<string, unknown>
+          >`SELECT * FROM report_runs ORDER BY id`,
+          pauses: yield* sql<
+            Record<string, unknown>
+          >`SELECT * FROM goal_pauses ORDER BY number`,
+        };
+      });
+    const old = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`PRAGMA foreign_keys = OFF`;
+        yield* sql`INSERT INTO goals (id, target_id, title, status, created_at, started_at,
+            status_changed_at) VALUES ('g', 't', 'G', 'paused', 1, 2, 7)`;
+        yield* sql`INSERT INTO planner_rounds (id, goal_id, target_id, status, write_fence,
+            started_at_sequence, budget, started_at, ended_at, disposition,
+            disposition_rationale)
+          VALUES ('r', 'g', 't', 'settled', 1, 0, 5, 3, 4, 'waiting', 'Later.')`;
+        yield* sql`INSERT INTO goal_pauses (goal_id, number, paused_at, paused_by, round_id,
+            agent, reason, constraint_id, constraint_rule, resumed_at)
+          VALUES ('g', 1, 5, 'planner', 'r', 'main', 'Lab gone.', 'con_1', 'Pause it', 6),
+            ('g', 2, 7, 'operator', NULL, NULL, NULL, NULL, NULL, NULL)`;
+        yield* sql`INSERT INTO planner_questions (id, goal_id, target_id, number, round_id,
+            stage, caller_scope, operation_id, question, why, state, asked_at)
+          VALUES ('q', 'g', 't', 1, 'r', 1, 's', 'o', 'Which?', 'W', 'answered', 3)`;
+        yield* sql`INSERT INTO planner_question_answers (id, question_id, answer,
+            caller_scope, operation_id, answered_at) VALUES ('a', 'q', 'This', 's', 'o', 4)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at)
+          VALUES ('i', 'g', 't', 'Q', 1)`;
+        yield* sql`INSERT INTO observation_triage (id, target_id, intent_id, attempt_id,
+            operation_key, operation_id, caller_scope, harness_session_id, worker_id,
+            request_hash, claim_key, tested_claim, result_line, input, requests, status,
+            cause, observation_id, created_at, updated_at)
+          VALUES ('tri', 't', 'i', 'att', 'k', 'o', 's', 'h', 'w', 'x', 'c', 'T', 'R', '{}',
+            '[]', 'pending', 'timed_out', 'obs', 1, 1)`;
+        yield* sql`INSERT INTO triage_runs (id, triage_id, target_id, number, trigger,
+            definition_id, harness_session_id, harness_instance_id, provider_id, model_id,
+            model, thinking, started_at, ended_at, verdict, cause, reason, driver,
+            permissions)
+          VALUES ('run', 'tri', 't', 1, 'operator', 'd', 'h', 'pi', 'p', 'm', 'pm', 'low', 2,
+            3, 'couldnt_check', 'timed_out', 'Slow.', 'pi', 'reads')`;
+        yield* sql`INSERT INTO report_submissions (id, target_id, goal_id, intent_id,
+            attempt_id, session_attempt_id, operation_key, operation_id, caller_scope,
+            request_hash, claim, impact, limitations, marker_results, cited_requests, body,
+            proof_files, snapshot_folder, state, failure, created_at, updated_at)
+          VALUES ('rep', 't', 'g', 'i', 'att', 'att', 'k', 'o', 's', 'x', 'C', '', '', '[]',
+            '[]', '', '[]', '/x', 'review_failed', 'No proxy.', 1, 1)`;
+        yield* sql`INSERT INTO report_runs (id, report_id, target_id, stage, number, trigger,
+            definition_id, harness_session_id, harness_instance_id, driver, provider_id,
+            model_id, model, thinking, started_at, ended_at, verdict, cause, reason,
+            permissions)
+          VALUES ('rr', 'rep', 't', 'review', 1, 'submit', 'd', 'h', 'cc', 'claude-code', 'p',
+            'm', 'pm', 'high', 2, 3, NULL, 'failed', 'Gone.', 'full')`;
+        return yield* read(sql);
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const kept = yield* read(sql);
+        const tag = (statement: Effect.Effect<unknown, unknown>) =>
+          Effect.map(Effect.result(statement), (result) => result._tag);
+        const turnOn = (number: number) =>
+          tag(sql`INSERT INTO goal_yolo (goal_id, number, turned_on_at, turned_on_by)
+            VALUES ('g', ${number}, 9, 'switch')`);
+        const pause = (number: number, agent: string | null, reason: string) =>
+          tag(sql`INSERT INTO goal_pauses (goal_id, number, paused_at, paused_by, round_id,
+              agent, reason, resumed_at)
+            VALUES ('g', ${number}, 9, 'bit', 'r', ${agent}, ${reason}, 10)`);
+        return {
+          kept,
+          yolo: yield* sql`SELECT * FROM goal_yolo`,
+          answer:
+            yield* sql`SELECT agent, round_id FROM planner_question_answers`,
+          unchecked: yield* sql`SELECT unchecked_at FROM observation_triage
+            UNION ALL SELECT unchecked_at FROM report_submissions`,
+          on: [yield* turnOn(1), yield* turnOn(2)],
+          bitPauses: [
+            yield* pause(3, null, "R."),
+            yield* pause(4, "main", "R."),
+          ],
+          retries: [
+            yield* tag(sql`INSERT INTO triage_runs (id, triage_id, target_id, number, trigger,
+                started_at) VALUES ('run2', 'tri', 't', 2, 'yolo', 4)`),
+            yield* tag(sql`INSERT INTO report_runs (id, report_id, target_id, stage, number,
+                trigger, started_at) VALUES ('rr2', 'rep', 't', 'review', 2, 'yolo', 4)`),
+          ],
+          integrity: yield* sql`PRAGMA integrity_check`,
+        };
+      }),
+    );
+    expect(after.kept).toEqual(old);
+    expect(after.yolo).toEqual([]);
+    expect<unknown>(after.answer).toEqual([{ agent: null, round_id: null }]);
+    expect<unknown>(after.unchecked).toEqual([
+      { unchecked_at: null },
+      { unchecked_at: null },
+    ]);
+    expect(after.on).toEqual(["Success", "Failure"]);
+    expect(after.bitPauses).toEqual(["Success", "Failure"]);
+    expect(after.retries).toEqual(["Success", "Success"]);
+    expect<unknown>(after.integrity).toEqual([{ integrity_check: "ok" }]);
   });
 });

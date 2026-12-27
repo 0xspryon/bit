@@ -203,6 +203,7 @@ import {
 import { AgentSessionsQuery, AgentSessionsView } from "./agentSessions";
 import { NeedsYouCounts, NeedsYouView } from "./needsYou";
 import { LiveFrame, LiveItem } from "./live";
+import { GoalDecisionsView, GoalYoloDraft, YoloRefused } from "./yolo";
 import {
   QuestionAnswerRequest,
   QuestionRefused,
@@ -3257,6 +3258,8 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
         payload: GoalSettingsResetDraft,
         success: GoalSettingsView,
         error: [
+          // Only in YOLO mode: the defaults' fallback main agent would not do.
+          GoalSettingsInvalid,
           GoalNotFound,
           GoalSettingsConflict,
           TargetNotFound,
@@ -3308,6 +3311,32 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
         payload: GoalPauseDraft,
         success: GoalView,
         error: [GoalNotFound, GoalRefused, TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /**
+     * Turns YOLO mode on or off for a goal (round yolo1). On goes through the one function
+     * every asker goes through: refused as {@link YoloRefused}, naming what is missing, when
+     * no fallback main agent of another family could stand in. Off always works. Setting it
+     * to what it is answers the goal as it is.
+     */
+    HttpApiEndpoint.post(
+      "setGoalYolo",
+      "/targets/:targetId/goals/:goalId/yolo",
+      {
+        params: { targetId: Schema.String, goalId: Schema.String },
+        payload: GoalYoloDraft,
+        success: GoalView,
+        error: [YoloRefused, GoalNotFound, TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /** What was decided for the operator on a goal, newest first (round yolo1). */
+    HttpApiEndpoint.get(
+      "goalDecisions",
+      "/targets/:targetId/goals/:goalId/decisions",
+      {
+        params: { targetId: Schema.String, goalId: Schema.String },
+        success: GoalDecisionsView,
+        error: [GoalNotFound, TargetNotFound, TargetUnavailable],
       },
     ),
     /**

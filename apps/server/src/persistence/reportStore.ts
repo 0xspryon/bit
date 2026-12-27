@@ -56,6 +56,7 @@ import { SqlClient } from "effect/sql";
 
 import { INTENT_WORKER_PARKED_SQL } from "./parked";
 import { DatabaseError, asDatabaseError } from "./sql";
+import { UNCHECKED_OBSERVATION_SQL } from "./unchecked";
 import type { AttemptCaller, MutationError, StoredRowError } from "./store";
 
 type AppendEvent = (input: {
@@ -187,8 +188,12 @@ export interface StoredReportRun {
   readonly reason: string | null;
 }
 
-/** Why a run was started: the submission, a retry after a failed run, a restart, the operator. */
-export type ReportRunTrigger = "submit" | "retry" | "restart" | "operator";
+/**
+ * Why a run was started: the submission, a retry after a failed run, a restart, the operator,
+ * or the one more try before the report is marked unchecked in a goal in YOLO mode.
+ */
+export type ReportRunTrigger =
+  "submit" | "retry" | "restart" | "operator" | "yolo";
 
 /** One report, as stored. */
 export interface StoredReport {
@@ -223,6 +228,8 @@ export interface StoredReport {
   readonly toldAt: number | null;
   readonly createdAt: number;
   readonly updatedAt: number;
+  /** Since when bit has given up checking it (round yolo1), while its review failed; else null. */
+  readonly uncheckedAt: number | null;
 }
 
 /** What the count reads of a report: nothing but where it stands and whose it is. */
@@ -493,6 +500,7 @@ interface ReportRow {
   readonly told_at: number | null;
   readonly created_at: number;
   readonly updated_at: number;
+  readonly unchecked_at: number | null;
 }
 
 const reportOf = (row: ReportRow): StoredReport => ({
@@ -525,6 +533,7 @@ const reportOf = (row: ReportRow): StoredReport => ({
   toldAt: row.told_at,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
+  uncheckedAt: row.state === "review_failed" ? row.unchecked_at : null,
 });
 
 interface RunRow {
@@ -1530,7 +1539,8 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
    * made a finding answers that finding.
    *
    * - claim, impact and limitations: the report's;
-   * - observation ids: the counted positives of the worker's session, in their order;
+   * - observation ids: the counted positives of the worker's session, in their order, but
+   *   none bit gave up checking (round yolo1);
    * - evidence ids: the report's cited requests;
    * - `source_settled_at`: the acceptance's time, one later per conflict, so an intent
    *   confirmed twice in one millisecond still keeps its once-per-settling rule.
@@ -1553,6 +1563,7 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
       id: string;
     }>`SELECT id FROM counted_observations
         WHERE attempt_id IN ${sql.in(chain)} AND outcome = 'positive'
+          AND NOT ${sql.literal(UNCHECKED_OBSERVATION_SQL("counted_observations.id"))}
         ORDER BY sequence`;
     const observationIds = distinct(positives.map((each) => each.id));
     const evidenceIds = decodeList(row.cited_requests);
@@ -1876,6 +1887,8 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
     reportId: string,
     decision: ReportOperatorDecision,
     proofsFolderOf: (findingId: string) => string,
+    /** bit's one more run in YOLO mode (round yolo1): it fails again at its first failure. */
+    onceMore = false,
   ) {
     const at = yield* Clock.currentTimeMillis;
     return yield* transaction(
@@ -1896,10 +1909,16 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
           case "rerun": {
             const state = row.stage === "triage" ? "triaging" : "reviewing";
             yield* sql`UPDATE report_submissions
-                SET state = ${state}, stage_failures = 0, failure = NULL,
+                SET state = ${state}, failure = NULL,
+                    stage_failures = ${onceMore ? MAX_REPORT_STAGE_FAILURES - 1 : 0},
                     updated_at = ${at}
                 WHERE id = ${reportId}`;
-            yield* moveEvent(row, "report.rerun", { stage: row.stage }, at);
+            yield* moveEvent(
+              row,
+              "report.rerun",
+              { stage: row.stage, ...(onceMore ? { by: "yolo" } : {}) },
+              at,
+            );
             const moved: ReportMove = {
               reportId,
               state,
@@ -2145,7 +2164,8 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
         }>`SELECT reports.id, reports.state FROM report_submissions AS reports
             LEFT JOIN report_wakes AS wakes ON wakes.report_id = reports.id
             WHERE reports.intent_id = ${intentId}
-              AND (reports.state IN ('received', 'triaging', 'reviewing', 'review_failed')
+              AND (reports.state IN ('received', 'triaging', 'reviewing')
+                   OR (reports.state = 'review_failed' AND reports.unchecked_at IS NULL)
                    OR (wakes.report_id IS NOT NULL AND ${OWED}))
             ORDER BY reports.created_at DESC, reports.id DESC LIMIT 1`,
       );
@@ -2174,7 +2194,40 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
     },
   );
 
+  /**
+   * The reports of a goal whose review failed and that hold their intent still, with whether
+   * bit's one more try in YOLO mode was made (round yolo1).
+   */
+  const failedReportsOfGoal = Effect.fn("ObservationStore.failedReportsOfGoal")(
+    function* (goalId: string) {
+      const rows = yield* query(
+        sql<{
+          id: string;
+          stage: ReportStage;
+          tried: number;
+          failure: string | null;
+        }>`
+          SELECT id, stage, failure,
+              EXISTS (SELECT 1 FROM report_runs
+                WHERE report_runs.report_id = report_submissions.id
+                  AND report_runs.stage = report_submissions.stage
+                  AND report_runs.trigger = 'yolo') AS tried
+            FROM report_submissions
+            WHERE goal_id = ${goalId} AND state = 'review_failed'
+              AND unchecked_at IS NULL
+            ORDER BY updated_at, id`,
+      );
+      return rows.map((row) => ({
+        reportId: row.id,
+        stage: row.stage,
+        tried: Number(row.tried) === 1,
+        reason: row.failure,
+      }));
+    },
+  );
+
   return {
+    failedReportsOfGoal,
     report,
     reportRuns,
     reportRunsOfTarget,

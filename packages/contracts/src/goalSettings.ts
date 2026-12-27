@@ -32,6 +32,7 @@ import {
   realModelOf,
 } from "./modelFamily";
 import { listedModelOf, MODEL_OPTION_DEFAULT_CHOICE } from "./modelOption";
+import { TURN_YOLO_OFF_FIRST } from "./yolo";
 
 /** Epoch milliseconds. `Schema.Finite` so NaN and Infinity are refused, not shipped. */
 const EpochMillis = Schema.Finite.annotate({
@@ -728,6 +729,12 @@ export interface SettingsCheckScope {
    * changed (D3). Absent: every such pill is refused.
    */
   readonly previous?: GoalSettingsShape | undefined;
+  /**
+   * The goal is in YOLO mode (round yolo1), which needs a fallback main agent of another
+   * family: a change that removes it, or makes the two one family, is refused with
+   * {@link TURN_YOLO_OFF_FIRST}.
+   */
+  readonly inYolo?: boolean | undefined;
 }
 
 /** What a check finds: `problems` refuse a save, `warnings` are shown and do not. */
@@ -993,6 +1000,8 @@ export const goalSettingsCheck = (
       `The main agent evaluator names ${quoted(settings.mainEvaluator.definitionId)}, a ${evaluatorRole} agent, not a main agent evaluator.`,
     );
   }
+  if (scope.inYolo === true && settings.fallbackMain === null)
+    add("fallbackMain", TURN_YOLO_OFF_FIRST);
   if (catalogue !== undefined && settings.fallbackMain !== null) {
     problems.push(
       ...pillProblems(
@@ -1009,6 +1018,10 @@ export const goalSettingsCheck = (
         last?.pill ?? defaultModelPill(),
         catalogue.instances,
         scope.previous,
+      ).map((found) =>
+        scope.inYolo === true && found.warning !== true
+          ? { ...found, message: `${found.message} ${TURN_YOLO_OFF_FIRST}` }
+          : found,
       ),
     );
   }

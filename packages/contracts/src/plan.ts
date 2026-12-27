@@ -28,7 +28,7 @@
  */
 import { Schema } from "effect";
 
-import { PausingAgent } from "./goal";
+import { GoalPauser } from "./goal";
 import { RoundNoteView } from "./plannerChannels";
 
 import { LiveItem } from "./live";
@@ -654,7 +654,7 @@ export const PlanRoundView = Schema.Struct({
    * paused or ended the goal, or stopped the round, first. Absent for any other end.
    */
   pause: Schema.optionalKey(
-    Schema.Struct({ by: PausingAgent, tookEffect: Schema.Boolean }),
+    Schema.Struct({ by: GoalPauser, tookEffect: Schema.Boolean }),
   ),
   /** How many intents this round may add in total. */
   budget: Schema.Int,

@@ -395,6 +395,8 @@ export const TriageTrigger = Schema.Literals([
   "restart",
   /** The operator's Re-triage. */
   "operator",
+  /** The one more try before a claim is marked unchecked, while its goal is in YOLO mode. */
+  "yolo",
 ]);
 export type TriageTrigger = typeof TriageTrigger.Type;
 
@@ -536,6 +538,8 @@ export const TriageView = Schema.Struct({
   resultLine: Schema.String,
   requests: Schema.Array(StoredCitedRequest),
   runs: Schema.Array(TriageRunView),
+  /** Since when bit has given up checking it (YOLO mode); absent for any other. */
+  uncheckedAt: Schema.optionalKey(Schema.Finite),
   createdAt: Schema.Finite,
   updatedAt: Schema.Finite,
 });
@@ -547,6 +551,11 @@ export const ObservationTriage = Schema.Struct({
   status: Schema.Literals(["valid", "pending"]),
   cause: Schema.NullOr(TriageCause),
   decidedBy: Schema.NullOr(TriageDecider),
+  /**
+   * bit tried to check it once more in YOLO mode, could not, and gave up (round yolo1). It
+   * holds nothing back, supports no finding and no close; the operator can still check it.
+   */
+  unchecked: Schema.optionalKey(Schema.Literal(true)),
   /**
    * **Contested by its attempt's result check** (F5 review 1, L8 / M3). Present when the
    * newest settled check of the result its worker ended with — over a request this
@@ -596,6 +605,7 @@ export const observationTriageWords = (triage: {
   readonly status: string;
   readonly cause: TriageCause | null;
   readonly decidedBy?: TriageDecider | null;
+  readonly unchecked?: true | undefined;
   readonly contested?:
     | {
         readonly decidedBy: TriageDecider | null;
@@ -613,7 +623,7 @@ export const observationTriageWords = (triage: {
             triage.cause === null
               ? "not checked"
               : TRIAGE_CAUSE_LABELS[triage.cause].toLowerCase()
-          }) — its intent stays open until it is checked`
+          }) — ${triage.unchecked === true ? "unchecked: bit tried twice and could not check it, so it counts as inconclusive and supports no finding and no close" : "its intent stays open until it is checked"}`
         : `triage: ${triage.status}`
   }${
     // Never said as settled once its own attempt's result check disagreed (L8 / M3).

@@ -218,6 +218,8 @@ export const GoalBriefingIntent = Schema.Struct({
   ),
   /** For a rejected intent (goal-loop slice 5a): the operator's reason. */
   rejectionReason: Schema.optionalKey(Schema.String),
+  /** Who rejected it, in words, when an agent did for the operator (round yolo1). */
+  rejectedBy: Schema.optionalKey(Schema.String),
   /**
    * Rejected while it was still proposed (findings loop F8b): a **declined** proposal.
    * Absent for any other intent, and for a rejection written before F8b.

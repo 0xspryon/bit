@@ -883,6 +883,7 @@ describe("a positive recorded pending, and what is made of it later", () => {
         testedClaim: positive("op-1").testedClaim,
         reason: "The response is the caller's own invoice.",
         decidedBy: "operator",
+        uncheckedAt: null,
       },
     ]);
     expect(read.triages).toBe(0);

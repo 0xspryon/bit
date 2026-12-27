@@ -72,6 +72,8 @@ CREATE INDEX goal_reads_by_source ON goal_reads (source_goal_id)
 CREATE INDEX goal_sessions_goal_idx ON goal_sessions(goal_id, last_active_at)
 ## index goal_sessions_target_idx (on goal_sessions)
 CREATE INDEX goal_sessions_target_idx ON goal_sessions(target_id, last_active_at)
+## index goal_yolo_open (on goal_yolo)
+CREATE UNIQUE INDEX goal_yolo_open ON goal_yolo (goal_id) WHERE turned_off_at IS NULL
 ## index goals_target_status_idx (on goals)
 CREATE INDEX goals_target_status_idx ON goals(target_id, status)
 ## index import_sessions_target_idx (on import_sessions)
@@ -164,6 +166,12 @@ CREATE UNIQUE INDEX surface_nodes_hosts ON surface_nodes (target_id, key) WHERE 
 CREATE INDEX surface_segment_rules_by_node ON surface_segment_rules (node_id)
 ## index triage_runs_by_target (on triage_runs)
 CREATE INDEX triage_runs_by_target ON triage_runs (target_id, started_at)
+## index waiting_decisions_by_goal (on waiting_decisions)
+CREATE INDEX waiting_decisions_by_goal ON waiting_decisions (goal_id, decided_at)
+## index waiting_decisions_by_subject (on waiting_decisions)
+CREATE INDEX waiting_decisions_by_subject ON waiting_decisions (subject_id)
+## index yolo_requests_open (on yolo_requests)
+CREATE UNIQUE INDEX yolo_requests_open ON yolo_requests (goal_session_id) WHERE state = 'pending'
 ## table agent_records (on agent_records)
 CREATE TABLE "agent_records" ( target_id TEXT NOT NULL, name TEXT NOT NULL CHECK (length(name) > 0), role TEXT NOT NULL CHECK (role IN ('importer', 'goal', 'main', 'challenger', 'worker', 'triager', 'butler', 'report_reviewer', 'main_evaluator')), description TEXT NOT NULL, body TEXT NOT NULL, file TEXT NOT NULL, file_text TEXT, text_hash TEXT NOT NULL DEFAULT '', loaded_at INTEGER NOT NULL, first_seen_at INTEGER NOT NULL, mark TEXT CHECK (mark IS NULL OR mark IN ('new', 'changed')), state TEXT NOT NULL DEFAULT 'loaded' CHECK (state IN ('loaded', 'file_missing', 'claimed_twice', 'file_not_offered')), claimed_by TEXT NOT NULL DEFAULT '[]', seeded_revision TEXT, PRIMARY KEY (target_id, name) )
 ## table agent_sets (on agent_sets)
@@ -231,11 +239,13 @@ CREATE TABLE goal_critical_actions ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL 
 ## table goal_defaults (on goal_defaults)
 CREATE TABLE goal_defaults ( target_id TEXT PRIMARY KEY, settings TEXT NOT NULL, version INTEGER NOT NULL CHECK (version >= 1), updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL CHECK (length(updated_by) > 0) )
 ## table goal_pauses (on goal_pauses)
-CREATE TABLE goal_pauses ( goal_id TEXT NOT NULL REFERENCES goals(id), number INTEGER NOT NULL CHECK (number >= 1), paused_at INTEGER NOT NULL, paused_by TEXT NOT NULL CHECK (paused_by IN ('operator', 'planner')), round_id TEXT REFERENCES planner_rounds(id), agent TEXT CHECK (agent IS NULL OR agent IN ('butler', 'main', 'fallback')), reason TEXT, constraint_id TEXT, constraint_rule TEXT, resumed_at INTEGER, PRIMARY KEY (goal_id, number), CHECK ((paused_by = 'planner') = (round_id IS NOT NULL)), CHECK ((paused_by = 'planner') = (agent IS NOT NULL)), CHECK ((paused_by = 'planner') = (reason IS NOT NULL)), CHECK ((constraint_id IS NULL) = (constraint_rule IS NULL)) )
+CREATE TABLE "goal_pauses" ( goal_id TEXT NOT NULL REFERENCES goals(id), number INTEGER NOT NULL CHECK (number >= 1), paused_at INTEGER NOT NULL, paused_by TEXT NOT NULL CHECK (paused_by IN ('operator', 'planner', 'bit')), round_id TEXT REFERENCES planner_rounds(id), agent TEXT CHECK (agent IS NULL OR agent IN ('butler', 'main', 'fallback')), reason TEXT, constraint_id TEXT, constraint_rule TEXT, resumed_at INTEGER, PRIMARY KEY (goal_id, number), CHECK ((paused_by = 'operator') = (round_id IS NULL)), CHECK ((paused_by = 'planner') = (agent IS NOT NULL)), CHECK ((paused_by = 'operator') = (reason IS NULL)), CHECK ((constraint_id IS NULL) = (constraint_rule IS NULL)) )
 ## table goal_reads (on goal_reads)
 CREATE TABLE goal_reads ( reader_goal_id TEXT NOT NULL REFERENCES goals(id), source_goal_id TEXT NOT NULL REFERENCES goals(id), created_at INTEGER NOT NULL, PRIMARY KEY (reader_goal_id, source_goal_id), CHECK (reader_goal_id <> source_goal_id) )
 ## table goal_sessions (on goal_sessions)
 CREATE TABLE "goal_sessions" ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, harness_session_id TEXT NOT NULL, harness_instance_id TEXT, model TEXT, model_options TEXT, opened_at INTEGER NOT NULL, last_active_at INTEGER NOT NULL, ended_at INTEGER, ended_reason TEXT CHECK (ended_reason IN ('operator', 'goal_ended')), system_prompt TEXT, facts_revision INTEGER, permissions_told INTEGER, CHECK ((ended_at IS NULL) = (ended_reason IS NULL)) )
+## table goal_yolo (on goal_yolo)
+CREATE TABLE goal_yolo ( goal_id TEXT NOT NULL REFERENCES goals(id), number INTEGER NOT NULL CHECK (number >= 1), turned_on_at INTEGER NOT NULL, turned_on_by TEXT NOT NULL CHECK (turned_on_by IN ('switch', 'chat')), goal_session_id TEXT REFERENCES goal_sessions(id), turned_off_at INTEGER, PRIMARY KEY (goal_id, number), CHECK ((turned_on_by = 'chat') = (goal_session_id IS NOT NULL)) )
 ## table goals (on goals)
 CREATE TABLE goals ( id TEXT PRIMARY KEY, target_id TEXT NOT NULL, title TEXT NOT NULL, created_at INTEGER NOT NULL, ended_at INTEGER, ended_by TEXT, end_reason TEXT , status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'paused', 'completed_met', 'completed_not_met', 'ended')), settings TEXT NOT NULL DEFAULT '{"goalAgent":{"harness":null,"model":null,"thinking":null},"plannerChain":[{"definitionId":"main-agent","brief":"","pill":{"harness":null,"model":null,"thinking":null}}],"intentsPerRound":5,"requireApproval":false,"endAsNotMetAfter":2,"defaultWorker":{"definitionId":"worker","pill":{"harness":null,"model":null,"thinking":null}},"briefing":{"observations":true,"closedIntents":true,"attemptSummaries":false},"planAutomatically":false,"maxConcurrent":1}', settings_origin TEXT NOT NULL DEFAULT '"built_in"', settings_baseline TEXT NOT NULL DEFAULT '{"goalAgent":{"harness":null,"model":null,"thinking":null},"plannerChain":[{"definitionId":"main-agent","brief":"","pill":{"harness":null,"model":null,"thinking":null}}],"intentsPerRound":5,"requireApproval":false,"endAsNotMetAfter":2,"defaultWorker":{"definitionId":"worker","pill":{"harness":null,"model":null,"thinking":null}},"briefing":{"observations":true,"closedIntents":true,"attemptSummaries":false},"planAutomatically":false,"maxConcurrent":1}', settings_version INTEGER NOT NULL DEFAULT 1 CHECK (settings_version >= 1), pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)), status_changed_at INTEGER, ended_round_id TEXT, started_at INTEGER, wind_down_started_at INTEGER, wind_down_why TEXT CHECK (wind_down_why IS NULL OR wind_down_why IN ('paused', 'ended', 'completed')), wind_down_round_id TEXT, wind_down_finished_at INTEGER, ends_on_finding INTEGER NOT NULL DEFAULT 1 CHECK (ends_on_finding IN (0, 1)), positive_criterion TEXT, negative_criterion TEXT, end_basis TEXT)
 ## table host_scope_labels (on host_scope_labels)
@@ -265,7 +275,7 @@ CREATE TABLE observation_placements ( observation_id TEXT PRIMARY KEY REFERENCES
 ## table observation_requests (on observation_requests)
 CREATE TABLE observation_requests ( observation_id TEXT NOT NULL REFERENCES observations(id), position INTEGER NOT NULL, caido_id TEXT NOT NULL CHECK (length(caido_id) > 0), kind TEXT NOT NULL CHECK (kind IN ('sent', 'referenced')), why_not_replayed TEXT, identifies TEXT CHECK (identifies IS NULL OR length(identifies) > 0), PRIMARY KEY (observation_id, position) )
 ## table observation_triage (on observation_triage)
-CREATE TABLE observation_triage ( id TEXT PRIMARY KEY, target_id TEXT NOT NULL, intent_id TEXT NOT NULL REFERENCES intents(id), attempt_id TEXT NOT NULL REFERENCES attempts(id), operation_key TEXT NOT NULL UNIQUE, operation_id TEXT NOT NULL, caller_scope TEXT NOT NULL, harness_session_id TEXT NOT NULL, worker_id TEXT NOT NULL, request_hash TEXT NOT NULL, claim_key TEXT NOT NULL, tested_claim TEXT NOT NULL, result_line TEXT NOT NULL, input TEXT NOT NULL, requests TEXT NOT NULL, observation_id TEXT REFERENCES observations(id), status TEXT NOT NULL CHECK (status IN ('running', 'valid', 'dismissed', 'pending')), cause TEXT CHECK (cause IS NULL OR cause IN ('proxy_unreachable', 'request_not_found', 'timed_out', 'triager_failed')), verdict_reason TEXT, decided_by TEXT CHECK (decided_by IS NULL OR decided_by IN ('triager', 'operator')), dismissal INTEGER CHECK (dismissal IS NULL OR dismissal > 0), triage_session_id TEXT, runs INTEGER NOT NULL DEFAULT 0 CHECK (runs >= 0), auto_retriaged INTEGER NOT NULL DEFAULT 0 CHECK (auto_retriaged IN (0, 1)), created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, subject TEXT NOT NULL DEFAULT 'observation' CHECK (subject IN ('observation', 'result')), CHECK ((status = 'pending') = (cause IS NOT NULL)), CHECK (status NOT IN ('valid', 'pending') OR observation_id IS NOT NULL), CHECK (status <> 'running' OR observation_id IS NULL) )
+CREATE TABLE observation_triage ( id TEXT PRIMARY KEY, target_id TEXT NOT NULL, intent_id TEXT NOT NULL REFERENCES intents(id), attempt_id TEXT NOT NULL REFERENCES attempts(id), operation_key TEXT NOT NULL UNIQUE, operation_id TEXT NOT NULL, caller_scope TEXT NOT NULL, harness_session_id TEXT NOT NULL, worker_id TEXT NOT NULL, request_hash TEXT NOT NULL, claim_key TEXT NOT NULL, tested_claim TEXT NOT NULL, result_line TEXT NOT NULL, input TEXT NOT NULL, requests TEXT NOT NULL, observation_id TEXT REFERENCES observations(id), status TEXT NOT NULL CHECK (status IN ('running', 'valid', 'dismissed', 'pending')), cause TEXT CHECK (cause IS NULL OR cause IN ('proxy_unreachable', 'request_not_found', 'timed_out', 'triager_failed')), verdict_reason TEXT, decided_by TEXT CHECK (decided_by IS NULL OR decided_by IN ('triager', 'operator')), dismissal INTEGER CHECK (dismissal IS NULL OR dismissal > 0), triage_session_id TEXT, runs INTEGER NOT NULL DEFAULT 0 CHECK (runs >= 0), auto_retriaged INTEGER NOT NULL DEFAULT 0 CHECK (auto_retriaged IN (0, 1)), created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, subject TEXT NOT NULL DEFAULT 'observation' CHECK (subject IN ('observation', 'result')), unchecked_at INTEGER, CHECK ((status = 'pending') = (cause IS NOT NULL)), CHECK (status NOT IN ('valid', 'pending') OR observation_id IS NOT NULL), CHECK (status <> 'running' OR observation_id IS NULL) )
 ## table observations (on observations)
 CREATE TABLE observations ( id TEXT PRIMARY KEY, sequence INTEGER NOT NULL, record_format TEXT NOT NULL, target_id TEXT NOT NULL, intent_id TEXT NOT NULL REFERENCES intents(id), attempt_id TEXT NOT NULL REFERENCES attempts(id), harness_session_id TEXT NOT NULL, worker_id TEXT NOT NULL, tested_claim TEXT NOT NULL, outcome TEXT NOT NULL, interpretation TEXT NOT NULL, limitations TEXT NOT NULL, untested_dimensions TEXT NOT NULL, recorded_at INTEGER NOT NULL, setup TEXT, cases TEXT, summary_conditions TEXT, summary_observed_behavior TEXT, summary_evidence_refs TEXT, result_line TEXT CHECK ( result_line IS NULL OR ( length(trim(result_line)) > 0 AND length(result_line) < 200 AND instr(result_line, char(10)) = 0 AND instr(result_line, char(13)) = 0 ) ), inconclusive_reason TEXT CHECK ( inconclusive_reason IS NULL OR (outcome IS 'inconclusive' AND length(inconclusive_reason) > 0) ), facts_revision INTEGER, CHECK ( (record_format = 'case_based' AND setup IS NOT NULL AND cases IS NOT NULL AND summary_conditions IS NULL AND summary_observed_behavior IS NULL AND summary_evidence_refs IS NULL) OR (record_format = 'summary' AND setup IS NULL AND cases IS NULL AND summary_conditions IS NOT NULL AND summary_observed_behavior IS NOT NULL AND summary_evidence_refs IS NOT NULL) ) )
 ## table outbox (on outbox)
@@ -275,7 +285,7 @@ CREATE TABLE planner_lineages ( goal_id TEXT PRIMARY KEY REFERENCES goals(id), h
 ## table planner_notes (on planner_notes)
 CREATE TABLE "planner_notes" ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, number INTEGER NOT NULL CHECK (number >= 1), caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0), operation_id TEXT NOT NULL CHECK (length(operation_id) > 0), text TEXT NOT NULL CHECK (length(text) > 0), intent_ids TEXT NOT NULL DEFAULT '[]', harness_session_id TEXT, sent_at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting', 'adopted', 'declined', 'done', 'goal_ended')), outcome_reason TEXT, resolved_intent_ids TEXT, resolved_round_id TEXT REFERENCES planner_rounds(id), resolved_at INTEGER, CHECK ((state IN ('waiting', 'goal_ended')) = (resolved_round_id IS NULL)), CHECK ((state = 'waiting') = (resolved_at IS NULL)), CHECK (state NOT IN ('declined', 'goal_ended') OR length(trim(coalesce(outcome_reason, ''))) > 0), UNIQUE (goal_id, number) )
 ## table planner_question_answers (on planner_question_answers)
-CREATE TABLE planner_question_answers ( id TEXT PRIMARY KEY, question_id TEXT NOT NULL REFERENCES planner_questions(id), answer TEXT NOT NULL CHECK (length(answer) > 0), caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0), operation_id TEXT NOT NULL CHECK (length(operation_id) > 0), harness_session_id TEXT, answered_at INTEGER NOT NULL, reopened_at INTEGER )
+CREATE TABLE planner_question_answers ( id TEXT PRIMARY KEY, question_id TEXT NOT NULL REFERENCES planner_questions(id), answer TEXT NOT NULL CHECK (length(answer) > 0), caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0), operation_id TEXT NOT NULL CHECK (length(operation_id) > 0), harness_session_id TEXT, answered_at INTEGER NOT NULL, reopened_at INTEGER , agent TEXT CHECK (agent IS NULL OR agent IN ('main', 'fallback')), round_id TEXT REFERENCES planner_rounds(id) CHECK ((round_id IS NULL) = (agent IS NULL)))
 ## table planner_questions (on planner_questions)
 CREATE TABLE planner_questions ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, number INTEGER NOT NULL CHECK (number >= 1), round_id TEXT NOT NULL REFERENCES planner_rounds(id), stage INTEGER NOT NULL CHECK (stage >= 1), caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0), operation_id TEXT NOT NULL CHECK (length(operation_id) > 0), question TEXT NOT NULL CHECK (length(question) > 0), suggested_answers TEXT NOT NULL DEFAULT '[]', why TEXT NOT NULL, intent_ids TEXT NOT NULL DEFAULT '[]', state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'answered', 'withdrawn')), asked_at INTEGER NOT NULL, UNIQUE (goal_id, number) )
 ## table planner_rounds (on planner_rounds)
@@ -283,9 +293,9 @@ CREATE TABLE planner_rounds ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFEREN
 ## table relationship_evidence (on relationship_evidence)
 CREATE TABLE relationship_evidence ( relationship_id TEXT NOT NULL REFERENCES context_relationships(id), observation_id TEXT NOT NULL REFERENCES observations(id), position INTEGER NOT NULL, shows TEXT NOT NULL, resource TEXT CHECK (resource IS NULL OR length(resource) > 0), address TEXT CHECK (address IS NULL OR length(address) > 0), asset_id TEXT REFERENCES assets(id), withdrawn_at INTEGER, withdrawn_reason TEXT, PRIMARY KEY (observation_id, position), CHECK ((withdrawn_at IS NULL) = (withdrawn_reason IS NULL)) )
 ## table report_runs (on report_runs)
-CREATE TABLE report_runs ( id TEXT PRIMARY KEY, report_id TEXT NOT NULL REFERENCES report_submissions(id), target_id TEXT NOT NULL, stage TEXT NOT NULL CHECK (stage IN ('triage', 'review')), number INTEGER NOT NULL CHECK (number > 0), trigger TEXT NOT NULL CHECK (trigger IN ('submit', 'retry', 'restart', 'operator')), definition_id TEXT, harness_session_id TEXT, harness_instance_id TEXT, driver TEXT, provider_id TEXT, model_id TEXT, model TEXT, thinking TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, verdict TEXT CHECK (verdict IS NULL OR verdict IN ('valid', 'dismissed', 'couldnt_check', 'accepted', 'returned')), cause TEXT, reason TEXT, permissions TEXT CHECK (permissions IS NULL OR permissions IN ('full', 'preapproved', 'reads')), UNIQUE (report_id, stage, number) )
+CREATE TABLE "report_runs" ( id TEXT PRIMARY KEY, report_id TEXT NOT NULL REFERENCES report_submissions(id), target_id TEXT NOT NULL, stage TEXT NOT NULL CHECK (stage IN ('triage', 'review')), number INTEGER NOT NULL CHECK (number > 0), trigger TEXT NOT NULL CHECK (trigger IN ('submit', 'retry', 'restart', 'operator', 'yolo')), definition_id TEXT, harness_session_id TEXT, harness_instance_id TEXT, driver TEXT, permissions TEXT CHECK (permissions IS NULL OR permissions IN ('full', 'preapproved', 'reads')), provider_id TEXT, model_id TEXT, model TEXT, thinking TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, verdict TEXT CHECK (verdict IS NULL OR verdict IN ('valid', 'dismissed', 'couldnt_check', 'accepted', 'returned')), cause TEXT, reason TEXT, UNIQUE (report_id, stage, number) )
 ## table report_submissions (on report_submissions)
-CREATE TABLE report_submissions ( id TEXT PRIMARY KEY, target_id TEXT NOT NULL, goal_id TEXT NOT NULL REFERENCES goals(id), intent_id TEXT NOT NULL REFERENCES intents(id), attempt_id TEXT NOT NULL REFERENCES attempts(id), session_attempt_id TEXT NOT NULL REFERENCES attempts(id), harness_session_id TEXT, operation_key TEXT NOT NULL UNIQUE, operation_id TEXT NOT NULL, caller_scope TEXT NOT NULL, request_hash TEXT NOT NULL, claim TEXT NOT NULL CHECK (length(trim(claim)) > 0), impact TEXT NOT NULL, limitations TEXT NOT NULL, marker_results TEXT NOT NULL, cited_requests TEXT NOT NULL, body TEXT NOT NULL, proof_files TEXT NOT NULL, snapshot_folder TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('received', 'triaging', 'reviewing', 'accepted', 'returned', 'dismissed', 'review_failed')), stage TEXT NOT NULL DEFAULT 'triage' CHECK (stage IN ('triage', 'review')), stage_failures INTEGER NOT NULL DEFAULT 0 CHECK (stage_failures >= 0), failure TEXT, verdict_reason TEXT, decided_by TEXT CHECK (decided_by IS NULL OR decided_by IN ('triager', 'reviewer', 'operator')), needs_operator INTEGER NOT NULL DEFAULT 0 CHECK (needs_operator IN (0, 1)), finding_id TEXT REFERENCES findings(id), settled_at INTEGER, told_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, identities TEXT, CHECK ((state = 'accepted') = (finding_id IS NOT NULL)), CHECK ((state IN ('accepted', 'returned', 'dismissed')) = (settled_at IS NOT NULL)), CHECK ((state = 'review_failed') = (failure IS NOT NULL)) )
+CREATE TABLE report_submissions ( id TEXT PRIMARY KEY, target_id TEXT NOT NULL, goal_id TEXT NOT NULL REFERENCES goals(id), intent_id TEXT NOT NULL REFERENCES intents(id), attempt_id TEXT NOT NULL REFERENCES attempts(id), session_attempt_id TEXT NOT NULL REFERENCES attempts(id), harness_session_id TEXT, operation_key TEXT NOT NULL UNIQUE, operation_id TEXT NOT NULL, caller_scope TEXT NOT NULL, request_hash TEXT NOT NULL, claim TEXT NOT NULL CHECK (length(trim(claim)) > 0), impact TEXT NOT NULL, limitations TEXT NOT NULL, marker_results TEXT NOT NULL, cited_requests TEXT NOT NULL, body TEXT NOT NULL, proof_files TEXT NOT NULL, snapshot_folder TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('received', 'triaging', 'reviewing', 'accepted', 'returned', 'dismissed', 'review_failed')), stage TEXT NOT NULL DEFAULT 'triage' CHECK (stage IN ('triage', 'review')), stage_failures INTEGER NOT NULL DEFAULT 0 CHECK (stage_failures >= 0), failure TEXT, verdict_reason TEXT, decided_by TEXT CHECK (decided_by IS NULL OR decided_by IN ('triager', 'reviewer', 'operator')), needs_operator INTEGER NOT NULL DEFAULT 0 CHECK (needs_operator IN (0, 1)), finding_id TEXT REFERENCES findings(id), settled_at INTEGER, told_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, identities TEXT, unchecked_at INTEGER, CHECK ((state = 'accepted') = (finding_id IS NOT NULL)), CHECK ((state IN ('accepted', 'returned', 'dismissed')) = (settled_at IS NOT NULL)), CHECK ((state = 'review_failed') = (failure IS NOT NULL)) )
 ## table report_wakes (on report_wakes)
 CREATE TABLE report_wakes ( report_id TEXT PRIMARY KEY REFERENCES report_submissions(id), target_id TEXT NOT NULL, intent_id TEXT NOT NULL REFERENCES intents(id), attempt_id TEXT NOT NULL REFERENCES attempts(id), verdict TEXT NOT NULL CHECK (verdict IN ('accepted', 'returned', 'dismissed')), created_at INTEGER NOT NULL, delivered_at INTEGER, delivered_to_attempt_id TEXT REFERENCES attempts(id), delivered_by TEXT CHECK (delivered_by IS NULL OR delivered_by IN ('await', 'wake', 'fresh')), CHECK ((delivered_at IS NULL) = (delivered_by IS NULL)), CHECK ((delivered_at IS NULL) = (delivered_to_attempt_id IS NULL)) )
 ## table reports (on reports)
@@ -321,7 +331,11 @@ CREATE TABLE target_settings ( target_id TEXT PRIMARY KEY, max_concurrent INTEGE
 ## table triage_dismissals (on triage_dismissals)
 CREATE TABLE triage_dismissals ( attempt_id TEXT NOT NULL REFERENCES attempts(id), claim_key TEXT NOT NULL, count INTEGER NOT NULL CHECK (count > 0), PRIMARY KEY (attempt_id, claim_key) )
 ## table triage_runs (on triage_runs)
-CREATE TABLE triage_runs ( id TEXT PRIMARY KEY, triage_id TEXT NOT NULL REFERENCES observation_triage(id), target_id TEXT NOT NULL, number INTEGER NOT NULL CHECK (number > 0), trigger TEXT NOT NULL CHECK (trigger IN ('call', 'restart', 'operator')), definition_id TEXT, harness_session_id TEXT, harness_instance_id TEXT, provider_id TEXT, model_id TEXT, model TEXT, thinking TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, verdict TEXT CHECK (verdict IS NULL OR verdict IN ('valid', 'dismissed', 'couldnt_check')), cause TEXT CHECK (cause IS NULL OR cause IN ('proxy_unreachable', 'request_not_found', 'timed_out', 'triager_failed')), reason TEXT, driver TEXT, permissions TEXT CHECK (permissions IS NULL OR permissions IN ('full', 'preapproved', 'reads')), UNIQUE (triage_id, number) )
+CREATE TABLE "triage_runs" ( id TEXT PRIMARY KEY, triage_id TEXT NOT NULL REFERENCES observation_triage(id), target_id TEXT NOT NULL, number INTEGER NOT NULL CHECK (number > 0), trigger TEXT NOT NULL CHECK (trigger IN ('call', 'restart', 'operator', 'yolo')), definition_id TEXT, harness_session_id TEXT, harness_instance_id TEXT, driver TEXT, permissions TEXT CHECK (permissions IS NULL OR permissions IN ('full', 'preapproved', 'reads')), provider_id TEXT, model_id TEXT, model TEXT, thinking TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, verdict TEXT CHECK (verdict IS NULL OR verdict IN ('valid', 'dismissed', 'couldnt_check')), cause TEXT CHECK (cause IS NULL OR cause IN ('proxy_unreachable', 'request_not_found', 'timed_out', 'triager_failed')), reason TEXT, UNIQUE (triage_id, number) )
+## table waiting_decisions (on waiting_decisions)
+CREATE TABLE waiting_decisions ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, round_id TEXT REFERENCES planner_rounds(id), agent TEXT NOT NULL CHECK (agent IN ('main', 'fallback', 'butler', 'bit')), kind TEXT NOT NULL CHECK (kind IN ('approval', 'side_quest', 'planner_question', 'paused_for_you', 'outcome_unknown', 'constraint', 'triage_pending', 'report_waiting')), subject_id TEXT NOT NULL, intent_id TEXT REFERENCES intents(id), decision TEXT NOT NULL CHECK (decision IN ('run', 'decline', 'answer', 'resume', 'withdraw', 'approve', 'reject', 'unchecked')), reason TEXT NOT NULL CHECK (length(reason) > 0), answer TEXT CHECK ((decision = 'answer') = (answer IS NOT NULL)), caller_scope TEXT, operation_id TEXT, decided_at INTEGER NOT NULL, replaced_at INTEGER, overruled_at INTEGER, overruled_by TEXT CHECK ((overruled_by IS NULL) = (overruled_at IS NULL)), UNIQUE (caller_scope, operation_id), CHECK ((agent = 'bit') = (round_id IS NULL)) )
+## table yolo_requests (on yolo_requests)
+CREATE TABLE yolo_requests ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, goal_session_id TEXT NOT NULL REFERENCES goal_sessions(id), caller_scope TEXT NOT NULL, operation_id TEXT NOT NULL, summary TEXT NOT NULL CHECK (length(summary) > 0), state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'turned_on', 'refused', 'not_yet', 'withdrawn')), outcome TEXT, requested_at INTEGER NOT NULL, settled_at INTEGER, told_at INTEGER, UNIQUE (caller_scope, operation_id), CHECK ((state = 'pending') = (settled_at IS NULL)) )
 ## trigger context_permissions_are_append_only (on context_permissions)
 CREATE TRIGGER context_permissions_are_append_only BEFORE DELETE ON context_permissions BEGIN SELECT RAISE(ABORT, 'context_permissions is append-only'); END
 ## trigger context_permissions_are_immutable (on context_permissions)
@@ -749,6 +763,13 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   permissions_told INTEGER notnull=0 default=- pk=0
   system_prompt TEXT notnull=0 default=- pk=0
   target_id TEXT notnull=1 default=- pk=0
+## columns goal_yolo
+  goal_id TEXT notnull=1 default=- pk=1
+  goal_session_id TEXT notnull=0 default=- pk=0
+  number INTEGER notnull=1 default=- pk=2
+  turned_off_at INTEGER notnull=0 default=- pk=0
+  turned_on_at INTEGER notnull=1 default=- pk=0
+  turned_on_by TEXT notnull=1 default=- pk=0
 ## columns goals
   created_at INTEGER notnull=1 default=- pk=0
   end_basis TEXT notnull=0 default=- pk=0
@@ -900,6 +921,7 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   target_id TEXT notnull=1 default=- pk=0
   tested_claim TEXT notnull=1 default=- pk=0
   triage_session_id TEXT notnull=0 default=- pk=0
+  unchecked_at INTEGER notnull=0 default=- pk=0
   updated_at INTEGER notnull=1 default=- pk=0
   verdict_reason TEXT notnull=0 default=- pk=0
   worker_id TEXT notnull=1 default=- pk=0
@@ -963,6 +985,7 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   target_id TEXT notnull=1 default=- pk=0
   text TEXT notnull=1 default=- pk=0
 ## columns planner_question_answers
+  agent TEXT notnull=0 default=- pk=0
   answer TEXT notnull=1 default=- pk=0
   answered_at INTEGER notnull=1 default=- pk=0
   caller_scope TEXT notnull=1 default=- pk=0
@@ -971,6 +994,7 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   operation_id TEXT notnull=1 default=- pk=0
   question_id TEXT notnull=1 default=- pk=0
   reopened_at INTEGER notnull=0 default=- pk=0
+  round_id TEXT notnull=0 default=- pk=0
 ## columns planner_questions
   asked_at INTEGER notnull=1 default=- pk=0
   caller_scope TEXT notnull=1 default=- pk=0
@@ -1081,6 +1105,7 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   state TEXT notnull=1 default=- pk=0
   target_id TEXT notnull=1 default=- pk=0
   told_at INTEGER notnull=0 default=- pk=0
+  unchecked_at INTEGER notnull=0 default=- pk=0
   updated_at INTEGER notnull=1 default=- pk=0
   verdict_reason TEXT notnull=0 default=- pk=0
 ## columns report_wakes
@@ -1248,6 +1273,37 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   triage_id TEXT notnull=1 default=- pk=0
   trigger TEXT notnull=1 default=- pk=0
   verdict TEXT notnull=0 default=- pk=0
+## columns waiting_decisions
+  agent TEXT notnull=1 default=- pk=0
+  answer TEXT notnull=0 default=- pk=0
+  caller_scope TEXT notnull=0 default=- pk=0
+  decided_at INTEGER notnull=1 default=- pk=0
+  decision TEXT notnull=1 default=- pk=0
+  goal_id TEXT notnull=1 default=- pk=0
+  id TEXT notnull=0 default=- pk=1
+  intent_id TEXT notnull=0 default=- pk=0
+  kind TEXT notnull=1 default=- pk=0
+  operation_id TEXT notnull=0 default=- pk=0
+  overruled_at INTEGER notnull=0 default=- pk=0
+  overruled_by TEXT notnull=0 default=- pk=0
+  reason TEXT notnull=1 default=- pk=0
+  replaced_at INTEGER notnull=0 default=- pk=0
+  round_id TEXT notnull=0 default=- pk=0
+  subject_id TEXT notnull=1 default=- pk=0
+  target_id TEXT notnull=1 default=- pk=0
+## columns yolo_requests
+  caller_scope TEXT notnull=1 default=- pk=0
+  goal_id TEXT notnull=1 default=- pk=0
+  goal_session_id TEXT notnull=1 default=- pk=0
+  id TEXT notnull=0 default=- pk=1
+  operation_id TEXT notnull=1 default=- pk=0
+  outcome TEXT notnull=0 default=- pk=0
+  requested_at INTEGER notnull=1 default=- pk=0
+  settled_at INTEGER notnull=0 default=- pk=0
+  state TEXT notnull=1 default='pending' pk=0
+  summary TEXT notnull=1 default=- pk=0
+  target_id TEXT notnull=1 default=- pk=0
+  told_at INTEGER notnull=0 default=- pk=0
 ## structure agent_records
   index sqlite_autoindex_agent_records_1 unique=1 origin=pk partial=0 cols=target_id/asc/BINARY/key|name/asc/BINARY/key|rowid/asc/BINARY/incl
 ## structure agent_sets
@@ -1417,6 +1473,11 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   index goal_sessions_target_idx unique=0 origin=c partial=0 cols=target_id/asc/BINARY/key|last_active_at/asc/BINARY/key|rowid/asc/BINARY/incl
   index sqlite_autoindex_goal_sessions_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
   fk goal_id -> goals.id update=NO ACTION delete=NO ACTION match=NONE
+## structure goal_yolo
+  index goal_yolo_open unique=1 origin=c partial=1 cols=goal_id/asc/BINARY/key|rowid/asc/BINARY/incl
+  index sqlite_autoindex_goal_yolo_1 unique=1 origin=pk partial=0 cols=goal_id/asc/BINARY/key|number/asc/BINARY/key|rowid/asc/BINARY/incl
+  fk goal_session_id -> goal_sessions.id update=NO ACTION delete=NO ACTION match=NONE
+  fk goal_id -> goals.id update=NO ACTION delete=NO ACTION match=NONE
 ## structure goals
   index goals_target_status_idx unique=0 origin=c partial=0 cols=target_id/asc/BINARY/key|status/asc/BINARY/key|rowid/asc/BINARY/incl
   index sqlite_autoindex_goals_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
@@ -1519,6 +1580,7 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   index planner_question_answers_question_idx unique=0 origin=c partial=0 cols=question_id/asc/BINARY/key|answered_at/asc/BINARY/key|rowid/asc/BINARY/incl
   index sqlite_autoindex_planner_question_answers_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
   fk question_id -> planner_questions.id update=NO ACTION delete=NO ACTION match=NONE
+  fk round_id -> planner_rounds.id update=NO ACTION delete=NO ACTION match=NONE
 ## structure planner_questions
   index planner_questions_goal_idx unique=0 origin=c partial=0 cols=goal_id/asc/BINARY/key|state/asc/BINARY/key|rowid/asc/BINARY/incl
   index planner_questions_round_idx unique=0 origin=c partial=0 cols=round_id/asc/BINARY/key|rowid/asc/BINARY/incl
@@ -1627,3 +1689,17 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   index sqlite_autoindex_triage_runs_2 unique=1 origin=u partial=0 cols=triage_id/asc/BINARY/key|number/asc/BINARY/key|rowid/asc/BINARY/incl
   index triage_runs_by_target unique=0 origin=c partial=0 cols=target_id/asc/BINARY/key|started_at/asc/BINARY/key|rowid/asc/BINARY/incl
   fk triage_id -> observation_triage.id update=NO ACTION delete=NO ACTION match=NONE
+## structure waiting_decisions
+  index sqlite_autoindex_waiting_decisions_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
+  index sqlite_autoindex_waiting_decisions_2 unique=1 origin=u partial=0 cols=caller_scope/asc/BINARY/key|operation_id/asc/BINARY/key|rowid/asc/BINARY/incl
+  index waiting_decisions_by_goal unique=0 origin=c partial=0 cols=goal_id/asc/BINARY/key|decided_at/asc/BINARY/key|rowid/asc/BINARY/incl
+  index waiting_decisions_by_subject unique=0 origin=c partial=0 cols=subject_id/asc/BINARY/key|rowid/asc/BINARY/incl
+  fk goal_id -> goals.id update=NO ACTION delete=NO ACTION match=NONE
+  fk intent_id -> intents.id update=NO ACTION delete=NO ACTION match=NONE
+  fk round_id -> planner_rounds.id update=NO ACTION delete=NO ACTION match=NONE
+## structure yolo_requests
+  index sqlite_autoindex_yolo_requests_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
+  index sqlite_autoindex_yolo_requests_2 unique=1 origin=u partial=0 cols=caller_scope/asc/BINARY/key|operation_id/asc/BINARY/key|rowid/asc/BINARY/incl
+  index yolo_requests_open unique=1 origin=c partial=1 cols=goal_session_id/asc/BINARY/key|rowid/asc/BINARY/incl
+  fk goal_session_id -> goal_sessions.id update=NO ACTION delete=NO ACTION match=NONE
+  fk goal_id -> goals.id update=NO ACTION delete=NO ACTION match=NONE

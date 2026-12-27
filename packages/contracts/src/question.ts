@@ -116,8 +116,11 @@ export const PendingQuestion = Schema.Struct({
    * question tools carry no such field, and nothing in this build sets it or draws it; it is
    * the seam the goal binding's `ask_operator` sets and the dock draws (A6, chat
    * generalisation slice 2, decision 7).
+   *
+   * `yolo` is the goal agent's `request_yolo_mode` (round yolo1): the operator's to answer,
+   * shown as a critical action is.
    */
-  tag: Schema.optionalKey(Schema.Literal("critical")),
+  tag: Schema.optionalKey(Schema.Literals(["critical", "yolo"])),
   attemptId: Schema.NullOr(Schema.String),
   roundId: Schema.NullOr(Schema.String),
   goalId: Schema.NullOr(Schema.String),

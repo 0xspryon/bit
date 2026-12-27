@@ -62,10 +62,13 @@ export const PlannerQuestionAnswerView = Schema.Struct({
   /** The goal agent's paraphrase, as the operator confirmed it. */
   answer: Schema.String,
   /**
-   * Who confirmed it. Always the operator: the confirmation is the goal agent's dock
-   * question, which is prompt-level, and this record is what makes it reviewable.
+   * Who confirmed it. The operator, in the goal agent's dock question, which is prompt-level:
+   * this record is what makes it reviewable. Or, while the goal was in YOLO mode, the agent
+   * of a round that answered it for them (round yolo1).
    */
-  confirmedBy: Schema.Literal("operator"),
+  confirmedBy: Schema.Literals(["operator", "main", "fallback"]),
+  /** That agent's round, by its number; absent for the operator's own answer. */
+  roundNumber: Schema.optionalKey(Schema.Int),
   /** The goal-chat session it was settled in, when known. */
   harnessSessionId: Schema.NullOr(Schema.String),
   /** That chat's title, as its harness names it, when it has one (fix 1). */

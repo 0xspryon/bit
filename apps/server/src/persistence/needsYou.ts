@@ -24,11 +24,22 @@
  *
  * A triage still running — a first check, or a Re-triage of a pending one — and a report
  * still under review are bit's, and make no row.
+ *
+ * **While the goal is in YOLO mode** (round yolo1) the kinds of `DECIDED_IN_YOLO` make no row
+ * here: its agents and bit decide them, and {@link yoloWaitingSql} lists those of the main
+ * agent. An item the operator decided anew stays theirs ({@link TAKEN_BACK}), so when it waits
+ * again it is a row here and never on that list. A positive or a report bit gave up checking
+ * (`unchecked_at`) holds nothing back and makes no row, YOLO or not.
  */
-import { NeedsYouKind } from "@bit/contracts";
+import { NeedsYouKind, PLANNER_DECIDES } from "@bit/contracts";
 import { Schema } from "effect";
 
-import { CHAIN_LEFT_OPEN_KINDS, LEAVE_KINDS } from "./goalLoopStore";
+import {
+  CHAIN_LEFT_OPEN_KINDS,
+  LEAVE_KINDS,
+  RESUME_QUEUED_KIND,
+} from "./goalLoopStore";
+import { inYoloSql } from "./inYolo";
 import { INTENT_WORKER_PARKED_SQL } from "./parked";
 
 /** One thing the operator has to decide, as the store reads it. */
@@ -50,16 +61,56 @@ const NEWEST_ATTEMPT = `(SELECT latest.id FROM attempts AS latest
     WHERE latest.intent_id = intents.id
     ORDER BY latest.started_at DESC, latest.id DESC LIMIT 1)`;
 
+/** What last put an intent where it is: the newest of {@link LEAVE_KINDS}' events. */
+const LAST_LEFT = `(SELECT leave.kind FROM events AS leave
+    WHERE leave.subject_id = intents.id AND leave.kind IN (${quoted(LEAVE_KINDS)})
+    ORDER BY leave.sequence DESC LIMIT 1)`;
+
 const OUTCOME_UNKNOWN = `intents.status IN ('open', 'claimed')
     AND NOT ${INTENT_WORKER_PARKED_SQL}
+    AND COALESCE(${LAST_LEFT}, '') <> '${RESUME_QUEUED_KIND}'
     AND EXISTS (SELECT 1 FROM attempts AS newest
       WHERE newest.id = ${NEWEST_ATTEMPT} AND newest.status = 'uncertain')`;
+
+/** The kinds YOLO mode decides: the main agent's, and bit's own two. */
+const DECIDED_IN_YOLO = [
+  ...PLANNER_DECIDES,
+  "triage_pending",
+  "report_waiting",
+];
+
+/** An item the operator decided anew after an agent had: no agent decides it again. */
+const TAKEN_BACK = `EXISTS (SELECT 1 FROM waiting_decisions
+    WHERE waiting_decisions.subject_id = waits.subject_id
+      AND waiting_decisions.kind = waits.kind
+      AND waiting_decisions.overruled_at IS NOT NULL)`;
 
 /**
  * A goal's rows as a JSON array, for a `SELECT` list: `goal` is the outer statement's own
  * column holding the goal's id. A constant of this code, never a value.
  */
-export const needsYouSql = (goal: string): string => `(
+export const needsYouSql = (goal: string): string =>
+  rowsSql(
+    goal,
+    `NOT (waits.kind IN (${quoted(DECIDED_IN_YOLO)}) AND ${inYoloSql(goal)}
+       AND NOT ${TAKEN_BACK})`,
+  );
+
+/**
+ * What waits in a goal and its main agent decides, while it is in YOLO mode: the rows
+ * {@link needsYouSql} leaves out, but for bit's own. An unknown outcome whose worker's claim
+ * is still being let go is not there yet: only an open intent can be resumed.
+ */
+export const yoloWaitingSql = (goal: string): string =>
+  rowsSql(
+    goal,
+    `waits.kind IN (${quoted(PLANNER_DECIDES)}) AND ${inYoloSql(goal)}
+       AND NOT ${TAKEN_BACK}
+       AND NOT (waits.kind = 'outcome_unknown' AND EXISTS (SELECT 1 FROM intents AS held
+         WHERE held.id = waits.subject_id AND held.status = 'claimed'))`,
+  );
+
+const rowsSql = (goal: string, which: string): string => `(
   SELECT json_group_array(json_object('kind', kind, 'subjectId', subject_id,
            'intentId', intent_id, 'since', since))
   FROM (
@@ -77,6 +128,7 @@ export const needsYouSql = (goal: string): string => `(
       FROM observation_triage
       INNER JOIN intents ON intents.id = observation_triage.intent_id
      WHERE intents.goal_id = ${goal} AND observation_triage.status = 'pending'
+       AND observation_triage.unchecked_at IS NULL
        AND NOT EXISTS (SELECT 1 FROM triage_runs
          WHERE triage_runs.triage_id = observation_triage.id
            AND triage_runs.ended_at IS NULL)
@@ -86,6 +138,7 @@ export const needsYouSql = (goal: string): string => `(
       FROM report_submissions
      WHERE report_submissions.goal_id = ${goal}
        AND report_submissions.state = 'review_failed'
+       AND report_submissions.unchecked_at IS NULL
     UNION ALL
     SELECT 'outcome_unknown', intents.id, intents.id,
            (SELECT COALESCE(attempts.ended_at, attempts.started_at) FROM attempts
@@ -102,7 +155,7 @@ export const needsYouSql = (goal: string): string => `(
          ORDER BY leave.sequence DESC LIMIT 1)
      WHERE intents.goal_id = ${goal} AND intents.status = 'open'
        AND g.status = 'running'
-       AND json_extract(g.settings, '$.planAutomatically') = 1
+       AND (json_extract(g.settings, '$.planAutomatically') = 1 OR ${inYoloSql(goal)})
        AND events.kind IN (${quoted(CHAIN_LEFT_OPEN_KINDS)})
        AND NOT (${OUTCOME_UNKNOWN})
     UNION ALL
@@ -130,8 +183,8 @@ export const needsYouSql = (goal: string): string => `(
     SELECT 'goal_paused', goal_pauses.round_id, NULL, goal_pauses.paused_at
       FROM goal_pauses INNER JOIN goals AS g ON g.id = goal_pauses.goal_id
      WHERE g.id = ${goal} AND g.status = 'paused'
-       AND goal_pauses.resumed_at IS NULL AND goal_pauses.paused_by = 'planner'
-  ))`;
+       AND goal_pauses.resumed_at IS NULL AND goal_pauses.paused_by <> 'operator'
+  ) AS waits WHERE ${which})`;
 
 /** The column {@link needsYouSql} answers. */
 export const NeedsYouColumn = Schema.fromJsonString(

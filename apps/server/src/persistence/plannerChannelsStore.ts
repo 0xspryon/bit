@@ -62,6 +62,8 @@ import { DatabaseError, asDatabaseError } from "./sql";
  * - `note_not_in_round` — the note was not waiting when this round started;
  * - `note_resolved` — the note is already adopted or declined;
  * - `notes_unresolved` — a disposition while notes the round took are still waiting;
+ * - `items_undecided` — a disposition in YOLO mode while an item the round's briefing listed
+ *   still waits for a decision (round yolo1);
  * - `butler_unfinished` — the main agent resolving a note in a round whose butler did not
  *   finish: every note of that round waits for the next round's butler;
  * - `invalid` — intents that are not this goal's, an `adopted` naming none, a `declined`
@@ -82,6 +84,8 @@ export class ChannelWriteRefused extends Schema.TaggedError<ChannelWriteRefused>
       "note_not_in_round",
       "note_resolved",
       "notes_unresolved",
+      "items_undecided",
+      "nobody_answers",
       "butler_unfinished",
       "invalid",
     ]),
@@ -191,6 +195,8 @@ const AnswerRow = Schema.Struct({
   harness_session_id: Schema.NullOr(Schema.String),
   answered_at: Schema.Finite,
   reopened_at: Schema.NullOr(Schema.Finite),
+  agent: Schema.NullOr(Schema.Literals(["main", "fallback"])),
+  round_number: Schema.NullOr(Schema.Int),
 });
 
 /** `planner_notes.state` as 0044 stores it: `done` is the butler's, `goal_ended` the goal's end. */
@@ -254,6 +260,10 @@ export interface BriefingQuestion {
   readonly state: "open" | "answered" | "dismissed";
   readonly answer: string | null;
   readonly answeredAt: number | null;
+  /** The round whose agent answered it for the operator, in YOLO mode (round yolo1). */
+  readonly answeredByRound?: number | undefined;
+  /** An agent's answer the operator has since replaced or reopened. */
+  readonly agentsEarlierAnswer?: string | undefined;
 }
 
 export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
@@ -494,9 +504,13 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
     execute: (goalId) =>
       sql`SELECT a.question_id AS question_id, a.answer AS answer,
                  a.harness_session_id AS harness_session_id,
-                 a.answered_at AS answered_at, a.reopened_at AS reopened_at
+                 a.answered_at AS answered_at, a.reopened_at AS reopened_at,
+                 a.agent AS agent,
+                 CASE WHEN r.id IS NULL THEN NULL
+                   ELSE ${sql.literal(ROUND_NUMBER("r"))} END AS round_number
             FROM planner_question_answers AS a
             JOIN planner_questions AS q ON q.id = a.question_id
+            LEFT JOIN planner_rounds AS r ON r.id = a.round_id
            WHERE q.goal_id = ${goalId}
            ORDER BY a.answered_at, a.id`,
   });
@@ -519,7 +533,8 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
     row: typeof AnswerRow.Type,
   ): PlannerQuestionAnswerView => ({
     answer: row.answer,
-    confirmedBy: "operator",
+    confirmedBy: row.agent ?? "operator",
+    ...(row.round_number === null ? {} : { roundNumber: row.round_number }),
     harnessSessionId: row.harness_session_id,
     // Titles are the harness's, read by the route that shows them (never stored here).
     chatTitle: null,
@@ -568,6 +583,20 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
         .sort((a, b) => b.number - a.number);
     });
 
+  /** What a briefing says of an answer an agent gave: that it stands, or that it did. */
+  const agentsPart = (
+    view: PlannerQuestionView,
+  ): Pick<BriefingQuestion, "answeredByRound" | "agentsEarlierAnswer"> => {
+    if (view.answer?.roundNumber !== undefined)
+      return { answeredByRound: view.answer.roundNumber };
+    const replaced = [...view.earlierAnswers]
+      .reverse()
+      .find((each) => each.roundNumber !== undefined);
+    return replaced === undefined
+      ? {}
+      : { agentsEarlierAnswer: replaced.answer };
+  };
+
   /**
    * The goal's questions as a briefing lists them, oldest first: answered, open, and the ones
    * the operator dismissed (withdrawn). A dismissed one stays listed so a later round can see
@@ -591,6 +620,7 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
                 : "open",
           answer: view.answer?.answer ?? null,
           answeredAt: view.answer?.answeredAt ?? null,
+          ...agentsPart(view),
         })),
     );
 
@@ -773,7 +803,13 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
           });
         }
         const question = found.value;
-        if (question.state !== "open") {
+        // What an agent answered, or put away, for the operator in YOLO mode is still theirs
+        // to answer (round yolo1): the agent's answer becomes an earlier one.
+        const agents =
+          question.state === "open"
+            ? undefined
+            : yield* agentsOwn(question.id, question.state);
+        if (question.state !== "open" && agents === undefined) {
           return yield* new ChannelWriteRefused({
             reason: "question_not_open",
             detail:
@@ -783,6 +819,8 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
           });
         }
         const now = yield* Clock.currentTimeMillis;
+        yield* inTx(sql`UPDATE planner_question_answers SET reopened_at = ${now}
+            WHERE question_id = ${question.id} AND reopened_at IS NULL`);
         yield* inTx(sql`INSERT INTO planner_question_answers (id, question_id, answer,
               caller_scope, operation_id, harness_session_id, answered_at, reopened_at)
             VALUES (${answerId}, ${question.id}, ${input.answer}, ${writer.callerScope},
@@ -821,10 +859,86 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
           questionId: question.id,
           number: question.number,
           replayed: false,
+          ...(agents === undefined ? {} : { replaced: agents }),
         };
       }),
     );
   };
+
+  /**
+   * What an agent of a round did with a question for the operator, where that still stands:
+   * its answer, or that it was put away. `undefined` when the operator settled it.
+   */
+  const agentsOwn = (questionId: string, state: "answered" | "withdrawn") =>
+    inTx(
+      sql<{ answer: string | null }>`SELECT answer FROM waiting_decisions
+          WHERE subject_id = ${questionId} AND kind = 'planner_question'
+            AND decision = ${state === "answered" ? "answer" : "decline"}
+            AND replaced_at IS NULL AND overruled_at IS NULL
+          ORDER BY decided_at DESC, rowid DESC LIMIT 1`,
+    ).pipe(
+      Effect.map((rows) =>
+        rows[0] === undefined ? undefined : { answer: rows[0].answer },
+      ),
+    );
+
+  /**
+   * A round's agent answers a question for the operator, in YOLO mode (round yolo1), or
+   * answers it anew: an earlier answer of an agent's stays as one. In the transaction of
+   * `decideWaiting`, which has checked the round and that the question is the agents' to
+   * decide.
+   */
+  const answerForOperator = (
+    by: {
+      readonly targetId: string;
+      readonly goalId: string;
+      readonly callerScope: string;
+      readonly roundId: string;
+      readonly agent: "main" | "fallback";
+    },
+    input: {
+      readonly operationId: string;
+      readonly questionId: string;
+      readonly answer: string;
+    },
+  ) =>
+    Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      yield* inTx(sql`UPDATE planner_question_answers SET reopened_at = ${now}
+          WHERE question_id = ${input.questionId} AND reopened_at IS NULL`);
+      yield* inTx(sql`INSERT INTO planner_question_answers (id, question_id, answer,
+            caller_scope, operation_id, harness_session_id, answered_at, reopened_at,
+            agent, round_id)
+          VALUES (${derivedChannelId("pqa", by.callerScope, input.operationId)},
+                  ${input.questionId}, ${input.answer}, ${by.callerScope},
+                  ${input.operationId}, NULL, ${now}, NULL, ${by.agent}, ${by.roundId})`);
+      const question = (yield* inTx(
+        sql<{
+          number: number;
+          question: string;
+        }>`UPDATE planner_questions SET state = 'answered'
+            WHERE id = ${input.questionId} RETURNING number, question`,
+      ))[0];
+      yield* event({
+        kind: "plan.question.answered",
+        targetId: by.targetId,
+        callerScope: by.callerScope,
+        intentId: null,
+        attemptId: null,
+        operation: "decide_waiting",
+        operationId: input.operationId,
+        subjectId: input.questionId,
+        payload: {
+          questionId: input.questionId,
+          goalId: by.goalId,
+          number: question?.number ?? 0,
+          question: question?.question ?? "",
+          answer: input.answer,
+          roundId: by.roundId,
+        },
+        recordedAt: now,
+      });
+    });
 
   /**
    * Reopen on Overview: an answered question is open again, and its answer is kept as an
@@ -895,6 +1009,8 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
     readonly goalId: string;
     readonly questionId: string;
     readonly callerScope: string;
+    /** A fallback that puts away what its main agent answered (round yolo1). */
+    readonly answered?: true | undefined;
   }) =>
     transaction(
       Effect.gen(function* () {
@@ -906,13 +1022,19 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
           });
         }
         const question = found.value;
-        if (question.state !== "open") {
+        if (
+          question.state !== "open" &&
+          !(input.answered === true && question.state === "answered")
+        ) {
           return yield* new ChannelWriteRefused({
             reason: "question_not_open",
             detail: `planner question #${String(question.number)} is ${question.state === "withdrawn" ? "already dismissed" : question.state}; only an open question can be dismissed`,
           });
         }
         const now = yield* Clock.currentTimeMillis;
+        if (input.answered === true)
+          yield* inTx(sql`UPDATE planner_question_answers SET reopened_at = ${now}
+              WHERE question_id = ${question.id} AND reopened_at IS NULL`);
         yield* inTx(
           sql`UPDATE planner_questions SET state = 'withdrawn' WHERE id = ${question.id}`,
         );
@@ -1473,6 +1595,7 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
     briefingQuestions,
     askOperator,
     answerQuestion,
+    answerForOperator,
     reopenQuestion,
     dismissQuestion,
     plannerNotes,
