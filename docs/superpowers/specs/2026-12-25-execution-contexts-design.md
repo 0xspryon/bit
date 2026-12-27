@@ -254,6 +254,8 @@ The screen follows the operator's usual path: a design board first, then the bui
 
 ## Permission (step 4)
 
+**Changed 2026-12-27:** `read_only` went and `full_access` came, see `2026-12-27-yolo-and-full-access-design.md`, section 1.
+
 There are three options, the same ones for the target and for a single context. **The target starts at
 `report_only`.** A context follows the target until it is given an option of its own, and keeps that one when the
 target's changes.
