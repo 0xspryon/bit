@@ -22,6 +22,10 @@
    *
    * Times are relative ("2 h ago"), the exact time in the element's title.
    */
+  import {
+    DECIDING_AGENT_WORDS,
+    type PlannerQuestionAnswerView,
+  } from "@bit/contracts";
   import { tick } from "svelte";
 
   import Button from "./Button.svelte";
@@ -71,6 +75,25 @@
     };
   });
   const ago = (at: number): string => agoText(at, now);
+
+  /** Whose answer it is: yours, or an agent's in YOLO mode (round yolo1). */
+  const answeredBy = (answer: PlannerQuestionAnswerView): string =>
+    answer.confirmedBy === "operator"
+      ? "your answer"
+      : `answered by the ${DECIDING_AGENT_WORDS[answer.confirmedBy]} of round ${String(answer.roundNumber ?? "?")}, for you`;
+  /** Who dropped a question: an agent's decision that still stands, else you. */
+  const droppedBy = (questionId: string): string => {
+    const made = app.yolo.decisions.find(
+      (each) =>
+        each.kind === "planner_question" &&
+        each.subjectId === questionId &&
+        each.decision === "decline" &&
+        each.overruledAt === null,
+    );
+    return made === undefined
+      ? "dismissed by you"
+      : `dropped by the ${DECIDING_AGENT_WORDS[made.agent]}, for you`;
+  };
 
   /** A chat as the design names it: by its title, else "goal chat" — never a session id. */
   const chatName = (title: string | null): string =>
@@ -137,7 +160,12 @@
           >{questions.open.length} open</span
         >
         <span class="spacer"></span>
-        {#if goalOpen}
+        {#if goalOpen && app.openGoalView?.yolo !== undefined}
+          <!-- YOLO mode (round yolo1): the next round answers or drops them. -->
+          <span class="sub"
+            >YOLO mode: the next round decides what you do not answer</span
+          >
+        {:else if goalOpen}
           <span class="sub">The planner carries on while they wait</span>
         {:else}
           <span class="sub"
@@ -253,17 +281,19 @@
               {#if question.answer !== null}
                 <p class="answer">{question.answer.answer}</p>
                 <p class="meta">
-                  your answer ·
+                  {answeredBy(question.answer)} ·
                   <time title={whenText(question.answer.answeredAt)}
                     >{ago(question.answer.answeredAt)}</time
                   >
-                  · via
-                  <button
-                    type="button"
-                    class="link"
-                    onclick={() => app.showGoalTab("chat")}
-                    >{chatName(question.answer.chatTitle)}</button
-                  >
+                  {#if question.answer.confirmedBy === "operator"}
+                    · via
+                    <button
+                      type="button"
+                      class="link"
+                      onclick={() => app.showGoalTab("chat")}
+                      >{chatName(question.answer.chatTitle)}</button
+                    >
+                  {/if}
                 </p>
               {/if}
               {#if said !== ""}
@@ -295,7 +325,8 @@
               <p class="text">{question.question}</p>
               <p class="meta">
                 <span class="mono">Planner · round {question.roundNumber}</span>
-                · dismissed by you: no longer asked, no answer recorded
+                · {droppedBy(question.questionId)}: no longer asked, no answer
+                recorded
               </p>
             </div>
           </li>

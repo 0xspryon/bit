@@ -5,6 +5,7 @@
  * each attempt names the worker it ran as (`chainIndex`).
  */
 import {
+  DECIDING_AGENT_WORDS,
   isWithdrawal,
   type HarnessInstanceView,
   type IntentAttemptView,
@@ -104,6 +105,15 @@ export const criticalOutcome = (
       return `withdrawn${request.outcome === null ? "" : `: ${request.outcome.replace(/^withdrawn: /, "")}`}`;
   }
 };
+
+/**
+ * Who rejected or declined an intent, for the operator's own pages: "by you", or the agent
+ * that decided it while the goal was in YOLO mode (round yolo1).
+ */
+export const rejectedBy = (rejection: IntentView["rejection"]): string =>
+  rejection?.by === undefined
+    ? "by you"
+    : `by the ${DECIDING_AGENT_WORDS[rejection.by.agent]}`;
 
 /**
  * What a chain worker actually ran on (fix 1 nit): its latest attempt's pill, with the planned

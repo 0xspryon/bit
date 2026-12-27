@@ -10,9 +10,20 @@ export interface TriageWordsInput {
   readonly status: "valid" | "dismissed" | "running" | "checking" | "pending";
   readonly decidedBy: string | null;
   readonly cause: TriageCause | null;
+  /** Left unchecked in YOLO mode (round yolo1), as a claim, an observation or a row says it. */
+  readonly uncheckedAt?: number | null | undefined;
+  readonly unchecked?: boolean | undefined;
 }
 
-/** "valid", "marked valid by you", "dismissed by you", "being checked", "pending · timed out". */
+/** Whether nobody checked it and it holds nothing back: a check that runs on it is not that. */
+export const leftUnchecked = (
+  claim: Pick<TriageWordsInput, "status" | "uncheckedAt" | "unchecked">,
+): boolean =>
+  claim.status === "pending" &&
+  (claim.unchecked === true || (claim.uncheckedAt ?? null) !== null);
+
+/** "valid", "marked valid by you", "dismissed by you", "being checked", "pending · timed out",
+    "unchecked · timed out". */
 export const triageWord = (claim: TriageWordsInput): string =>
   claim.status === "valid"
     ? claim.decidedBy === "operator"
@@ -26,4 +37,4 @@ export const triageWord = (claim: TriageWordsInput): string =>
           : "dismissed"
       : claim.status === "running" || claim.status === "checking"
         ? "being checked"
-        : `pending${claim.cause === null ? "" : ` · ${TRIAGE_CAUSE_LABELS[claim.cause].toLowerCase()}`}`;
+        : `${leftUnchecked(claim) ? "unchecked" : "pending"}${claim.cause === null ? "" : ` · ${TRIAGE_CAUSE_LABELS[claim.cause].toLowerCase()}`}`;

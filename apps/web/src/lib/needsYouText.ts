@@ -14,7 +14,7 @@ import {
   type NeedsYouItem,
   type ReportReviewFailedView,
   type TriageView,
-  PAUSING_AGENT_WORDS,
+  GOAL_PAUSER_WORDS,
 } from "@bit/contracts";
 
 import { dayText } from "./dates";
@@ -250,7 +250,8 @@ const subjectOf = (item: NeedsYouItem): string => {
     case "round_stopped":
       return `Round ${String(item.roundNumber)}: ${roundStopHeadline(item.stopped).toLowerCase()}`;
     case "goal_paused":
-      return `The ${PAUSING_AGENT_WORDS[item.pause.agent]} paused the goal`;
+      // "bit" keeps its own spelling at the start of a line (round yolo1).
+      return `${GOAL_PAUSER_WORDS[item.pause.agent].replace(/^the /u, "The ")} paused the goal`;
     default:
       return item.intent.question;
   }

@@ -1849,6 +1849,21 @@ export class FakeServer implements ServerClient {
       }),
     );
 
+  onSetGoalYolo: (
+    ...args: Parameters<ServerClient["setGoalYolo"]>
+  ) => Answer<"setGoalYolo"> = (_baseUrl, targetId, goalId, draft) =>
+    ok(
+      goalView({
+        targetId,
+        goalId,
+        ...(draft.on ? { yolo: { since: 1, by: "switch" } } : {}),
+      }),
+    );
+
+  onGoalDecisions: (
+    ...args: Parameters<ServerClient["goalDecisions"]>
+  ) => Answer<"goalDecisions"> = () => ok({ decisions: [] });
+
   /** The server's briefing ceiling: the env catalogue's default. */
   onBriefingCeiling: (baseUrl: string) => Answer<"briefingCeiling"> = () =>
     ok({ maxChars: 320_000 });
@@ -2731,6 +2746,12 @@ export class FakeServer implements ServerClient {
 
   pauseGoal = (...args: Parameters<ServerClient["pauseGoal"]>) =>
     this.record("pauseGoal", args, () => this.onPauseGoal(...args));
+
+  setGoalYolo = (...args: Parameters<ServerClient["setGoalYolo"]>) =>
+    this.record("setGoalYolo", args, () => this.onSetGoalYolo(...args));
+
+  goalDecisions = (...args: Parameters<ServerClient["goalDecisions"]>) =>
+    this.record("goalDecisions", args, () => this.onGoalDecisions(...args));
 
   briefingCeiling = (baseUrl: string) =>
     this.record("briefingCeiling", [baseUrl], () =>

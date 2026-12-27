@@ -34,6 +34,8 @@
     page?: boolean;
   } = $props();
 
+  /** Left unchecked in YOLO mode (round yolo1): it holds nothing back. */
+  let unchecked = $derived(report.uncheckedAt !== undefined);
   let returning = $state(false);
   let accepting = $state(false);
   let notes = $state("");
@@ -42,23 +44,36 @@
 </script>
 
 <section
-  class={["report-card", { page }]}
+  class={["report-card", { page, unchecked }]}
+  data-unchecked={unchecked ? "" : undefined}
   data-report={report.reportId}
   data-failure={report.failureKind}
-  aria-label="Report review failed"
+  aria-label={unchecked ? "Report left unchecked" : "Report review failed"}
 >
   <p class="head">
     <strong
-      >{report.stage === "triage" ? "Triage failed" : "Review failed"}</strong
+      >{unchecked
+        ? "Left unchecked"
+        : report.stage === "triage"
+          ? "Triage failed"
+          : "Review failed"}</strong
     >
     <span class="what"
       >· {reviewFailedHead(report)} ·
       <span class="mono">{report.reportId}</span>
       <CopyButton text={report.reportId} label="Copy report id" /></span
     >
-    <span class="holds">· holds this intent open</span>
+    <span class="holds"
+      >· {unchecked ? "holds nothing back" : "holds this intent open"}</span
+    >
   </p>
   <p class="why" data-part="cause">{reviewFailedCause(report)}</p>
+  {#if unchecked}
+    <p class="detail" data-part="unchecked">
+      In YOLO mode bit does not wait for you: the worker was not told a verdict,
+      and no finding was made of this report. You can still decide it here.
+    </p>
+  {/if}
   <p class="claim">{report.claim}</p>
   {#if report.stage === "review"}
     <p class="detail" data-part="triage">
@@ -170,6 +185,12 @@
   }
   .page {
     max-width: none;
+  }
+  .unchecked {
+    border-color: var(--border-base);
+  }
+  .unchecked .head {
+    color: var(--text-base);
   }
   .head {
     display: flex;

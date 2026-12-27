@@ -542,6 +542,7 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
         RunRow & {
           readonly triage_status: string;
           readonly triage_cause: string | null;
+          readonly triage_unchecked_at: number | null;
           readonly observation_id: string | null;
           readonly attempt_id: string;
           readonly intent_id: string;
@@ -554,6 +555,7 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
             observation_triage.status AS triage_status,
             observation_triage.subject AS subject,
             observation_triage.cause AS triage_cause,
+            observation_triage.unchecked_at AS triage_unchecked_at,
             observation_triage.observation_id AS observation_id,
             observation_triage.attempt_id AS attempt_id,
             observation_triage.intent_id AS intent_id,
@@ -570,6 +572,8 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
     return rows.map((row) => ({
       run: runOf(row),
       triageStatus: row.triage_status as TriageStatus,
+      unchecked:
+        row.triage_status === "pending" && row.triage_unchecked_at !== null,
       subject:
         row.subject === "result"
           ? ("result" as const)

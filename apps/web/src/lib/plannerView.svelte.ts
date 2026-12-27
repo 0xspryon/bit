@@ -8,7 +8,7 @@
  * never shown under the wrong stage.
  */
 import {
-  PAUSING_AGENT_WORDS,
+  GOAL_PAUSER_WORDS,
   STAGE_BUTLER_STOPPED,
   STAGE_STOPPED_BY_SERVER,
   catalogueEntryOf,
@@ -772,7 +772,7 @@ export const roundLead = (round: PlanRoundView): RoundLead => {
           ? "Meant to pause the goal, but you stopped the round."
           : "Meant to pause the goal, but you had paused or ended it first.",
       );
-    return of(`Paused by the ${PAUSING_AGENT_WORDS[round.pause.by]}:`);
+    return of(`Paused by ${GOAL_PAUSER_WORDS[round.pause.by]}:`);
   }
   if (round.status === "running") {
     const stage = round.stages.find((each) => each.status === "running");

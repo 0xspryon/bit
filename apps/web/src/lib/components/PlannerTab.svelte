@@ -141,7 +141,7 @@
   let detailsOpen = $derived(
     selected !== undefined &&
       detailsOf === selected.roundId &&
-      hasRoundDetails(selected),
+      hasRoundDetails(selected, app.yolo.decisions),
   );
   let detailsButton: HTMLButtonElement | undefined = $state();
   let detailsPanel: HTMLElement | undefined = $state();
@@ -542,7 +542,7 @@
             {lead.facts}
             {reason}
           </p>
-          {#if hasRoundDetails(selected)}
+          {#if hasRoundDetails(selected, app.yolo.decisions)}
             <button
               type="button"
               class="details-button"

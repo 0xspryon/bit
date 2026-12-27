@@ -33,6 +33,7 @@
   import MenuButton from "../components/MenuButton.svelte";
   import Modal from "../components/Modal.svelte";
   import PageFrame from "../components/PageFrame.svelte";
+  import YoloMark from "../components/YoloMark.svelte";
   import {
     IconAngleDown,
     IconAngleLeft,
@@ -316,6 +317,7 @@
           <IconFlag width="11" height="11" />
         {/if}
         {goalStatusLabel(goal)}
+        {#if goal.yolo !== undefined}<YoloMark yolo={goal.yolo} plain />{/if}
       </span>
       {#if goal.attention.needed}
         <span class="attention" title={needsYouParts(goal)}>

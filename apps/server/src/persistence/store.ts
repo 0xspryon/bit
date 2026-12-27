@@ -12520,6 +12520,7 @@ const makeStore = Effect.fnUntraced(function* () {
     readonly triage_cause: TriageCause | null;
     readonly triage_decided_by: "triager" | "operator" | null;
     readonly triage_reason: string | null;
+    readonly triage_unchecked_at: number | null;
     readonly triage_checking: number;
   }
 
@@ -12554,6 +12555,7 @@ const makeStore = Effect.fnUntraced(function* () {
           o.intent_id AS intent_id, i.goal_id AS goal_id, g.title AS goal_title,
           t.id AS triage_id, t.status AS triage_status, t.cause AS triage_cause,
           t.decided_by AS triage_decided_by, t.verdict_reason AS triage_reason,
+          t.unchecked_at AS triage_unchecked_at,
           (t.id IS NOT NULL AND EXISTS (
              SELECT 1 FROM triage_runs AS r
               WHERE r.triage_id = t.id AND r.ended_at IS NULL)) AS triage_checking
@@ -12663,6 +12665,9 @@ const makeStore = Effect.fnUntraced(function* () {
               status,
               cause: row.triage_cause,
               decidedBy: row.triage_decided_by,
+              ...(status === "pending" && row.triage_unchecked_at !== null
+                ? { unchecked: true as const }
+                : {}),
               reason: status === "dismissed" ? row.triage_reason : null,
               ...(status === "valid" && contested !== undefined
                 ? {

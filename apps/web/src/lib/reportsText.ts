@@ -76,7 +76,10 @@ export const reportRowWords = (
     case "accepted":
       return `accepted → ${newest.findingId ?? "a finding"}`;
     case "review_failed":
-      return undefined;
+      // Nothing waits for you on it (round yolo1), so no chip says it: this does.
+      return newest.uncheckedAt === undefined
+        ? undefined
+        : "report left unchecked";
   }
 };
 
@@ -154,7 +157,11 @@ export const reportRecordHead = (report: IntentReportView): string => {
     case "accepted":
       return `Report accepted → ${report.findingId ?? "a finding"}`;
     case "review_failed":
-      return report.stage === "triage" ? "Triage failed" : "Review failed";
+      return report.uncheckedAt !== undefined
+        ? "Report left unchecked"
+        : report.stage === "triage"
+          ? "Triage failed"
+          : "Review failed";
   }
 };
 

@@ -21,7 +21,7 @@
   import When from "./When.svelte";
   import {
     GOAL_RULED_OUT_WORDS,
-    PAUSING_AGENT_WORDS,
+    GOAL_PAUSER_WORDS,
     goalIsOpen,
     goalNeverStarted,
     type GoalOperatorEndStatus,
@@ -30,7 +30,9 @@
   import Button from "./Button.svelte";
   import CopyButton from "./CopyButton.svelte";
   import Modal from "./Modal.svelte";
+  import DecidedForYou from "./DecidedForYou.svelte";
   import GoalGlance from "./GoalGlance.svelte";
+  import GoalYolo from "./GoalYolo.svelte";
   import ConstraintRule from "./ConstraintRule.svelte";
   import LinkedText from "./LinkedText.svelte";
   import PlaceLink from "./PlaceLink.svelte";
@@ -132,7 +134,7 @@
         <IconPause width="13" height="13" />
         <div class="record-text">
           <p class="record-head">
-            Paused by the {PAUSING_AGENT_WORDS[pause.agent]}
+            Paused by {GOAL_PAUSER_WORDS[pause.agent]}
           </p>
           <p class="basis">
             <PlaceLink
@@ -337,6 +339,10 @@
         {/if}
       {/if}
     </section>
+
+    <!-- YOLO mode and what was decided for you in it (round yolo1). -->
+    {#if open}<GoalYolo {app} {goal} />{/if}
+    <DecidedForYou {app} />
 
     <!-- Questions from the planner and Notes to the planner (goal-loop slice 4b, H1). -->
     <PlannerChannels {app} />

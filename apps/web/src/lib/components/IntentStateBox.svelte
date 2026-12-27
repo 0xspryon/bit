@@ -18,7 +18,7 @@
   import { outcomeSentence, sideQuestMark } from "../goalFormat";
   import { IconBan, IconUndo } from "../icons";
   import { intentActs } from "../intentActs.svelte";
-  import { closedInRound, closureWords } from "../intentText";
+  import { closedInRound, closureWords, rejectedBy } from "../intentText";
   import Button from "./Button.svelte";
 
   let {
@@ -37,6 +37,11 @@
   let outcome = $derived(outcomeSentence(intent));
   /** Proposed by the planner as a side-quest (findings loop F8b), with its why. */
   let sideQuest = $derived(sideQuestMark(intent));
+  /** Its goal is in YOLO mode (round yolo1): the planner's next round decides a proposal. */
+  let yolo = $derived(
+    app.openGoalView?.goalId === intent.goalId &&
+      app.openGoalView?.yolo !== undefined,
+  );
   /** Reopen is offered only where the row's menu offers it too. */
   let canReopen = $derived(
     intentActs(app, intent).some((act) => act.id === "reopen"),
@@ -52,19 +57,27 @@
 {#if intent.status === "proposed" && sideQuest !== undefined}
   <!-- A side-quest (findings loop F8b): outside the goal's objective, the planner's why. -->
   <div class="box side-quest" data-side-quest-box>
-    <strong>Side-quest · waiting for your approval</strong>
+    <strong
+      >Side-quest · {yolo
+        ? "the planner decides it"
+        : "waiting for your approval"}</strong
+    >
     <p>
       The planner proposed it as outside this goal's objective: {sideQuest.why}
     </p>
     <p>
+      {#if yolo}YOLO mode is on: the next round decides it, unless you do first.{/if}
       Approve it {page ? "above" : "in its row"} and it opens in this goal; Decline
       it with a reason if it should not be tested here.
     </p>
   </div>
 {:else if intent.status === "proposed"}
   <div class="box">
-    <strong>Waiting for your approval</strong>
+    <strong
+      >{yolo ? "The planner decides it" : "Waiting for your approval"}</strong
+    >
     <p>
+      {#if yolo}YOLO mode is on: the next round decides it, unless you do first.{/if}
       {intent.promotion?.approvalReason ??
         "The goal asks for approval on every new intent."} Approve it {page
         ? "above"
@@ -74,8 +87,8 @@
 {:else if intent.status === "rejected" && intent.rejection !== null}
   <div class="box">
     <strong
-      >{isDeclinedProposal(intent) ? "Declined" : "Rejected"} by you · not to be tested{sideQuest ===
-      undefined
+      >{isDeclinedProposal(intent) ? "Declined" : "Rejected"}
+      {rejectedBy(intent.rejection)} · not to be tested{sideQuest === undefined
         ? ""
         : " · side-quest"}</strong
     >

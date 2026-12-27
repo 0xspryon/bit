@@ -1078,6 +1078,10 @@ const intentViewOf = (
     // tree ST3b-2): a deleted one has no row, and the end then shows "a deleted constraint".
     const constraintRules = yield* store.constraintRules(intent.targetId);
     const unchecked = triages.filter(holdsIntent);
+    // Left unchecked in YOLO mode (round yolo1): they hold nothing, and can still be checked.
+    const leftUnchecked = triages.filter(
+      (triage) => triage.status === "pending" && triage.uncheckedAt !== null,
+    );
     // Its reports whose review failed (findings loop F6b-1): the operator's to decide.
     const reportsWaiting = goal.reviewFailed ?? [];
     const ownReports = new Set(
@@ -1565,6 +1569,9 @@ const intentViewOf = (
       ...(unchecked.length === 0
         ? {}
         : { triagePending: unchecked.map(triageView) }),
+      ...(leftUnchecked.length === 0
+        ? {}
+        : { triageUnchecked: leftUnchecked.map(triageView) }),
       ...(reportsWaiting.length === 0 ? {} : { reportsWaiting }),
       ...(goal.needsYou.length === 0
         ? {}

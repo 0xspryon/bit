@@ -156,6 +156,8 @@ export const ReportReviewFailedView = Schema.Struct({
   ),
   failedAt: Schema.Finite,
   submittedAt: Schema.Finite,
+  /** Left unchecked in YOLO mode (round yolo1), since when: it holds nothing back. */
+  uncheckedAt: Schema.optionalKey(Schema.Finite),
 });
 export type ReportReviewFailedView = typeof ReportReviewFailedView.Type;
 

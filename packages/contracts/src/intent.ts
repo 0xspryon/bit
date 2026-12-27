@@ -994,6 +994,12 @@ export const IntentView = Schema.Struct({
    */
   triagePending: Schema.optionalKey(Schema.Array(TriageView)),
   /**
+   * Its positives left unchecked in YOLO mode (round yolo1): the triager could not check them,
+   * they hold nothing back and support no finding, and the operator can still check each.
+   * Absent when none.
+   */
+  triageUnchecked: Schema.optionalKey(Schema.Array(TriageView)),
+  /**
    * This intent's reports whose review failed (findings loop F6b-1): three runs of a stage
    * gave no verdict, or the stage could not run. Each waits for the operator's Re-run,
    * Accept or Return. Absent when none.

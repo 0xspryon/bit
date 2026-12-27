@@ -16,7 +16,7 @@
     startedAutomatically,
   } from "../goalFormat";
   import { finishedAt, intentGroupOf } from "../intentGroups";
-  import { placeWords } from "../intentText";
+  import { placeWords, rejectedBy } from "../intentText";
   import { reportRowWords } from "../reportsText";
   import IntentNeeds from "./IntentNeeds.svelte";
   import IntentRunning from "./IntentRunning.svelte";
@@ -34,7 +34,7 @@
   let ended = $derived(!page && intentGroupOf(intent) === "finished");
   let endedWhy = $derived(
     intent.status === "rejected"
-      ? "by you"
+      ? rejectedBy(intent.rejection)
       : intent.status === "completed_inconclusive" &&
           intentKindAside(intent) === undefined
         ? reasonLabel(intent.inconclusiveReason)

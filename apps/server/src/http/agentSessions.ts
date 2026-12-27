@@ -225,6 +225,8 @@ export interface AgentSessionSources {
         readonly runs: number;
         /** Whether its claim is still pending now, whatever this run came to. */
         readonly pending: boolean;
+        /** Whether it was left unchecked in YOLO mode (round yolo1). */
+        readonly unchecked?: boolean | undefined;
       }[]
     | undefined;
   /** Whether a check of this claim runs in this process right now. Absent: none does. */
@@ -241,6 +243,8 @@ export interface AgentSessionSources {
         readonly goalId: string;
         readonly goalName?: string | null | undefined;
         readonly reportState: ReportState;
+        /** Whether it was left unchecked in YOLO mode (round yolo1). */
+        readonly unchecked?: boolean | undefined;
         readonly findingId: string | null;
         /** How many runs the report's stage has had. */
         readonly runs: number;
@@ -735,6 +739,7 @@ export const unionAgentSessions = (
         run: run.number,
         runs: check.runs,
         claimPending: check.pending,
+        ...(check.unchecked === true ? { unchecked: true as const } : {}),
       },
     };
   });
@@ -800,6 +805,7 @@ export const unionAgentSessions = (
           verdict: run.verdict,
           reason: run.reason,
           reportState: check.reportState,
+          ...(check.unchecked === true ? { unchecked: true as const } : {}),
           findingId: check.findingId,
           // Only the run that sent it back carries which return or dismissal it was.
           count:

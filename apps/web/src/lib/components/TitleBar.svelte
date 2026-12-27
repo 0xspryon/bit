@@ -65,6 +65,7 @@
   } from "../place";
   import type { App } from "../app.svelte";
   import PlaceLink from "./PlaceLink.svelte";
+  import YoloMark from "./YoloMark.svelte";
 
   let { app }: { app: App } = $props();
 
@@ -866,6 +867,8 @@
         windingDown={goal.windDown != null}
       />
     {/if}
+    <!-- YOLO mode's mark, while the goal runs too (round yolo1): its tabs do not say it. -->
+    {#if goal?.yolo !== undefined}<YoloMark yolo={goal.yolo} />{/if}
     {#if importerShown}
       <CrumbContextMeter
         {meter}

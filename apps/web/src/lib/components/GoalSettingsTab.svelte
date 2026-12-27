@@ -190,6 +190,7 @@
         briefingCeilingChars={settingsState.briefingCeiling}
         instances={app.harnesses}
         {editable}
+        inYolo={app.openGoalView?.yolo !== undefined}
         saving={settingsState.saving}
         serverWarnings={view.warnings}
         refusal={settingsState.refusal}

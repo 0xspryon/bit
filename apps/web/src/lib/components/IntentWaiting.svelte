@@ -17,7 +17,11 @@
     page = false,
   }: { app: App; intent: IntentView; page?: boolean } = $props();
 
-  let pending = $derived(intent.triagePending ?? []);
+  /** Those left unchecked in YOLO mode (round yolo1) last: they hold nothing back. */
+  let pending = $derived([
+    ...(intent.triagePending ?? []),
+    ...(intent.triageUnchecked ?? []),
+  ]);
   let reports = $derived(intent.reportsWaiting ?? []);
   const attemptOf = (attemptId: string) =>
     intent.attemptList.find((attempt) => attempt.attemptId === attemptId);

@@ -715,6 +715,7 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
             readonly report_intent_id: string;
             readonly report_goal_id: string;
             readonly report_state: ReportState;
+            readonly report_unchecked_at: number | null;
             readonly report_finding_id: string | null;
             readonly stage_runs: number;
           }
@@ -723,6 +724,7 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
               r.intent_id AS report_intent_id,
               r.goal_id AS report_goal_id,
               r.state AS report_state,
+              r.unchecked_at AS report_unchecked_at,
               r.finding_id AS report_finding_id,
               (SELECT COUNT(*) FROM report_runs AS o
                 WHERE o.report_id = report_runs.report_id
@@ -762,6 +764,7 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
         intentId: row.report_intent_id,
         goalId: row.report_goal_id,
         reportState: row.report_state,
+        unchecked: row.report_unchecked_at !== null,
         findingId: row.report_finding_id,
         runs: Number(row.stage_runs),
         // Which return or dismissal the report was; null for one that was neither. A last
@@ -907,6 +910,9 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
             })),
           failedAt: row.updated_at,
           submittedAt: row.created_at,
+          ...(row.unchecked_at === null
+            ? {}
+            : { uncheckedAt: row.unchecked_at }),
         };
       });
     },

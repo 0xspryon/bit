@@ -19,6 +19,7 @@ import {
 } from "@bit/contracts";
 import { Effect } from "effect";
 
+import { intentViewsOf } from "../http/intentViews";
 import { roundChainOf } from "./chainStore";
 import { multiCaseInput } from "./fixtures";
 import { LEAVE_KINDS } from "./goalLoopStore";
@@ -1218,6 +1219,12 @@ describe("a positive bit gave up checking, in YOLO mode (round yolo1)", () => {
           holds: yield* store.uncheckedPositives(INTENT),
           reclaimed: yield* store.reclaimTriageHeld(INTENT, LEAVE_KINDS),
           view: (yield* store.observationTriages(T)).get(claim.observationId),
+          // What the two pages read of it (round yolo1).
+          row: (yield* store.targetObservationsPage({ page: 1, pageSize: 25 }))
+            .observations[0]?.triage,
+          intent: (yield* intentViewsOf(store, [
+            (yield* store.intent(INTENT)) ?? (yield* Effect.die("no intent")),
+          ]))[0],
         };
         yield* store.openRound(HOST, {
           goalId: GOAL,
@@ -1275,6 +1282,14 @@ describe("a positive bit gave up checking, in YOLO mode (round yolo1)", () => {
       status: "pending",
       unchecked: true,
     });
+    expect(read.given.row).toMatchObject({
+      status: "pending",
+      unchecked: true,
+    });
+    expect(read.given.intent?.triagePending).toBeUndefined();
+    expect(read.given.intent?.triageUnchecked).toMatchObject([
+      { status: "pending", uncheckedAt: expect.any(Number) },
+    ]);
     expect(read.close.reason).toBe("close_basis");
     expect(read.close.detail).toContain("is an unchecked positive");
     expect(read.marked.outcomes).toEqual([["positive"], ["positive"]]);
