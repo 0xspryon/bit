@@ -75,7 +75,6 @@ const CHECKED: RoundChain = {
 const MAIN = 1;
 const EVALUATOR = 2;
 const FALLBACK = 3;
-const SECOND = 4;
 
 const caller = (roundId: string, fallback?: true): RoundCaller => ({
   _tag: "round",

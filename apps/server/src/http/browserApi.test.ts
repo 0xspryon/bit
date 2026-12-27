@@ -2517,7 +2517,7 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
       "twin-b.md",
     ]);
     expect(problems[0]?.problem).toBe(
-      "role 'hacker': a role is importer, goal, main, challenger, worker, triager or butler",
+      "role 'hacker': a role is importer, goal, main, challenger, worker, triager, report_reviewer, main_evaluator or butler",
     );
     expect(problems[1]?.problem).toContain("'model'");
     expect(problems[3]?.problem).toBe(

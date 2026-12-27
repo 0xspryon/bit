@@ -185,9 +185,10 @@ const said = (
 describe("saving a fallback main agent", () => {
   test("none is the default, and what a record stored before it reads", () => {
     expect(builtInGoalSettings().fallbackMain).toBeNull();
-    const { fallbackMain: _gone, ...old } = Schema.encodeSync(GoalSettings)(
-      builtInGoalSettings(),
-    );
+    const old: Record<string, unknown> = {
+      ...Schema.encodeSync(GoalSettings)(builtInGoalSettings()),
+    };
+    delete old["fallbackMain"];
     expect(Schema.decodeUnknownSync(GoalSettings)(old).fallbackMain).toBeNull();
     expect(said(NONE, null)).toBe("saved");
   });
