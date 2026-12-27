@@ -72,8 +72,11 @@ was down, or leaves the operator unable to see what was decided for them.
 - **When there is none, or it is stopped too:** the round ends as **stopped**, with who stopped it and why. It never
   counts towards "End as not met", and it shows under Needs you. In YOLO, two stopped rounds in a row pause the goal.
 - Butler and challengers that are stopped are skipped, as today.
-- **To measure first:** Claude Code reports a stop as `stop_reason: refusal` with a category. What Pi reports is not
-  known.
+- **How a stop looks.** Claude Code: `stop_reason: refusal` with a category. Pi (1.11.0, replayed 2026-12-27): the answer
+  ends with `stopReason: error` and is not retried. The reason is in the error text: `cyber_policy`, `content_filter`,
+  or, when OpenAI stops mid-answer, only the sentence "This content was flagged for possible cybersecurity risk".
+- A text bit does not recognise still starts the fallback, because any failed main-agent answer does. Only the reason shown
+  is then the provider's own words.
 
 ## 3. The goal agent saves facts and constraints
 
