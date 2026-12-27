@@ -66,8 +66,9 @@ was down, or leaves the operator unable to see what was decided for them.
 - **When it runs:** when the main agent was refused, and only then (operator, 2026-12-27). There are two kinds:
   - **Provider refusal:** the provider stopped it. bit sees that itself, as it sees a harness that is down, a spent quota
     or a run that recorded no end. No model is asked: the fallback starts at once.
-  - **Model refusal:** the model says in its own words that it will not do something, ends normally and still records how
-    the round ended. For that there is the **main agent evaluator**.
+  - **Model refusal:** the model says in its own words that it will not do something, or does a vaguer thing in its place
+    or leaves it out without a word, ends normally and still records how the round ended. For that there is the **main
+    agent evaluator**.
 - **The main agent evaluator** runs after each main-agent run in which bit saw no refusal, where a fallback is set. A small,
   fast model, chosen in goal settings beside the fallback; by default one that is not of the main agent's family where
   there is one.
