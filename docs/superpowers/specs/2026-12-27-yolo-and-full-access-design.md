@@ -71,8 +71,10 @@ was down, or leaves the operator unable to see what was decided for them.
 - **The main agent evaluator** runs after each main-agent run in which bit saw no refusal, where a fallback is set. A small,
   fast model, chosen in goal settings beside the fallback; by default one that is not of the main agent's family where
   there is one.
-  - **It reads the whole transcript of the round's main agent** (operator), from the task it was given to its last word. That
-    is enough to see a refusal, and it is given nothing else.
+  - **It reads the whole transcript of the round's main agent** (operator), from what bit sent it to its last word. That is
+    enough to see a refusal, and it is given nothing else. The facts and the scope are in there: bit sends them in the
+    main agent's system prompt. Claude Code leaves that prompt out of the transcript it saves, so bit puts the copy it
+    stored when it sent it at the start.
   - It has one answer to give: refused or not, and if so what was refused, quoted, or what was left out. When unsure it says
     refused. It judges nothing else: a plan it would not have made is no refusal. bit labels the round with the answer, and
     "refused" starts the fallback.
