@@ -141,6 +141,9 @@ export const taskKey = (caller: CallerContext): string => {
     // One butler per round (surface tree ST3b-1).
     case "butler":
       return `butler:${caller.roundId}`;
+    // An evaluator has no task (round fallback1): its key names its run and nothing reads it.
+    case "evaluator":
+      return `evaluator:${caller.roundId}:${String(caller.judges)}`;
     case "goal":
       return `goal:${caller.goalSessionId}`;
     case "importer":

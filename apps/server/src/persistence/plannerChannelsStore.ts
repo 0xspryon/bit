@@ -100,6 +100,8 @@ export interface ChannelRoundWriter {
   readonly goalId: string;
   readonly roundId: string;
   readonly roundFence: number;
+  /** The round's fallback main agent, which may resolve a note its main agent resolved. */
+  readonly fallback?: true | undefined;
 }
 
 /** A goal agent writing: its goal credential's fields. */
@@ -962,6 +964,24 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
     execute: (noteId) => sql`${sql.literal(noteSelect)} WHERE n.id = ${noteId}`,
   });
 
+  const ResolutionsOf = SqlSchema.findAll({
+    Request: Schema.Struct({ noteId: Schema.String, mainScope: Schema.String }),
+    Result: Schema.Struct({
+      by_main: Schema.Int,
+      payload: Schema.fromJsonString(
+        Schema.Struct({
+          outcome: Schema.String,
+          reason: Schema.optionalKey(Schema.NullOr(Schema.String)),
+        }),
+      ),
+    }),
+    execute: ({ noteId, mainScope }) =>
+      sql`SELECT caller_scope = ${mainScope} AS by_main, payload
+            FROM events
+           WHERE kind = 'plan.note.resolved' AND subject_id = ${noteId}
+           ORDER BY sequence`,
+  });
+
   const NoteRoundsOfGoal = SqlSchema.findAll({
     Request: Schema.String,
     Result: NoteRoundRow,
@@ -1260,6 +1280,29 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
    * here, the note stays `waiting` whatever the main agent decides. A note that only asks
    * for a direction waits that one round too.
    */
+  /**
+   * How the main agent of the writer's round resolved a note, or `undefined`: not it did,
+   * but the butler, or the fallback already decided it again.
+   */
+  const mainAgentsResolution = (writer: ChannelRoundWriter, noteId: string) =>
+    Effect.map(
+      inTx(
+        ResolutionsOf({
+          noteId,
+          mainScope: `${writer.targetId}/round/${writer.roundId}`,
+        }),
+      ),
+      (rows): { outcome: string; reason: string } | undefined => {
+        const last = rows.at(-1);
+        return last === undefined || last.by_main === 0
+          ? undefined
+          : {
+              outcome: last.payload.outcome,
+              reason: last.payload.reason ?? "no reason given",
+            };
+      },
+    );
+
   const resolveNote = (
     writer: ChannelRoundWriter,
     input: {
@@ -1320,7 +1363,19 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
           });
         }
         const note = found.value;
-        if (note.state !== "waiting") {
+        // What a refusal shaped may be decided again (round fallback1): the round's fallback,
+        // on a note its main agent resolved in this round, once and with a reason.
+        const first =
+          writer.fallback === true && note.state !== "waiting"
+            ? yield* mainAgentsResolution(writer, note.id)
+            : undefined;
+        if (first !== undefined && input.reason.trim() === "") {
+          return yield* new ChannelWriteRefused({
+            reason: "invalid",
+            detail: `the main agent already ${note.state} note #${String(note.number)}. Changing that needs a reason the operator can read. Nothing was changed.`,
+          });
+        }
+        if (note.state !== "waiting" && first === undefined) {
           return yield* new ChannelWriteRefused({
             reason: "note_resolved",
             detail: `note #${String(note.number)} was already ${note.state}${note.resolved_round_number === null ? "" : ` in round ${String(note.resolved_round_number)}`}; a note is resolved once, so nothing was changed.`,
@@ -1359,13 +1414,17 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
           by === "butler" && input.outcome === "adopted"
             ? "done"
             : input.outcome;
+        const reason =
+          first === undefined
+            ? input.reason
+            : `${input.reason}\n(Decided again by the fallback main agent. The main agent had ${first.outcome} it: ${first.reason})`;
         yield* inTx(sql`UPDATE planner_notes
-            SET state = ${stored}, outcome_reason = ${input.reason},
+            SET state = ${stored}, outcome_reason = ${reason},
                 resolved_intent_ids = ${JSON.stringify(
                   input.outcome === "adopted" ? input.intentIds : [],
                 )},
                 resolved_round_id = ${writer.roundId}, resolved_at = ${now}
-          WHERE id = ${note.id} AND state = 'waiting'`);
+          WHERE id = ${note.id} AND state = ${note.state}`);
         yield* writeReceipt({
           key,
           callerScope: writer.callerScope,
@@ -1391,6 +1450,7 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
             outcome: stored,
             by,
             reason: input.reason,
+            ...(first === undefined ? {} : { replaces: first }),
             intentIds: input.outcome === "adopted" ? input.intentIds : [],
             roundId: writer.roundId,
             roundNumber: round.number,

@@ -117,6 +117,7 @@ import {
   PlannerToolkitLayer,
 } from "./plannerTools";
 import { FallbackToolkit, FallbackToolkitLayer } from "./fallbackTools";
+import { EvaluatorToolkit, EvaluatorToolkitLayer } from "./evaluatorTools";
 import { ImporterToolkit, ImporterToolkitLayer } from "./importerTools";
 import { ChallengerToolkit, ChallengerToolkitLayer } from "./challengerTools";
 import { ButlerToolkit, ButlerToolkitLayer } from "./butlerTools";
@@ -148,10 +149,16 @@ export const MCP_PATH = apiPath("mcp");
 export const PLANNER_MCP_PATH = apiPath("planner/mcp");
 /**
  * Where a round's **fallback main agent** connects (round fallback1): the main agent's
- * tools, `judge_main_agent` and `read_main_transcript`. Its credential is a round's too, so
+ * tools and `read_main_transcript`. Its credential is a round's too, so
  * the two endpoints tell them apart by the grant's `fallback` ({@link doorOf}).
  */
 export const FALLBACK_MCP_PATH = apiPath("fallback/mcp");
+/**
+ * Where the **main agent evaluator** connects (round fallback1): `judge_main_agent` and
+ * `read_main_transcript`. Exclusive for the triager's reason: its answer lets a main agent's
+ * end stand, so no agent that plans a round can reach it.
+ */
+export const EVALUATOR_MCP_PATH = apiPath("evaluator/mcp");
 /**
  * Where a **goal agent**'s MCP client connects. `steer_planner` and `wake_planner` live here.
  *
@@ -444,6 +451,7 @@ const ROLE_NAMES: Readonly<Record<Door, string>> = {
   fallback: "a planner round's fallback main agent",
   challenger: "a challenger stage of a planner round",
   butler: "the butler stage of a planner round",
+  evaluator: "the evaluator of a planner round's main agent",
   goal: "a goal agent",
   importer: "the scope importer",
   triager: "a triager's run",
@@ -679,6 +687,13 @@ const fallbackRegistered = fallbackRegistration as Layer.Layer<
   Exclude<Layer.Services<typeof fallbackRegistration>, McpInvocation>
 >;
 
+const evaluatorRegistration = toolkitRegistration(EvaluatorToolkit);
+const evaluatorRegistered = evaluatorRegistration as Layer.Layer<
+  never,
+  never,
+  Exclude<Layer.Services<typeof evaluatorRegistration>, McpInvocation>
+>;
+
 const challengerRegistration = toolkitRegistration(ChallengerToolkit);
 const challengerRegistered = challengerRegistration as Layer.Layer<
   never,
@@ -884,7 +899,7 @@ export const mcpApplicationLayer = (options?: {
     }),
     /**
      * A round's fallback main agent (round fallback1): the same services as the main
-     * agent's. `fallbackTools.test.ts` reads `tools/list` off this path and drives each of
+     * agent's. `fallbackStage.test.ts` reads `tools/list` off this path and drives each of
      * the two credentials at the other's.
      */
     roleEndpoint({
@@ -895,6 +910,15 @@ export const mcpApplicationLayer = (options?: {
         Layer.provide(options?.harnesses ?? PlannerHarnesses.none),
         Layer.provide(options?.workers ?? Layer.empty),
         Layer.provide(options?.tasks ?? SessionTasks.none),
+      ),
+    }),
+    /** The main agent evaluator's endpoint (round fallback1): its answer and its one read. */
+    roleEndpoint({
+      path: EVALUATOR_MCP_PATH,
+      serves: "evaluator",
+      registration: evaluatorRegistered.pipe(
+        Layer.provide(EvaluatorToolkitLayer),
+        Layer.provide(options?.workers ?? Layer.empty),
       ),
     }),
     /**

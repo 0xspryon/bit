@@ -262,6 +262,7 @@ export const roundNarration = Effect.fnUntraced(function* (input: {
         (kind) =>
           kind === "planner-round" ||
           kind === "planner-fallback" ||
+          kind === "main-evaluation" ||
           kind === "planner-challenger" ||
           kind === "planner-butler",
       ) ??

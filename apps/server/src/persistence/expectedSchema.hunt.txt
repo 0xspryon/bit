@@ -163,7 +163,7 @@ CREATE INDEX surface_segment_rules_by_node ON surface_segment_rules (node_id)
 ## index triage_runs_by_target (on triage_runs)
 CREATE INDEX triage_runs_by_target ON triage_runs (target_id, started_at)
 ## table agent_records (on agent_records)
-CREATE TABLE "agent_records" ( target_id TEXT NOT NULL, name TEXT NOT NULL CHECK (length(name) > 0), role TEXT NOT NULL CHECK (role IN ('importer', 'goal', 'main', 'challenger', 'worker', 'triager', 'butler', 'report_reviewer')), description TEXT NOT NULL, body TEXT NOT NULL, file TEXT NOT NULL, file_text TEXT, text_hash TEXT NOT NULL DEFAULT '', loaded_at INTEGER NOT NULL, first_seen_at INTEGER NOT NULL, mark TEXT CHECK (mark IS NULL OR mark IN ('new', 'changed')), state TEXT NOT NULL DEFAULT 'loaded' CHECK (state IN ('loaded', 'file_missing', 'claimed_twice', 'file_not_offered')), claimed_by TEXT NOT NULL DEFAULT '[]', seeded_revision TEXT, PRIMARY KEY (target_id, name) )
+CREATE TABLE "agent_records" ( target_id TEXT NOT NULL, name TEXT NOT NULL CHECK (length(name) > 0), role TEXT NOT NULL CHECK (role IN ('importer', 'goal', 'main', 'challenger', 'worker', 'triager', 'butler', 'report_reviewer', 'main_evaluator')), description TEXT NOT NULL, body TEXT NOT NULL, file TEXT NOT NULL, file_text TEXT, text_hash TEXT NOT NULL DEFAULT '', loaded_at INTEGER NOT NULL, first_seen_at INTEGER NOT NULL, mark TEXT CHECK (mark IS NULL OR mark IN ('new', 'changed')), state TEXT NOT NULL DEFAULT 'loaded' CHECK (state IN ('loaded', 'file_missing', 'claimed_twice', 'file_not_offered')), claimed_by TEXT NOT NULL DEFAULT '[]', seeded_revision TEXT, PRIMARY KEY (target_id, name) )
 ## table agent_sets (on agent_sets)
 CREATE TABLE agent_sets ( target_id TEXT PRIMARY KEY, folder TEXT NOT NULL CHECK (length(folder) > 0), loaded_at INTEGER, agents TEXT NOT NULL DEFAULT '[]', problems TEXT NOT NULL DEFAULT '[]', error TEXT , seeded_at INTEGER, seeded_count INTEGER, ignored_files TEXT NOT NULL DEFAULT '[]', briefs_loaded_at INTEGER, brief_problems TEXT NOT NULL DEFAULT '[]', briefs_error TEXT, briefs_seeded_at INTEGER, briefs_seeded_count INTEGER)
 ## table asset_discoveries (on asset_discoveries)
@@ -275,7 +275,7 @@ CREATE TABLE planner_question_answers ( id TEXT PRIMARY KEY, question_id TEXT NO
 ## table planner_questions (on planner_questions)
 CREATE TABLE planner_questions ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, number INTEGER NOT NULL CHECK (number >= 1), round_id TEXT NOT NULL REFERENCES planner_rounds(id), stage INTEGER NOT NULL CHECK (stage >= 1), caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0), operation_id TEXT NOT NULL CHECK (length(operation_id) > 0), question TEXT NOT NULL CHECK (length(question) > 0), suggested_answers TEXT NOT NULL DEFAULT '[]', why TEXT NOT NULL, intent_ids TEXT NOT NULL DEFAULT '[]', state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'answered', 'withdrawn')), asked_at INTEGER NOT NULL, UNIQUE (goal_id, number) )
 ## table planner_rounds (on planner_rounds)
-CREATE TABLE planner_rounds ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, status TEXT NOT NULL, write_fence INTEGER NOT NULL DEFAULT 0, harness_session_id TEXT, harness_instance_id TEXT, provider_id TEXT, model_id TEXT, started_at_sequence INTEGER NOT NULL, budget INTEGER NOT NULL, disposition TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, disposition_rationale TEXT , chain TEXT, nothing_new INTEGER CHECK (nothing_new IN (0, 1)), nothing_new_streak INTEGER NOT NULL DEFAULT 0, ended_at_sequence INTEGER, started_by TEXT CHECK (started_by IS NULL OR started_by IN ('plan_next', 'goal_agent', 'heartbeat', 'intent_completed')), started_for TEXT, nothing_new_in_flight INTEGER NOT NULL DEFAULT 0 CHECK (nothing_new_in_flight IN (0, 1)), briefed_at_sequence INTEGER, briefed_at INTEGER, wind_down_at INTEGER, wind_down_why TEXT CHECK (wind_down_why IS NULL OR wind_down_why IN ('paused', 'ended', 'completed')), wind_down_message TEXT, force_stopped_at INTEGER, held_end TEXT, fallback_judgement TEXT CHECK (fallback_judgement IS NULL OR fallback_judgement IN ('nothing_declined', 'took_over')), fallback_words TEXT, not_checked INTEGER NOT NULL DEFAULT 0 CHECK (not_checked IN (0, 1)), stopped TEXT)
+CREATE TABLE planner_rounds ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, status TEXT NOT NULL, write_fence INTEGER NOT NULL DEFAULT 0, harness_session_id TEXT, harness_instance_id TEXT, provider_id TEXT, model_id TEXT, started_at_sequence INTEGER NOT NULL, budget INTEGER NOT NULL, disposition TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, disposition_rationale TEXT , chain TEXT, nothing_new INTEGER CHECK (nothing_new IN (0, 1)), nothing_new_streak INTEGER NOT NULL DEFAULT 0, ended_at_sequence INTEGER, started_by TEXT CHECK (started_by IS NULL OR started_by IN ('plan_next', 'goal_agent', 'heartbeat', 'intent_completed')), started_for TEXT, nothing_new_in_flight INTEGER NOT NULL DEFAULT 0 CHECK (nothing_new_in_flight IN (0, 1)), briefed_at_sequence INTEGER, briefed_at INTEGER, wind_down_at INTEGER, wind_down_why TEXT CHECK (wind_down_why IS NULL OR wind_down_why IN ('paused', 'ended', 'completed')), wind_down_message TEXT, force_stopped_at INTEGER, not_checked INTEGER NOT NULL DEFAULT 0 CHECK (not_checked IN (0, 1)), stopped TEXT)
 ## table relationship_evidence (on relationship_evidence)
 CREATE TABLE relationship_evidence ( relationship_id TEXT NOT NULL REFERENCES context_relationships(id), observation_id TEXT NOT NULL REFERENCES observations(id), position INTEGER NOT NULL, shows TEXT NOT NULL, resource TEXT CHECK (resource IS NULL OR length(resource) > 0), address TEXT CHECK (address IS NULL OR length(address) > 0), asset_id TEXT REFERENCES assets(id), withdrawn_at INTEGER, withdrawn_reason TEXT, PRIMARY KEY (observation_id, position), CHECK ((withdrawn_at IS NULL) = (withdrawn_reason IS NULL)) )
 ## table report_runs (on report_runs)
@@ -293,7 +293,7 @@ CREATE TABLE round_drafts ( id TEXT PRIMARY KEY, round_id TEXT NOT NULL REFERENC
 ## table round_notes (on round_notes)
 CREATE TABLE round_notes ( round_id TEXT NOT NULL REFERENCES planner_rounds(id), note_id TEXT NOT NULL REFERENCES planner_notes(id), PRIMARY KEY (round_id, note_id) )
 ## table round_stages (on round_stages)
-CREATE TABLE "round_stages" ( round_id TEXT NOT NULL REFERENCES planner_rounds(id), stage INTEGER NOT NULL CHECK (stage >= 0), kind TEXT NOT NULL CHECK (kind IN ('butler', 'challenger', 'main', 'fallback')), definition_id TEXT NOT NULL CHECK (length(definition_id) > 0), brief TEXT NOT NULL, pill_harness TEXT, pill_model TEXT, pill_thinking TEXT, status TEXT NOT NULL DEFAULT 'waiting' CHECK (status IN ('waiting', 'running', 'done', 'skipped', 'interrupted', 'not_run')), failure TEXT, harness_session_id TEXT, harness_instance_id TEXT, provider_id TEXT, model_id TEXT, thinking TEXT, message TEXT, given_drafts INTEGER NOT NULL DEFAULT 0, given_suggestions INTEGER NOT NULL DEFAULT 0, started_at INTEGER, ended_at INTEGER, permissions TEXT CHECK (permissions IS NULL OR permissions IN ('full', 'preapproved', 'reads')), safety_stops TEXT NOT NULL DEFAULT '[]', PRIMARY KEY (round_id, stage) )
+CREATE TABLE "round_stages" ( round_id TEXT NOT NULL REFERENCES planner_rounds(id), stage INTEGER NOT NULL CHECK (stage >= 0), kind TEXT NOT NULL CHECK (kind IN ('butler', 'challenger', 'main', 'evaluator', 'fallback')), definition_id TEXT NOT NULL CHECK (length(definition_id) > 0), brief TEXT NOT NULL, pill_harness TEXT, pill_model TEXT, pill_thinking TEXT, status TEXT NOT NULL DEFAULT 'waiting' CHECK (status IN ('waiting', 'running', 'done', 'skipped', 'interrupted', 'not_run')), failure TEXT, harness_session_id TEXT, harness_instance_id TEXT, provider_id TEXT, model_id TEXT, thinking TEXT, message TEXT, given_drafts INTEGER NOT NULL DEFAULT 0, given_suggestions INTEGER NOT NULL DEFAULT 0, started_at INTEGER, ended_at INTEGER, permissions TEXT CHECK (permissions IS NULL OR permissions IN ('full', 'preapproved', 'reads')), safety_stops TEXT NOT NULL DEFAULT '[]', recorded_end TEXT, checked TEXT, PRIMARY KEY (round_id, stage) )
 ## table round_steers (on round_steers)
 CREATE TABLE round_steers ( message_id TEXT PRIMARY KEY, round_id TEXT NOT NULL REFERENCES planner_rounds(id), goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0), operation_id TEXT NOT NULL CHECK (length(operation_id) > 0), directive TEXT NOT NULL CHECK (length(directive) > 0), urgency TEXT NOT NULL CHECK (urgency IN ('queued', 'preemptive')), state TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'delivered', 'not_delivered')), reason TEXT, queued_at INTEGER NOT NULL, settled_at INTEGER, CHECK ((state = 'not_delivered') = (reason IS NOT NULL)) )
 ## table scope_entries (on scope_entries)
@@ -976,13 +976,10 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   disposition_rationale TEXT notnull=0 default=- pk=0
   ended_at INTEGER notnull=0 default=- pk=0
   ended_at_sequence INTEGER notnull=0 default=- pk=0
-  fallback_judgement TEXT notnull=0 default=- pk=0
-  fallback_words TEXT notnull=0 default=- pk=0
   force_stopped_at INTEGER notnull=0 default=- pk=0
   goal_id TEXT notnull=1 default=- pk=0
   harness_instance_id TEXT notnull=0 default=- pk=0
   harness_session_id TEXT notnull=0 default=- pk=0
-  held_end TEXT notnull=0 default=- pk=0
   id TEXT notnull=0 default=- pk=1
   model_id TEXT notnull=0 default=- pk=0
   not_checked INTEGER notnull=1 default=0 pk=0
@@ -1113,6 +1110,7 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   round_id TEXT notnull=1 default=- pk=1
 ## columns round_stages
   brief TEXT notnull=1 default=- pk=0
+  checked TEXT notnull=0 default=- pk=0
   definition_id TEXT notnull=1 default=- pk=0
   ended_at INTEGER notnull=0 default=- pk=0
   failure TEXT notnull=0 default=- pk=0
@@ -1128,6 +1126,7 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   pill_model TEXT notnull=0 default=- pk=0
   pill_thinking TEXT notnull=0 default=- pk=0
   provider_id TEXT notnull=0 default=- pk=0
+  recorded_end TEXT notnull=0 default=- pk=0
   round_id TEXT notnull=1 default=- pk=1
   safety_stops TEXT notnull=1 default='[]' pk=0
   stage INTEGER notnull=1 default=- pk=2

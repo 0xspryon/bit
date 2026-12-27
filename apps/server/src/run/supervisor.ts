@@ -328,6 +328,8 @@ export interface WorkerUrls {
   readonly plannerMcp: string;
   /** Where a round's fallback main agent's MCP client connects (round fallback1). */
   readonly fallbackMcp: string;
+  /** Where the main agent evaluator's MCP client connects (round fallback1). */
+  readonly evaluatorMcp: string;
   /** Where a challenger stage's MCP client connects (goal-loop slice 4a). */
   readonly challengerMcp: string;
   /** Where a round's butler stage's MCP client connects (surface tree ST3b-1). */
@@ -375,6 +377,7 @@ export class WorkerEndpoints extends Context.Service<
           mcp: endpoint.mcpUrl,
           plannerMcp: endpoint.plannerMcpUrl,
           fallbackMcp: endpoint.fallbackMcpUrl,
+          evaluatorMcp: endpoint.evaluatorMcpUrl,
           challengerMcp: endpoint.challengerMcpUrl,
           butlerMcp: endpoint.butlerMcpUrl,
           triagerMcp: endpoint.triagerMcpUrl,

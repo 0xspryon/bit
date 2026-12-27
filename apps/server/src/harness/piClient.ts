@@ -2718,6 +2718,7 @@ export const piHarness = (
             const [found] = joined.splice(at, 1);
             return found?.ids;
           },
+          uncut: read?.uncut,
         });
         return withExits(entries, exits.get(sessionId) ?? []);
       });

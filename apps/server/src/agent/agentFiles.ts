@@ -253,6 +253,8 @@ export const LATER_DEFAULT_NAMES: readonly string[] = [
   "butler",
   // Findings loop F6b: a goal's settings name the report reviewer by default.
   "report-reviewer",
+  // Round fallback1: a goal that names a fallback main agent names it by default.
+  "main-agent-evaluator",
 ];
 
 /**

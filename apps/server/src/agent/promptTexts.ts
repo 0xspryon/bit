@@ -100,6 +100,7 @@ export const ROLE_DEFINITION: Record<PromptRole, string> = {
   triager: "triager",
   butler: "butler",
   report_reviewer: "report-reviewer",
+  main_evaluator: "main-agent-evaluator",
 };
 
 /** An agent a session needs is not in the target's loaded set, or has another role. */
@@ -127,6 +128,7 @@ const roleWords = (role: PromptRole): string =>
     triager: "triager",
     butler: "butler",
     report_reviewer: "report reviewer",
+    main_evaluator: "main agent evaluator",
   })[role];
 
 /** The target's loaded agents: the set its last Refresh read, or none before the first. */
@@ -206,6 +208,8 @@ export const agentDefinitionsFor = (
         "butler",
         // A goal's report reviewer (findings loop F6b-1).
         "report_reviewer",
+        // Who says whether a main agent was refused (round fallback1).
+        "main_evaluator",
       ] as const
     ).flatMap((role) =>
       agents

@@ -3126,7 +3126,7 @@ export const taskUnread = (detail: string) =>
 
 /**
  * The main agent's handlers, built once per endpoint that serves them: the main agent's, and
- * its fallback's (`fallbackTools.ts`), which adds two tools and one gate. `reads` is that
+ * its fallback's (`fallbackTools.ts`), which adds one read. `reads` is that
  * endpoint's own, so what one of the two read is never the other's reading.
  */
 export const makePlannerHandlers = Effect.gen(function* () {

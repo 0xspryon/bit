@@ -26,7 +26,7 @@
  *   identity, and that a failure while writing one leaves nothing behind.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { STAGE_STOPPED_BY_SERVER } from "@bit/contracts";
+import { STAGE_STOPPED_BY_SERVER, type StageCheck } from "@bit/contracts";
 import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -2400,11 +2400,17 @@ describe("sweeping a chain round (goal-loop slice 4a, fix 1, L13)", () => {
   const challenger = (
     status: "done" | "running",
     harnessSessionId: string | null,
-  ) => ({ kind: "challenger" as const, status, harnessSessionId });
+  ) => ({
+    kind: "challenger" as const,
+    status,
+    harnessSessionId,
+    check: null,
+  });
   const main = (
     status: "waiting" | "running" | "done",
     harnessSessionId: string | null,
-  ) => ({ kind: "main" as const, status, harnessSessionId });
+    check: StageCheck | null = null,
+  ) => ({ kind: "main" as const, status, harnessSessionId, check });
 
   test("a challenger's session that ended cleanly is not the round's answer: uncertain", () => {
     // The process died between stages: the row names challenger 1's finished session.
@@ -2413,7 +2419,6 @@ describe("sweeping a chain round (goal-loop slice 4a, fix 1, L13)", () => {
         proposed: "settled",
         sessionId: "ses_c1",
         stages: [challenger("done", "ses_c1"), main("waiting", null)],
-        judgement: null,
       }),
     ).toBe("uncertain");
     // Died while challenger 1 ran, and its session finished since.
@@ -2422,7 +2427,6 @@ describe("sweeping a chain round (goal-loop slice 4a, fix 1, L13)", () => {
         proposed: "settled",
         sessionId: "ses_c1",
         stages: [challenger("running", "ses_c1"), main("waiting", null)],
-        judgement: null,
       }),
     ).toBe("uncertain");
   });
@@ -2433,7 +2437,6 @@ describe("sweeping a chain round (goal-loop slice 4a, fix 1, L13)", () => {
         proposed: "settled",
         sessionId: "ses_m",
         stages: [challenger("done", "ses_c1"), main("running", "ses_m")],
-        judgement: null,
       }),
     ).toBe("settled");
     expect(
@@ -2441,7 +2444,6 @@ describe("sweeping a chain round (goal-loop slice 4a, fix 1, L13)", () => {
         proposed: "settled",
         sessionId: "ses_m",
         stages: [main("done", "ses_m")],
-        judgement: null,
       }),
     ).toBe("settled");
   });
@@ -2452,7 +2454,6 @@ describe("sweeping a chain round (goal-loop slice 4a, fix 1, L13)", () => {
         proposed: "interrupted",
         sessionId: "ses_c1",
         stages: [challenger("running", "ses_c1"), main("waiting", null)],
-        judgement: null,
       }),
     ).toBe("interrupted");
     expect(
@@ -2460,54 +2461,94 @@ describe("sweeping a chain round (goal-loop slice 4a, fix 1, L13)", () => {
         proposed: "settled",
         sessionId: "ses",
         stages: [],
-        judgement: null,
       }),
     ).toBe("settled");
   });
 
-  const fallback = (
-    status: "waiting" | "running" | "done" | "skipped",
+  const checked = (
+    answer: StageCheck["answer"],
+    by: StageCheck["by"] = null,
+  ): StageCheck => ({ answer, by, words: "w", quote: null });
+  const evaluator = (
+    status: "waiting" | "running" | "done",
     harnessSessionId: string | null = null,
-  ) => ({ kind: "fallback" as const, status, harnessSessionId });
+  ) => ({
+    kind: "evaluator" as const,
+    status,
+    harnessSessionId,
+    check: null,
+  });
+  const fallback = (
+    status: "waiting" | "running" | "done",
+    harnessSessionId: string | null = null,
+    check: StageCheck | null = null,
+  ) => ({ kind: "fallback" as const, status, harnessSessionId, check });
+  const swept = (
+    sessionId: string,
+    ...stages: Parameters<typeof sweptRoundStatus>[0]["stages"]
+  ) => sweptRoundStatus({ proposed: "settled", sessionId, stages });
 
-  test("a round whose fallback had still to say is uncertain, whichever session answers", () => {
-    // Died between the two, and died while the fallback ran.
-    for (const [sessionId, stage] of [
-      ["ses_m", fallback("waiting")],
-      ["ses_f", fallback("running", "ses_f")],
-    ] as const)
-      expect(
-        sweptRoundStatus({
-          proposed: "settled",
-          sessionId,
-          stages: [main("done", "ses_m"), stage],
-          judgement: null,
-        }),
-      ).toBe("uncertain");
+  test("a round nobody had looked at yet is uncertain, whichever session answers: its recorded end stays held", () => {
+    const rest = [fallback("waiting"), evaluator("waiting")];
+    // Died between the main agent and its evaluator, and while the evaluator read.
+    expect(
+      swept("ses_m", main("done", "ses_m"), evaluator("waiting"), ...rest),
+    ).toBe("uncertain");
+    expect(
+      swept(
+        "ses_e",
+        main("done", "ses_m"),
+        evaluator("running", "ses_e"),
+        ...rest,
+      ),
+    ).toBe("uncertain");
   });
 
-  test("the fallback's stage holds the job once it took over; the main agent's after nothing declined, or when the fallback was skipped", () => {
-    const swept = (
-      judgement: "took_over" | "nothing_declined" | null,
-      stage: ReturnType<typeof fallback>,
-      sessionId: string,
-    ) =>
-      sweptRoundStatus({
-        proposed: "settled",
-        sessionId,
-        stages: [main("done", "ses_m"), stage],
-        judgement,
-      });
-    expect(swept("took_over", fallback("running", "ses_f"), "ses_f")).toBe(
-      "settled",
-    );
-    expect(swept("took_over", fallback("running", "ses_f"), "ses_m")).toBe(
-      "uncertain",
-    );
+  test("refused, and the server died under the fallback or before its look: uncertain", () => {
+    const refused = main("done", "ses_m", checked("refused", "model"));
     expect(
-      swept("nothing_declined", fallback("running", "ses_f"), "ses_f"),
+      swept(
+        "ses_f",
+        refused,
+        evaluator("done", "ses_e"),
+        fallback("running", "ses_f"),
+        evaluator("waiting"),
+      ),
+    ).toBe("uncertain");
+    expect(
+      swept(
+        "ses_f",
+        refused,
+        evaluator("done", "ses_e"),
+        fallback("done", "ses_f"),
+        evaluator("waiting"),
+      ),
+    ).toBe("uncertain");
+  });
+
+  test("once one of the two stands its end has taken effect: settled, whatever became of the session that said so", () => {
+    const rest = [fallback("waiting"), evaluator("waiting")];
+    for (const answer of ["not_refused", "not_checked"] as const)
+      expect(
+        sweptRoundStatus({
+          proposed: "uncertain",
+          sessionId: "ses_e",
+          stages: [
+            main("done", "ses_m", checked(answer)),
+            evaluator("running", "ses_e"),
+            ...rest,
+          ],
+        }),
+      ).toBe("settled");
+    expect(
+      swept(
+        "ses_e2",
+        main("done", "ses_m", checked("refused", "filter")),
+        evaluator("done", "ses_e"),
+        fallback("done", "ses_f", checked("not_refused")),
+        evaluator("running", "ses_e2"),
+      ),
     ).toBe("settled");
-    expect(swept(null, fallback("skipped"), "ses_m")).toBe("settled");
   });
 });
 

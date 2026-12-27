@@ -8,20 +8,29 @@
  */
 import {
   defaultPillInstance,
+  evaluatorPillFor,
   fallbackFamilyProblem,
+  modelFamilyOf,
   realModelOf,
   type FamilyChoice,
   type ModelPill,
+  type RefusalBy,
+  type StageCheck,
   type StageKind,
 } from "@bit/contracts";
-import { cutToLine, type MainAgentRun, type MainAgentSeen } from "@bit/prompts";
+import { cutToLine, type MainAgentRun } from "@bit/prompts";
 import { Effect } from "effect";
 
 import { askModels } from "../harness/modelOptions";
-import type { HarnessResolver, ResolvedHarness } from "../harness/resolver";
+import {
+  askHarnessModels,
+  type HarnessResolver,
+  type ResolvedHarness,
+} from "../harness/resolver";
 import { saysQuotaSpent } from "../harness/safetyStop";
 import type { StoredStage } from "../persistence/chainStore";
-import type { MainAgentRecord, StoredRound } from "../persistence/store";
+import type { MainAgentRecord } from "../persistence/store";
+import { triagerCatalogue } from "../run/triage";
 
 export type FallbackState =
   /** The goal names none. */
@@ -79,28 +88,64 @@ export const fallbackState = (
       : ({ _tag: "unusable", why: problem.message } as const);
   });
 
-/** What bit knows of a main agent's stage once it has ended. */
-export interface MainStageEnd {
+/**
+ * The pill a round's main agent evaluator runs on, decided as the round opens
+ * ({@link evaluatorPillFor}): its own, or the triager's default on a model of another
+ * family than the main agent's. The harnesses it picks across are asked for their models.
+ */
+export const evaluatorPill = (
+  resolver: HarnessResolver["Service"],
+  input: { readonly evaluator: ModelPill; readonly main: ModelPill },
+): Effect.Effect<ModelPill> =>
+  Effect.gen(function* () {
+    if (input.evaluator.harness !== null || input.evaluator.model !== null)
+      return input.evaluator;
+    yield* askHarnessModels(resolver, "all");
+    const main = yield* Effect.result(
+      resolver.resolve(
+        input.main.harness ??
+          defaultPillInstance(resolver.instances)?.instance.instanceId,
+      ),
+    );
+    const real =
+      main._tag === "Success"
+        ? (yield* choiceOf(input.main, main.success.harness)).real
+        : undefined;
+    return evaluatorPillFor(
+      input.evaluator,
+      triagerCatalogue(resolver),
+      real === undefined ? undefined : modelFamilyOf(real),
+    );
+  });
+
+/** What bit knows of the stage of an agent that plans the round, once it has ended. */
+export interface PlanningStageEnd {
   /** Its harness was not ready as the round opened, in the resolver's words. */
   readonly down?: string | undefined;
   /** Why its stage is not done, and the last error its session gave, when it gave one. */
   readonly failed?: string | undefined;
 }
 
-export const mainAgentSeen = (input: {
-  readonly end: MainStageEnd;
-  readonly safetyStops: readonly { readonly words: string }[];
-  readonly recordedEnd: boolean;
-}): MainAgentSeen => {
-  const { end, safetyStops } = input;
-  const stop = safetyStops.at(-1);
-  if (stop !== undefined) return { _tag: "safety_stop", words: stop.words };
-  if (end.down !== undefined) return { _tag: "harness_down", words: end.down };
+/**
+ * The refusal bit saw itself, or `undefined` when somebody has to read the run to say. A
+ * safety stop goes first: it is why a session failed or recorded no end.
+ */
+export const seenRefusal = (
+  end: PlanningStageEnd,
+  stage: Pick<StoredStage, "safetyStops" | "recordedEnd">,
+): StageCheck | undefined => {
+  const refused = (by: RefusalBy, words: string): StageCheck => ({
+    answer: "refused",
+    by,
+    words,
+    quote: null,
+  });
+  const stop = stage.safetyStops.at(-1);
+  if (stop !== undefined) return refused("filter", stop.words);
+  if (end.down !== undefined) return refused("harness_down", end.down);
   if (end.failed !== undefined)
-    return saysQuotaSpent(end.failed)
-      ? { _tag: "quota", words: end.failed }
-      : { _tag: "failed", words: end.failed };
-  return input.recordedEnd ? { _tag: "nothing" } : { _tag: "no_end" };
+    return refused(saysQuotaSpent(end.failed) ? "quota" : "failed", end.failed);
+  return stage.recordedEnd === null ? refused("no_end", "") : undefined;
 };
 
 const KIND_WORDS = {
@@ -113,17 +158,19 @@ const KIND_WORDS = {
 /** One thing the main agent recorded, as a line of its fallback's task. */
 export const mainRecordLine = (record: MainAgentRecord): string => {
   const quote = (text: string) => `"${cutToLine(text, 200)}"`;
+  const because = (reason: string) =>
+    reason.trim() === "" ? "" : `, because ${quote(reason)}`;
   switch (record._tag) {
     case "intent":
       return `created ${KIND_WORDS[record.kind]} ${record.intentId} (${record.status}): ${quote(record.question)}`;
     case "draft_closed":
-      return `closed draft ${record.draftId} as already answered: ${quote(record.question)}`;
+      return `closed draft ${record.draftId} as already answered: ${quote(record.question)}${because(record.reason)}`;
     case "withdrawn":
-      return `withdrew intent ${record.intentId}: ${quote(record.question)}`;
+      return `withdrew intent ${record.intentId}: ${quote(record.question)}${because(record.reason)}`;
     case "order":
       return `set the order the waiting intents start in: ${record.intentIds.join(", ")}`;
     case "note":
-      return `resolved note #${String(record.number)} as ${record.outcome}: ${quote(record.reason)}`;
+      return `resolved note #${String(record.number)} (${record.noteId}) as ${record.outcome}${because(record.reason)}`;
     case "question":
       return `asked the operator question #${String(record.number)}: ${quote(record.question)}`;
     case "finding":
@@ -133,23 +180,29 @@ export const mainRecordLine = (record: MainAgentRecord): string => {
 
 /** What a fallback main agent is told of the main agent's run. */
 export const mainAgentRun = (input: {
-  readonly end: MainStageEnd;
-  readonly round: Pick<StoredRound, "heldEnd"> | undefined;
-  readonly main: Pick<StoredStage, "safetyStops"> | undefined;
+  readonly main: Pick<
+    StoredStage,
+    "check" | "recordedEnd" | "harnessSessionId"
+  >;
   readonly records: readonly MainAgentRecord[];
+  /** Its replies, oldest first, or null when they could not be read. */
+  readonly wrote: readonly string[] | null;
 }): MainAgentRun => {
-  const end = input.round?.heldEnd ?? null;
+  const { check, recordedEnd, harnessSessionId } = input.main;
   return {
-    seen: mainAgentSeen({
-      end: input.end,
-      safetyStops: input.main?.safetyStops ?? [],
-      recordedEnd: end !== null,
-    }),
+    by: check?.by ?? "no_end",
+    words: check?.words ?? "",
+    quote: check?.quote ?? null,
+    ran: harnessSessionId !== null,
     recorded: input.records.map(mainRecordLine),
+    wrote: input.wrote,
     end:
-      end === null
+      recordedEnd === null
         ? null
-        : { disposition: end.disposition, rationale: end.rationale },
+        : {
+            disposition: recordedEnd.disposition,
+            rationale: recordedEnd.rationale,
+          },
   };
 };
 

@@ -183,6 +183,8 @@ const SETTINGS_ROLE_ORDER = [
   "butler",
   // The report reviewer a goal's settings name (findings loop F6b).
   "report_reviewer",
+  // Who says whether a main agent was refused (round fallback1).
+  "main_evaluator",
 ] as const;
 
 /**

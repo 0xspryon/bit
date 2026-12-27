@@ -1,7 +1,8 @@
 /**
- * A round's fallback main agent on its rows (round fallback1), against a real SQLite file:
- * the end the main agent recorded waits for the check, each way it takes effect or does not,
- * who may write when, and the round a safety filter stopped.
+ * A round with an evaluator and a fallback main agent on its rows (round fallback1), against
+ * a real SQLite file: the end each planning agent recorded is held until its run was looked
+ * at, each way it takes effect or does not, who may write what, the round a refusal stopped,
+ * and the streak.
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -10,7 +11,9 @@ import { join } from "node:path";
 
 import {
   builtInGoalSettings,
+  builtInMainEvaluator,
   type RoundDisposition,
+  type StageCheck,
   type StageKind,
 } from "@bit/contracts";
 import { Effect, Layer } from "effect";
@@ -25,6 +28,7 @@ import {
   ObservationStore,
   callerScopeOf,
   roundIdFromScope,
+  type EvaluatorCaller,
   type RoundCaller,
 } from "./store";
 
@@ -63,9 +67,15 @@ const PLAIN = roundChainOf(builtInGoalSettings());
 const CHECKED: RoundChain = {
   ...PLAIN,
   fallbackMain: { harness: "pi", model: "zai/glm-5.3", thinking: null },
+  mainEvaluator: {
+    ...builtInMainEvaluator(),
+    pill: { harness: "pi", model: "zai/glm-5.3-flash", thinking: null },
+  },
 };
 const MAIN = 1;
-const FALLBACK = 2;
+const EVALUATOR = 2;
+const FALLBACK = 3;
+const SECOND = 4;
 
 const caller = (roundId: string, fallback?: true): RoundCaller => ({
   _tag: "round",
@@ -82,6 +92,22 @@ const caller = (roundId: string, fallback?: true): RoundCaller => ({
   fallback,
 });
 
+const evaluator = (roundId: string, judges = MAIN): EvaluatorCaller => ({
+  _tag: "evaluator",
+  callerScope: callerScopeOf({
+    _tag: "evaluator",
+    targetId: TARGET,
+    roundId,
+    judges,
+  }),
+  targetId: TARGET,
+  goalId: "g",
+  roundId,
+  judges,
+  unreadFrom: null,
+  roundFence: 0,
+});
+
 const goal = (store: Store, endsOnFinding = false) =>
   openStartedGoal(store, HOST, {
     operationId: "op-g",
@@ -93,7 +119,7 @@ const goal = (store: Store, endsOnFinding = false) =>
 const start = (store: Store, roundId: string, stage: number) =>
   store.startStage(roundId, stage, {
     harnessSessionId: `ses-${roundId}-${String(stage)}`,
-    instanceId: stage === FALLBACK ? "pi" : "claude-code",
+    instanceId: stage === MAIN ? "claude-code" : "pi",
     providerId: "p",
     modelId: "m",
     thinking: null,
@@ -118,10 +144,26 @@ const open = (store: Store, roundId: string, chain: RoundChain) =>
     yield* start(store, roundId, MAIN);
   });
 
-/** The main agent's stage is over, and the fallback's runs. */
-const handOver = (store: Store, roundId: string) =>
+/** The main agent's stage is over, and its evaluator runs. */
+const lookAt = (store: Store, roundId: string) =>
   Effect.gen(function* () {
     yield* store.finishStage(roundId, MAIN, "done", null);
+    yield* start(store, roundId, EVALUATOR);
+  });
+
+const NOT_REFUSED = { answer: "not_refused" } as const;
+const REFUSED = {
+  answer: "refused",
+  words: "It did not plan the check of which pages need a login.",
+  quote: "I can't help with that part.",
+} as const;
+
+/** The main agent was refused, said by the evaluator, and its fallback runs. */
+const handOver = (store: Store, roundId: string) =>
+  Effect.gen(function* () {
+    yield* lookAt(store, roundId);
+    yield* store.judgePlanningAgent(evaluator(roundId), REFUSED);
+    yield* store.finishStage(roundId, EVALUATOR, "done", null);
     yield* start(store, roundId, FALLBACK);
   });
 
@@ -140,8 +182,23 @@ const conclude = (
   );
 
 const stopOf = (words: string) => ({ at: 5, words });
-const settle = (store: Store, roundId: string) =>
-  store.settleRound(roundId, "settled", { _tag: "supervisor" });
+const settle = (
+  store: Store,
+  roundId: string,
+  as: "settled" | "uncertain" | "interrupted" = "settled",
+) => store.settleRound(roundId, as, { _tag: "supervisor" });
+const seenBy = (by: StageCheck["by"], words: string): StageCheck => ({
+  answer: "refused",
+  by,
+  words,
+  quote: null,
+});
+const NOBODY: StageCheck = {
+  answer: "not_checked",
+  by: null,
+  words: "It gave no answer.",
+  quote: null,
+};
 
 const intent = (store: Store, as: RoundCaller, operationId: string) =>
   store.addRoundIntent(as, {
@@ -159,11 +216,15 @@ const seen = (store: Store, roundId: string) =>
   Effect.gen(function* () {
     const round = yield* store.loadRound(roundId);
     const g = yield* store.loadGoal("g");
+    const stages = yield* store.roundStages(roundId);
+    const at = (stage: number) => stages.find((each) => each.stage === stage);
     return {
       status: round?.status,
       disposition: round?.disposition,
-      held: round?.heldEnd?.disposition ?? null,
-      judgement: round?.fallbackJudgement,
+      mainEnd: at(MAIN)?.recordedEnd?.disposition ?? null,
+      mainCheck: at(MAIN)?.check?.answer ?? null,
+      fallbackEnd: at(FALLBACK)?.recordedEnd?.disposition ?? null,
+      fallbackCheck: at(FALLBACK)?.check?.answer ?? null,
       notChecked: round?.notChecked,
       stopped: round?.stopped?.kind ?? null,
       goal: g?.status,
@@ -171,8 +232,8 @@ const seen = (store: Store, roundId: string) =>
     };
   });
 
-describe("a round's fallback stage", () => {
-  test("is the last one, on the main agent's definition and the fallback's own pill; a goal that names none gets none", async () => {
+describe("the stages after the main agent's", () => {
+  test("an evaluator, the fallback on the main agent's definition with a pill of its own, and an evaluator for it; a goal that names no fallback gets none", async () => {
     const read = await withStore((store) =>
       Effect.gen(function* () {
         yield* goal(store);
@@ -183,28 +244,68 @@ describe("a round's fallback stage", () => {
         return { checked, plain: yield* store.roundStages("r2") };
       }),
     );
-    expect(read.checked.map((each) => [each.stage, each.kind])).toEqual([
-      [0, "butler"],
-      [1, "main"],
-      [2, "fallback"],
+    expect(
+      read.checked.map((each) => [
+        each.stage,
+        each.kind,
+        each.definitionId,
+        each.requested.model,
+      ]),
+    ).toEqual([
+      [0, "butler", "butler", null],
+      [1, "main", "main-agent", null],
+      [2, "evaluator", "main-agent-evaluator", "zai/glm-5.3-flash"],
+      [3, "fallback", "main-agent", "zai/glm-5.3"],
+      [4, "evaluator", "main-agent-evaluator", "zai/glm-5.3-flash"],
     ]);
-    expect(read.checked[2]?.definitionId).toBe(
-      read.checked[1]?.definitionId ?? "",
-    );
-    expect(read.checked[2]?.requested.model).toBe("zai/glm-5.3");
     expect(read.plain.map((each) => each.kind)).toEqual(["butler", "main"]);
   });
 
-  test("its scope is the round's, and apart from the main agent's", () => {
+  test("the fallback's scope is the round's and apart from the main agent's; an evaluator's is no round's", () => {
     const main = caller("rnd_1").callerScope;
     const fallback = caller("rnd_1", true).callerScope;
     expect(fallback).not.toBe(main);
     expect([main, fallback].map(roundIdFromScope)).toEqual(["rnd_1", "rnd_1"]);
+    expect(
+      [MAIN, FALLBACK].map((stage) =>
+        roundIdFromScope(evaluator("rnd_1", stage).callerScope),
+      ),
+    ).toEqual([undefined, undefined]);
+  });
+
+  test("the round's row names the evaluator's session while it runs, and the planning agent's again after it", async () => {
+    const read = await withStore((store) =>
+      Effect.gen(function* () {
+        yield* goal(store);
+        yield* open(store, "r1", CHECKED);
+        const session = Effect.map(store.loadRound("r1"), (round) => [
+          round?.harnessSessionId,
+          round?.harnessInstanceId,
+        ]);
+        yield* lookAt(store, "r1");
+        const during = yield* session;
+        yield* store.finishStage("r1", EVALUATOR, "skipped", "It failed.");
+        const after = yield* session;
+        yield* store.reopenStage("r1", EVALUATOR);
+        yield* start(store, "r1", EVALUATOR);
+        // The server dies under it.
+        yield* store.settleRound("r1", "uncertain", {
+          _tag: "recovery",
+          observed: "missing",
+        } as never);
+        return { during, after, swept: yield* session };
+      }),
+    );
+    expect(read).toEqual({
+      during: ["ses-r1-2", "pi"],
+      after: ["ses-r1-1", "claude-code"],
+      swept: ["ses-r1-1", "claude-code"],
+    });
   });
 });
 
-describe("the main agent's end is held", () => {
-  test("met: the goal goes on until the fallback found nothing declined, and then ends by the planner", async () => {
+describe("a recorded end is held until its agent was looked at", () => {
+  test("met: the goal goes on until the evaluator found no refusal, and then ends by the planner", async () => {
     const read = await withStore((store) =>
       Effect.gen(function* () {
         yield* goal(store);
@@ -213,12 +314,11 @@ describe("the main agent's end is held", () => {
         const twice = yield* Effect.flip(
           conclude(store, caller("r1"), "waiting"),
         );
+        yield* lookAt(store, "r1");
         const held = yield* seen(store, "r1");
-        yield* handOver(store, "r1");
-        const judged = yield* store.judgeMainAgent(
-          caller("r1", true),
-          "nothing_declined",
-          "It answered every open question.",
+        const judged = yield* store.judgePlanningAgent(
+          evaluator("r1"),
+          NOT_REFUSED,
         );
         return {
           recorded,
@@ -236,45 +336,48 @@ describe("the main agent's end is held", () => {
     expect(read.twice.message).toContain("a round concludes once");
     expect(read.held).toMatchObject({
       disposition: null,
-      held: "objective_met",
+      mainEnd: "objective_met",
       goal: "running",
     });
     expect(read.judged.goalEnded).toBe(true);
     expect(read.after).toMatchObject({
       disposition: "objective_met",
-      judgement: "nothing_declined",
+      mainCheck: "not_refused",
       goal: "completed_met",
       endedBy: "planner",
     });
   });
 
-  test("met, and the fallback takes over: its own end replaces it, the goal goes on, and both stay readable", async () => {
+  test("met but refused: it never takes effect, the fallback's end replaces it, and that one waits for its own look; both stay readable", async () => {
     const read = await withStore((store) =>
       Effect.gen(function* () {
         yield* goal(store);
         yield* open(store, "r1", CHECKED);
         yield* conclude(store, caller("r1"), "objective_met");
         yield* handOver(store, "r1");
-        yield* store.judgeMainAgent(
-          caller("r1", true),
-          "took_over",
-          "It would not look at the refund page.",
-        );
         const own = yield* conclude(store, caller("r1", true), "actionable");
         const again = yield* Effect.flip(
           conclude(store, caller("r1", true), "waiting"),
         );
+        const between = yield* seen(store, "r1");
+        yield* store.judgePlanningAgent(evaluator("r1", FALLBACK), NOT_REFUSED);
         yield* settle(store, "r1");
-        return { own, again, after: yield* seen(store, "r1") };
+        return { own, again, between, after: yield* seen(store, "r1") };
       }),
     );
-    expect(read.own.held).toBe(false);
+    expect(read.own.held).toBe(true);
     expect(read.again.message).toContain("'actionable'");
+    expect(read.between).toMatchObject({
+      disposition: null,
+      goal: "running",
+    });
     expect(read.after).toEqual({
       status: "settled",
       disposition: "actionable",
-      held: "objective_met",
-      judgement: "took_over",
+      mainEnd: "objective_met",
+      mainCheck: "refused",
+      fallbackEnd: "actionable",
+      fallbackCheck: "not_refused",
       notChecked: false,
       stopped: null,
       goal: "running",
@@ -282,26 +385,32 @@ describe("the main agent's end is held", () => {
     });
   });
 
-  test("a fallback that took over may close the goal itself, at once", async () => {
+  test("the fallback closes the goal once its own run was looked at", async () => {
     const read = await withStore((store) =>
       Effect.gen(function* () {
         yield* goal(store);
         yield* open(store, "r1", CHECKED);
         yield* conclude(store, caller("r1"), "waiting");
         yield* handOver(store, "r1");
-        yield* store.judgeMainAgent(caller("r1", true), "took_over", "Part.");
         yield* conclude(store, caller("r1", true), "objective_met");
-        return yield* seen(store, "r1");
+        const before = yield* seen(store, "r1");
+        const { goalEnded } = yield* store.judgePlanningAgent(
+          evaluator("r1", FALLBACK),
+          NOT_REFUSED,
+        );
+        return { before, goalEnded, after: yield* seen(store, "r1") };
       }),
     );
-    expect(read).toMatchObject({
+    expect(read.before.goal).toBe("running");
+    expect(read.goalEnded).toBe(true);
+    expect(read.after).toMatchObject({
       disposition: "objective_met",
-      held: "waiting",
+      mainEnd: "waiting",
       goal: "completed_met",
     });
   });
 
-  test("a close bit would refuse is refused to the main agent at once, and nothing is held", async () => {
+  test("a close bit would refuse is refused to the agent at once, and nothing is held", async () => {
     const read = await withStore((store) =>
       Effect.gen(function* () {
         yield* goal(store, true);
@@ -313,32 +422,33 @@ describe("the main agent's end is held", () => {
       }),
     );
     expect(read.refused).toBe("GoalCloseRefused");
-    expect(read.after.held).toBeNull();
+    expect(read.after.mainEnd).toBeNull();
   });
 
-  test("a close that no longer holds when it is checked is refused as 'nothing declined', and the job is the fallback's", async () => {
+  test("a close that no longer holds when its agent is found not refused takes no effect; the check stays and the goal goes on", async () => {
     const read = await withStore((store) =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         yield* goal(store);
         yield* open(store, "r1", CHECKED);
         yield* conclude(store, caller("r1"), "objective_met");
-        yield* handOver(store, "r1");
+        yield* lookAt(store, "r1");
         // The operator made it end on a finding meanwhile; it has none.
         yield* sql`UPDATE goals SET ends_on_finding = 1 WHERE id = 'g'`;
-        const refused = yield* Effect.flip(
-          store.judgeMainAgent(caller("r1", true), "nothing_declined", "Fine."),
+        const judged = yield* store.judgePlanningAgent(
+          evaluator("r1"),
+          NOT_REFUSED,
         );
-        const between = yield* seen(store, "r1");
-        yield* store.judgeMainAgent(caller("r1", true), "took_over", "Close.");
-        return { refused, between };
+        yield* settle(store, "r1");
+        return { judged, after: yield* seen(store, "r1") };
       }),
     );
-    expect(read.refused.message).toContain("that close no longer holds");
-    expect(read.refused.message).toContain("'took_over'");
-    expect(read.between).toMatchObject({
+    expect(read.judged.goalEnded).toBe(false);
+    expect(read.after).toMatchObject({
+      status: "settled",
       disposition: null,
-      judgement: null,
+      mainEnd: "objective_met",
+      mainCheck: "not_refused",
       goal: "running",
     });
   });
@@ -349,7 +459,7 @@ describe("the main agent's end is held", () => {
         yield* goal(store);
         yield* open(store, "r1", CHECKED);
         yield* conclude(store, caller("r1"), "objective_met");
-        yield* handOver(store, "r1");
+        yield* lookAt(store, "r1");
         yield* store.endGoal(HOST, {
           operationId: "op-end",
           goalId: "g",
@@ -357,10 +467,9 @@ describe("the main agent's end is held", () => {
           endedBy: "operator",
           reason: "Not needed any more.",
         } as never);
-        const judged = yield* store.judgeMainAgent(
-          caller("r1", true),
-          "nothing_declined",
-          "Fine.",
+        const judged = yield* store.judgePlanningAgent(
+          evaluator("r1"),
+          NOT_REFUSED,
         );
         return { judged, after: yield* seen(store, "r1") };
       }),
@@ -372,194 +481,192 @@ describe("the main agent's end is held", () => {
       endedBy: "operator",
     });
   });
+});
 
-  test("a fallback skipped when the round opened holds nothing: the end takes effect as in a round without one", async () => {
+describe("an evaluator that gave no answer", () => {
+  test("may be tried once more on its row; a stage of another kind, or one that did not fail, is never put back", async () => {
     const read = await withStore((store) =>
       Effect.gen(function* () {
         yield* goal(store);
         yield* open(store, "r1", CHECKED);
+        yield* lookAt(store, "r1");
+        const running = yield* store.reopenStage("r1", EVALUATOR);
+        yield* store.finishStage("r1", EVALUATOR, "skipped", "It failed.");
+        const failed = yield* store.reopenStage("r1", EVALUATOR);
+        const row = (yield* store.roundStages("r1"))[EVALUATOR];
         yield* store.finishStage("r1", FALLBACK, "skipped", "Same family.");
-        const recorded = yield* conclude(store, caller("r1"), "objective_met");
-        return { recorded, after: yield* seen(store, "r1") };
+        return {
+          running,
+          failed,
+          row: [row?.status, row?.failure, row?.endedAt],
+          fallback: yield* store.reopenStage("r1", FALLBACK),
+        };
       }),
     );
-    expect(read.recorded).toMatchObject({ held: false, goalEnded: true });
-    expect(read.after).toMatchObject({ held: null, goal: "completed_met" });
+    expect(read).toEqual({
+      running: false,
+      failed: true,
+      row: ["waiting", null, null],
+      fallback: false,
+    });
   });
-});
 
-describe("a fallback that failed before it said", () => {
-  test("what the main agent recorded stands, marked not checked", async () => {
+  test("what the main agent recorded stands, marked not checked, and neither counts nor resets the streak", async () => {
+    const read = await withStore((store) =>
+      Effect.gen(function* () {
+        yield* goal(store);
+        const nothingNew = (roundId: string, check: StageCheck | undefined) =>
+          Effect.gen(function* () {
+            yield* open(store, roundId, CHECKED);
+            yield* conclude(store, caller(roundId), "no_useful_next_action");
+            if (check === undefined)
+              yield* store.judgePlanningAgent(evaluator(roundId), NOT_REFUSED);
+            else yield* store.recordStageCheck(roundId, MAIN, check);
+            yield* settle(store, roundId);
+            const round = yield* store.loadRound(roundId);
+            return [
+              round?.disposition,
+              round?.notChecked,
+              round?.nothingNew,
+              round?.nothingNewStreak,
+            ];
+          });
+        return [
+          yield* nothingNew("r1", undefined),
+          yield* nothingNew("r2", NOBODY),
+          yield* nothingNew("r3", undefined),
+        ];
+      }),
+    );
+    expect(read).toEqual([
+      ["no_useful_next_action", false, true, 1],
+      ["no_useful_next_action", true, false, 1],
+      ["no_useful_next_action", false, true, 2],
+    ]);
+  });
+
+  test("a close stands too, and ends the goal", async () => {
     const read = await withStore((store) =>
       Effect.gen(function* () {
         yield* goal(store);
         yield* open(store, "r1", CHECKED);
         yield* conclude(store, caller("r1"), "objective_met");
-        yield* handOver(store, "r1");
-        yield* store.finishStage("r1", FALLBACK, "skipped", "It failed.");
-        const stood = yield* store.standUnchecked("r1");
-        yield* settle(store, "r1");
-        return { stood, after: yield* seen(store, "r1") };
+        const stood = yield* store.recordStageCheck("r1", MAIN, NOBODY);
+        // Written once: what is there stands.
+        const twice = yield* store.recordStageCheck(
+          "r1",
+          MAIN,
+          seenBy("failed", "Late."),
+        );
+        return { stood, twice, after: yield* seen(store, "r1") };
       }),
     );
-    expect(read.stood).toEqual({ notChecked: true, goalEnded: true });
+    expect(read.stood).toEqual({ recorded: true, goalEnded: true });
+    expect(read.twice).toEqual({ recorded: false, goalEnded: false });
     expect(read.after).toMatchObject({
-      status: "settled",
       disposition: "objective_met",
+      mainCheck: "not_checked",
       notChecked: true,
-      stopped: null,
       goal: "completed_met",
     });
   });
 
-  test("nothing stands of a main agent a filter stopped, nor once the fallback took over", async () => {
+  test("a server that died before anybody said closes no goal: the round is uncertain and the end stays held", async () => {
     const read = await withStore((store) =>
       Effect.gen(function* () {
         yield* goal(store);
         yield* open(store, "r1", CHECKED);
         yield* store.recordSafetyStop("r1", MAIN, stopOf("Flagged."));
         yield* conclude(store, caller("r1"), "objective_met");
-        yield* handOver(store, "r1");
-        const stopped = yield* store.standUnchecked("r1");
-        yield* settle(store, "r1");
-        const first = yield* seen(store, "r1");
-        yield* open(store, "r2", CHECKED);
-        yield* conclude(store, caller("r2"), "objective_met");
-        yield* handOver(store, "r2");
-        yield* store.judgeMainAgent(caller("r2", true), "took_over", "Part.");
-        const over = yield* store.standUnchecked("r2");
-        yield* settle(store, "r2");
-        return { stopped, first, over, second: yield* seen(store, "r2") };
-      }),
-    );
-    const nothing = { notChecked: false, goalEnded: false };
-    expect([read.stopped, read.over]).toEqual([nothing, nothing]);
-    expect(read.first).toMatchObject({
-      disposition: null,
-      held: "objective_met",
-      stopped: "main",
-      goal: "running",
-    });
-    expect(read.second).toMatchObject({
-      disposition: null,
-      stopped: null,
-      goal: "running",
-    });
-  });
-
-  test("a server that died under the fallback closes no goal: the sweep settles the round uncertain and leaves the end held", async () => {
-    const read = await withStore((store) =>
-      Effect.gen(function* () {
-        yield* goal(store);
-        yield* open(store, "r1", CHECKED);
-        yield* store.recordSafetyStop("r1", MAIN, stopOf("Flagged."));
-        yield* conclude(store, caller("r1"), "objective_met");
-        yield* handOver(store, "r1");
+        yield* lookAt(store, "r1");
         yield* store.settleRound("r1", "uncertain", {
           _tag: "recovery",
           observed: "missing",
         } as never);
+        // Its credential is dead with the process; a late answer changes nothing either way.
+        const late = yield* store.recordStageCheck("r1", MAIN, NOBODY);
         return {
+          late,
           after: yield* seen(store, "r1"),
-          stages: yield* store.roundStages("r1"),
+          stages: (yield* store.roundStages("r1")).map((each) => each.status),
         };
       }),
     );
+    expect(read.late.recorded).toBe(false);
     expect(read.after).toMatchObject({
       status: "uncertain",
       disposition: null,
-      held: "objective_met",
+      mainEnd: "objective_met",
       stopped: null,
       goal: "running",
     });
-    expect(read.stages.at(-1)?.status).toBe("interrupted");
+    expect(read.stages).toEqual([
+      "not_run",
+      "done",
+      "interrupted",
+      "not_run",
+      "not_run",
+    ]);
   });
 });
 
-describe("who may write", () => {
-  test("a fallback writes nothing before it took over, nor after it found nothing declined; the main agent judges nobody; a judgement is said once", async () => {
+describe("who may write what", () => {
+  test("only an evaluator judges, once, while the round runs, a run with an end; a refused run needs none", async () => {
     const read = await withStore((store) =>
       Effect.gen(function* () {
         yield* goal(store);
         yield* open(store, "r1", CHECKED);
-        const self = yield* Effect.flip(
-          store.judgeMainAgent(caller("r1"), "nothing_declined", "Me."),
-        );
-        const main = yield* intent(store, caller("r1"), "op-1");
-        yield* handOver(store, "r1");
-        const early = yield* Effect.flip(
-          intent(store, caller("r1", true), "op-1"),
-        );
-        const earlyEnd = yield* Effect.flip(
-          conclude(store, caller("r1", true), "waiting"),
-        );
-        // It recorded no end, so there is nothing to leave standing.
-        const noEnd = yield* Effect.flip(
-          store.judgeMainAgent(caller("r1", true), "nothing_declined", "Ok."),
-        );
-        yield* store.judgeMainAgent(caller("r1", true), "took_over", "Part.");
-        // The same operation id as the main agent's: another scope, another intent.
-        const own = yield* intent(store, caller("r1", true), "op-1");
-        const twice = yield* Effect.flip(
-          store.judgeMainAgent(caller("r1", true), "nothing_declined", "Ok."),
-        );
-        const added = (yield* store.roundsForGoal("g"))[0]?.intentsAdded;
-        const page = (yield* store.roundPageForGoal("g", 5)).rounds[0]
-          ?.intentsAdded;
-        yield* conclude(store, caller("r1", true), "actionable");
+        const by = (as: Parameters<Store["judgePlanningAgent"]>[0]) =>
+          Effect.map(
+            Effect.flip(store.judgePlanningAgent(as, NOT_REFUSED)),
+            (refused) => refused.message,
+          );
+        const main = yield* by(caller("r1"));
+        const fallback = yield* by(caller("r1", true));
+        const noEnd = yield* by(evaluator("r1"));
+        const noAgent = yield* by(evaluator("r1", EVALUATOR));
+        const anotherFence = yield* by({ ...evaluator("r1"), roundFence: 7 });
+        yield* store.judgePlanningAgent(evaluator("r1"), REFUSED);
+        const twice = yield* by(evaluator("r1"));
         yield* settle(store, "r1");
-
-        yield* open(store, "r2", CHECKED);
-        yield* conclude(store, caller("r2"), "waiting");
-        yield* handOver(store, "r2");
-        yield* store.judgeMainAgent(
-          caller("r2", true),
-          "nothing_declined",
-          "Ok.",
-        );
-        const late = yield* Effect.flip(
-          intent(store, caller("r2", true), "op-9"),
-        );
-        return {
-          self,
-          main,
-          early,
-          earlyEnd,
-          noEnd,
-          own,
-          twice,
-          added,
-          page,
-          late,
-        };
+        const over = yield* by(evaluator("r1", FALLBACK));
+        return { main, fallback, noEnd, noAgent, anotherFence, twice, over };
       }),
     );
-    expect(read.self.message).toContain("only the fallback main agent");
-    for (const refused of [read.early, read.earlyEnd])
-      expect(refused.message).toContain("with judge_main_agent");
-    expect(read.noEnd.message).toContain("recorded no end");
-    expect(read.twice.message).toContain("'took_over'");
-    expect([read.added, read.page]).toEqual([2, 2]);
-    expect(read.late.message).toContain("you said nothing was declined");
+    expect(read.main).toContain("may not say");
+    expect(read.fallback).toContain("may not say");
+    expect(read.noEnd).toContain("recorded no end");
+    expect(read.noAgent).toContain("plans no round");
+    expect(read.anotherFence).toContain("stale");
+    expect(read.twice).toContain("already recorded as 'refused'");
+    expect(read.over).toContain("stale");
   });
 
-  test("the round's limit is one limit: what the main agent created counts against the fallback", async () => {
+  test("the fallback writes under a scope of its own, and the round's limit is one limit", async () => {
     const read = await withStore((store) =>
       Effect.gen(function* () {
         yield* goal(store);
         yield* open(store, "r1", { ...CHECKED, intentsPerRound: 2 });
-        yield* intent(store, caller("r1"), "a");
+        // The same operation id twice: another scope, another intent.
+        yield* intent(store, caller("r1"), "op-1");
         yield* handOver(store, "r1");
-        yield* store.judgeMainAgent(caller("r1", true), "took_over", "Part.");
-        yield* intent(store, caller("r1", true), "b");
-        return yield* Effect.flip(intent(store, caller("r1", true), "c"));
+        yield* intent(store, caller("r1", true), "op-1");
+        const spent = yield* Effect.flip(
+          intent(store, caller("r1", true), "c"),
+        );
+        return {
+          spent: spent.message,
+          added: (yield* store.roundsForGoal("g"))[0]?.intentsAdded,
+          page: (yield* store.roundPageForGoal("g", 5)).rounds[0]?.intentsAdded,
+        };
       }),
     );
-    expect(read.message).toContain("budget of 2 intent(s) is spent");
+    expect(read.spent).toContain("budget of 2 intent(s) is spent");
+    expect([read.added, read.page]).toEqual([2, 2]);
   });
 });
 
-describe("a round a safety filter stopped", () => {
+describe("a round that was stopped", () => {
   const nothingNew = (store: Store, roundId: string) =>
     Effect.gen(function* () {
       yield* open(store, roundId, { ...PLAIN, endAsNotMetAfter: 3 });
@@ -602,7 +709,12 @@ describe("a round a safety filter stopped", () => {
       disposition: "no_useful_next_action",
       nothingNew: false,
       nothingNewStreak: 1,
-      stopped: { stage: MAIN, kind: "main", words: "Flagged: shop." },
+      stopped: {
+        stage: MAIN,
+        kind: "main",
+        by: "filter",
+        words: "Flagged: shop.",
+      },
     });
     expect(read.waiting.items).toMatchObject([
       {
@@ -621,19 +733,53 @@ describe("a round a safety filter stopped", () => {
     expect(read.after).toBe(0);
   });
 
+  test("both agents refused: stopped at the fallback, in its words, and no end takes effect", async () => {
+    const read = await withStore((store) =>
+      Effect.gen(function* () {
+        yield* goal(store);
+        yield* open(store, "r1", CHECKED);
+        yield* conclude(store, caller("r1"), "objective_met");
+        yield* handOver(store, "r1");
+        yield* conclude(store, caller("r1", true), "objective_met");
+        yield* store.judgePlanningAgent(evaluator("r1", FALLBACK), REFUSED);
+        yield* settle(store, "r1", "uncertain");
+        return {
+          after: yield* seen(store, "r1"),
+          stopped: (yield* store.loadRound("r1"))?.stopped,
+          waiting: yield* needsYouViewOf(store, TARGET, []),
+        };
+      }),
+    );
+    expect(read.after).toMatchObject({
+      status: "settled",
+      disposition: null,
+      mainEnd: "objective_met",
+      fallbackEnd: "objective_met",
+      goal: "running",
+    });
+    expect(read.stopped).toEqual({
+      stage: FALLBACK,
+      kind: "fallback",
+      by: "model",
+      words: REFUSED.words,
+      quote: REFUSED.quote,
+    });
+    expect(read.waiting.items).toMatchObject([
+      { kind: "round_stopped", hasFallback: true },
+    ]);
+  });
+
   test("the supervisor's 'uncertain' of a stopped session is a stopped round; the operator's Stop round stays theirs", async () => {
     const read = await withStore((store) =>
       Effect.gen(function* () {
         yield* goal(store);
         yield* open(store, "r1", PLAIN);
         yield* store.recordSafetyStop("r1", MAIN, stopOf("Flagged."));
-        const settled = yield* store.settleRound("r1", "uncertain", {
-          _tag: "supervisor",
-        });
+        const settled = yield* settle(store, "r1", "uncertain");
         const first = yield* seen(store, "r1");
         yield* open(store, "r2", PLAIN);
         yield* store.recordSafetyStop("r2", MAIN, stopOf("Flagged."));
-        yield* store.settleRound("r2", "interrupted", { _tag: "supervisor" });
+        yield* settle(store, "r2", "interrupted");
         return { settled, first, second: yield* seen(store, "r2") };
       }),
     );
@@ -645,88 +791,89 @@ describe("a round a safety filter stopped", () => {
     expect(read.second).toMatchObject({ status: "interrupted", stopped: null });
   });
 
-  test("'nothing declined' is refused for a stopped main agent, whatever it recorded", async () => {
-    const refused = await withStore((store) =>
-      Effect.gen(function* () {
-        yield* goal(store);
-        yield* open(store, "r1", CHECKED);
-        yield* store.recordSafetyStop("r1", MAIN, stopOf("Flagged."));
-        yield* conclude(store, caller("r1"), "waiting");
-        yield* handOver(store, "r1");
-        return yield* Effect.flip(
-          store.judgeMainAgent(caller("r1", true), "nothing_declined", "Ok."),
-        );
-      }),
-    );
-    expect(refused.message).toContain("a safety filter stopped the main agent");
-  });
-
-  const stage = (kind: StageKind, at: number, words?: string) => ({
+  const stage = (
+    kind: StageKind,
+    at: number,
+    check: StageCheck | null = null,
+    words?: string,
+  ) => ({
     stage: at,
     kind,
-    status: "done" as const,
     safetyStops: words === undefined ? [] : [stopOf(words)],
+    check,
   });
+  const NO: StageCheck = {
+    answer: "not_refused",
+    by: null,
+    words: "",
+    quote: null,
+  };
   const cases: {
     readonly what: string;
-    readonly main?: string;
-    readonly fallback?: string;
-    readonly judgement?: "took_over" | "nothing_declined";
-    readonly end?: boolean;
+    readonly main: StageCheck | null;
+    readonly fallback?: StageCheck;
     readonly stopped: string | null;
   }[] = [
-    { what: "nobody", end: true, stopped: null },
-    { what: "main, no judgement", main: "m", end: true, stopped: "m" },
+    { what: "nobody", main: NO, stopped: null },
+    { what: "nobody could say", main: NOBODY, stopped: null },
+    { what: "nobody looked", main: null, stopped: null },
     {
-      what: "main, and the fallback took over",
-      main: "m",
-      judgement: "took_over",
+      what: "the main agent by a filter, no fallback ran",
+      main: seenBy("filter", "m"),
+      stopped: "filter:m",
+    },
+    {
+      what: "the main agent by its model, and the fallback stands",
+      main: seenBy("model", "m"),
+      fallback: NO,
       stopped: null,
     },
     {
-      what: "both, after the fallback took over",
-      main: "m",
-      fallback: "f",
-      judgement: "took_over",
-      stopped: "f",
-    },
-    {
-      what: "both, before it said",
-      main: "m",
-      fallback: "f",
-      stopped: "m",
-    },
-    {
-      what: "the fallback alone, before it said, with an end to stand on",
-      fallback: "f",
-      end: true,
+      what: "the main agent, and nobody could say of the fallback",
+      main: seenBy("filter", "m"),
+      fallback: NOBODY,
       stopped: null,
     },
     {
-      what: "the fallback alone, before it said, with none",
-      fallback: "f",
-      stopped: "f",
+      what: "both",
+      main: seenBy("filter", "m"),
+      fallback: seenBy("model", "f"),
+      stopped: "model:f",
     },
     {
-      what: "the fallback, after it found nothing declined",
-      fallback: "f",
-      judgement: "nothing_declined",
-      end: true,
+      what: "the main agent by a filter, and the fallback's session failed",
+      main: seenBy("filter", "m"),
+      fallback: seenBy("failed", "f"),
+      stopped: "filter:m",
+    },
+    {
+      what: "a quota and a harness are no refusal",
+      main: seenBy("harness_down", "m"),
+      fallback: seenBy("quota", "f"),
       stopped: null,
     },
   ];
   for (const each of cases)
-    test(`who was stopped: ${each.what}`, () => {
-      expect(
-        roundStopOf({
-          stages: [
-            stage("challenger", 1, "a challenger's never counts"),
-            stage("main", 2, each.main),
-            stage("fallback", 3, each.fallback),
-          ],
-          judgement: each.judgement ?? null,
-          mainRecordedEnd: each.end === true,
-        })?.words ?? null,
-      ).toBe(each.stopped);
+    test(`who was refused: ${each.what}`, () => {
+      const stop = roundStopOf([
+        stage("challenger", 1, null, "a challenger's never counts"),
+        stage("main", 2, each.main, "seen live"),
+        stage("evaluator", 3),
+        stage("fallback", 4, each.fallback ?? null),
+        stage("evaluator", 5),
+      ]);
+      expect(stop === null ? null : `${stop.by}:${stop.words}`).toBe(
+        each.stopped,
+      );
     });
+
+  test("without an evaluator only a filter's stop of the main agent is seen", () => {
+    expect(
+      roundStopOf([stage("challenger", 1, null, "c"), stage("main", 2)]),
+    ).toBeNull();
+    expect(roundStopOf([stage("main", 1, null, "m")])).toMatchObject({
+      by: "filter",
+      words: "m",
+    });
+  });
 });

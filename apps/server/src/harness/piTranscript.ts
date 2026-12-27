@@ -312,17 +312,18 @@ export const contentText = (content: unknown): string =>
       : "";
 
 /** A tool call's arguments as the JSON a `toolCall` part carries, capped. */
-export const toolInput = (args: unknown): string => {
+export const toolInput = (args: unknown, uncut = false): string => {
   try {
-    return truncateNarration(JSON.stringify(args ?? {}) ?? "{}");
+    const json = JSON.stringify(args ?? {}) ?? "{}";
+    return uncut ? json : truncateNarration(json);
   } catch {
     return "{}";
   }
 };
 
 /** A tool result's content as its output text, capped. */
-export const toolOutput = (content: unknown): string =>
-  truncateNarration(contentText(content));
+export const toolOutput = (content: unknown, uncut = false): string =>
+  uncut ? contentText(content) : truncateNarration(contentText(content));
 
 /** A model's spelling in this harness's catalogue: `provider/model`. */
 export const piModelId = (provider: string, model: string): string =>
@@ -337,19 +338,30 @@ export const usageMeasured = (usage: PiUsage | undefined): usage is PiUsage =>
   usage !== undefined && promptTokensOf(usage) + usage.output > 0;
 
 /** An assistant message's blocks as replay parts, in order. */
-const assistantParts = (message: PiAssistantMessage): MessagePart[] => {
+const assistantParts = (
+  message: PiAssistantMessage,
+  uncut: boolean,
+): MessagePart[] => {
   const model = piModelId(message.provider, message.model);
   return message.content.map(blockOf).flatMap((block): MessagePart[] => {
     switch (block.type) {
       case "text":
         return block.text.trim() === ""
           ? []
-          : [{ _tag: "reply", text: truncateReply(block.text), model }];
+          : [
+              {
+                _tag: "reply",
+                text: uncut ? block.text : truncateReply(block.text),
+                model,
+              },
+            ];
       case "thinking":
         return [
           {
             _tag: "thinking",
-            text: block.thinking.slice(0, NARRATION_FIELD_MAX),
+            text: uncut
+              ? block.thinking
+              : block.thinking.slice(0, NARRATION_FIELD_MAX),
             model,
           },
         ];
@@ -359,7 +371,7 @@ const assistantParts = (message: PiAssistantMessage): MessagePart[] => {
             _tag: "toolCall",
             callId: block.id,
             tool: block.name,
-            input: toolInput(block.arguments),
+            input: toolInput(block.arguments, uncut),
             model,
           },
         ];
@@ -379,7 +391,26 @@ export interface PiReplay {
    * order: the driver joins by the words it sent (`piClient.ts`).
    */
   readonly steerIds: (text: string) => readonly string[] | undefined;
+  /** `MessageRead.uncut`: nothing capped, and bit's part of the system prompt as an entry. */
+  readonly uncut?: boolean | undefined;
 }
+
+/**
+ * What bit added to a session's system prompt, off a `system` message: Pi keeps the prompt
+ * in named sections, the one from `--append-system-prompt` as `addendum`, with its `content`
+ * empty. Read raw rather than through {@link LoadoutMessage}, so a section of a shape this
+ * build does not know loses that text and not the message's tool loadout.
+ */
+const addendumOf = (message: unknown): string | undefined => {
+  const sections = (message as { readonly sections?: unknown }).sections;
+  if (typeof sections !== "object" || sections === null) return undefined;
+  const text = (sections as { readonly addendum?: unknown }).addendum;
+  if (typeof text !== "string") return undefined;
+  const words = text
+    .replace(/^\s*<addendum>\n?/u, "")
+    .replace(/\n?<\/addendum>\s*$/u, "");
+  return words.trim() === "" ? undefined : words;
+};
 
 /**
  * The active branch of one session as the seam's message log: oldest first, and all of it.
@@ -403,6 +434,8 @@ export const piMessageEntries = (
   // The tools declared to the model, as Pi's loadout entries leave them; `undefined` until the
   // first one (a session file from before Pi wrote them).
   let offered: Set<string> | undefined;
+  const uncut = replay.uncut === true;
+  let addendum: string | undefined;
   for (const entry of branch) {
     const endedAt = Date.parse(entry.timestamp);
     const stored = Number.isFinite(endedAt) ? endedAt : undefined;
@@ -426,6 +459,19 @@ export const piMessageEntries = (
         now.delete(tool.name);
       for (const tool of loadout.success.toolsAdded ?? []) now.add(tool.name);
       offered = now;
+      // Pi writes a `system` message again when its tools change: the text once.
+      const said = uncut ? addendumOf(entry.message) : undefined;
+      if (said !== undefined && said !== addendum) {
+        addendum = said;
+        out.push({
+          type: "system",
+          text: said,
+          error: undefined,
+          parts: [],
+          model: undefined,
+          at: stored,
+        });
+      }
       continue;
     }
     const user = decodeUser(entry.message);
@@ -451,7 +497,7 @@ export const piMessageEntries = (
     if (assistant._tag === "Success") {
       const message = assistant.success;
       if (message.stopReason === "error" && retried.has(entry.id)) continue;
-      const parts = assistantParts(message);
+      const parts = assistantParts(message, uncut);
       const text = message.content
         .map(blockOf)
         .flatMap((block) => (block.type === "text" ? [block.text] : []))
@@ -496,7 +542,7 @@ export const piMessageEntries = (
             _tag: "toolResult",
             callId: result.success.toolCallId,
             tool: result.success.toolName,
-            output: toolOutput(result.success.content),
+            output: toolOutput(result.success.content, uncut),
             failed: result.success.isError,
           },
         ],

@@ -1,22 +1,28 @@
 /**
- * What a round's fallback main agent leaves on its rows (round fallback1, migration 0067),
- * and the one rule that says a safety filter ended a round.
+ * What is kept of the agents that plan a round where a goal names a fallback main agent
+ * (round fallback1, migration 0067), and the one rule that says a round was stopped.
  *
- * A round has one **job**: plan the goal's next step. The main agent holds it. Its fallback
- * holds it only from the moment it said it takes over; a fallback that found nothing
- * declined, or failed before it said, never held it.
+ * Such a round's chain ends in four stages: the main agent, its evaluator, the fallback and
+ * the fallback's evaluator. Each agent that plans keeps two things on its own row:
+ *
+ * - its **recorded end**, which is held: it takes effect only once the agent was found not
+ *   refused, or could not be looked at;
+ * - its **check**, written once: by bit where it saw the refusal itself, else by the
+ *   evaluator.
+ *
+ * So the round's own disposition is the last such agent's, and what the other recorded stays
+ * readable beside it.
  */
 import {
   RoundDisposition,
   RoundStop,
   SafetyStop,
-  type FallbackJudgement,
+  StageCheck,
   type StageKind,
-  type StageStatus,
 } from "@bit/contracts";
 import { Schema } from "effect";
 
-/** The end a main agent recorded that its fallback has still to check, with its basis. */
+/** The end an agent recorded, held until it was looked at, with a close's basis. */
 export const HeldEnd = Schema.Struct({
   disposition: RoundDisposition,
   rationale: Schema.String,
@@ -31,67 +37,76 @@ export type HeldEnd = typeof HeldEnd.Type;
 export const HeldEndJson = Schema.fromJsonString(HeldEnd);
 export const encodeHeldEnd = Schema.encodeSync(HeldEndJson);
 
+export const StageCheckJson = Schema.fromJsonString(StageCheck);
+export const encodeStageCheck = Schema.encodeSync(StageCheckJson);
+
 export const SafetyStopsJson = Schema.fromJsonString(Schema.Array(SafetyStop));
 export const encodeSafetyStops = Schema.encodeSync(SafetyStopsJson);
 
 export const RoundStopJson = Schema.fromJsonString(RoundStop);
 export const encodeRoundStop = Schema.encodeSync(RoundStopJson);
 
-/** A stage as {@link roundStopOf} reads it. */
-export interface StageForStop {
+/** A stage as the rules here read it. */
+export interface CheckedStage {
   readonly stage: number;
   readonly kind: StageKind;
-  readonly status: StageStatus;
   readonly safetyStops: readonly SafetyStop[];
+  readonly check: StageCheck | null;
 }
 
 /**
- * Whether a main agent's end is held: its round has a fallback whose stage has not ended.
- * One skipped when the round opened (its model is of the main agent's family) checks
- * nothing, so the end takes effect as in a round without one.
+ * Whether a round holds the ends its agents record: it has an evaluator, which every round
+ * of a goal with a fallback main agent has, whether or not that fallback can run.
  */
-export const fallbackWillCheck = (
-  stages: readonly Pick<StageForStop, "kind" | "status">[],
-): boolean =>
-  stages.some(
-    (stage) =>
-      stage.kind === "fallback" &&
-      (stage.status === "waiting" || stage.status === "running"),
-  );
+export const holdsEnds = (
+  stages: readonly Pick<CheckedStage, "kind">[],
+): boolean => stages.some((stage) => stage.kind === "evaluator");
+
+/** Whether an agent was found to have done its work, or stands because nobody could look. */
+export const stands = (check: StageCheck | null | undefined): boolean =>
+  check !== null && check !== undefined && check.answer !== "refused";
+
+/** Whether somebody planned the round to its end, in a round that holds its ends. */
+export const roundStands = (
+  stages: readonly Pick<CheckedStage, "check">[],
+): boolean => stages.some((stage) => stands(stage.check));
 
 /**
- * The stop that ended a round, or `null` when none did.
+ * The refusal that ended a round, or `null` when none did.
  *
- * The agent that held the job last decides:
- * - the fallback took over: whether a filter stopped the fallback;
- * - it found nothing declined: nobody was stopped;
- * - it never said, or there is none: whether a filter stopped the main agent. Where that one
- *   left no end at all and the fallback was stopped before it said, the fallback's stop.
- *
- * A stop counts even when the session went on and recorded an end: Claude Code asks its
- * model once more after a stop, and the four rounds this was built for each ended "waiting"
- * that way.
+ * - **No fallback set:** the main agent's last safety stop. It counts even when the session
+ *   went on and recorded an end: Claude Code asks its model once more after a stop, and the
+ *   four rounds this was built for each ended "waiting" that way. What a model says in its
+ *   own words is not seen here, since nobody looks.
+ * - **With one:** nothing where an agent's work stands. Else the last agent that a filter or
+ *   the model itself refused. Where all that went wrong is a harness, a quota or a missing
+ *   end, nobody refused: the round is `uncertain`, as it always was.
  */
-export const roundStopOf = (input: {
-  readonly stages: readonly StageForStop[];
-  readonly judgement: FallbackJudgement | null;
-  readonly mainRecordedEnd: boolean;
-}): RoundStop | null => {
-  const stopOf = (kind: StageKind): RoundStop | null => {
-    const stage = input.stages.find((each) => each.kind === kind);
-    const last = stage?.safetyStops.at(-1);
-    return stage === undefined || last === undefined
+export const roundStopOf = (
+  stages: readonly CheckedStage[],
+): RoundStop | null => {
+  if (!holdsEnds(stages)) {
+    const main = stages.find((stage) => stage.kind === "main");
+    const last = main?.safetyStops.at(-1);
+    return main === undefined || last === undefined
       ? null
-      : { stage: stage.stage, kind, words: last.words };
-  };
-  switch (input.judgement) {
-    case "took_over":
-      return stopOf("fallback");
-    case "nothing_declined":
-      return null;
-    case null:
-      return (
-        stopOf("main") ?? (input.mainRecordedEnd ? null : stopOf("fallback"))
-      );
+      : {
+          stage: main.stage,
+          kind: main.kind,
+          by: "filter",
+          words: last.words,
+          quote: null,
+        };
   }
+  if (roundStands(stages)) return null;
+  for (const { stage, kind, check } of [...stages].reverse())
+    if (check?.by === "filter" || check?.by === "model")
+      return {
+        stage,
+        kind,
+        by: check.by,
+        words: check.words,
+        quote: check.quote,
+      };
+  return null;
 };

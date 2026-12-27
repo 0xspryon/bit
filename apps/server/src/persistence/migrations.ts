@@ -4160,18 +4160,21 @@ const readOnlyOptionGoes = statements(
 /**
  * `0067`: **the fallback main agent** (round fallback1).
  *
- * A round whose goal names one has a stage after the main agent, kind `fallback`, which
- * checks that agent's run. `round_stages.kind` has a CHECK, which SQLite cannot alter, so
- * the table is rebuilt as `0041` rebuilt it: every column, every row, and one column more,
- * `safety_stops` — the stage's answers a safety filter stopped, `[{at, words}]`, written as
- * bit sees each. Nothing references the table and it has no index or trigger.
+ * A round whose goal names one has three stages after the main agent: an `evaluator`, the
+ * `fallback` and a second `evaluator`. `round_stages.kind` has a CHECK, which SQLite cannot
+ * alter, so the table is rebuilt as `0041` rebuilt it: every column, every row, and three
+ * columns more. Nothing references the table and it has no index or trigger.
  *
- * On the round:
- * - `held_end` — the end the main agent recorded while its fallback had still to check it,
- *   as JSON with the close's basis. It stays: `disposition` takes it over, or not.
- * - `fallback_judgement` and `fallback_words` — what the fallback said, once.
- * - `not_checked` — the fallback failed before it said, so the held end stands unchecked.
- * - `stopped` — `{stage, kind, words}` of a round a safety filter ended.
+ * - `safety_stops` — the stage's answers a safety filter stopped, `[{at, words}]`, written
+ *   as bit sees each, in every round.
+ * - `recorded_end` — the end this agent recorded, as JSON with a close's basis, in a round
+ *   that holds it until the agent was looked at. It stays; `planner_rounds.disposition`
+ *   takes it over, or not.
+ * - `checked` — what was found of this agent's run, `{answer, by, words, quote}`, once.
+ *
+ * On the round: `not_checked` — an evaluator failed twice, so that end stands unchecked —
+ * and `stopped`, `{stage, kind, by, words, quote}`, of a round nobody planned because the
+ * agents were refused.
  *
  * A round from before reads as one with no fallback and no stop.
  */
@@ -4179,7 +4182,8 @@ const fallbackMainAgent = statements(
   `CREATE TABLE round_stages_with_fallback (
      round_id TEXT NOT NULL REFERENCES planner_rounds(id),
      stage INTEGER NOT NULL CHECK (stage >= 0),
-     kind TEXT NOT NULL CHECK (kind IN ('butler', 'challenger', 'main', 'fallback')),
+     kind TEXT NOT NULL CHECK (kind IN
+       ('butler', 'challenger', 'main', 'evaluator', 'fallback')),
      definition_id TEXT NOT NULL CHECK (length(definition_id) > 0),
      brief TEXT NOT NULL,
      pill_harness TEXT,
@@ -4201,6 +4205,8 @@ const fallbackMainAgent = statements(
      permissions TEXT
        CHECK (permissions IS NULL OR permissions IN ('full', 'preapproved', 'reads')),
      safety_stops TEXT NOT NULL DEFAULT '[]',
+     recorded_end TEXT,
+     checked TEXT,
      PRIMARY KEY (round_id, stage)
    )`,
   `INSERT INTO round_stages_with_fallback (round_id, stage, kind, definition_id, brief,
@@ -4214,13 +4220,46 @@ const fallbackMainAgent = statements(
      FROM round_stages`,
   `DROP TABLE round_stages`,
   `ALTER TABLE round_stages_with_fallback RENAME TO round_stages`,
-  `ALTER TABLE planner_rounds ADD COLUMN held_end TEXT`,
-  `ALTER TABLE planner_rounds ADD COLUMN fallback_judgement TEXT
-     CHECK (fallback_judgement IS NULL OR fallback_judgement IN ('nothing_declined', 'took_over'))`,
-  `ALTER TABLE planner_rounds ADD COLUMN fallback_words TEXT`,
   `ALTER TABLE planner_rounds ADD COLUMN not_checked INTEGER NOT NULL DEFAULT 0
      CHECK (not_checked IN (0, 1))`,
   `ALTER TABLE planner_rounds ADD COLUMN stopped TEXT`,
+);
+
+/**
+ * `0068`: **the main agent evaluator's role** (round fallback1). `agent_records.role` is held
+ * to a closed list by a CHECK, so the table is rebuilt with the role added, as `0053` did
+ * for the report reviewer: every row and column as it was. Nothing references the table.
+ */
+const mainEvaluatorRole = statements(
+  `CREATE TABLE agent_records_with_evaluator (
+     target_id TEXT NOT NULL,
+     name TEXT NOT NULL CHECK (length(name) > 0),
+     role TEXT NOT NULL CHECK (role IN
+       ('importer', 'goal', 'main', 'challenger', 'worker', 'triager', 'butler',
+        'report_reviewer', 'main_evaluator')),
+     description TEXT NOT NULL,
+     body TEXT NOT NULL,
+     file TEXT NOT NULL,
+     file_text TEXT,
+     text_hash TEXT NOT NULL DEFAULT '',
+     loaded_at INTEGER NOT NULL,
+     first_seen_at INTEGER NOT NULL,
+     mark TEXT CHECK (mark IS NULL OR mark IN ('new', 'changed')),
+     state TEXT NOT NULL DEFAULT 'loaded'
+       CHECK (state IN ('loaded', 'file_missing', 'claimed_twice', 'file_not_offered')),
+     claimed_by TEXT NOT NULL DEFAULT '[]',
+     seeded_revision TEXT,
+     PRIMARY KEY (target_id, name)
+   )`,
+  `INSERT INTO agent_records_with_evaluator (
+     target_id, name, role, description, body, file, file_text, text_hash, loaded_at,
+     first_seen_at, mark, state, claimed_by, seeded_revision
+   )
+   SELECT target_id, name, role, description, body, file, file_text, text_hash, loaded_at,
+          first_seen_at, mark, state, claimed_by, seeded_revision
+     FROM agent_records`,
+  `DROP TABLE agent_records`,
+  `ALTER TABLE agent_records_with_evaluator RENAME TO agent_records`,
 );
 
 /**
@@ -4309,6 +4348,7 @@ export const MIGRATIONS: Record<
   "0065_context_permissions": contextPermissions,
   "0066_read_only_option_goes": readOnlyOptionGoes,
   "0067_fallback_main_agent": fallbackMainAgent,
+  "0068_main_evaluator_role": mainEvaluatorRole,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

@@ -1452,22 +1452,16 @@ const planRoundView = (
     given: { drafts: stage.givenDrafts, suggestions: stage.givenSuggestions },
     messageChars: stage.messageChars,
     safetyStops: stage.safetyStops,
+    check: stage.check,
+    recordedEnd:
+      stage.recordedEnd === null
+        ? null
+        : {
+            disposition: stage.recordedEnd.disposition,
+            rationale: stage.recordedEnd.rationale,
+          },
   })),
-  fallback:
-    round.chain?.fallbackMain === undefined
-      ? null
-      : {
-          judgement: round.fallbackJudgement,
-          words: round.fallbackWords,
-          heldEnd:
-            round.heldEnd === null
-              ? null
-              : {
-                  disposition: round.heldEnd.disposition,
-                  rationale: round.heldEnd.rationale,
-                },
-          notChecked: round.notChecked,
-        },
+  notChecked: round.notChecked,
   stopped: round.stopped,
   closed: extra.closed,
   nothingNew: round.nothingNew,
@@ -1874,6 +1868,7 @@ const fleetHandlers = HttpApiBuilder.group(
                 : [
                     settings.fallbackMain.harness,
                     settings.plannerChain.at(-1)?.pill.harness ?? null,
+                    settings.mainEvaluator.pill.harness,
                   ],
             );
     /**

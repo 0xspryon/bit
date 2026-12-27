@@ -504,6 +504,14 @@ export interface MessageRead {
    * (`claudeWholeSession.ts`). Pi's read is always its whole branch.
    */
   readonly wholeSession?: boolean | undefined;
+  /**
+   * For another agent that reads the session as a record (round fallback1): no field is cut
+   * at the narration caps, and where the harness's own file holds the system prompt bit
+   * added, that part comes as an entry of type `system` where it was set. Pi's file does
+   * (`sections.addendum`); Claude Code's leaves an appended system prompt out, so its read
+   * has no such entry. Never asked for a replay: a browser is sent the capped parts.
+   */
+  readonly uncut?: boolean | undefined;
 }
 
 /*

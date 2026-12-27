@@ -1818,6 +1818,7 @@ const program = Effect.gen(function* () {
     mcp: control.mcpUrl,
     plannerMcp: control.plannerMcpUrl,
     fallbackMcp: control.fallbackMcpUrl,
+    evaluatorMcp: control.evaluatorMcpUrl,
     challengerMcp: control.challengerMcpUrl,
     butlerMcp: control.butlerMcpUrl,
     triagerMcp: control.triagerMcpUrl,
@@ -1886,6 +1887,9 @@ const program = Effect.gen(function* () {
   );
   console.log(
     `  mcp, fallback main agent tools (bearer required): ${control.fallbackMcpUrl}`,
+  );
+  console.log(
+    `  mcp, main agent evaluator tools (bearer required): ${control.evaluatorMcpUrl}`,
   );
   console.log(
     `  mcp, challenger tools (bearer required): ${control.challengerMcpUrl}`,

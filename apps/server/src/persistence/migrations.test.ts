@@ -289,6 +289,7 @@ const BUILT_IN_AT_0005 = (() => {
     "butler",
     "reportReviewer",
     "fallbackMain",
+    "mainEvaluator",
   ];
   const then = Object.fromEntries(
     Object.entries(builtInGoalSettings()).filter(
@@ -1554,6 +1555,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [65, "context_permissions"],
       [66, "read_only_option_goes"],
       [67, "fallback_main_agent"],
+      [68, "main_evaluator_role"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -7037,7 +7039,8 @@ describe("0067: the fallback main agent (round fallback1)", () => {
           );
         return {
           ...read,
-          fallback: yield* add("fallback", 3),
+          evaluator: yield* add("evaluator", 3),
+          fallback: yield* add("fallback", 5),
           other: yield* add("spare", 4),
           integrity: yield* sql`PRAGMA integrity_check`,
           keys: yield* sql.unsafe("PRAGMA foreign_key_check"),
@@ -7045,20 +7048,85 @@ describe("0067: the fallback main agent (round fallback1)", () => {
       }),
     );
     expect<unknown>(after.stages).toEqual(
-      old.stages.map((row) => ({ ...(row as object), safety_stops: "[]" })),
+      old.stages.map((row) => ({
+        ...(row as object),
+        safety_stops: "[]",
+        recorded_end: null,
+        checked: null,
+      })),
     );
     expect<unknown>(after.rounds).toEqual(
       old.rounds.map((row) => ({
         ...(row as object),
-        held_end: null,
-        fallback_judgement: null,
-        fallback_words: null,
         not_checked: 0,
         stopped: null,
       })),
     );
-    expect([after.fallback, after.other]).toEqual(["Success", "Failure"]);
+    expect([after.evaluator, after.fallback, after.other]).toEqual([
+      "Success",
+      "Success",
+      "Failure",
+    ]);
     expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
     expect(after.keys).toEqual([]);
+  });
+});
+
+describe("0068: the main agent evaluator's role (round fallback1)", () => {
+  test("upgrading a 0067 database keeps every agent record as it was, and takes a main_evaluator definition it refused before", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 68,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    const records = (sql: SqlClient.SqlClient) =>
+      sql<
+        Record<string, unknown>
+      >`SELECT * FROM agent_records ORDER BY target_id, name`;
+    const insert = (sql: SqlClient.SqlClient, name: string, role: string) =>
+      Effect.map(
+        Effect.exit(
+          sql`INSERT INTO agent_records (target_id, name, role, description, body, file,
+                loaded_at, first_seen_at)
+              VALUES ('t', ${name}, ${role}, 'D', 'B', ${`${name}.md`}, 1, 1)`,
+        ),
+        (exit) => exit._tag,
+      );
+    const old = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO agent_records (target_id, name, role, description, body,
+              file, file_text, text_hash, loaded_at, first_seen_at, mark, state,
+              claimed_by, seeded_revision)
+            VALUES ('t', 'butler', 'butler', 'Tidies', 'BODY', 'butler.md', 'TEXT',
+                    'hash', 5, 4, 'new', 'claimed_twice', '["b.md"]', 'rev-2')`;
+        const evaluator = yield* insert(
+          sql,
+          "main-agent-evaluator",
+          "main_evaluator",
+        );
+        return { rows: yield* records(sql), evaluator };
+      }),
+    );
+    expect(old.evaluator).toBe("Failure");
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const rows = yield* records(sql);
+        const evaluator = yield* insert(
+          sql,
+          "main-agent-evaluator",
+          "main_evaluator",
+        );
+        const unknown = yield* insert(sql, "stranger", "stranger");
+        return { rows, evaluator, unknown };
+      }),
+    );
+    expect(after.rows).toEqual(old.rows);
+    expect(after.evaluator).toBe("Success");
+    expect(after.unknown).toBe("Failure");
   });
 });
