@@ -281,9 +281,16 @@ const expectSchemaMatches = async (
  */
 const BUILT_IN_AT_0005 = (() => {
   // Without the triager (findings loop F4), the compaction settings (PC), the butler
-  // (ST3b-1) and the report reviewer (F6b): a record stored before they existed reads the
+  // (ST3b-1), the report reviewer (F6b) and the fallback main agent: a record stored before they existed reads the
   // built-in ones through the schema's decoding default, not from these bytes.
-  const later = ["triager", "compaction", "butler", "reportReviewer"];
+  const later = [
+    "triager",
+    "compaction",
+    "butler",
+    "reportReviewer",
+    "fallbackMain",
+    "mainEvaluator",
+  ];
   const then = Object.fromEntries(
     Object.entries(builtInGoalSettings()).filter(
       ([key]) => !later.includes(key),
@@ -1547,6 +1554,8 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [64, "execution_contexts"],
       [65, "context_permissions"],
       [66, "read_only_option_goes"],
+      [67, "fallback_main_agent"],
+      [68, "main_evaluator_role"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -6976,5 +6985,148 @@ describe("0066: read_only goes (round access1)", () => {
     expect(after.update).toBe("Failure");
     expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
     expect(after.keys).toEqual([]);
+  });
+});
+
+describe("0067: the fallback main agent (round fallback1)", () => {
+  test("on a 0066 database every stage and round is kept, column for column, and reads as one with no fallback and no stop; a fallback stage goes in, a kind bit does not know stays out", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 67,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    const old = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g', 't', 'Running', 1)`;
+        yield* sql`INSERT INTO planner_rounds (id, goal_id, target_id, status, write_fence,
+            started_at_sequence, budget, disposition, disposition_rationale, started_at)
+          VALUES ('r', 'g', 't', 'settled', 0, 0, 5, 'waiting', 'For the worker.', 2)`;
+        const stage = (at: number, kind: string, permissions: string | null) =>
+          sql`INSERT INTO round_stages (round_id, stage, kind, definition_id, brief,
+              pill_harness, pill_model, pill_thinking, status, failure,
+              harness_session_id, harness_instance_id, provider_id, model_id, thinking,
+              message, given_drafts, given_suggestions, started_at, ended_at, permissions)
+            VALUES ('r', ${at}, ${kind}, ${`${kind}-agent`}, 'b', 'h', 'm', 'high', 'done',
+              'f', ${`ses-${String(at)}`}, 'i', 'p', 'mm', 'low', 'msg', ${at}, 2, 3, 4,
+              ${permissions})`;
+        yield* stage(0, "butler", "reads");
+        yield* stage(1, "challenger", null);
+        yield* stage(2, "main", "full");
+        return {
+          stages: yield* sql`SELECT * FROM round_stages ORDER BY stage`,
+          rounds: yield* sql`SELECT * FROM planner_rounds`,
+        };
+      }),
+    );
+    expect(old.stages).toHaveLength(3);
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const read = {
+          stages: yield* sql`SELECT * FROM round_stages ORDER BY stage`,
+          rounds: yield* sql`SELECT * FROM planner_rounds`,
+        };
+        const add = (kind: string, at: number) =>
+          Effect.map(
+            Effect.result(sql`INSERT INTO round_stages (round_id, stage, kind,
+                definition_id, brief) VALUES ('r', ${at}, ${kind}, 'main-agent', '')`),
+            (result) => result._tag,
+          );
+        return {
+          ...read,
+          evaluator: yield* add("evaluator", 3),
+          fallback: yield* add("fallback", 5),
+          other: yield* add("spare", 4),
+          integrity: yield* sql`PRAGMA integrity_check`,
+          keys: yield* sql.unsafe("PRAGMA foreign_key_check"),
+        };
+      }),
+    );
+    expect<unknown>(after.stages).toEqual(
+      old.stages.map((row) => ({
+        ...(row as object),
+        safety_stops: "[]",
+        recorded_end: null,
+        checked: null,
+      })),
+    );
+    expect<unknown>(after.rounds).toEqual(
+      old.rounds.map((row) => ({
+        ...(row as object),
+        not_checked: 0,
+        stopped: null,
+      })),
+    );
+    expect([after.evaluator, after.fallback, after.other]).toEqual([
+      "Success",
+      "Success",
+      "Failure",
+    ]);
+    expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
+    expect(after.keys).toEqual([]);
+  });
+});
+
+describe("0068: the main agent evaluator's role (round fallback1)", () => {
+  test("upgrading a 0067 database keeps every agent record as it was, and takes a main_evaluator definition it refused before", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 68,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    const records = (sql: SqlClient.SqlClient) =>
+      sql<
+        Record<string, unknown>
+      >`SELECT * FROM agent_records ORDER BY target_id, name`;
+    const insert = (sql: SqlClient.SqlClient, name: string, role: string) =>
+      Effect.map(
+        Effect.exit(
+          sql`INSERT INTO agent_records (target_id, name, role, description, body, file,
+                loaded_at, first_seen_at)
+              VALUES ('t', ${name}, ${role}, 'D', 'B', ${`${name}.md`}, 1, 1)`,
+        ),
+        (exit) => exit._tag,
+      );
+    const old = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO agent_records (target_id, name, role, description, body,
+              file, file_text, text_hash, loaded_at, first_seen_at, mark, state,
+              claimed_by, seeded_revision)
+            VALUES ('t', 'butler', 'butler', 'Tidies', 'BODY', 'butler.md', 'TEXT',
+                    'hash', 5, 4, 'new', 'claimed_twice', '["b.md"]', 'rev-2')`;
+        const evaluator = yield* insert(
+          sql,
+          "main-agent-evaluator",
+          "main_evaluator",
+        );
+        return { rows: yield* records(sql), evaluator };
+      }),
+    );
+    expect(old.evaluator).toBe("Failure");
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const rows = yield* records(sql);
+        const evaluator = yield* insert(
+          sql,
+          "main-agent-evaluator",
+          "main_evaluator",
+        );
+        const unknown = yield* insert(sql, "stranger", "stranger");
+        return { rows, evaluator, unknown };
+      }),
+    );
+    expect(after.rows).toEqual(old.rows);
+    expect(after.evaluator).toBe("Success");
+    expect(after.unknown).toBe("Failure");
   });
 });

@@ -13,6 +13,7 @@ export type Health = typeof Health.Type;
 export * from "./http";
 export * from "./api";
 export * from "./modelOption";
+export * from "./modelFamily";
 export * from "./conversationModel";
 export * from "./conversationTurn";
 export * from "./conversation";

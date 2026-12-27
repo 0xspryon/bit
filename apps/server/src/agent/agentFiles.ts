@@ -98,7 +98,7 @@ export const parseAgentFile = (
     return {
       problem:
         typeof role === "string"
-          ? `role '${role}': a role is importer, goal, main, challenger, worker, triager or butler`
+          ? `role '${role}': a role is importer, goal, main, challenger, worker, triager, report_reviewer, main_evaluator or butler`
           : "no role: front matter needs name, role and description",
     };
   if (typeof description !== "string" || description.trim() === "")
@@ -244,8 +244,9 @@ export const seedAgentFolder = (
 
 /**
  * bit's default definitions that were added after folders already existed (findings loop
- * F4: the triager; surface tree ST3b-1: the butler). {@link seedAgentFolder} writes nothing into a folder that holds any
- * `.md` file, so a target that predates one of these would never get it — and a goal's
+ * F4: the triager; surface tree ST3b-1: the butler; F6b: the report reviewer; round fallback1:
+ * the main agent evaluator). {@link seedAgentFolder} writes nothing into a folder that holds
+ * any `.md` file, so a target that predates one of these would never get it — and a goal's
  * settings name it by default.
  */
 export const LATER_DEFAULT_NAMES: readonly string[] = [
@@ -253,6 +254,8 @@ export const LATER_DEFAULT_NAMES: readonly string[] = [
   "butler",
   // Findings loop F6b: a goal's settings name the report reviewer by default.
   "report-reviewer",
+  // Round fallback1: a goal that names a fallback main agent names it by default.
+  "main-agent-evaluator",
 ];
 
 /**

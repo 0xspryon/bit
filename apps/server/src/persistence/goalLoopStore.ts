@@ -754,7 +754,8 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
    * **Only a round whose main stage started counts as "the previous round"** (G2 review 3
    * M1). A round whose main stage never ran (skipped, not run, the harness down) briefed no
    * planner, so measuring from it would condense — and leave out of every "what changed" —
-   * what no planner has read. A round with no stage rows at all (from before the planner
+   * what no planner has read. So would one a safety filter stopped (round fallback1), whose
+   * planner may have read none of it. A round with no stage rows at all (from before the planner
    * chain) still counts, as it did.
    */
   const whatChangedSince = Effect.fn("ObservationStore.whatChangedSince")(
@@ -770,10 +771,11 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
           FROM planner_rounds
           WHERE goal_id = ${goalId} AND status <> 'running'
             AND id <> ${before ?? ""}
+            AND stopped IS NULL
             AND (
               EXISTS (SELECT 1 FROM round_stages
                 WHERE round_stages.round_id = planner_rounds.id
-                  AND round_stages.kind = 'main'
+                  AND round_stages.kind IN ('main', 'fallback')
                   AND round_stages.started_at IS NOT NULL)
               OR NOT EXISTS (SELECT 1 FROM round_stages
                 WHERE round_stages.round_id = planner_rounds.id)

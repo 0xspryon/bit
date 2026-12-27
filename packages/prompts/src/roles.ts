@@ -205,6 +205,7 @@ export const ROLE_TOOLS = {
   triager: ["submit_verdict"],
   // Reads the report's files in its folder and the proxy; from bit, these two (F6b).
   report_reviewer: ["read_finding", "submit_verdict"],
+  main_evaluator: ["judge_main_agent", "read_main_transcript"],
   butler: [
     "read_task",
     "steer_attempt",
@@ -222,6 +223,24 @@ export const ROLE_TOOLS = {
     "read_surface",
   ],
 } as const satisfies Record<PromptRole, readonly string[]>;
+
+/**
+ * The tools of a round's **fallback main agent** (round fallback1): the main agent's, and
+ * the read of the transcript of the main agent it stands in for. It is no role of its own —
+ * it runs the main agent's definition — but it has an endpoint and a credential of its own
+ * (`fallback/mcp`). `judge_main_agent` is the evaluator's alone: no agent that plans a round
+ * is ever offered it.
+ */
+export const FALLBACK_TOOLS = [
+  "read_main_transcript",
+  ...ROLE_TOOLS.main,
+] as const;
+
+/** Each MCP endpoint's tools: every role's, and the fallback main agent's. */
+export const ENDPOINT_TOOLS = {
+  ...ROLE_TOOLS,
+  fallback: FALLBACK_TOOLS,
+} as const;
 
 /**
  * What a stale `register_fact` is answered (surface tree ST3b-2), for a role that is not a
@@ -282,6 +301,7 @@ export const ROLE_CALLER = {
   triager: "triager",
   butler: "butler",
   report_reviewer: "reviewer",
+  main_evaluator: "evaluator",
 } as const satisfies Record<PromptRole, string | undefined>;
 
 /**
@@ -356,6 +376,8 @@ export const ROLE_PERMISSIONS = {
     // Read-only like the triager (findings loop F6b): its folder's files with `Read`, the
     // proxy's read tools the operator's settings pre-approve, and its two bit tools.
     report_reviewer: "reads",
+    // Reads one transcript, which is in its message, and answers (round fallback1).
+    main_evaluator: "reads",
   },
   pi: {
     // Fetches the program's pages with its shell: Pi has no page-reading tool.
@@ -371,6 +393,8 @@ export const ROLE_PERMISSIONS = {
     butler: "preapproved",
     // Its two bit tools, the proxy's read tools, and Pi's read inside its own folder.
     report_reviewer: "preapproved",
+    // Its two bit tools; the transcript is in its message.
+    main_evaluator: "preapproved",
   },
 } as const satisfies Record<
   PermissionDriver,
@@ -528,6 +552,13 @@ export const ROLES: readonly RoleSpec[] = [
     writes:
       "A verdict on one report a worker submitted on a finding intent, checked against its proofs: accepted, or returned with what is missing",
     tools: ROLE_TOOLS.report_reviewer,
+  },
+  {
+    id: "main_evaluator",
+    label: "Main agent evaluator",
+    writes:
+      "Whether the model of a round's main agent refused part of its work: refused, with what and a quote, or not refused",
+    tools: ROLE_TOOLS.main_evaluator,
   },
 ];
 

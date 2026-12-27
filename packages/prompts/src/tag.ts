@@ -72,6 +72,10 @@ export const BIT_MESSAGE_KINDS = [
   "after-compaction",
   // The butler stage's message (surface tree ST3b-1): a round's housekeeping stage.
   "planner-butler",
+  // The fallback main agent's message (round fallback1).
+  "planner-fallback",
+  // The one run a main agent evaluator reads (round fallback1): its session's only message.
+  "main-evaluation",
   // A constraint was approved, edited, moved or retired where a session works (ST3b-2).
   "constraints-changed",
   // The one report a report reviewer checks (findings loop F6b): its session's only message.
@@ -153,6 +157,8 @@ const BIT_ONLY_KINDS: ReadonlySet<BitMessageKind> = new Set([
   "after-compaction",
   "constraints-changed",
   "planner-butler",
+  "planner-fallback",
+  "main-evaluation",
   "report-review",
   "report-verdict-notice",
   "planner-questions",

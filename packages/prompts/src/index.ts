@@ -28,6 +28,8 @@ export * from "./constraints";
 export * from "./importer";
 export * from "./goalAgent";
 export * from "./round";
+export * from "./fallback";
+export * from "./mainEvaluator";
 export * from "./sideQuest";
 export * from "./channels";
 export * from "./sessionState";

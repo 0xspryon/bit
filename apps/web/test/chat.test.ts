@@ -87,6 +87,8 @@ const round = (over: Partial<PlanRoundView> = {}): PlanRoundView => ({
   nothingNew: null,
   nothingNewStreak: 0,
   nothingNewInFlight: false,
+  notChecked: false,
+  stopped: null,
   startedBy: "plan_next",
   startedFor: [],
   notMetAfter: null,

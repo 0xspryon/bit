@@ -1304,6 +1304,8 @@ const needWords = (
       return of("planner question", "planner questions");
     case "critical_action":
       return of("critical action", "critical actions");
+    case "round_stopped":
+      return "the last planner round was refused by a safety filter or its model";
   }
 };
 

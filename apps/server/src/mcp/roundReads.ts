@@ -41,6 +41,12 @@
  */
 import type { CallerContext } from "../persistence/store";
 
+/** Whose reads are kept apart: a session under a round's fence. */
+export type ReadingSession = Pick<
+  RoundCallerContext,
+  "callerScope" | "roundFence"
+>;
+
 /** The round caller, as the planner endpoint narrows it. */
 export type RoundCallerContext = Extract<CallerContext, { _tag: "round" }>;
 
@@ -49,7 +55,13 @@ export type RoundCallerContext = Extract<CallerContext, { _tag: "round" }>;
  * `node`: a node a surface read returned for. `line`: an observation's one line a surface
  * read returned.
  */
-export type RoundReadKind = "observation" | "attempt" | "node" | "line";
+export type RoundReadKind =
+  | "observation"
+  | "attempt"
+  | "node"
+  | "line"
+  /** A page of the transcript an evaluator looks at (round fallback1). */
+  | "main_transcript";
 
 /** How many round sessions are remembered before the oldest is forgotten. */
 export const MAX_SESSIONS = 256;
@@ -57,19 +69,19 @@ export const MAX_SESSIONS = 256;
 export interface RoundReads {
   /** Records that `id` was returned to this session by the read of `kind`. */
   readonly mark: (
-    caller: RoundCallerContext,
+    caller: ReadingSession,
     kind: RoundReadKind,
     id: string,
   ) => void;
   /** The ids of `ids` this session has not read, in their order, each once. */
   readonly unread: (
-    caller: RoundCallerContext,
+    caller: ReadingSession,
     kind: RoundReadKind,
     ids: readonly string[],
   ) => readonly string[];
 }
 
-const sessionKey = (caller: RoundCallerContext): string =>
+const sessionKey = (caller: ReadingSession): string =>
   `${caller.callerScope}#${String(caller.roundFence)}`;
 
 /** A fresh, empty read set: one per planner endpoint (one per server process). */

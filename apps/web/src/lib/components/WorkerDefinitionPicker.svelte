@@ -41,9 +41,16 @@
      * the operator can pick another main agent before deleting one (A10 T7b) — or the
      * triager that checks a worker's positives (findings loop F4, A15), or the butler that
      * runs before a round's chain (surface tree ST3b-1), or the reviewer that checks a
-     * worker's report (findings loop F6b).
+     * worker's report (findings loop F6b), or the evaluator that reads a main agent's run
+     * (round fallback1).
      */
-    role?: "worker" | "main" | "triager" | "butler" | "report_reviewer";
+    role?:
+      | "worker"
+      | "main"
+      | "triager"
+      | "butler"
+      | "report_reviewer"
+      | "main_evaluator";
     disabled?: boolean;
     ondefinition?: ((action: DefinitionAction) => void) | undefined;
     onchange: (definitionId: string) => void;
@@ -52,12 +59,21 @@
   let workers = $derived(definitions.filter((entry) => entry.role === role));
   let current = $derived(workers.find((entry) => entry.id === value));
   const SETTINGS = AGENTS_SETTINGS_ID;
+  let roleName = $derived(
+    role === "main"
+      ? "main agent"
+      : role === "report_reviewer"
+        ? "report reviewer"
+        : role === "main_evaluator"
+          ? "main agent evaluator"
+          : role,
+  );
 </script>
 
 <MenuButton
   label={`${label}: ${value}`}
   title={current === undefined
-    ? `'${value}' is not a ${role === "main" ? "main agent" : role === "report_reviewer" ? "report reviewer" : role} in this target's loaded agent definitions. Pick another.`
+    ? `'${value}' is not a ${roleName} in this target's loaded agent definitions. Pick another.`
     : current.description}
   triggerClass={["worker-definition", current === undefined && "missing"]
     .filter(Boolean)

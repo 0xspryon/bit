@@ -198,9 +198,11 @@ export const needsWords = (intent: IntentView): readonly NeedWords[] =>
         return { ...need, words: "outcome unknown · last attempt" };
       case "paused_for_you":
         return { ...need, words: "paused for you" };
-      // The goal's chat asks these two; no intent's row carries them.
+      // The goal's chat asks the first two and a round is under no intent; no intent's row
+      // carries them.
       case "planner_question":
       case "critical_action":
+      case "round_stopped":
         return { ...need, words: "asked in Chat" };
     }
   });

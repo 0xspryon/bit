@@ -5193,6 +5193,8 @@ export class App {
       nothingNew: null,
       nothingNewStreak: 0,
       nothingNewInFlight: false,
+      notChecked: false,
+      stopped: null,
       // This view placed it from its own Plan next (slice 6c).
       startedBy: "plan_next",
       startedFor: [],

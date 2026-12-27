@@ -68,10 +68,41 @@
  *   "Running now" lists after a stop. Either way their "Running now" is one line an intent: the control detail is the
  *   butler's alone.
  *
+ * ## The evaluator and the fallback main agent, after the chain
+ *
+ * A goal may name a second main agent on a model of another family (round fallback1). A
+ * model may refuse part of its work, and its provider's filter may stop it; the round it
+ * then leaves looks like any other. So where one is set, up to three stages follow the main
+ * agent's, whose session is over and whose credential is revoked by then:
+ *
+ * - **Was it refused?** bit saw it stopped by a filter, failed, not ready, out of quota or
+ *   without a recorded end: yes, and no model is asked. Otherwise the **evaluator** reads the
+ *   whole transcript of its run and says ({@link looked}). It is given nothing else, has one
+ *   write, and gets two tries; after that what was recorded stands, marked "not checked".
+ * - **Refused:** the **fallback** runs, on the main agent's definition with an opening of its
+ *   own ahead (`@bit/prompts`' `fallback.ts`), at its own endpoint (`fallback/mcp`), briefed
+ *   from the record as it stands now.
+ * - **Its run is looked at the same way**, by a second evaluator stage. Refused too: the
+ *   round is stopped. There is no third agent.
+ *
+ * Whether the fallback can stand in is decided as the round opens ({@link fallbackState}):
+ * one whose harness is not ready, or whose model is of the main agent's family, does not run,
+ * and its row says why once it is needed. And a main agent whose own harness is not ready no
+ * longer refuses the round when the fallback is ready: its stage is skipped and the fallback
+ * plans.
+ *
+ * **Ends are held.** What either agent records with `record_round_disposition` waits on its
+ * own stage row and takes effect with the check that lets it stand, in one transaction. A
+ * close ends no goal before that. A round that is stopped, wound down or cut by the server
+ * before the check never applies one, and the next round plans again.
+ *
  * ## How the round settles
  *
- * - The chain ran to its end: `settled` when the main agent's stage is `done`, else
- *   `uncertain` — a round whose main agent was skipped concluded nothing.
+ * - The chain ran to its end: `settled` when the main agent's stage is `done` — or, where a
+ *   fallback is set, when one of the two was found not refused or could not be checked — else
+ *   `uncertain`: a round whose main agent was skipped concluded nothing.
+ * - **A refusal ended it**: a filter, or the model itself, and nobody took over. The store
+ *   settles it `settled` with `stopped`, which neither counts nor resets the streak.
  * - **Stop round** interrupts the fiber: the current stage is interrupted (its session is
  *   asked to stop and then ended), drafts so far are kept, nothing more is promoted, and the
  *   round settles `interrupted`. Stages that never ran are `not_run`.
@@ -104,7 +135,11 @@ import {
   MAIN_AGENT_DEFINITION_ID,
   PlanRefused,
   STAGE_BUTLER_STOPPED,
+  STOPPED_BY_SAFETY_FILTER,
+  stageRole,
   STAGE_FORCE_STOPPED,
+  STAGE_FALLBACK_NOT_NEEDED,
+  STAGE_NOTHING_TO_EVALUATE,
   STAGE_NOT_NEEDED,
   STAGE_STOPPED_BY_OPERATOR,
   STAGE_STOPPED_BY_SERVER,
@@ -112,6 +147,8 @@ import {
   builtInGoalSettings,
   butlerDidNotFinish,
   type ChainAgent,
+  type StageCheck,
+  type StageKind,
   type PromptTemplate,
   type PlanRoundStarted,
   type RoundTrigger,
@@ -158,6 +195,7 @@ import {
 } from "../briefing/goalBriefing";
 import {
   STAGE_MESSAGE_KIND,
+  evaluationMessage,
   permissionsOn,
   sessionPermissions,
   stageMessageWithDrafts,
@@ -166,6 +204,7 @@ import {
   roleSystemPrompt,
   taskReadyMessage,
   windDownRequestMessage,
+  type BriefedStage,
   type RoundOpeningKind,
   type StageDrafts,
   type WhatChanged,
@@ -189,6 +228,7 @@ import {
 } from "../persistence/store";
 import {
   BUTLER_STAGE,
+  fallbackStages,
   roundChainOf,
   type RoundChain,
 } from "../persistence/chainStore";
@@ -205,11 +245,26 @@ import {
 import { narratesOnSharedBus, RunNarrations } from "../run/narration";
 import { WorkerEndpoints } from "../run/supervisor";
 import { LoopSignals, announce } from "../run/steering";
+import { whyNoVerdict } from "../run/proxyLookup";
 import {
   isInFlight,
   type GoalWorkInFlight,
   type StoredWhatChanged,
 } from "../persistence/goalLoopStore";
+import {
+  evaluatorPill,
+  fallbackState,
+  mainAgentRun,
+  plansTheRound,
+  seenRefusal,
+  type PlanningStageEnd,
+} from "./fallbackAgent";
+import {
+  givenOf,
+  mainAgentReplies,
+  readMainTranscript,
+  transcriptRoom,
+} from "./mainTranscript";
 import { sessionSkills } from "../skills/sessionSkills";
 import { optionalBitSkills } from "../skills/skillStore";
 import { BIT_WORKER_SKILLS } from "../skills/catalogue";
@@ -649,6 +704,7 @@ export class PlanSupervisor extends Context.Service<
   static readonly layerWith = (options: {
     readonly budget?: number | undefined;
     readonly askTimeout?: Duration.Input | undefined;
+    readonly evaluatorWait?: Duration.Input | undefined;
   }): Layer.Layer<
     PlanSupervisor,
     never,
@@ -714,16 +770,17 @@ export class PlanSupervisor extends Context.Service<
 interface StagePlan {
   /** The chain's stages are 1-based, in chain order; the butler's is {@link BUTLER_STAGE}. */
   readonly stage: number;
-  readonly kind: "butler" | "challenger" | "main";
+  readonly kind: StageKind;
   readonly agent: ChainAgent;
 }
 
-/** A stage's definition of bit's own, whose opening it is sent, by kind. */
+/** A stage's definition of bit's own, whose opening it is sent, by kind. An evaluator has fixed rules. */
 const STAGE_OPENING_DEFINITION = {
   butler: BUTLER_DEFINITION_ID,
   challenger: CHALLENGER_DEFINITION_ID,
   main: MAIN_AGENT_DEFINITION_ID,
-} as const satisfies Record<StagePlan["kind"], string>;
+  fallback: MAIN_AGENT_DEFINITION_ID,
+} as const satisfies Record<BriefedStage, string>;
 
 /** What the round began in: its first stage, once prompted. */
 interface FirstStage {
@@ -734,15 +791,62 @@ interface FirstStage {
   readonly promptChars: number;
 }
 
+/** What a stage is sent, before its session opens. */
+interface PreparedStage {
+  readonly _tag: "ready";
+  /** The whole of it, as its row keeps it. */
+  readonly prompt: string;
+  readonly promptChars: number;
+  /** For its system prompt; an evaluator's rules are fixed. */
+  readonly opening: string;
+  /** What `bit_read_task` answers; none for an evaluator, whose message is all. */
+  readonly brief: string;
+  readonly givenDrafts: number;
+  readonly givenSuggestions: number;
+  /** For an evaluator: whose run it reads, and the first part its message lacks. */
+  readonly judges?:
+    { readonly stage: number; readonly unreadFrom: number | null } | undefined;
+}
+
 /** What one stage came to. */
 type StageResult =
   | { readonly _tag: "done" }
-  | { readonly _tag: "skipped"; readonly reason: string };
+  | {
+      readonly _tag: "skipped";
+      readonly reason: string;
+      /** The last error its session gave, when its session failed. */
+      readonly error?: string | undefined;
+    };
+
+/** What a stage's narration said that its end is read from. */
+interface StageReport {
+  narrated: TerminalOutcome | undefined;
+  /** The last error the harness gave. */
+  error: string | undefined;
+  /** The words of the last answer a safety filter stopped. */
+  stopped: string | undefined;
+}
+
+/**
+ * How long a stage waits for the narration of its session's end once the session is idle: a
+ * stop or an error is told there, and the two arrive together.
+ */
+const NARRATED_END_WAIT = "500 millis";
+
+/**
+ * How long one run of the main agent evaluator may take (round fallback1): it reads one
+ * message and answers once, and a round waits for it.
+ */
+const EVALUATOR_WAIT = "5 minutes";
+/** An evaluator that gave no answer is run once more; then what was recorded stands. */
+const EVALUATOR_TRIES = 2;
 
 const make = Effect.fnUntraced(function* (options?: {
   readonly budget?: number | undefined;
   readonly askTimeout?: Duration.Input | undefined;
+  readonly evaluatorWait?: Duration.Input | undefined;
 }) {
+  const evaluatorWait = options?.evaluatorWait ?? EVALUATOR_WAIT;
   const ceiling = options?.budget ?? DEFAULT_ROUND_BUDGET;
   const askTimeout = options?.askTimeout ?? SETTLEMENT_ASK_TIMEOUT;
   const resolver = yield* HarnessResolver;
@@ -794,8 +898,13 @@ const make = Effect.fnUntraced(function* (options?: {
    *
    * **The queue is the store's** (fix 2): `round_steers` rows, written under this lock by
    * {@link steer}, so a stopped or killed server leaves them for the startup sweep to mark
-   * not delivered rather than losing them. `taken` is the message ids the main agent's
-   * opening carries; they are delivered only once that opening is accepted.
+   * not delivered rather than losing them. `taken` is the steers the main agent's opening
+   * carries; they are delivered only once that opening is accepted.
+   *
+   * **A fallback main agent gets its own entry** (round fallback1), registered as its stage
+   * begins, with `given`: every directive the main agent took. The fallback carries on the
+   * work those were for, so its opening has them too. While an evaluator reads a run nobody
+   * plans, and there is no live round to steer.
    */
   interface LiveRound {
     readonly roundId: string;
@@ -803,12 +912,16 @@ const make = Effect.fnUntraced(function* (options?: {
     readonly lock: Semaphore.Semaphore;
     readonly store: ObservationStore["Service"];
     settled: boolean;
-    taken: readonly string[];
+    taken: readonly {
+      readonly messageId: string;
+      readonly directive: string;
+    }[];
+    readonly given: string[];
     main:
       | {
           readonly harnessSessionId: string;
           readonly harness: AgentHarness["Service"];
-          readonly report: { narrated: TerminalOutcome | undefined };
+          readonly report: StageReport;
         }
       | undefined;
   }
@@ -871,11 +984,16 @@ const make = Effect.fnUntraced(function* (options?: {
    */
   const narrateStage = Effect.fnUntraced(function* (
     harness: AgentHarness["Service"],
-    roundId: string,
-    targetId: string,
+    store: ObservationStore["Service"],
+    round: {
+      readonly roundId: string;
+      readonly targetId: string;
+      readonly stage: number;
+    },
     harnessSessionId: string,
-    report: { narrated: TerminalOutcome | undefined },
+    report: StageReport,
   ) {
+    const { roundId, targetId, stage } = round;
     const outcome = yield* Effect.result(
       Stream.runForEach(harness.sessionEvents(harnessSessionId), (entry) =>
         Effect.andThen(
@@ -887,8 +1005,32 @@ const make = Effect.fnUntraced(function* (options?: {
                 entry,
               })
             : Effect.void,
-          Effect.sync(() => {
+          Effect.suspend(() => {
+            if (entry.detail._tag === "error")
+              report.error = entry.detail.message;
+            const words = entry.safetyStop;
+            if (words !== undefined) report.stopped = words;
             if (entry.outcome !== undefined) report.narrated = entry.outcome;
+            // On the row at once: the supervisor reads it once the stage has ended, the
+            // store when the round settles, and a server that dies keeps it.
+            return words === undefined
+              ? Effect.void
+              : store
+                  .recordSafetyStop(roundId, stage, { at: entry.at, words })
+                  .pipe(
+                    Effect.catch((failure) =>
+                      Effect.logError(
+                        "a safety filter stopped a planner stage's answer, and that could not be recorded",
+                        {
+                          roundId,
+                          stage,
+                          detail: failure.message,
+                          cause: failure,
+                        },
+                      ),
+                    ),
+                    Effect.uninterruptible,
+                  );
           }),
         ),
       ),
@@ -923,8 +1065,8 @@ const make = Effect.fnUntraced(function* (options?: {
           );
           return [];
         }
-        live.taken = read.success.map((steer) => steer.messageId);
-        return read.success.map((steer) => steer.directive);
+        live.taken = read.success;
+        return [...live.given, ...read.success.map((steer) => steer.directive)];
       }),
     );
   };
@@ -936,7 +1078,12 @@ const make = Effect.fnUntraced(function* (options?: {
     readonly chain: RoundChain;
     readonly budget: number;
     readonly stages: readonly StagePlan[];
-    readonly mainHarness: ResolvedHarness;
+    /** The main agent's harness, or why it is not ready: the fallback then plans alone. */
+    readonly mainHarness:
+      | { readonly _tag: "ready"; readonly harness: ResolvedHarness }
+      | { readonly _tag: "down"; readonly why: string };
+    /** Why the fallback is skipped as the round opens, when it is set and cannot stand in. */
+    readonly fallbackUnusable: string | undefined;
     /**
      * The main agent's briefing, its opening as the first section (goal port G2). Built
      * when the round opens and **again once its butler's stage has ended** (surface tree
@@ -1112,6 +1259,7 @@ const make = Effect.fnUntraced(function* (options?: {
         readonly on: string;
         readonly failure: { readonly _tag: string };
       },
+      error?: string,
     ): Effect.Effect<StageResult> =>
       Effect.gen(function* () {
         yield* logRefusedOpen(
@@ -1128,7 +1276,11 @@ const make = Effect.fnUntraced(function* (options?: {
         yield* Effect.ignore(
           store.finishStage(roundId, plan.stage, "skipped", reason),
         );
-        return { _tag: "skipped", reason } as const;
+        return {
+          _tag: "skipped",
+          reason,
+          ...(error === undefined ? {} : { error }),
+        } as const;
       });
 
     const body = Effect.gen(function* () {
@@ -1136,28 +1288,31 @@ const make = Effect.fnUntraced(function* (options?: {
       // again right before its prompt, for a wind-down that lands while it is being built.)
       if (ctx.wind.asked !== undefined)
         return yield* skip(windDownSkip(ctx.wind.asked.why));
-      // 1. bit's opening for its role (code), and its agent from the target's loaded set
+      // 1. Its agent from the target's loaded set
       // (goal port slice F): the persona goes into its system prompt. A name the set no
       // longer holds is skipped by name, never replaced by another agent.
-      const opening = {
-        success: yield* definitionText(
+      const agent = yield* Effect.result(
+        agentNamed(
           store,
           input.targetId,
-          STAGE_OPENING_DEFINITION[plan.kind],
-          "opening",
+          plan.agent.definitionId,
+          stageRole(plan.kind),
         ),
-      };
-      const agent = yield* Effect.result(
-        agentNamed(store, input.targetId, plan.agent.definitionId, plan.kind),
       );
       if (agent._tag === "Failure") return yield* skip(agent.failure.message);
 
       // 2. Where it runs.
-      let resolved: ResolvedHarness = ctx.mainHarness;
+      let resolved: ResolvedHarness;
       // The butler's pill was resolved when the round opened — its own, or the main
       // agent's — and is resolved to a harness here like a challenger's: one that cannot
       // be had skips the butler, it does not refuse the round.
-      if (plan.kind !== "main") {
+      if (plan.kind === "main") {
+        if (ctx.mainHarness._tag === "down")
+          return yield* skip(
+            `its harness could not be used: ${ctx.mainHarness.why}`,
+          );
+        resolved = ctx.mainHarness.harness;
+      } else {
         const chosen = yield* Effect.result(
           resolver.resolve(pillInstanceId(plan.agent.pill)),
         );
@@ -1192,103 +1347,193 @@ const make = Effect.fnUntraced(function* (options?: {
       /** Where it ran, for a skip's sentence: the instance and the model, by id. */
       const ranOn = `'${harness.instance.instanceId}' on model '${model}'`;
 
-      // 3. What earlier stages left it, and the target's facts and scope as they stand now (findings
-      // loop F2): read as the stage's prompt is built, so a fact approved while an earlier
-      // stage ran is in this one's. A stage is never run without them.
-      const earlier = yield* Effect.result(
-        Effect.all({
-          stages: store.roundStages(roundId),
-          drafts: store.roundDrafts(roundId),
-          facts: store.approvedFactsAt(input.targetId),
-          // And the scope with what agents may do with a reached service (round contexts4):
-          // an option set while an earlier stage ran holds for this one.
-          scope: readScopeBlock(store, input.targetId, "planner"),
-        }),
-      );
-      if (earlier._tag === "Failure")
-        return yield* skip(
-          `the earlier stages' drafts, or the target's facts or scope, could not be read: ${earlier.failure.message}`,
-        );
-      // The butler's stage is not one of the chain's: it leaves no draft, and a creative
-      // stage is not handed it as an earlier stage.
-      const before = earlier.success.stages.filter(
-        (stage) => stage.stage < plan.stage && stage.kind !== "butler",
-      );
-      const handed: StageDrafts[] = before.map((stage) => ({
-        stage: stage.stage,
-        definitionId: stage.definitionId,
-        skipped:
-          stage.status === "skipped"
-            ? (stage.failure ?? "it failed")
-            : undefined,
-        drafts: earlier.success.drafts
-          .filter((draft) => draft.stage === stage.stage)
-          .map((draft) => ({
-            draftId: draft.draftId,
-            thesis: draft.thesis,
-            conditions: draft.conditions,
-            requests: draft.requests,
-            whyNew: draft.whyNew,
-            sideQuestWhy: draft.sideQuestWhy,
-            suggestions: draft.suggestions.map((suggestion) => ({
-              stage: suggestion.stage,
-              text: suggestion.text,
-            })),
-          })),
-      }));
-      const givenDrafts = handed.reduce(
-        (sum, stage) => sum + stage.drafts.length,
-        0,
-      );
-      const givenSuggestions = earlier.success.drafts.reduce(
-        (sum, draft) => sum + draft.suggestions.length,
-        0,
-      );
-      const first = plan.kind === "butler" || plan.stage === 1;
-      if (plan.kind !== "butler") yield* refreshContexts(ctx, store);
-      // The steers queued while the challengers ran, taken under the lock for the main
-      // agent's opening. One that lands after this is delivered once it is prompted.
-      const queuedSteers =
-        plan.kind === "main"
-          ? yield* takeQueuedSteers(input.goalId, roundId)
-          : [];
-      // The drafts fitted to what the stage's task has left (ST4b, ST3c review 2 RV2-L1).
-      const message = stageMessageWithDrafts(
-        {
-          opening: opening.success,
-          brief: first ? ctx.briefs.first : ctx.briefs.later,
-        },
-        {
-          role: plan.kind,
-          first,
-          round: {
-            goalId: input.goalId,
-            budget: ctx.budget,
-            briefing:
-              plan.kind === "main"
-                ? ctx.briefing
-                : plan.kind === "butler"
-                  ? (ctx.butlerInbox ?? "")
-                  : ctx.challengerBriefing,
-            scopeBlock: earlier.success.scope.block,
-            // Only the main agent carries the goal agent's directive: it is the one that
-            // acts on it.
-            directive: plan.kind === "main" ? input.directive : undefined,
-            queuedSteers,
-            // The index of worker skills is for the stage that creates intents.
-            workerSkills: plan.kind === "butler" ? [] : ctx.workerSkills,
-            facts: earlier.success.facts.facts,
-            // The round's opening is the briefing's first section (goal port G2), not a
-            // block before it.
-            roundOpening: undefined,
-          },
-          challenger:
-            plan.kind === "challenger"
-              ? { stage: plan.stage, challengerBrief: plan.agent.brief }
-              : undefined,
-        },
-        handed,
-      );
+      const kind = plan.kind;
+      const prepared: PreparedStage | StageResult = yield* kind === "evaluator"
+        ? Effect.gen(function* () {
+            // 3. The whole run it looks at, read back from the harness that ran it, and
+            // nothing else (round fallback1): from what bit sent that agent to its last word.
+            const judged = (yield* store.roundStages(roundId))
+              .filter(
+                (stage) =>
+                  stage.stage < plan.stage && plansTheRound(stage.kind),
+              )
+              .at(-1);
+            if (judged === undefined)
+              return yield* skip("there is no run for it to look at");
+            const transcript = yield* readMainTranscript(resolver, judged, {
+              sent: yield* store.stageMessage(roundId, judged.stage),
+            });
+            if (transcript.missing !== null)
+              return yield* skip(
+                `the run it looks at could not be read: ${transcript.missing}`,
+              );
+            const given = givenOf(
+              transcript.lines,
+              transcriptRoom(
+                harness.instance.models.find((each) => each.id === model)
+                  ?.contextLimit,
+              ),
+            );
+            const prompt = evaluationMessage({
+              judged: judged.kind === "fallback" ? "fallback" : "main",
+              transcript: given,
+            });
+            return {
+              _tag: "ready",
+              prompt,
+              promptChars: prompt.length,
+              opening: "",
+              brief: "",
+              givenDrafts: 0,
+              givenSuggestions: 0,
+              judges: {
+                stage: judged.stage,
+                unreadFrom: given.left === 0 ? null : given.lines.length,
+              },
+            } satisfies PreparedStage as PreparedStage;
+          })
+        : Effect.gen(function* () {
+            // 3. What earlier stages left it, and the target's facts and scope as they stand now (findings
+            // loop F2): read as the stage's prompt is built, so a fact approved while an earlier
+            // stage ran is in this one's. A stage is never run without them.
+            const earlier = yield* Effect.result(
+              Effect.all({
+                stages: store.roundStages(roundId),
+                drafts: store.roundDrafts(roundId),
+                facts: store.approvedFactsAt(input.targetId),
+                // And the scope with what agents may do with a reached service (round contexts4):
+                // an option set while an earlier stage ran holds for this one.
+                scope: readScopeBlock(store, input.targetId, "planner"),
+              }),
+            );
+            if (earlier._tag === "Failure")
+              return yield* skip(
+                `the earlier stages' drafts, or the target's facts or scope, could not be read: ${earlier.failure.message}`,
+              );
+            // The stages that draft: not the butler, which runs before the chain, nor the main
+            // agent, whose run its fallback is told of in words of its own.
+            const before = earlier.success.stages.filter(
+              (stage) =>
+                stage.stage < plan.stage && stage.kind === "challenger",
+            );
+            const handed: StageDrafts[] = before.map((stage) => ({
+              stage: stage.stage,
+              definitionId: stage.definitionId,
+              skipped:
+                stage.status === "skipped"
+                  ? (stage.failure ?? "it failed")
+                  : undefined,
+              drafts: earlier.success.drafts
+                // The fallback gets the drafts as they stand: what became an intent or was
+                // closed is in what it is told of the main agent's run.
+                .filter(
+                  (draft) =>
+                    draft.stage === stage.stage &&
+                    (kind !== "fallback" || draft.intentId === null),
+                )
+                .map((draft) => ({
+                  draftId: draft.draftId,
+                  thesis: draft.thesis,
+                  conditions: draft.conditions,
+                  requests: draft.requests,
+                  whyNew: draft.whyNew,
+                  sideQuestWhy: draft.sideQuestWhy,
+                  suggestions: draft.suggestions.map((suggestion) => ({
+                    stage: suggestion.stage,
+                    text: suggestion.text,
+                  })),
+                })),
+            }));
+            const givenDrafts = handed.reduce(
+              (sum, stage) => sum + stage.drafts.length,
+              0,
+            );
+            const givenSuggestions = earlier.success.drafts.reduce(
+              (sum, draft) => sum + draft.suggestions.length,
+              0,
+            );
+            const first = kind === "butler" || before.length === 0;
+            if (kind !== "butler") yield* refreshContexts(ctx, store);
+            // The steers queued while the challengers ran, taken under the lock for the main
+            // agent's opening. One that lands after this is delivered once it is prompted.
+            const queuedSteers = plansTheRound(kind)
+              ? yield* takeQueuedSteers(input.goalId, roundId)
+              : [];
+            const main = earlier.success.stages.find(
+              (stage) => stage.kind === "main",
+            );
+            const mainRun =
+              kind === "fallback" && main !== undefined
+                ? yield* Effect.result(
+                    Effect.map(
+                      Effect.all({
+                        records: store.mainAgentRecords({
+                          targetId: input.targetId,
+                          roundId,
+                        }),
+                        wrote: mainAgentReplies(resolver, main),
+                      }),
+                      (did) => mainAgentRun({ main, ...did }),
+                    ),
+                  )
+                : undefined;
+            if (mainRun?._tag === "Failure")
+              return yield* skip(
+                `what the main agent recorded could not be read: ${mainRun.failure.message}`,
+              );
+            // The drafts fitted to what the stage's task has left (ST4b, ST3c review 2 RV2-L1).
+            const message = stageMessageWithDrafts(
+              {
+                opening: yield* definitionText(
+                  store,
+                  input.targetId,
+                  STAGE_OPENING_DEFINITION[kind],
+                  "opening",
+                ),
+                brief: first ? ctx.briefs.first : ctx.briefs.later,
+              },
+              {
+                role: kind,
+                first,
+                round: {
+                  goalId: input.goalId,
+                  budget: ctx.budget,
+                  briefing: plansTheRound(kind)
+                    ? ctx.briefing
+                    : kind === "butler"
+                      ? (ctx.butlerInbox ?? "")
+                      : ctx.challengerBriefing,
+                  scopeBlock: earlier.success.scope.block,
+                  // Only who plans the round carries the goal agent's directive: it is the one
+                  // that acts on it.
+                  directive: plansTheRound(kind) ? input.directive : undefined,
+                  queuedSteers,
+                  // The index of worker skills is for the stage that creates intents.
+                  workerSkills: kind === "butler" ? [] : ctx.workerSkills,
+                  facts: earlier.success.facts.facts,
+                  // The round's opening is the briefing's first section (goal port G2), not a
+                  // block before it.
+                  roundOpening: undefined,
+                },
+                challenger:
+                  kind === "challenger"
+                    ? { stage: plan.stage, challengerBrief: plan.agent.brief }
+                    : undefined,
+                mainRun: mainRun?.success,
+              },
+              handed,
+            );
+            return {
+              _tag: "ready",
+              prompt: message.prompt,
+              promptChars: message.promptChars,
+              opening: message.opening ?? "",
+              brief: message.brief ?? "",
+              givenDrafts,
+              givenSuggestions,
+            } satisfies PreparedStage as PreparedStage;
+          });
+      if (prepared._tag !== "ready") return prepared;
 
       // 4. The row first, then the session it names.
       const sessionId = harness.newSessionId();
@@ -1297,13 +1542,16 @@ const make = Effect.fnUntraced(function* (options?: {
           harnessSessionId: sessionId,
           instanceId: harness.instance.instanceId,
           // What its session is started with below (Follow-ups L, fuh R1-L3).
-          permissions: permissionsOn(plan.kind, harness.instance.driver),
+          permissions: permissionsOn(
+            stageRole(plan.kind),
+            harness.instance.driver,
+          ),
           providerId: provenance.providerId,
           modelId: provenance.modelId,
           thinking: thinking.options?.[0]?.value ?? null,
-          message: message.prompt,
-          givenDrafts,
-          givenSuggestions,
+          message: prepared.prompt,
+          givenDrafts: prepared.givenDrafts,
+          givenSuggestions: prepared.givenSuggestions,
         }),
       );
       if (started._tag === "Failure")
@@ -1343,22 +1591,24 @@ const make = Effect.fnUntraced(function* (options?: {
           sessionId,
           // The main agent runs with full permissions and a challenger does not (slice
           // 6b): the stage's role decides, through the role list's one map.
-          permissions: sessionPermissions(plan.kind),
+          permissions: sessionPermissions(stageRole(plan.kind)),
           // Its role's skills, the folder checked against the build first (thin
           // briefing D6): a main agent's `close_draft` brings closing-a-draft. The main
           // agent is also handed the target's planner skills (findings loop F3); a
           // challenger gets none of the operator's.
           skills: yield* sessionSkills(bitSkills, stores, {
-            role: plan.kind,
+            role: stageRole(plan.kind),
             targetId: input.targetId,
           }),
           // Its persona, bit's opening for its role as the protocol, and the task pointer
           // (slice F); the briefing is its task, read through `bit_read_task`.
           // The builder Target settings' preview renders part 1 with (fix 1, L3).
-          systemPrompt: roleSystemPrompt(agent.success.persona, {
-            role: plan.kind,
-            opening: message.opening ?? "",
-          }),
+          systemPrompt: roleSystemPrompt(
+            agent.success.persona,
+            kind === "evaluator"
+              ? { role: "main_evaluator" }
+              : { role: stageRole(kind), opening: prepared.opening },
+          ),
           ...(thinking.options === undefined
             ? {}
             : { options: thinking.options }),
@@ -1389,30 +1639,30 @@ const make = Effect.fnUntraced(function* (options?: {
       );
 
       // 5. Its own credential, for its own endpoint, revoked when this scope closes.
-      const credential = yield* plan.kind === "main"
-        ? credentials.issue({
-            _tag: "round",
-            targetId: input.targetId,
-            goalId: input.goalId,
-            roundId,
-            roundFence: authority.writeFence,
-          })
-        : plan.kind === "butler"
-          ? credentials.issue({
-              _tag: "butler",
-              targetId: input.targetId,
-              goalId: input.goalId,
-              roundId,
-              roundFence: authority.writeFence,
-            })
-          : credentials.issue({
-              _tag: "challenger",
-              targetId: input.targetId,
-              goalId: input.goalId,
-              roundId,
-              stage: plan.stage,
-              roundFence: authority.writeFence,
-            });
+      const round = {
+        targetId: input.targetId,
+        goalId: input.goalId,
+        roundId,
+        roundFence: authority.writeFence,
+      };
+      const credential = yield* credentials.issue(
+        kind === "butler"
+          ? { _tag: "butler", ...round }
+          : kind === "challenger"
+            ? { _tag: "challenger", ...round, stage: plan.stage }
+            : prepared.judges !== undefined
+              ? {
+                  _tag: "evaluator",
+                  ...round,
+                  judges: prepared.judges.stage,
+                  unreadFrom: prepared.judges.unreadFrom,
+                }
+              : {
+                  _tag: "round",
+                  ...round,
+                  ...(kind === "fallback" ? { fallback: true as const } : {}),
+                },
+      );
       // Counted when this scope closes, beside the revocation the mint registered.
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
@@ -1432,9 +1682,13 @@ const make = Effect.fnUntraced(function* (options?: {
               url:
                 plan.kind === "main"
                   ? urls.plannerMcp
-                  : plan.kind === "butler"
-                    ? urls.butlerMcp
-                    : urls.challengerMcp,
+                  : plan.kind === "fallback"
+                    ? urls.fallbackMcp
+                    : plan.kind === "butler"
+                      ? urls.butlerMcp
+                      : plan.kind === "evaluator"
+                        ? urls.evaluatorMcp
+                        : urls.challengerMcp,
               headers: {
                 authorization: Redacted.make(
                   `Bearer ${Redacted.value(credential.token)}`,
@@ -1502,30 +1756,40 @@ const make = Effect.fnUntraced(function* (options?: {
           : Effect.void,
       );
 
-      const report: { narrated: TerminalOutcome | undefined } = {
+      const report: StageReport = {
         narrated: undefined,
+        error: undefined,
+        stopped: undefined,
       };
       const narrator = yield* Effect.forkChild(
-        narrateStage(harness, roundId, input.targetId, session.id, report),
+        narrateStage(
+          harness,
+          store,
+          { roundId, targetId: input.targetId, stage: plan.stage },
+          session.id,
+          report,
+        ),
       );
 
       // Its task, held for `bit_read_task` while this stage's scope lasts (slice F). A new
       // revision is told by the gate's refusal alone (`agent/sessionTasks.ts`, fix 1 M1).
-      if (tasks !== undefined) {
+      if (tasks !== undefined && kind !== "evaluator") {
         const key =
           plan.kind === "main"
             ? `round:${roundId}`
-            : plan.kind === "butler"
-              ? `butler:${roundId}`
-              : `challenger:${roundId}:${String(plan.stage)}`;
-        const briefing = message.brief ?? "";
+            : plan.kind === "fallback"
+              ? `fallback:${roundId}`
+              : plan.kind === "butler"
+                ? `butler:${roundId}`
+                : `challenger:${roundId}:${String(plan.stage)}`;
+        const briefing = prepared.brief;
         yield* Effect.acquireRelease(
           tasks.register({
             key,
-            role: plan.kind,
+            role: kind,
             // The butler's task is its inbox alone, at one revision (`taskContent.ts`).
             read:
-              plan.kind === "butler"
+              kind === "butler"
                 ? butlerTask(store, {
                     goalId: input.goalId,
                     roundId,
@@ -1533,7 +1797,7 @@ const make = Effect.fnUntraced(function* (options?: {
                     briefing,
                   })
                 : plannerTask(store, {
-                    role: plan.kind,
+                    role: kind,
                     goalId: input.goalId,
                     roundId,
                     stage: plan.stage,
@@ -1550,11 +1814,14 @@ const make = Effect.fnUntraced(function* (options?: {
       if (askedSince !== undefined)
         return yield* skip(windDownSkip(askedSince.why));
 
-      // 6. The prompt — a trigger pointing at its task (slice F). Never resubmitted.
+      // 6. The prompt — a trigger pointing at its task (slice F), or an evaluator's whole
+      // message. Never resubmitted.
       const prompted = yield* Effect.result(
         harness.prompt(
           session.id,
-          taskReadyMessage(STAGE_MESSAGE_KIND[plan.kind]),
+          kind === "evaluator"
+            ? prepared.prompt
+            : taskReadyMessage(STAGE_MESSAGE_KIND[kind]),
         ),
       );
       if (prompted._tag === "Failure")
@@ -1563,19 +1830,21 @@ const make = Effect.fnUntraced(function* (options?: {
           { on: harness.instance.instanceId, failure: prompted.failure },
         );
       // The stage a wind-down reaches (slice 6d), and the request at once when one came while
-      // its prompt was being taken.
-      yield* Semaphore.withPermit(ctx.windLock)(
-        Effect.andThen(
-          Effect.sync(() => {
-            ctx.wind.stage = {
-              harness,
-              sessionId: session.id,
-              stage: plan.stage,
-            };
-          }),
-          deliverWindDown(ctx),
-        ),
-      );
+      // its prompt was being taken. An evaluator has nothing to wrap up: it gives its one
+      // answer, which lets an end that is already recorded stand.
+      if (kind !== "evaluator")
+        yield* Semaphore.withPermit(ctx.windLock)(
+          Effect.andThen(
+            Effect.sync(() => {
+              ctx.wind.stage = {
+                harness,
+                sessionId: session.id,
+                stage: plan.stage,
+              };
+            }),
+            deliverWindDown(ctx),
+          ),
+        );
       yield* Effect.addFinalizer(() =>
         Semaphore.withPermit(ctx.windLock)(
           Effect.sync(() => {
@@ -1586,7 +1855,8 @@ const make = Effect.fnUntraced(function* (options?: {
 
       const live = steerable.get(input.goalId);
       if (
-        plan.kind === "main" &&
+        // The main agent, or its fallback when the main agent was never prompted.
+        plansTheRound(plan.kind) &&
         live !== undefined &&
         live.roundId === roundId
       ) {
@@ -1596,7 +1866,8 @@ const make = Effect.fnUntraced(function* (options?: {
         yield* Semaphore.withPermit(live.lock)(
           Effect.gen(function* () {
             live.main = { harnessSessionId: session.id, harness, report };
-            const carried = live.taken;
+            live.given.push(...live.taken.map((steer) => steer.directive));
+            const carried = live.taken.map((steer) => steer.messageId);
             live.taken = [];
             const delivered = yield* Effect.result(
               store.markSteersDelivered(roundId, carried, "opening"),
@@ -1654,6 +1925,7 @@ const make = Effect.fnUntraced(function* (options?: {
                     },
                   );
               } else {
+                live.given.push(late.directive);
                 const marked = yield* Effect.result(
                   store.markSteersDelivered(roundId, [late.messageId], "late"),
                 );
@@ -1689,10 +1961,51 @@ const make = Effect.fnUntraced(function* (options?: {
         instanceId: harness.instance.instanceId,
         providerId: provenance.providerId,
         modelId: provenance.modelId,
-        promptChars: message.promptChars,
+        promptChars: prepared.promptChars,
       });
 
-      const waited = yield* Effect.result(harness.waitForIdle(session.id));
+      const waiting = Effect.result(harness.waitForIdle(session.id));
+      const waited = yield* prepared.judges === undefined
+        ? waiting
+        : Effect.flatMap(
+            Effect.timeoutOption(waiting, evaluatorWait),
+            Option.match({
+              onSome: Effect.succeed,
+              // Closing its scope ends the session. What it answered, if it did, counts.
+              onNone: () =>
+                Effect.as(
+                  Effect.ignore(
+                    harness
+                      .interruptSession(session.id)
+                      .pipe(Effect.timeout(askTimeout)),
+                  ),
+                  undefined,
+                ),
+            }),
+          );
+      if (prepared.judges !== undefined) {
+        const { stage } = prepared.judges;
+        const answered =
+          (yield* store.roundStages(roundId)).find(
+            (each) => each.stage === stage,
+          )?.check != null;
+        if (answered) {
+          yield* Fiber.interrupt(narrator);
+          yield* store.finishStage(roundId, plan.stage, "done", null);
+          return { _tag: "done" } as const;
+        }
+        if (waited === undefined)
+          return yield* skip(
+            `its session on ${ranOn} gave no answer in the time it has`,
+          );
+      }
+      if (waited === undefined)
+        return yield* skip("its session was not waited for");
+      // Its last entries say whether a filter stopped it, or which error ended it.
+      yield* Effect.sleep("10 millis").pipe(
+        Effect.repeat({ while: () => report.narrated === undefined }),
+        Effect.timeoutOption(NARRATED_END_WAIT),
+      );
       yield* Fiber.interrupt(narrator);
       const end: SupervisionEnd =
         waited._tag === "Failure"
@@ -1709,11 +2022,19 @@ const make = Effect.fnUntraced(function* (options?: {
         narrated: report.narrated,
         harness: asked._tag === "Success" ? asked.success.outcome : undefined,
       });
+      if (verdict === "succeeded" && prepared.judges !== undefined)
+        return yield* skip(
+          `its session on ${ranOn} ended without an answer${yield* whyNoVerdict(harness.messages(session.id))}`,
+        );
       if (verdict !== "succeeded")
         return yield* skip(
-          verdict === "failed"
-            ? `its session on ${ranOn} failed — the harness reported an error; its transcript says which`
-            : `its session on ${ranOn} ended ${verdict === "uncertain" ? "without a definite outcome" : verdict}${waited._tag === "Failure" ? `: ${waited.failure.message}` : ""}`,
+          report.stopped !== undefined
+            ? `${STOPPED_BY_SAFETY_FILTER}, on ${ranOn}: ${report.stopped}`
+            : verdict === "failed"
+              ? `its session on ${ranOn} failed — the harness reported an error; its transcript says which`
+              : `its session on ${ranOn} ended ${verdict === "uncertain" ? "without a definite outcome" : verdict}${waited._tag === "Failure" ? `: ${waited.failure.message}` : ""}`,
+          undefined,
+          report.error,
         );
       yield* store.finishStage(roundId, plan.stage, "done", null).pipe(
         Effect.catch((failure) =>
@@ -1729,11 +2050,12 @@ const make = Effect.fnUntraced(function* (options?: {
     });
 
     return Effect.scoped(body).pipe(
-      // A defect is the stage's failure, never the round's: it is skipped with the cause.
-      // Interruptions pass through untouched, so Stop round still stops the round.
+      // A defect, or a read that failed, is the stage's failure and never the round's: it is
+      // skipped with the cause. Interruptions pass through untouched, so Stop round still
+      // stops the round.
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause)
-          ? Effect.failCause(cause)
+          ? Effect.failCause(cause as Cause.Cause<never>)
           : Effect.andThen(
               Effect.logError("a planner stage failed", {
                 roundId,
@@ -1780,7 +2102,8 @@ const make = Effect.fnUntraced(function* (options?: {
     const grants =
       ctx.revoked.count +
       (yield* credentials.revokeRound(roundId)) +
-      (yield* credentials.revokeStage(roundId));
+      (yield* credentials.revokeStage(roundId)) +
+      (yield* credentials.revokeEvaluators(roundId));
     const roundScope = callerScopeOf({
       _tag: "round",
       targetId: input.targetId,
@@ -1788,8 +2111,34 @@ const make = Effect.fnUntraced(function* (options?: {
     });
     const mainCalls = yield* calls.countFor(roundScope);
     let toolCallsSeen = mainCalls;
+    /** Of whoever planned: the main agent, and its fallback. */
+    let plannerCalls = mainCalls;
     for (const plan of ctx.stages) {
       if (plan.kind === "main") continue;
+      if (plan.kind === "evaluator") {
+        toolCallsSeen += yield* calls.countFor(
+          callerScopeOf({
+            _tag: "evaluator",
+            targetId: input.targetId,
+            roundId,
+            judges: plan.stage - 1,
+          }),
+        );
+        continue;
+      }
+      if (plan.kind === "fallback") {
+        const itsCalls = yield* calls.countFor(
+          callerScopeOf({
+            _tag: "round",
+            targetId: input.targetId,
+            roundId,
+            fallback: true,
+          }),
+        );
+        plannerCalls += itsCalls;
+        toolCallsSeen += itsCalls;
+        continue;
+      }
       toolCallsSeen += yield* calls.countFor(
         plan.kind === "butler"
           ? callerScopeOf({
@@ -1816,7 +2165,7 @@ const make = Effect.fnUntraced(function* (options?: {
       row._tag === "Success" && row.success !== undefined
         ? row.success.disposition
         : undefined;
-    if (mainCalls === 0 && disposition === null) {
+    if (plannerCalls === 0 && disposition === null) {
       const unreached = end._tag === "waited";
       yield* Effect.logWarning(
         unreached
@@ -2032,6 +2381,107 @@ const make = Effect.fnUntraced(function* (options?: {
       ),
     );
 
+  /** Records a stage that had nothing to do in this round. */
+  const notNeeded = (
+    ctx: RoundContext,
+    store: ObservationStore["Service"],
+    plan: StagePlan,
+  ): Effect.Effect<void> =>
+    store
+      .finishStage(
+        ctx.roundId,
+        plan.stage,
+        "skipped",
+        plan.kind === "fallback"
+          ? STAGE_FALLBACK_NOT_NEEDED
+          : plan.kind === "evaluator"
+            ? STAGE_NOTHING_TO_EVALUATE
+            : STAGE_NOT_NEEDED,
+      )
+      .pipe(
+        Effect.catch((failure) =>
+          Effect.logError(
+            "a round's stage, which had nothing to do, could not be recorded as skipped; the round's end closes it",
+            {
+              roundId: ctx.roundId,
+              stage: plan.stage,
+              detail: failure.message,
+              cause: failure,
+            },
+          ),
+        ),
+      );
+
+  /**
+   * Whether the agent that planned the round was refused (round fallback1): what bit saw
+   * itself, else what an evaluator says of its run, else — nobody could say — its work
+   * stands, marked. The answer is read off the stage it was written on, never from how the
+   * evaluator's session ended. `left` is a round winding down before anybody looked: the
+   * recorded end stays held and nothing more starts.
+   */
+  const looked = (
+    ctx: RoundContext,
+    store: ObservationStore["Service"],
+    input: {
+      readonly judged: StagePlan;
+      readonly evaluator: StagePlan;
+      readonly end: PlanningStageEnd;
+      readonly run: Effect.Effect<StageResult>;
+    },
+  ) =>
+    Effect.gen(function* () {
+      const { roundId } = ctx;
+      const { judged, evaluator } = input;
+      const stage = Effect.map(store.roundStages(roundId), (stages) =>
+        stages.find((each) => each.stage === judged.stage),
+      );
+      const record = (check: StageCheck) =>
+        Effect.flatMap(
+          store.recordStageCheck(roundId, judged.stage, check),
+          ({ goalEnded }) =>
+            goalEnded
+              ? announce(signals, {
+                  _tag: "goalChanged",
+                  targetId: ctx.input.targetId,
+                  goalId: ctx.input.goalId,
+                })
+              : Effect.void,
+        );
+      if (windAskedOf(ctx) !== undefined) return "left" as const;
+      const ended = yield* stage;
+      if (ended === undefined) return "left" as const;
+      const seen = seenRefusal(input.end, ended);
+      if (seen !== undefined) {
+        yield* record(seen);
+        yield* notNeeded(ctx, store, evaluator);
+        return "refused" as const;
+      }
+      let why = "";
+      for (let tries = 0; tries < EVALUATOR_TRIES; tries += 1) {
+        if (tries > 0 && !(yield* store.reopenStage(roundId, evaluator.stage)))
+          break;
+        const result = yield* input.run;
+        const check = (yield* stage)?.check ?? null;
+        if (check !== null)
+          return check.answer === "refused"
+            ? ("refused" as const)
+            : ("stands" as const);
+        if (windAskedOf(ctx) !== undefined) return "left" as const;
+        if (result._tag === "skipped") why = result.reason;
+      }
+      yield* Effect.logWarning(
+        "nobody could say whether a round's main agent was refused, so what it recorded stands, marked as not checked",
+        { roundId, stage: judged.stage, reason: why },
+      );
+      yield* record({
+        answer: "not_checked",
+        by: null,
+        words: why,
+        quote: null,
+      });
+      return "stands" as const;
+    });
+
   /**
    * The round's fiber: open the row, run every stage, settle. The gate is answered once the
    * first stage has been prompted or skipped, so a caller sees a round that has begun.
@@ -2042,7 +2492,8 @@ const make = Effect.fnUntraced(function* (options?: {
   ) => {
     const { input, roundId } = ctx;
     let ending: SupervisionEnd = { _tag: "stopped" };
-    let mainDone = false;
+    /** Whether somebody planned the round to its end, as far as anybody could say. */
+    let jobDone = false;
     return Effect.scoped(
       Effect.gen(function* () {
         const store = yield* stores.open(input.targetId);
@@ -2081,15 +2532,17 @@ const make = Effect.fnUntraced(function* (options?: {
         });
         const authority = opened.success;
         const startedAt = Date.now();
-        const live: LiveRound = {
+        const liveRound = (given: string[]): LiveRound => ({
           roundId,
           targetId: input.targetId,
           lock: Semaphore.makeUnsafe(1),
           store,
           settled: false,
           taken: [],
+          given,
           main: undefined,
-        };
+        });
+        let live = liveRound([]);
         steerable.set(input.goalId, live);
         contexts.set(roundId, ctx);
 
@@ -2145,7 +2598,7 @@ const make = Effect.fnUntraced(function* (options?: {
               const status: RoundTerminalStatus =
                 ending._tag === "stopped"
                   ? "interrupted"
-                  : ending._tag === "waited" && mainDone
+                  : ending._tag === "waited" && jobDone
                     ? "settled"
                     : ending._tag === "waited" && ctx.wind.asked !== undefined
                       ? "interrupted"
@@ -2168,8 +2621,9 @@ const make = Effect.fnUntraced(function* (options?: {
           roundId,
           targetId: input.targetId,
           goalId: input.goalId,
-          // The chain's stages, as the contract says: the butler runs before the chain.
-          stages: ctx.stages.filter((plan) => plan.kind !== "butler").length,
+          // The chain's stages, as the contract says: the butler runs before the chain, and
+          // a fallback main agent after it.
+          stages: ctx.chain.plannerChain.length,
           budget: ctx.budget,
           startedAtSequence: authority.startedAtSequence,
           briefingChars: ctx.briefing.length,
@@ -2194,21 +2648,30 @@ const make = Effect.fnUntraced(function* (options?: {
           harnessSessionId: null,
         };
 
+        /** What the stage of an agent that plans the round came to, as bit saw it. */
+        const endOf = (
+          plan: StagePlan,
+          result: StageResult,
+        ): PlanningStageEnd => ({
+          ...(plan.kind === "main" && ctx.mainHarness._tag === "down"
+            ? { down: ctx.mainHarness.why }
+            : {}),
+          ...(result._tag === "skipped"
+            ? { failed: result.error ?? result.reason }
+            : {}),
+        });
+
+        let main:
+          | { readonly plan: StagePlan; readonly result: StageResult }
+          | undefined;
         for (const plan of ctx.stages) {
+          // These run, or do not, by what the main agent came to: below.
+          if (plan.kind === "evaluator" || plan.kind === "fallback") continue;
           if (plan.kind === "butler" && ctx.butlerInbox === undefined) {
             // A quiet round: nothing running, no note waiting. The butler's row says so
             // and nothing is opened for it. The caller is answered by the stage after it,
             // as it was before this role existed.
-            yield* store
-              .finishStage(roundId, plan.stage, "skipped", STAGE_NOT_NEEDED)
-              .pipe(
-                Effect.catch((failure) =>
-                  Effect.logError(
-                    "a round's butler stage, which had nothing to do, could not be recorded as skipped; the round's end closes it",
-                    { roundId, detail: failure.message, cause: failure },
-                  ),
-                ),
-              );
+            yield* notNeeded(ctx, store, plan);
             continue;
           }
           const run = runStage(ctx, store, authority, plan, current, answer);
@@ -2219,10 +2682,71 @@ const make = Effect.fnUntraced(function* (options?: {
           // A stage skipped before it was prompted still answers the caller: the round has
           // begun, and the next stage carries on.
           yield* answer();
-          if (plan.kind === "main") mainDone = result._tag === "done";
+          if (plan.kind === "main") main = { plan, result };
           // Whatever the butler came to, the stages after it are briefed from the record
           // as it left it.
           if (plan.kind === "butler") yield* rebrief(ctx, store);
+        }
+
+        const [evaluator, fallback, second] = ctx.stages.filter(
+          (plan) => plan.kind === "evaluator" || plan.kind === "fallback",
+        );
+        if (
+          main === undefined ||
+          evaluator === undefined ||
+          fallback === undefined ||
+          second === undefined
+        )
+          jobDone = main?.result._tag === "done";
+        else {
+          const lookAt = (
+            judged: StagePlan,
+            by: StagePlan,
+            result: StageResult,
+          ) =>
+            looked(ctx, store, {
+              judged,
+              evaluator: by,
+              end: endOf(judged, result),
+              run: runStage(ctx, store, authority, by, current, answer),
+            });
+          const found = yield* lookAt(main.plan, evaluator, main.result);
+          jobDone = found === "stands";
+          if (found === "stands") {
+            yield* notNeeded(ctx, store, fallback);
+            yield* notNeeded(ctx, store, second);
+          } else if (found === "refused" && ctx.wind.asked === undefined) {
+            if (ctx.fallbackUnusable !== undefined) {
+              yield* Effect.logWarning(
+                "a round's main agent was refused and its fallback cannot stand in",
+                { roundId, reason: ctx.fallbackUnusable },
+              );
+              yield* store.finishStage(
+                roundId,
+                fallback.stage,
+                "skipped",
+                ctx.fallbackUnusable,
+              );
+              yield* notNeeded(ctx, store, second);
+            } else {
+              // It plans the round as it stands now: the main agent's intents, the notes it
+              // resolved. From here a steer reaches the fallback.
+              yield* rebrief(ctx, store);
+              if (live.settled) {
+                live = liveRound(live.given);
+                steerable.set(input.goalId, live);
+              }
+              const result = yield* runStage(
+                ctx,
+                store,
+                authority,
+                fallback,
+                current,
+                answer,
+              );
+              jobDone = (yield* lookAt(fallback, second, result)) === "stands";
+            }
+          }
         }
         ending = { _tag: "waited" };
       }).pipe(
@@ -2327,7 +2851,23 @@ const make = Effect.fnUntraced(function* (options?: {
     // "Intents per round" from the goal's settings, capped by the server's ceiling. Written
     // onto the snapshot too, so a challenger's draft limit is the same number.
     const budget = Math.max(1, Math.min(settings.intentsPerRound, ceiling));
-    const chain: RoundChain = { ...settings, intentsPerRound: budget };
+    const mainPill = settings.plannerChain.at(-1)?.pill;
+    const chain: RoundChain = {
+      ...settings,
+      intentsPerRound: budget,
+      // The evaluator's own pill, or the default on another family, as the harnesses say now.
+      ...(settings.mainEvaluator === undefined || mainPill === undefined
+        ? {}
+        : {
+            mainEvaluator: {
+              ...settings.mainEvaluator,
+              pill: yield* evaluatorPill(resolver, {
+                evaluator: settings.mainEvaluator.pill,
+                main: mainPill,
+              }),
+            },
+          }),
+    };
     const stages: StagePlan[] = [
       // The butler first, when this round's snapshot names one (every round since surface
       // tree ST3b-1): whether it runs is decided from its inbox, below.
@@ -2347,6 +2887,13 @@ const make = Effect.fnUntraced(function* (options?: {
       })),
     ];
     const main = stages.at(-1);
+    stages.push(
+      ...fallbackStages(chain).map(({ stage, kind, agent }): StagePlan => ({
+        stage,
+        kind,
+        agent: { ...agent, brief: "" },
+      })),
+    );
     if (main === undefined) {
       return yield* new PlanRefused({
         reason: "store_unavailable",
@@ -2377,14 +2924,30 @@ const make = Effect.fnUntraced(function* (options?: {
     /**
      * The main agent's harness, decided before anything is claimed or written: a round whose
      * main agent cannot run would conclude nothing, so it is refused naming the instance and
-     * never swapped for the default. Challengers are resolved as each runs, and skipped if
-     * theirs cannot be had.
+     * never swapped for the default — unless its fallback is ready, which then plans the
+     * round (round fallback1). Challengers are resolved as each runs, and skipped if theirs
+     * cannot be had.
      */
     const chosen = yield* Effect.result(
       resolver.resolve(pillInstanceId(main.agent.pill)),
     );
-    if (chosen._tag === "Failure") return yield* refuse(chosen.failure);
-    const mainHarness = chosen.success;
+    const fallback = yield* fallbackState(resolver, {
+      fallback: chain.fallbackMain,
+      main: chosen._tag === "Success" ? main.agent.pill : undefined,
+    });
+    if (chosen._tag === "Failure" && fallback._tag !== "ready") {
+      const refusal = refuse(chosen.failure);
+      return yield* fallback._tag === "none"
+        ? refusal
+        : new PlanRefused({
+            reason: refusal.reason,
+            detail: `${refusal.detail} Its fallback main agent cannot plan instead: ${fallback.why}`,
+          });
+    }
+    const mainHarness: RoundContext["mainHarness"] =
+      chosen._tag === "Success"
+        ? { _tag: "ready", harness: chosen.success }
+        : { _tag: "down", why: chosen.failure.message };
 
     /**
      * Why it started and what changed (goal-loop slice 6c). The opening is chosen by the
@@ -2518,6 +3081,7 @@ const make = Effect.fnUntraced(function* (options?: {
       budget,
       stages,
       mainHarness,
+      fallbackUnusable: fallback._tag === "unusable" ? fallback.why : undefined,
       briefing: prepared.success.rendered,
       // A challenger's opening is the "what changed" block without the main agent's
       // trigger-specific instructions: the same briefing, rendered with that (goal port G2)
@@ -2827,6 +3391,7 @@ const make = Effect.fnUntraced(function* (options?: {
         // A new turn has started on this session, so the terminal event the narration
         // stream carried is a previous turn's: dropped, inside the permit.
         main.report.narrated = undefined;
+        live.given.push(input.directive);
         yield* Effect.logInfo("a planner round was steered", {
           roundId: live.roundId,
           goalId: input.goalId,

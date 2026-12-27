@@ -1393,17 +1393,21 @@ export const challengerStageBriefValues = (input: {
  * tool contracts from its opening; this says who is speaking and what still holds.
  */
 export const steerText = (directive: string): string =>
-  [
-    STEER_PROMPT_MARKER,
-    "",
-    "This is the goal agent — the operator's conversation about the goal you are",
-    "planning — speaking into the round you are already working. Everything you were",
-    "told at the start of this round still holds: the same limits, the same anchoring",
-    "rule, and the same way of recording what you conclude.",
-    "",
-    "Take the instruction below into account in the planning you have left to do. If you",
-    "have already saved or added anything, it stands; do not try to withdraw it. If the",
-    "instruction makes the rest of your plan wrong, say so where you record your answer.",
-    "",
-    directive,
-  ].join("\n");
+  `${STEER_LEAD}${directive}`;
+
+const STEER_LEAD = `${[
+  STEER_PROMPT_MARKER,
+  "",
+  "This is the goal agent — the operator's conversation about the goal you are",
+  "planning — speaking into the round you are already working. Everything you were",
+  "told at the start of this round still holds: the same limits, the same anchoring",
+  "rule, and the same way of recording what you conclude.",
+  "",
+  "Take the instruction below into account in the planning you have left to do. If you",
+  "have already saved or added anything, it stands; do not try to withdraw it. If the",
+  "instruction makes the rest of your plan wrong, say so where you record your answer.",
+].join("\n")}\n\n`;
+
+/** The goal agent's own words in a steer's text, for the one who takes the round over. */
+export const steeredWords = (framing: string): string =>
+  framing.startsWith(STEER_LEAD) ? framing.slice(STEER_LEAD.length) : framing;

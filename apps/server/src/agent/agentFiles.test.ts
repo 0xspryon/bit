@@ -87,7 +87,7 @@ describe("one file", () => {
     [
       "a role bit does not have",
       front(["name: x", "role: hacker", "description: d"]),
-      "role 'hacker': a role is importer, goal, main, challenger, worker, triager or butler",
+      "role 'hacker': a role is importer, goal, main, challenger, worker, triager, report_reviewer, main_evaluator or butler",
     ],
     [
       "no role",
@@ -207,7 +207,10 @@ describe("a folder", () => {
           persona,
         })),
     ).toEqual(
-      [...BUILT_IN_AGENTS].sort((a, b) => a.name.localeCompare(b.name)),
+      // In the order of their files' names.
+      [...BUILT_IN_AGENTS].sort((a, b) =>
+        `${a.name}.md` < `${b.name}.md` ? -1 : 1,
+      ),
     );
   });
 });

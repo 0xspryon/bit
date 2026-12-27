@@ -1,7 +1,11 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
 
-  import { resolvePill, type DefinitionAction } from "../modelPill";
+  import {
+    resolvePill,
+    suggestedFallback,
+    type DefinitionAction,
+  } from "../modelPill";
   /**
    * The goal settings sections (A9 H6, A10 T1): **one component for a goal's Settings tab and
    * Target settings › Goal defaults**, so the two never drift. The defaults page adds the Goal
@@ -31,8 +35,12 @@
     MIN_INTENTS_PER_ROUND,
     MIN_NOT_MET_ROUNDS,
     butlerPillFor,
+    defaultModelPill,
+    evaluatorPillFor,
     goalSettingsCheck,
+    modelFamilyOf,
     problemsAt,
+    realModelOf,
     type AgentDefinitionView,
     type GoalSettings,
     type HarnessInstanceView,
@@ -157,6 +165,28 @@
   let reviewerSameModel = $derived(
     sameAsWorker(draft.reportReviewer.pill, "report_reviewer"),
   );
+  /** The main agent's pill, and what it runs on now. */
+  let mainPill = $derived(
+    draft.plannerChain.at(-1)?.pill ?? defaultModelPill(),
+  );
+  let mainRuns = $derived(resolvePill(mainPill, instances, "main"));
+  /** Where the evaluator runs while it names no harness and no model, as the server decides. */
+  let evaluatorPill = $derived.by(() => {
+    const real = realModelOf(mainRuns.instance?.models ?? [], mainRuns.model);
+    return evaluatorPillFor(
+      draft.mainEvaluator.pill,
+      instances,
+      real === undefined ? undefined : modelFamilyOf(real),
+    );
+  });
+  /** One harness for both is allowed; what it costs is said (YOLO design §2). */
+  let sharedHarness = $derived.by((): string => {
+    if (draft.fallbackMain === null) return "";
+    const own = resolvePill(draft.fallbackMain, instances, "main").instance;
+    return own !== undefined && own.instanceId === mainRuns.instance?.instanceId
+      ? own.displayName
+      : "";
+  });
   /**
    * The warnings to show. **One source**: the server's, which knows whether each harness is
    * ready right now, for the record it answered with; the form's own only for a draft that
@@ -201,6 +231,8 @@
     path.startsWith("triager") ||
     path.startsWith("reportReviewer") ||
     path.startsWith("butler") ||
+    path === "fallbackMain" ||
+    path.startsWith("mainEvaluator") ||
     path.startsWith("compaction") ||
     (showGoalAgent && path === "goalAgent");
   /**
@@ -498,6 +530,95 @@
         {ondefinition}
       />
     </div>
+
+    <!-- A second main agent for what the first refuses, and who says so (round fallback1). -->
+    <div class="field" data-field="fallback-main">
+      <div class="about">
+        <h3 id="settings-fallback-main-name">Fallback main agent</h3>
+        <p>
+          Plans the round again when the main agent was refused: a safety filter
+          stopped it, its model declined a part, or it failed. It must run a
+          model of another family. A change applies from the next round.
+        </p>
+        {#if draft.fallbackMain === null}
+          <p class="applies">
+            Off: a round whose main agent is refused ends there.
+          </p>
+        {/if}
+      </div>
+      <div class="control pills">
+        {@render toggle(
+          "",
+          draft.fallbackMain !== null,
+          (next) =>
+            edit({
+              fallbackMain: next
+                ? (settings.fallbackMain ??
+                  suggestedFallback(mainPill, instances))
+                : null,
+            }),
+          "settings-fallback-main",
+          "settings-fallback-main-name",
+        )}
+        {#if draft.fallbackMain !== null}
+          <ModelPillPicker
+            value={draft.fallbackMain}
+            {instances}
+            disabled={!editable}
+            role="main"
+            label="Fallback main agent harness, model and thinking"
+            subject="The fallback main agent"
+            note="Saved with these settings; it applies from the next round."
+            onchange={(next) => edit({ fallbackMain: next })}
+          />
+          {#if sharedHarness !== ""}
+            <p class="field-warning" role="status">
+              Both run on {sharedHarness}: when it is down, neither can plan.
+            </p>
+          {/if}
+        {/if}
+        {@render fieldProblems("fallbackMain")}
+      </div>
+    </div>
+    {#if draft.fallbackMain !== null}
+      <div class="field" data-field="main-evaluator">
+        <div class="about">
+          <h3>Main agent evaluator</h3>
+          <p>
+            Reads the main agent's whole transcript after every round and says
+            whether its model refused anything. Only then does the fallback run.
+          </p>
+        </div>
+        <div class="control pills">
+          <WorkerDefinitionPicker
+            value={draft.mainEvaluator.definitionId}
+            {definitions}
+            disabled={!editable}
+            role="main_evaluator"
+            label="Main agent evaluator definition"
+            {ondefinition}
+            onchange={(definitionId) =>
+              edit({ mainEvaluator: { ...draft.mainEvaluator, definitionId } })}
+          />
+          <ModelPillPicker
+            value={draft.mainEvaluator.pill}
+            {instances}
+            disabled={!editable}
+            role="main_evaluator"
+            label="Main agent evaluator harness, model and thinking"
+            subject="The evaluator"
+            note="Saved with these settings; it applies from the next round."
+            inherit={{
+              pill: evaluatorPill,
+              from: "bit's default for it, a fast model of another family than the main agent's where there is one",
+            }}
+            onchange={(next) =>
+              edit({ mainEvaluator: { ...draft.mainEvaluator, pill: next } })}
+          />
+          {@render fieldProblems("mainEvaluator")}
+        </div>
+      </div>
+    {/if}
 
     {#if showGoalAgent}
       <!-- T1's order: the chain, End as not met, then the round's own numbers. -->

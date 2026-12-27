@@ -41,6 +41,7 @@ import {
   CHALLENGER_DEFINITION_ID,
   GOAL_AGENT_DEFINITION_ID,
   MAIN_AGENT_DEFINITION_ID,
+  MAIN_EVALUATOR_DEFINITION_ID,
   REPORT_REVIEWER_DEFINITION_ID,
   TRIAGER_DEFINITION_ID,
   WORKER_DEFINITION_ID,
@@ -50,6 +51,7 @@ import {
   type PromptPartName,
   type PromptRole,
   type PromptTemplate,
+  type StageKind,
 } from "@bit/contracts";
 
 import { BUTLER_DESCRIPTION, REPORT_REVIEWER_DESCRIPTION } from "./agents";
@@ -105,6 +107,12 @@ import {
   type RoundPromptInput,
   type StageDrafts,
 } from "./round";
+import {
+  FALLBACK_OPENING,
+  mainAgentRunSection,
+  type MainAgentRun,
+} from "./fallback";
+import { MAIN_EVALUATOR_DESCRIPTION } from "./mainEvaluator";
 import {
   ANSWER_QUESTION_BRIEF,
   ANSWER_QUESTION_BRIEF_SPEC,
@@ -352,6 +360,16 @@ export const BUILT_IN_DEFINITIONS: readonly DefinitionSpec[] = [
     moments: [],
     noMomentsNote:
       "bit sends a report reviewer one message: the report's claim, impact, limitations and marker results, and the files — report.md and the proofs — it copied into the reviewer's folder. Its rules are bit's own.",
+  },
+  {
+    id: MAIN_EVALUATOR_DEFINITION_ID,
+    role: "main_evaluator",
+    description: MAIN_EVALUATOR_DESCRIPTION,
+    // Its rules are bit's own (`mainEvaluator.ts`), in its system prompt after its file's
+    // body; the one message it is sent is the transcript it reads.
+    moments: [],
+    noMomentsNote:
+      "bit sends a main agent evaluator one message: the whole transcript of the main agent it looks at, from what bit sent that agent to its last word. Its rules are bit's own.",
   },
   {
     id: BUTLER_DEFINITION_ID,
@@ -962,6 +980,7 @@ export const stageMessageWithDrafts = (
 /** The built-in definition whose opening a stage of each role renders. */ /** The built-in definition whose opening a stage of each role renders. */
 const STAGE_DEFINITION = {
   main: MAIN_AGENT_DEFINITION_ID,
+  fallback: MAIN_AGENT_DEFINITION_ID,
   challenger: CHALLENGER_DEFINITION_ID,
   butler: BUTLER_DEFINITION_ID,
 } as const;
@@ -969,13 +988,17 @@ const STAGE_DEFINITION = {
 /** The tag kind a stage's message and its task trigger carry, by role. */
 export const STAGE_MESSAGE_KIND = {
   main: "planner-round",
+  fallback: "planner-fallback",
   challenger: "planner-challenger",
   butler: "planner-butler",
-} as const satisfies Record<"main" | "challenger" | "butler", BitMessageKind>;
+} as const satisfies Record<Exclude<StageKind, "evaluator">, BitMessageKind>;
+
+/** The stages that are sent a brief: all but an evaluator, whose message is a transcript. */
+export type BriefedStage = Exclude<StageKind, "evaluator">;
 
 /** What one stage of a round's chain is sent (goal-loop slice 4a). */
 export interface StageMessageInput {
-  readonly role: "main" | "challenger" | "butler";
+  readonly role: BriefedStage;
   /**
    * The chain's first stage gets the planner round brief; every later one the challenger
    * stage brief. The butler, which runs before the chain, is always `first`: the brief
@@ -986,6 +1009,8 @@ export interface StageMessageInput {
   /** A challenger's one-line brief and its stage number. */
   readonly challenger?:
     Pick<ChallengerPromptInput, "stage" | "challengerBrief"> | undefined;
+  /** What the fallback main agent is told of the main agent's run (round fallback1). */
+  readonly mainRun?: MainAgentRun | undefined;
   /** Every earlier stage's drafts, rendered (`renderDrafts`); unused by the first stage. */
   readonly drafts: string;
 }
@@ -1005,10 +1030,10 @@ export const stageMessage = (
   input: StageMessageInput,
 ): RoundMessage => {
   const openingSpec = momentSpec(STAGE_DEFINITION[input.role], "opening");
-  const opening = render(
+  const rendered = render(
     templates.opening,
     openingSpec,
-    input.role === "main"
+    input.role === "main" || input.role === "fallback"
       ? mainOpeningValues(input.round)
       : input.role === "butler"
         ? butlerOpeningValues({
@@ -1025,7 +1050,10 @@ export const stageMessage = (
             facts: input.round.facts,
           }),
   );
-  const brief = input.first
+  // The fallback's is the main agent's, after what makes it the fallback (`fallback.ts`).
+  const opening =
+    input.role === "fallback" ? `${FALLBACK_OPENING}${rendered}` : rendered;
+  const stageBrief = input.first
     ? render(
         templates.brief,
         briefSpec("planner-round"),
@@ -1039,6 +1067,10 @@ export const stageMessage = (
           drafts: input.drafts,
         }),
       );
+  const brief =
+    input.mainRun === undefined
+      ? stageBrief
+      : `${mainAgentRunSection(input.mainRun)}\n${stageBrief}`;
   const prompt = wrapBitMessage({
     kind: STAGE_MESSAGE_KIND[input.role],
     framing: [opening, input.round.roundOpening ?? "", brief]

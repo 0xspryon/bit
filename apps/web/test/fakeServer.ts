@@ -27,6 +27,7 @@ import {
   CHALLENGER_DEFINITION_ID,
   GOAL_AGENT_DEFINITION_ID,
   MAIN_AGENT_DEFINITION_ID,
+  MAIN_EVALUATOR_DEFINITION_ID,
   NeedsYouKind,
   type NeedsYouView,
   TRIAGER_DEFINITION_ID,
@@ -522,7 +523,7 @@ export const goalNeeds = (
   return { needed: count > 0, count, intents, reasons };
 };
 
-/** The agent definitions the server lists: its six built-ins. */
+/** The agent definitions the server lists: its built-ins. */
 export const chainDefinitions = (): AgentDefinitionView[] => [
   {
     id: CHALLENGER_DEFINITION_ID,
@@ -534,6 +535,11 @@ export const chainDefinitions = (): AgentDefinitionView[] => [
     id: MAIN_AGENT_DEFINITION_ID,
     role: "main",
     description: "Closes the round and promotes its intents.",
+  },
+  {
+    id: MAIN_EVALUATOR_DEFINITION_ID,
+    role: "main_evaluator",
+    description: "Reads a main agent's run and says whether it was refused.",
   },
   {
     id: WORKER_DEFINITION_ID,
@@ -761,6 +767,8 @@ export const planRoundView = (
   nothingNew: null,
   nothingNewStreak: 0,
   nothingNewInFlight: false,
+  notChecked: false,
+  stopped: null,
   startedBy: "plan_next",
   startedFor: [],
   notMetAfter: null,

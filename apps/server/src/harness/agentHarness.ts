@@ -407,6 +407,8 @@ export interface MessageEntry {
    */
   readonly text: string;
   readonly error: string | undefined;
+  /** The words of the safety filter that stopped this entry, as {@link HarnessNarration.safetyStop}. */
+  readonly safetyStop?: string;
   /**
    * The entry's blocks, in order, as the live stream narrates them (A6 F10). Empty for a
    * `user` entry that is only words — those are {@link text} — and for an entry with no
@@ -502,6 +504,14 @@ export interface MessageRead {
    * (`claudeWholeSession.ts`). Pi's read is always its whole branch.
    */
   readonly wholeSession?: boolean | undefined;
+  /**
+   * For another agent that reads the session as a record (round fallback1): no field is cut
+   * at the narration caps, and where the harness's own file holds the system prompt bit
+   * added, that part comes as an entry of type `system` where it was set. Pi's file does
+   * (`sections.addendum`); Claude Code's leaves an appended system prompt out, so its read
+   * has no such entry. Never asked for a replay: a browser is sent the capped parts.
+   */
+  readonly uncut?: boolean | undefined;
 }
 
 /*
@@ -1165,6 +1175,12 @@ export interface HarnessNarration {
   readonly outcome: TerminalOutcome | undefined;
   /** What this moment is, as this application reads it. See {@link NarrationDetail}. */
   readonly detail: NarrationDetail;
+  /**
+   * Set when a provider's safety filter stopped an answer here (`safetyStop.ts`), with its
+   * words: beside the detail, which says what it always did, since a harness can go on after
+   * a stop (round fallback1).
+   */
+  readonly safetyStop?: string;
 }
 
 /**

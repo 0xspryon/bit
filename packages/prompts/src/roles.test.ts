@@ -28,6 +28,8 @@ describe("each role's permissions, per harness", () => {
       butler: "reads",
       // Read-only like the triager (findings loop F6b).
       report_reviewer: "reads",
+      // Reads another agent's record and answers one question (round fallback1).
+      main_evaluator: "reads",
     });
   });
 
@@ -41,6 +43,7 @@ describe("each role's permissions, per harness", () => {
       triager: "preapproved",
       butler: "preapproved",
       report_reviewer: "preapproved",
+      main_evaluator: "preapproved",
     });
   });
 

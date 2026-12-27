@@ -246,7 +246,9 @@ export type IntentStatusCounts = typeof IntentStatusCounts.Type;
  * - `paused_for_you` — an Open intent Plan automatically leaves to the operator, because its
  *   chain stopped or paused it (goal port G1): run or resume it;
  * - `planner_question` — a round's main agent asked with `ask_operator` (goal-loop 4b);
- * - `critical_action` — a goal-agent session asks to approve a critical action (slice 6a).
+ * - `critical_action` — a goal-agent session asks to approve a critical action (slice 6a);
+ * - `round_stopped` — the newest round of a running goal was refused, by a safety filter or
+ *   by the model itself, so nothing planned it (round fallback1).
  */
 export const NeedsYouKind = Schema.Literals([
   "approval",
@@ -257,6 +259,7 @@ export const NeedsYouKind = Schema.Literals([
   "paused_for_you",
   "planner_question",
   "critical_action",
+  "round_stopped",
 ]);
 export type NeedsYouKind = typeof NeedsYouKind.Type;
 
@@ -267,7 +270,8 @@ export type NeedsYouKind = typeof NeedsYouKind.Type;
  * browser.
  *
  * What is counted: on a running or a paused goal, every {@link NeedsYouKind} (a
- * `paused_for_you` only while it runs with Plan automatically on). On an **ended** goal only
+ * `paused_for_you` only while it runs with Plan automatically on, and a `round_stopped` only
+ * while it runs). On an **ended** goal only
  * what the server still takes a decision on: `side_quest`, `triage_pending` and
  * `report_waiting`; its other proposals and its open intents count for nothing. A triage
  * still running and a report still under review are bit's, and never count.
@@ -280,7 +284,7 @@ export const GoalAttention = Schema.Struct({
   /**
    * How many of the goal's intents need the operator. An intent with two things waiting —
    * two positives to triage — is one here and two in `count`; a planner question and a
-   * critical action are the goal chat's, and no intent.
+   * critical action are the goal chat's, a stopped round the Planner tab's, and no intent.
    */
   intents: Schema.Int,
   /** What it is made of, in {@link NeedsYouKind}'s order, without the kinds at 0. */

@@ -14,6 +14,8 @@
  * - on a **running** goal with Plan automatically on: an Open intent its chain left to the
  *   operator, which the loop does not start again. One whose outcome is unknown is that row
  *   and not a second one: Run settles both;
+ * - on a **running** goal: its newest round, when a safety filter stopped it (round
+ *   fallback1). The next round takes the row away;
  * - on a goal in **any** state: a side-quest still proposed, a positive whose triage is
  *   pending, a report whose review failed. The server takes the decision on those after the
  *   goal has ended too (a side-quest's is Decline alone).
@@ -30,9 +32,9 @@ import { INTENT_WORKER_PARKED_SQL } from "./parked";
 /** One thing the operator has to decide, as the store reads it. */
 export const StoredNeedsYou = Schema.Struct({
   kind: NeedsYouKind,
-  /** The question, the action, the triage, the report, or the intent itself. */
+  /** The question, the action, the round, the triage, the report, or the intent itself. */
   subjectId: Schema.String,
-  /** Null for a planner question and a critical action: the goal's chat settles those. */
+  /** Null for a planner question, a critical action and a round: none is an intent's. */
   intentId: Schema.NullOr(Schema.String),
   since: Schema.Finite,
 });
@@ -113,6 +115,14 @@ export const needsYouSql = (goal: string): string => `(
      WHERE goal_critical_actions.goal_id = ${goal}
        AND goal_critical_actions.state = 'pending'
        AND g.status IN ('running', 'paused')
+    UNION ALL
+    SELECT 'round_stopped', planner_rounds.id, NULL, planner_rounds.ended_at
+      FROM planner_rounds INNER JOIN goals AS g ON g.id = planner_rounds.goal_id
+     WHERE g.id = ${goal} AND g.status = 'running'
+       AND planner_rounds.stopped IS NOT NULL
+       AND planner_rounds.id = (SELECT newest.id FROM planner_rounds AS newest
+         WHERE newest.goal_id = g.id
+         ORDER BY newest.started_at DESC, newest.id DESC LIMIT 1)
   ))`;
 
 /** The column {@link needsYouSql} answers. */

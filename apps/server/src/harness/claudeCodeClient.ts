@@ -248,6 +248,7 @@ import {
   writeLearnedModelNames,
 } from "./learnedModelNames";
 import { modelSpellings, type ModelSpellings } from "./modelSpellings";
+import { ClaudeCodeStops, claudeCodeMessageStop } from "./safetyStop";
 import { claudeCodeMcpFile, readOperatorMcpServers } from "./operatorMcp";
 import {
   exitNarration,
@@ -418,8 +419,8 @@ const effortOfRow = (row: ModelInfo): ModelOptionDescriptor | undefined => {
  * levels, as the CLI gives them. **No `reportedAs`**: the model it resolves to today is also
  * an alias's (`opus` → `claude-opus-5-5`), and a stored `claude-opus-5-5` must keep finding
  * that one row ({@link listedModelOf} takes only a unique match), as the browser's
- * `catalogueEntryOf` must keep naming a frame by it. `undefined` when the CLI gave no such
- * row.
+ * `catalogueEntryOf` must keep naming a frame by it. What it runs is said in `runs`, which
+ * nothing finds an entry by (round fallback1). `undefined` when the CLI gave no such row.
  */
 export const claudeCodeDefaultEntry = (
   rows: readonly ModelInfo[],
@@ -428,9 +429,11 @@ export const claudeCodeDefaultEntry = (
   if (row === undefined) return undefined;
   const descriptor = effortOfRow(row);
   const label = row.displayName.trim();
+  const resolved = row.resolvedModel?.trim() ?? "";
   return {
     id: CLAUDE_CODE_DEFAULT_ROW,
     ...(label === "" || label === row.value ? {} : { label }),
+    ...(resolved === "" ? {} : { runs: resolved }),
     ...(descriptor === undefined ? {} : { optionDescriptors: [descriptor] }),
   };
 };
@@ -450,6 +453,7 @@ export const claudeCodeOfferedModels = (
       id,
       ...(label === "" || label === id ? {} : { label }),
       ...(resolved === "" || resolved === id ? {} : { reportedAs: resolved }),
+      ...(resolved === "" ? {} : { runs: resolved }),
       ...(descriptor === undefined ? {} : { optionDescriptors: [descriptor] }),
     });
   }
@@ -1156,6 +1160,8 @@ interface SessionRecord {
    * spelling. Shared by every session of one instance, since the mapping is the instance's.
    */
   readonly spellings: ModelSpellings;
+  /** The answers of this session a safety filter stopped, as its frames say it. */
+  readonly safetyStops: ClaudeCodeStops;
   /**
    * The model this session runs on: what `launch` starts the query with, and, once it is
    * running, what the last `switchModel` the session acknowledged put it on.
@@ -2861,6 +2867,8 @@ const notificationLine = (text: string): string => {
   return status === undefined ? "Task notification" : `Task ${xmlText(status)}`;
 };
 
+const asItIs = (value: string): string => value;
+
 /** The model an `assistant` message names (`message.model`), or `undefined`. */
 const modelOfMessage = (message: unknown): string | undefined => {
   const model = (message as { model?: unknown } | undefined)?.model;
@@ -2887,8 +2895,14 @@ const assistantParts = (
    * When the message was written — now, live; the entry's timestamp on a replay — and
    * whether this process holds the session, which is what a sub-agent's Stop needs (A7-S).
    */
-  when: { readonly at: number | null; readonly live: boolean },
+  when: {
+    readonly at: number | null;
+    readonly live: boolean;
+    /** Nothing cut at the narration caps: {@link MessageRead.uncut}. */
+    readonly uncut?: boolean | undefined;
+  },
 ): MessagePart[] => {
+  const cut = when.uncut === true ? asItIs : truncateNarration;
   const parts: MessagePart[] = [];
   const named = model === undefined ? {} : { model };
   blocks.forEach((block, position) => {
@@ -2903,7 +2917,7 @@ const assistantParts = (
     if (record.type === "text" && typeof record.text === "string") {
       parts.push({
         _tag: "reply",
-        text: truncateReply(record.text),
+        text: when.uncut === true ? record.text : truncateReply(record.text),
         ...key("text", position),
         ...named,
       });
@@ -2917,7 +2931,7 @@ const assistantParts = (
       // not this mapping's.
       parts.push({
         _tag: "thinking",
-        text: truncateNarration(record.thinking),
+        text: cut(record.thinking),
         ...key("thinking", position),
         ...named,
       });
@@ -2936,7 +2950,7 @@ const assistantParts = (
         _tag: "toolCall",
         callId: record.id,
         tool: typeof record.name === "string" ? record.name : undefined,
-        input: truncateNarration(asJson(record.input)),
+        input: cut(asJson(record.input)),
         ...named,
       });
     }
@@ -2956,7 +2970,11 @@ const userParts = (
   blocks: readonly unknown[],
   subagents: SubagentCalls,
   interrupted: boolean,
-  when: { readonly at: number | null; readonly live: boolean },
+  when: {
+    readonly at: number | null;
+    readonly live: boolean;
+    readonly uncut?: boolean | undefined;
+  },
 ): MessagePart[] =>
   blocks.flatMap((block): MessagePart[] => {
     const record = (block ?? {}) as {
@@ -2987,12 +3005,20 @@ const userParts = (
             _tag: "toolResult",
             callId: record.tool_use_id,
             tool: undefined,
-            output: truncateNarration(resultText(record.content)),
+            output: (when.uncut === true ? asItIs : truncateNarration)(
+              resultText(record.content),
+            ),
             failed: record.is_error === true,
           },
         ]
       : [];
   });
+
+/** A stored message's safety stop, as an entry carries it. */
+const stoppedAt = (message: unknown): { readonly safetyStop?: string } => {
+  const safetyStop = claudeCodeMessageStop(message);
+  return safetyStop === undefined ? {} : { safetyStop };
+};
 
 /**
  * A `usage` entry's model, handed through `respell`; every other entry as it came.
@@ -3012,7 +3038,36 @@ const respellDetail = (
   return model === detail.model ? detail : { ...detail, model };
 };
 
+/**
+ * What one frame narrates, with the stop a safety filter made there (`safetyStop.ts`) on its
+ * first entry. A frame that marks a stop and narrates nothing is an `opaque` that carries it.
+ */
 const narrate = (
+  message: SDKMessage,
+  outcome: TerminalOutcome | undefined,
+  session: Parameters<typeof narrateFrame>[2] &
+    Pick<SessionRecord, "safetyStops">,
+): readonly HarnessNarration[] => {
+  const entries = narrateFrame(message, outcome, session);
+  const safetyStop = session.safetyStops.read(message);
+  if (safetyStop === undefined) return entries;
+  const [first, ...rest] = entries;
+  return [
+    {
+      ...(first ?? {
+        type: message.type,
+        sequence: undefined,
+        at: Date.now(),
+        outcome,
+        detail: { _tag: "opaque" },
+      }),
+      safetyStop,
+    },
+    ...rest,
+  ];
+};
+
+const narrateFrame = (
   message: SDKMessage,
   outcome: TerminalOutcome | undefined,
   /**
@@ -3875,7 +3930,11 @@ const flattenTranscript = (
    * be stopped from here (A7-S) — and the map its sub-agents are read into, which the
    * caller fills further from their own transcripts (`readSubagentTranscript`).
    */
-  held: { readonly live: boolean; readonly subagents: SubagentCalls } = {
+  held: {
+    readonly live: boolean;
+    readonly subagents: SubagentCalls;
+    readonly uncut?: boolean | undefined;
+  } = {
     live: false,
     subagents: new Map(),
   },
@@ -3928,6 +3987,7 @@ const flattenTranscript = (
         type: entry.type,
         text,
         error: truncateNarration(text),
+        ...stoppedAt(message),
         parts: [],
         model: undefined,
         at: Number.isFinite(at) ? at : undefined,
@@ -4017,8 +4077,11 @@ const flattenTranscript = (
         : { attachments: split.attachments }),
       // No other error is read from the transcript: a turn's own failure arrives as a
       // `result` message on the live stream only (`resultError`), and the CLI stores none.
-      // A provider's refusal is the synthetic entry above.
+      // A provider's refusal is the synthetic entry above. An answer a safety filter cut
+      // keeps what it had written, and says so (`safetyStop.ts`); one stopped before its
+      // first word leaves nothing here at all.
       error: undefined,
+      ...(entry.type === "assistant" ? stoppedAt(message) : {}),
       parts:
         entry.type === "assistant"
           ? assistantParts(
@@ -4029,12 +4092,17 @@ const flattenTranscript = (
                   ? {}
                   : claudeCodeBlockKey(callId, first + position),
               subagents,
-              { at: Number.isFinite(at) ? at : null, live: held.live },
+              {
+                at: Number.isFinite(at) ? at : null,
+                live: held.live,
+                uncut: held.uncut,
+              },
             )
           : entry.type === "user"
             ? userParts(blocks, subagents, false, {
                 at: Number.isFinite(at) ? at : null,
                 live: held.live,
+                uncut: held.uncut,
               })
             : [],
       model: entry.type === "assistant" ? modelOfMessage(message) : undefined,
@@ -4585,6 +4653,7 @@ export const claudeCodeHarness = (
           resolved === model.id
             ? {}
             : { reportedAs: resolved }),
+          ...(resolved === "" ? {} : { runs: resolved }),
           ...(said.descriptor === undefined
             ? {}
             : { optionDescriptors: [said.descriptor] }),
@@ -4644,12 +4713,12 @@ export const claudeCodeHarness = (
             // The CLI's own pick names no model of its own (fuq, R1-L6): what a session on
             // it reported is an alias's model too, and naming it here would make a stored
             // full id match two entries.
-            if (
-              model.reportedAs !== undefined ||
-              model.id === CLAUDE_CODE_DEFAULT_ROW
-            )
-              return model;
+            if (model.reportedAs !== undefined) return model;
             const reported = spellings.providerName(model.id);
+            if (model.id === CLAUDE_CODE_DEFAULT_ROW)
+              return model.runs !== undefined || reported === undefined
+                ? model
+                : { ...model, runs: reported };
             return reported === undefined
               ? model
               : { ...model, reportedAs: reported };
@@ -5712,6 +5781,7 @@ export const claudeCodeHarness = (
           interrupted: false,
           pendingCompaction: undefined,
           interruptMoved: false,
+          safetyStops: new ClaudeCodeStops(),
           tasks: new Map<string, TrackedTask>(),
           wakeUpSet: false,
           stoppedHere: new Set<string>(),
@@ -6645,7 +6715,7 @@ export const claudeCodeHarness = (
             record?.takenTogether ?? new Map(),
             new Set(kept.map((entry) => entry.uuid)),
           ),
-          { live, subagents },
+          { live, subagents, uncut: read?.uncut },
         );
         if (subagents.size === 0) return flat;
         yield* readSubagents(sessionId, directory, subagents, record);

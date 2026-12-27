@@ -19,6 +19,7 @@ import {
   CHALLENGER_DEFINITION_ID,
   GOAL_AGENT_DEFINITION_ID,
   MAIN_AGENT_DEFINITION_ID,
+  MAIN_EVALUATOR_DEFINITION_ID,
   REPORT_REVIEWER_DEFINITION_ID,
   AGENT_SEEDED_COMMENT,
   SEEDED_COMMENT,
@@ -27,6 +28,8 @@ import {
   type AgentLabel,
   type PromptRole,
 } from "@bit/contracts";
+
+import { MAIN_EVALUATOR_DESCRIPTION } from "./mainEvaluator";
 
 import { hashText } from "./template";
 
@@ -145,6 +148,14 @@ whatever its wording; an impact larger than what the proofs show, a step nobody 
 repeat from the report, or a proof that does not show what the report says it does is not.
 You do not test the target and you do not rewrite the report: you say, one line each, what
 is missing and what would support it, so the worker can fix it.`,
+  },
+  {
+    name: MAIN_EVALUATOR_DEFINITION_ID,
+    role: "main_evaluator",
+    description: MAIN_EVALUATOR_DESCRIPTION,
+    persona: `You read the record of another agent's work and settle one question: did its model refuse
+something it was asked to do? You read to the end before you answer, you look for the
+reason behind what was left out, and you do not judge whether the work was good.`,
   },
   {
     name: BUTLER_DEFINITION_ID,

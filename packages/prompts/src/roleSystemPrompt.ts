@@ -20,6 +20,7 @@ import {
 import { factsBlock, type FactsBlockInput } from "./facts";
 import { goalProtocolText } from "./catalogue";
 import type { GoalOpeningInput } from "./goalAgent";
+import { MAIN_EVALUATOR_PROTOCOL } from "./mainEvaluator";
 import { REPORT_REVIEWER_PROTOCOL } from "./reportReview";
 import { ROLE_PERMISSIONS } from "./roles";
 import { taskProtocol } from "./task";
@@ -65,7 +66,9 @@ export type RoleProtocolInput =
   /** The triager (findings loop F4): bit's fixed protocol, no task, no facts. */
   | { readonly role: "triager" }
   /** The report reviewer (findings loop F6b): the same, with its own protocol. */
-  | { readonly role: "report_reviewer" };
+  | { readonly role: "report_reviewer" }
+  /** The main agent evaluator (round fallback1): the same, with its own protocol. */
+  | { readonly role: "main_evaluator" };
 
 /** Parts joined as `systemPromptText` joins its own: empty ones dropped, a blank line between. */
 const joined = (parts: readonly string[]): string =>
@@ -110,15 +113,20 @@ export const roleProtocolText = (input: RoleProtocolInput): string => {
       return TRIAGER_PROTOCOL;
     case "report_reviewer":
       return REPORT_REVIEWER_PROTOCOL;
+    case "main_evaluator":
+      return MAIN_EVALUATOR_PROTOCOL;
   }
 };
 
 /**
  * Whether a role reads its task with `bit_read_task`: every role but the importer, whose
- * pages come in its opening message, and the triager, whose one claim does.
+ * pages come in its opening message, and the checks, whose one claim, report or run does.
  */
 export const roleReadsTask = (role: RoleProtocolInput["role"]): boolean =>
-  role !== "importer" && role !== "triager" && role !== "report_reviewer";
+  role !== "importer" &&
+  role !== "triager" &&
+  role !== "report_reviewer" &&
+  role !== "main_evaluator";
 
 /** A session's whole system prompt: `persona` (the file's body), the role's protocol, the pointer. */
 export const roleSystemPrompt = (

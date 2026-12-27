@@ -289,6 +289,8 @@ const world = (options?: {
           urls: Effect.succeed({
             mcp: "http://bit.test/mcp",
             plannerMcp: "http://bit.test/planner/mcp",
+            fallbackMcp: "http://bit.test/fallback/mcp",
+            evaluatorMcp: "http://bit.test/evaluator/mcp",
             challengerMcp: "http://bit.test/challenger/mcp",
             butlerMcp: "http://bit.test/butler/mcp",
             triagerMcp: "http://bit.test/triager/mcp",

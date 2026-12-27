@@ -29,11 +29,21 @@ import {
   WorkerChoice,
   butlerPillFor,
   type GoalSettings,
+  type SafetyStop,
+  type StageCheck,
+  type StageKind,
   type StageStatus,
 } from "@bit/contracts";
 import { Clock, Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 
+import {
+  HeldEndJson,
+  SafetyStopsJson,
+  StageCheckJson,
+  encodeSafetyStops,
+  type HeldEnd,
+} from "./roundFallback";
 import { DatabaseError, asDatabaseError } from "./sql";
 
 /* ── The settings a round runs under ─────────────────────────────────────── */
@@ -56,6 +66,16 @@ export const RoundChain = Schema.Struct({
    * the butler existed, which has no butler stage.
    */
   butler: Schema.optionalKey(WorkerChoice),
+  /**
+   * What the round's fallback main agent runs on (round fallback1), as the goal names it.
+   * It runs the main agent's definition, so a pill is all it needs. Absent: none.
+   */
+  fallbackMain: Schema.optionalKey(ModelPill),
+  /**
+   * The agent that says whether the main agent was refused, as the goal names it: present
+   * exactly where {@link fallbackMain} is. Its pill is resolved as the round opens.
+   */
+  mainEvaluator: Schema.optionalKey(WorkerChoice),
 });
 export type RoundChain = typeof RoundChain.Type;
 
@@ -69,7 +89,48 @@ export const roundChainOf = (settings: GoalSettings): RoundChain => ({
     definitionId: settings.butler.definitionId,
     pill: butlerPillFor(settings),
   },
+  ...(settings.fallbackMain === null
+    ? {}
+    : {
+        fallbackMain: settings.fallbackMain,
+        mainEvaluator: settings.mainEvaluator,
+      }),
 });
+
+/** One stage after the main agent's, in a round whose goal names a fallback. */
+export interface AfterMainStage {
+  readonly stage: number;
+  readonly kind: "evaluator" | "fallback";
+  readonly agent: WorkerChoice;
+}
+
+/**
+ * The stages after the main agent's where the goal names a fallback (round fallback1): an
+ * evaluator, the fallback on the main agent's definition, and an evaluator for it. Last, so
+ * every stage before them keeps its number.
+ */
+export const fallbackStages = (
+  chain: RoundChain,
+): readonly AfterMainStage[] => {
+  const main = chain.plannerChain.at(-1);
+  const { fallbackMain, mainEvaluator } = chain;
+  if (
+    main === undefined ||
+    fallbackMain === undefined ||
+    mainEvaluator === undefined
+  )
+    return [];
+  const first = chain.plannerChain.length + 1;
+  return [
+    { stage: first, kind: "evaluator", agent: mainEvaluator },
+    {
+      stage: first + 1,
+      kind: "fallback",
+      agent: { definitionId: main.definitionId, pill: fallbackMain },
+    },
+    { stage: first + 2, kind: "evaluator", agent: mainEvaluator },
+  ];
+};
 
 /** The butler's stage number: before the chain, whose stages count from 1. */
 export const BUTLER_STAGE = 0;
@@ -129,7 +190,7 @@ export class ChainWriteRefused extends Schema.TaggedError<ChainWriteRefused>()(
 export interface StoredStage {
   readonly roundId: string;
   readonly stage: number;
-  readonly kind: "butler" | "challenger" | "main";
+  readonly kind: StageKind;
   readonly definitionId: string;
   readonly brief: string;
   readonly requested: ModelPill;
@@ -147,6 +208,12 @@ export interface StoredStage {
   readonly givenSuggestions: number;
   readonly startedAt: number | null;
   readonly endedAt: number | null;
+  /** Its answers a safety filter stopped, oldest first (migration 0067). */
+  readonly safetyStops: readonly SafetyStop[];
+  /** The end it recorded, in a round that holds it until the agent was looked at. */
+  readonly recordedEnd: HeldEnd | null;
+  /** What was found of its run, or null for one nobody looked at. */
+  readonly check: StageCheck | null;
 }
 
 export interface StoredSuggestion {
@@ -179,7 +246,13 @@ export interface StoredDraft {
 const StageRow = Schema.Struct({
   round_id: Schema.String,
   stage: Schema.Int,
-  kind: Schema.Literals(["butler", "challenger", "main"]),
+  kind: Schema.Literals([
+    "butler",
+    "challenger",
+    "main",
+    "evaluator",
+    "fallback",
+  ] as const satisfies readonly StageKind[]),
   definition_id: Schema.String,
   brief: Schema.String,
   pill_harness: Schema.NullOr(Schema.String),
@@ -204,6 +277,9 @@ const StageRow = Schema.Struct({
   given_suggestions: Schema.Int,
   started_at: Schema.NullOr(Schema.Finite),
   ended_at: Schema.NullOr(Schema.Finite),
+  safety_stops: SafetyStopsJson,
+  recorded_end: Schema.NullOr(HeldEndJson),
+  checked: Schema.NullOr(StageCheckJson),
 });
 
 const stageOf = (row: typeof StageRow.Type): StoredStage => ({
@@ -236,6 +312,9 @@ const stageOf = (row: typeof StageRow.Type): StoredStage => ({
   givenSuggestions: row.given_suggestions,
   startedAt: row.started_at,
   endedAt: row.ended_at,
+  safetyStops: row.safety_stops,
+  recordedEnd: row.recorded_end,
+  check: row.checked,
 });
 
 const DraftRow = Schema.Struct({
@@ -351,7 +430,8 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
       sql`SELECT round_id, stage, kind, definition_id, brief, pill_harness, pill_model,
                  pill_thinking, status, failure, harness_session_id, harness_instance_id,
                  provider_id, model_id, thinking, length(message) AS message_chars,
-                 given_drafts, given_suggestions, started_at, ended_at
+                 given_drafts, given_suggestions, started_at, ended_at, safety_stops,
+                 recorded_end, checked
             FROM round_stages WHERE round_id = ${roundId} ORDER BY stage`,
   });
 
@@ -367,7 +447,8 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
       sql`SELECT round_id, stage, kind, definition_id, brief, pill_harness, pill_model,
                  pill_thinking, status, failure, harness_session_id, harness_instance_id,
                  provider_id, model_id, thinking, length(message) AS message_chars,
-                 given_drafts, given_suggestions, started_at, ended_at
+                 given_drafts, given_suggestions, started_at, ended_at, safety_stops,
+                 recorded_end, checked
             FROM round_stages WHERE round_id IN ${sql.in(roundIds)}
             ORDER BY round_id, stage`,
   });
@@ -463,7 +544,8 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
 
   /**
    * Writes a round's stages from its chain, all `waiting`: the butler's first, as stage
-   * {@link BUTLER_STAGE}, when the chain has one, then the chain's own from 1. Called
+   * {@link BUTLER_STAGE}, when the chain has one, then the chain's own from 1, then
+   * {@link fallbackStages} when the goal names a fallback main agent. Called
    * inside `openRound`'s transaction, so a round row never exists without its stages.
    */
   const insertStages = Effect.fnUntraced(function* (
@@ -480,7 +562,33 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
         Effect.mapError(dbFailure("transaction")),
       );
     yield* insertChainStages(roundId, chain);
+    for (const { stage, kind, agent } of fallbackStages(chain))
+      yield* sql`INSERT INTO round_stages (round_id, stage, kind, definition_id, brief,
+                   pill_harness, pill_model, pill_thinking, status)
+                 VALUES (${roundId}, ${stage}, ${kind}, ${agent.definitionId}, '',
+                         ${agent.pill.harness}, ${agent.pill.model},
+                         ${agent.pill.thinking}, 'waiting')`.pipe(
+        Effect.mapError(dbFailure("transaction")),
+      );
   });
+
+  /**
+   * Points a round's row back at the last agent that planned it, once an evaluator's session
+   * is over (round fallback1): the round's own words are that agent's, and the evaluator's
+   * session is on its stage. Nothing where no evaluator ran.
+   */
+  const pointAtPlanner = (roundId: string) =>
+    sql`UPDATE planner_rounds
+          SET (harness_session_id, harness_instance_id, provider_id, model_id) =
+              (SELECT harness_session_id, harness_instance_id, provider_id, model_id
+                 FROM round_stages
+                WHERE round_id = ${roundId} AND kind IN ('main', 'fallback')
+                  AND harness_session_id IS NOT NULL
+                ORDER BY stage DESC LIMIT 1)
+        WHERE id = ${roundId}
+          AND harness_session_id IN
+              (SELECT harness_session_id FROM round_stages
+                WHERE round_id = ${roundId} AND kind = 'evaluator')`;
 
   /**
    * Ends every stage a settling round left open, inside the settlement's transaction: a
@@ -503,8 +611,11 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
             SET status = 'interrupted', ended_at = ${endedAt},
                 failure = COALESCE(failure, ${failure})
           WHERE round_id = ${roundId} AND status = 'running'`,
-      sql`UPDATE round_stages SET status = 'not_run'
+      Effect.andThen(
+        sql`UPDATE round_stages SET status = 'not_run'
           WHERE round_id = ${roundId} AND status = 'waiting'`,
+        pointAtPlanner(roundId),
+      ),
     ).pipe(Effect.mapError(dbFailure("transaction")));
 
   const roundStages = (
@@ -617,7 +728,44 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
               failure = ${failure}
           WHERE round_id = ${roundId} AND stage = ${stage}
             AND status IN ('waiting', 'running')`);
+      yield* query(pointAtPlanner(roundId));
     });
+
+  /**
+   * Puts an evaluator's stage that failed back to waiting, for its one more try (round
+   * fallback1): the row is one stage's, whichever of its sessions answered. Its message and
+   * session are the second's from here on. False when there is nothing to put back.
+   */
+  const reopenStage = (roundId: string, stage: number) =>
+    transaction(
+      Effect.map(
+        sql<{ stage: number }>`UPDATE round_stages
+            SET status = 'waiting', failure = NULL, ended_at = NULL
+          WHERE round_id = ${roundId} AND stage = ${stage} AND kind = 'evaluator'
+            AND status = 'skipped'
+            AND EXISTS (SELECT 1 FROM planner_rounds
+                         WHERE id = ${roundId} AND status = 'running')
+          RETURNING stage`.pipe(Effect.mapError(dbFailure("transaction"))),
+        (rows) => rows.length > 0,
+      ),
+    );
+
+  /**
+   * Adds one answer a safety filter stopped to its stage (round fallback1), as bit sees it:
+   * at once, so a server that dies the instant after has it.
+   */
+  const recordSafetyStop = (roundId: string, stage: number, stop: SafetyStop) =>
+    transaction(
+      Effect.gen(function* () {
+        const found = (yield* selectStages(roundId)).find(
+          (row) => row.stage === stage,
+        );
+        if (found === undefined) return;
+        yield* sql`UPDATE round_stages
+            SET safety_stops = ${encodeSafetyStops([...found.safety_stops, stop])}
+          WHERE round_id = ${roundId} AND stage = ${stage}`;
+      }).pipe(Effect.mapError(dbFailure("transaction"))),
+    );
 
   /* ── Drafts and suggestions ─────────────────────────────────────────────── */
 
@@ -984,6 +1132,8 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
     startStage,
     bindStageSession,
     finishStage,
+    reopenStage,
+    recordSafetyStop,
     roundDrafts,
     roundDraftsFor,
     saveDraft,

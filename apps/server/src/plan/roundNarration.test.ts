@@ -77,6 +77,8 @@ const round = (over: Partial<StoredRound> = {}): StoredRound => ({
   nothingNew: null,
   nothingNewStreak: 0,
   nothingNewInFlight: false,
+  notChecked: false,
+  stopped: null,
   startedBy: null,
   startedFor: [],
   endedAtSequence: null,

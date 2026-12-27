@@ -116,6 +116,8 @@ import {
   PlannerToolkit,
   PlannerToolkitLayer,
 } from "./plannerTools";
+import { FallbackToolkit, FallbackToolkitLayer } from "./fallbackTools";
+import { EvaluatorToolkit, EvaluatorToolkitLayer } from "./evaluatorTools";
 import { ImporterToolkit, ImporterToolkitLayer } from "./importerTools";
 import { ChallengerToolkit, ChallengerToolkitLayer } from "./challengerTools";
 import { ButlerToolkit, ButlerToolkitLayer } from "./butlerTools";
@@ -145,6 +147,18 @@ export const MCP_PATH = apiPath("mcp");
  * endpoint" rather than "a variant of the MCP endpoint", which is what it is.
  */
 export const PLANNER_MCP_PATH = apiPath("planner/mcp");
+/**
+ * Where a round's **fallback main agent** connects (round fallback1): the main agent's
+ * tools and `read_main_transcript`. Its credential is a round's too, so
+ * the two endpoints tell them apart by the grant's `fallback` ({@link doorOf}).
+ */
+export const FALLBACK_MCP_PATH = apiPath("fallback/mcp");
+/**
+ * Where the **main agent evaluator** connects (round fallback1): `judge_main_agent` and
+ * `read_main_transcript`. Exclusive for the triager's reason: its answer lets a main agent's
+ * end stand, so no agent that plans a round can reach it.
+ */
+export const EVALUATOR_MCP_PATH = apiPath("evaluator/mcp");
 /**
  * Where a **goal agent**'s MCP client connects. `steer_planner` and `wake_planner` live here.
  *
@@ -256,7 +270,7 @@ export class McpCallCounter extends Context.Service<
  * through {@link ROLE_CALLER}.
  */
 const RETIRED_TOOLS: Readonly<
-  Partial<Record<CallerContext["_tag"], Readonly<Record<string, string>>>>
+  Partial<Record<Door, Readonly<Record<string, string>>>>
 > = Object.fromEntries(
   Object.entries(RETIRED_ROLE_TOOLS).flatMap(([role, tools]) => {
     const tag = ROLE_CALLER[role as PromptRole];
@@ -422,12 +436,22 @@ const bearerOf = (header: string | undefined): string =>
     ? header.slice(7).trim()
     : "";
 
+/** Which endpoint a caller belongs at: its kind, and a fallback main agent's its own. */
+type Door = CallerContext["_tag"] | "fallback";
+
+const doorOf = (caller: CallerContext): Door =>
+  caller._tag === "round" && caller.fallback === true
+    ? "fallback"
+    : caller._tag;
+
 /** How a refused request is described in a log line, per kind of caller. */
-const ROLE_NAMES: Readonly<Record<CallerContext["_tag"], string>> = {
+const ROLE_NAMES: Readonly<Record<Door, string>> = {
   attempt: "a worker attempt",
   round: "a planner round",
+  fallback: "a planner round's fallback main agent",
   challenger: "a challenger stage of a planner round",
   butler: "the butler stage of a planner round",
+  evaluator: "the evaluator of a planner round's main agent",
   goal: "a goal agent",
   importer: "the scope importer",
   triager: "a triager's run",
@@ -466,7 +490,7 @@ const ROLE_NAMES: Readonly<Record<CallerContext["_tag"], string>> = {
  * the wrong kind for the write attempted. Those cover the writes; this covers the door.
  */
 const authMiddlewareFor = (
-  serves: CallerContext["_tag"],
+  serves: Door,
   options?: { readonly placementGuide?: GuidedSessions | undefined },
 ) =>
   HttpRouter.middleware<{ provides: McpInvocation }>()(
@@ -495,14 +519,15 @@ const authMiddlewareFor = (
           });
           return HttpServerResponse.text("unauthorized", { status: 401 });
         }
-        if (grant._tag !== serves) {
+        const door = doorOf(grant);
+        if (door !== serves) {
           yield* Effect.logWarning(
             "refused an MCP request: the credential is not this endpoint's role",
             {
               serves,
-              presented: grant._tag,
+              presented: door,
               callerScope: grant.callerScope,
-              detail: `this endpoint serves ${ROLE_NAMES[serves]} and the credential is ${ROLE_NAMES[grant._tag]}`,
+              detail: `this endpoint serves ${ROLE_NAMES[serves]} and the credential is ${ROLE_NAMES[door]}`,
             },
           );
           return HttpServerResponse.text("unauthorized", { status: 401 });
@@ -655,6 +680,20 @@ const plannerRegistered = plannerRegistration as Layer.Layer<
   Exclude<Layer.Services<typeof plannerRegistration>, McpInvocation>
 >;
 
+const fallbackRegistration = toolkitRegistration(FallbackToolkit);
+const fallbackRegistered = fallbackRegistration as Layer.Layer<
+  never,
+  never,
+  Exclude<Layer.Services<typeof fallbackRegistration>, McpInvocation>
+>;
+
+const evaluatorRegistration = toolkitRegistration(EvaluatorToolkit);
+const evaluatorRegistered = evaluatorRegistration as Layer.Layer<
+  never,
+  never,
+  Exclude<Layer.Services<typeof evaluatorRegistration>, McpInvocation>
+>;
+
 const challengerRegistration = toolkitRegistration(ChallengerToolkit);
 const challengerRegistered = challengerRegistration as Layer.Layer<
   never,
@@ -733,7 +772,7 @@ const importerRegistered = importerRegistration as Layer.Layer<
  */
 const roleEndpoint = <RIn>(options: {
   readonly path: HttpRouter.PathInput;
-  readonly serves: CallerContext["_tag"];
+  readonly serves: Door;
   readonly registration: Layer.Layer<never, never, RIn>;
   readonly placementGuide?: GuidedSessions | undefined;
 }) =>
@@ -856,6 +895,30 @@ export const mcpApplicationLayer = (options?: {
         Layer.provide(options?.harnesses ?? PlannerHarnesses.none),
         Layer.provide(options?.workers ?? Layer.empty),
         Layer.provide(options?.tasks ?? SessionTasks.none),
+      ),
+    }),
+    /**
+     * A round's fallback main agent (round fallback1): the same services as the main
+     * agent's. `fallbackStage.test.ts` reads `tools/list` off this path and drives each of
+     * the two credentials at the other's.
+     */
+    roleEndpoint({
+      path: FALLBACK_MCP_PATH,
+      serves: "fallback",
+      registration: fallbackRegistered.pipe(
+        Layer.provide(FallbackToolkitLayer),
+        Layer.provide(options?.harnesses ?? PlannerHarnesses.none),
+        Layer.provide(options?.workers ?? Layer.empty),
+        Layer.provide(options?.tasks ?? SessionTasks.none),
+      ),
+    }),
+    /** The main agent evaluator's endpoint (round fallback1): its answer and its one read. */
+    roleEndpoint({
+      path: EVALUATOR_MCP_PATH,
+      serves: "evaluator",
+      registration: evaluatorRegistered.pipe(
+        Layer.provide(EvaluatorToolkitLayer),
+        Layer.provide(options?.workers ?? Layer.empty),
       ),
     }),
     /**

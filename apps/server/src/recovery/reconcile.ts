@@ -65,6 +65,7 @@ import {
   type StoredRound,
 } from "../persistence/store";
 import type { StoredStage } from "../persistence/chainStore";
+import { holdsEnds, roundStands } from "../persistence/roundFallback";
 import {
   HarnessSessionStatus,
   type HarnessObservedStatus,
@@ -348,23 +349,31 @@ export const mapObservedRound = (
  * nothing about the round — a process that died between two stages left a round whose main
  * agent never ran, which is `uncertain`, as it already is on Claude Code. A round from
  * before the chain (no stages) keeps the plain mapping.
+ *
+ * With a fallback main agent (round fallback1) the round is settled once one of its two
+ * planning agents was found not refused, or stood unchecked: its end took effect with that,
+ * whatever became of the session that said it.
+ * Else it is `uncertain`: nobody looked yet, or the agents were refused, and their recorded
+ * ends stay held. A sweep never applies one.
  */
 export const sweptRoundStatus = (input: {
   readonly proposed: RoundTerminalStatus;
   readonly sessionId: string | null;
   readonly stages: readonly Pick<
     StoredStage,
-    "kind" | "status" | "harnessSessionId"
+    "kind" | "status" | "harnessSessionId" | "check"
   >[];
 }): RoundTerminalStatus => {
+  if (holdsEnds(input.stages) && roundStands(input.stages)) return "settled";
   if (input.proposed !== "settled" || input.stages.length === 0)
     return input.proposed;
-  const main = input.stages.find((stage) => stage.kind === "main");
-  if (main === undefined) return "uncertain";
-  if (main.status === "done") return "settled";
-  return main.status === "running" &&
-    main.harnessSessionId !== null &&
-    main.harnessSessionId === input.sessionId
+  if (holdsEnds(input.stages)) return "uncertain";
+  const stage = input.stages.find((each) => each.kind === "main");
+  if (stage === undefined) return "uncertain";
+  if (stage.status === "done") return "settled";
+  return stage.status === "running" &&
+    stage.harnessSessionId !== null &&
+    stage.harnessSessionId === input.sessionId
     ? "settled"
     : "uncertain";
 };

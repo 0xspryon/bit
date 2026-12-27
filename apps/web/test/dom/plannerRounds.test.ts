@@ -96,6 +96,9 @@ const stage = (
     startedAt: 1,
     endedAt: null,
     harnessSessionId: null,
+    safetyStops: [],
+    check: null,
+    recordedEnd: null,
   }) as unknown as RoundStageView;
 /** Rounds `from` down to `to`, newest first. */
 const span = (from: number, to: number): PlanRoundView[] =>

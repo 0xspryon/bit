@@ -194,7 +194,7 @@ export const butlerTask = (
 export const plannerTask = (
   store: Store,
   input: {
-    readonly role: "main" | "challenger";
+    readonly role: "main" | "fallback" | "challenger";
     readonly goalId: string;
     readonly roundId: string;
     readonly stage: number;

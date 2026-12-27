@@ -138,6 +138,7 @@ import {
   SPECIFIC_REASON_REFUSAL,
   isSpecificReason,
   type ErrorReportingConfig,
+  stageWords,
 } from "@bit/contracts";
 import {
   Context,
@@ -1450,7 +1451,18 @@ const planRoundView = (
     suggestions: 0,
     given: { drafts: stage.givenDrafts, suggestions: stage.givenSuggestions },
     messageChars: stage.messageChars,
+    safetyStops: stage.safetyStops,
+    check: stage.check,
+    recordedEnd:
+      stage.recordedEnd === null
+        ? null
+        : {
+            disposition: stage.recordedEnd.disposition,
+            rationale: stage.recordedEnd.rationale,
+          },
   })),
+  notChecked: round.notChecked,
+  stopped: round.stopped,
   closed: extra.closed,
   nothingNew: round.nothingNew,
   nothingNewStreak: round.nothingNewStreak,
@@ -1826,7 +1838,9 @@ const fleetHandlers = HttpApiBuilder.group(
     /**
      * The instances a settings record's pills run on, for {@link settingsCatalogue} to ask
      * (fuq, R1-L7): each pill's harness, or `null` for the instance a pill naming none runs
-     * on. A pill naming nothing at all is checked against nothing, so asks nothing.
+     * on. A pill naming nothing at all is checked against nothing, so asks nothing — but
+     * for a fallback main agent's and its main agent's, whose families are compared
+     * whatever they name (round fallback1).
      */
     const pillInstances = (
       settings: GoalSettings | undefined,
@@ -1840,13 +1854,23 @@ const fleetHandlers = HttpApiBuilder.group(
             settings.triager.pill,
             settings.reportReviewer.pill,
             settings.butler.pill,
-          ].flatMap((pill) =>
-            pill.harness !== null
-              ? [pill.harness]
-              : pill.model !== null || pill.thinking !== null
-                ? [null]
-                : [],
-          );
+          ]
+            .flatMap((pill) =>
+              pill.harness !== null
+                ? [pill.harness]
+                : pill.model !== null || pill.thinking !== null
+                  ? [null]
+                  : [],
+            )
+            .concat(
+              settings.fallbackMain === null
+                ? []
+                : [
+                    settings.fallbackMain.harness,
+                    settings.plannerChain.at(-1)?.pill.harness ?? null,
+                    settings.mainEvaluator.pill.harness,
+                  ],
+            );
     /**
      * What a target's settings are checked against: its loaded agents (`agentDefinitionsFor`,
      * goal port slice F) and this server's harnesses. One read, outside any transaction.
@@ -6541,11 +6565,9 @@ const fleetHandlers = HttpApiBuilder.group(
               ? undefined
               : {
                   label:
-                    stage.kind === "main"
-                      ? "The main agent"
-                      : stage.kind === "butler"
-                        ? "The butler"
-                        : `Challenger ${String(stage.stage)}`,
+                    stage.kind === "challenger"
+                      ? `Challenger ${String(stage.stage)}`
+                      : `The ${stageWords(stage)}`,
                   status: stage.status,
                   failure: stage.failure,
                 },

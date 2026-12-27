@@ -23,6 +23,7 @@ import type {
 import {
   bitMessagePieces,
   neutraliseTag,
+  steeredWords,
   type HandoffAttemptOutcome,
 } from "@bit/prompts";
 
@@ -274,37 +275,70 @@ const bitKindWords = (kind: string): string =>
  * cut and the cut is said.
  */
 export const renderTranscript = (entries: readonly MessageEntry[]): string => {
+  const text = entries
+    .flatMap((entry) => transcriptLines(entry, WORKERS_TRANSCRIPT))
+    .join("\n");
+  if (text.length <= TRANSCRIPT_MAX_CHARS) return text;
+  return `(the oldest ${String(text.length - TRANSCRIPT_MAX_CHARS)} characters are cut)\n${text.slice(-TRANSCRIPT_MAX_CHARS)}`;
+};
+
+/** What a reader is shown of a transcript beyond what every reader is. */
+export interface TranscriptReader {
+  /** The most of one message's words. */
+  readonly wordsMax: number;
+  /** Whether an error or a safety filter's stop is a line where it happened. */
+  readonly ends: boolean;
+  /** Whether a steer's words are quoted: only to one who takes over that session's work. */
+  readonly steers: boolean;
+}
+
+const WORKERS_TRANSCRIPT: TranscriptReader = {
+  wordsMax: 2_000,
+  ends: false,
+  steers: false,
+};
+
+/** The line for a stop, where the transcript or bit's own row holds one. */
+export const safetyStopLine = (words: string): string =>
+  neutraliseTag(`[a safety filter stopped it here] ${oneLine(words, 600)}`);
+
+/** One message of a transcript in lines: see {@link renderTranscript}. */
+export const transcriptLines = (
+  entry: MessageEntry,
+  reader: TranscriptReader,
+): readonly string[] => {
   const lines: string[] = [];
-  for (const entry of entries) {
-    if (entry.type === "user" && entry.marker === "compacted") {
-      // A compaction's summary (bug-forge E, C4 review 2 L2): the harness's account of the
-      // conversation before it, earlier attempts' work included — never this attempt's own.
-      lines.push(
-        `[harness compacted the conversation; this summary covers everything before it, earlier attempts included] ${oneLine(entry.text, 2_000)}`,
-      );
-      continue;
-    }
-    if (entry.type === "user") {
-      if (entry.text.trim() === "") continue;
-      // bit's own messages are marked as bit's, so the reader can tell them from the earlier
-      // worker's words and from anything an agent or a target wrote (fix 1, M1) — and are
-      // **named, never quoted** (goal port P5, slice 5b's L3): a brief, a handoff or a steer
-      // was addressed to that worker, and its words read by the next one were acted on as
-      // if they were its own instructions (5b review 2: a GLM worker 2 followed worker 1's
-      // steer).
+  if (entry.type === "user" && entry.marker === "compacted") {
+    // A compaction's summary (bug-forge E, C4 review 2 L2): the harness's account of the
+    // conversation before it, earlier attempts' work included — never this attempt's own.
+    lines.push(
+      `[harness compacted the conversation; this summary covers everything before it, earlier attempts included] ${oneLine(entry.text, 2_000)}`,
+    );
+  } else if (entry.type === "user") {
+    // bit's own messages are marked as bit's, so the reader can tell them from the earlier
+    // worker's words and from anything an agent or a target wrote (fix 1, M1) — and are
+    // **named, never quoted** (goal port P5, slice 5b's L3): a brief, a handoff or a steer
+    // was addressed to that worker, and its words read by the next one were acted on as
+    // if they were its own instructions (5b review 2: a GLM worker 2 followed worker 1's
+    // steer). A fallback main agent is the one reader a steer's words are for: it takes
+    // over the work they steered (round fallback1).
+    if (entry.text.trim() !== "")
       for (const piece of bitMessagePieces(entry.text)) {
         if (piece.kind === "bit")
-          lines.push(`[bit sent: ${bitKindWords(piece.messageKind)}]`);
+          lines.push(
+            reader.steers && piece.messageKind === "planner-steer"
+              ? `[the goal agent sent] ${oneLine(steeredWords(piece.framing), 2_000)}`
+              : `[bit sent: ${bitKindWords(piece.messageKind)}]`,
+          );
         else if (piece.text.trim() !== "")
           lines.push(`[user] ${oneLine(piece.text, 2_000)}`);
       }
-      continue;
-    }
+  } else {
     for (const part of entry.parts) {
       switch (part._tag) {
         case "reply":
           if (part.text.trim() !== "")
-            lines.push(`[assistant] ${oneLine(part.text, 2_000)}`);
+            lines.push(`[assistant] ${oneLine(part.text, reader.wordsMax)}`);
           break;
         case "toolCall":
           lines.push(
@@ -321,14 +355,18 @@ export const renderTranscript = (entries: readonly MessageEntry[]): string => {
       }
     }
     if (entry.parts.length === 0 && entry.text.trim() !== "")
-      lines.push(`[${entry.type}] ${oneLine(entry.text, 2_000)}`);
+      lines.push(`[${entry.type}] ${oneLine(entry.text, reader.wordsMax)}`);
+    if (reader.ends && entry.safetyStop !== undefined)
+      lines.push(safetyStopLine(entry.safetyStop));
+    else if (reader.ends && entry.error !== undefined)
+      lines.push(
+        `[the session failed here] ${oneLine(entry.error.trim() === "" ? "no reason given" : entry.error, 600)}`,
+      );
   }
   // Every line has bit's tag made inert (fix 1, M1): a transcript is other agents' and the
   // target's text, and a `<bit_message>` in it — bit's own, or one forged by a model or a
   // target — must never read as a message from bit to the worker reading it.
-  const text = lines.map(neutraliseTag).join("\n");
-  if (text.length <= TRANSCRIPT_MAX_CHARS) return text;
-  return `(the oldest ${String(text.length - TRANSCRIPT_MAX_CHARS)} characters are cut)\n${text.slice(-TRANSCRIPT_MAX_CHARS)}`;
+  return lines.map(neutraliseTag);
 };
 
 /** What ran, as a pill: the harness instance, the model and the thinking level. */

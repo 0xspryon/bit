@@ -5,6 +5,7 @@ import type {
   NeedsYouAgentItem,
   NeedsYouConstraintItem,
   NeedsYouCriticalItem,
+  NeedsYouRoundItem,
   NeedsYouIntentItem,
   NeedsYouPlannerItem,
 } from "@bit/contracts";
@@ -205,6 +206,23 @@ export const CRITICAL_STOP: NeedsYouCriticalItem = {
     kind: "stop",
     message: null,
   },
+};
+
+export const ROUND_STOPPED: NeedsYouRoundItem = {
+  key: "round_stopped:rnd_7",
+  kind: "round_stopped",
+  since: AT,
+  goalId: "goal_1",
+  roundId: "rnd_7",
+  roundNumber: 7,
+  stopped: {
+    stage: 1,
+    kind: "main",
+    by: "filter",
+    words: "This content was flagged.",
+    quote: null,
+  },
+  hasFallback: false,
 };
 
 export const AGENT_QUESTION: NeedsYouAgentItem = {

@@ -357,6 +357,8 @@ describe("a stock instance offers the models its CLI lists, as it lists them (fu
     expect(built.instance.models[0]).toEqual({
       id: "default",
       label: "Default (recommended)",
+      // What it runs, said apart from `reportedAs` (round fallback1).
+      runs: "claude-opus-5-5",
       optionDescriptors: [
         {
           id: "effort",
@@ -509,9 +511,18 @@ describe("a stock instance offers the models its CLI lists, as it lists them (fu
         { ...row("sonnet", "none", "claude-sonnet-5-5"), displayName: " " },
       ]),
     ).toEqual([
-      { id: "opus", label: "Opus 5.5", reportedAs: "claude-opus-5-5" },
-      { id: "claude-opus-4-8" },
-      { id: "sonnet", reportedAs: "claude-sonnet-5-5" },
+      {
+        id: "opus",
+        label: "Opus 5.5",
+        reportedAs: "claude-opus-5-5",
+        runs: "claude-opus-5-5",
+      },
+      { id: "claude-opus-4-8", runs: "claude-opus-4-8" },
+      {
+        id: "sonnet",
+        reportedAs: "claude-sonnet-5-5",
+        runs: "claude-sonnet-5-5",
+      },
     ]);
   });
 });

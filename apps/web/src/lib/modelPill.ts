@@ -14,8 +14,10 @@ import {
   defaultPillInstance,
   triagerPillFor,
   displayedModelOption,
+  fallbackFamilyProblem,
   modelDisplayName,
   modelOptionDescriptors,
+  realModelOf,
   type HarnessInstanceView,
   type ModelOptionDescriptor,
   type ModelOptionSelection,
@@ -143,6 +145,35 @@ export const resolvePill = (
         : (shown?.label ?? pill.thinking ?? undefined),
     fullAccess: isFullAccess(instance, role),
   };
+};
+
+/**
+ * The fallback main agent a goal is offered when it is switched on (round fallback1): the
+ * first ready harness's default model that is of another family than the main agent's, else
+ * the first such model it has. A pill of `null`s when there is none: the check then says why.
+ */
+export const suggestedFallback = (
+  main: ModelPill,
+  instances: readonly HarnessInstanceView[],
+): ModelPill => {
+  const of = resolvePill(main, instances, "main");
+  const mains = {
+    model: of.model,
+    real: realModelOf(of.instance?.models ?? [], of.model),
+  };
+  for (const { ready, instanceId, defaultModel, models } of instances) {
+    if (!ready) continue;
+    const model = [defaultModel, ...models.map((each) => each.id)].find(
+      (id) =>
+        fallbackFamilyProblem(mains, {
+          model: id,
+          real: realModelOf(models, id),
+        }) === undefined,
+    );
+    if (model !== undefined)
+      return { harness: instanceId, model, thinking: null };
+  }
+  return { harness: null, model: null, thinking: null };
 };
 
 /**
