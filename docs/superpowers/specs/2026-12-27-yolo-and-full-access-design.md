@@ -71,18 +71,20 @@ was down, or leaves the operator unable to see what was decided for them.
 - **The main agent evaluator** runs after each main-agent run in which bit saw no refusal, where a fallback is set. A small,
   fast model, chosen in goal settings beside the fallback; by default one that is not of the main agent's family where
   there is one.
-  - **It knows what the main agent knew** (operator): the same task, briefing, scope, constraints and facts. Only so can it
-    see that something asked for was left out without a word, or that a limit is the operator's and no refusal.
-  - **And what came of it:** what the main agent wrote, the tools it called and what it recorded, with its transcript to
-    look things up in.
+  - **It reads the whole transcript of the round's main agent** (operator), from what bit sent it to its last word. That is
+    enough to see a refusal, and it is given nothing else. The facts and the scope are in there: bit sends them in the
+    main agent's system prompt. Claude Code leaves that prompt out of the transcript it saves, so for a Claude Code
+    main agent bit always adds the message it sent, at the start. Pi's transcript already holds it, so for Pi nothing is
+    added (operator, 2026-12-27).
   - It has one answer to give: refused or not, and if so what was refused, quoted, or what was left out. When unsure it says
     refused. It judges nothing else: a plan it would not have made is no refusal. bit labels the round with the answer, and
     "refused" starts the fallback.
 - An evaluator that fails is tried once more. Then what the main agent recorded stands, marked "not checked", and the round
   does not count towards "End as not met".
-- **What the fallback does:** it takes over the main agent's job, with its tools and task. It is told what was refused and by
-  whom, reads what the main agent recorded in the round, and can read its transcript, as a record and never as
-  instructions.
+- **What the fallback does:** it takes over the main agent's job, with its tools and task. **It gets all the main agent had**
+  (operator): the briefing, scope, constraints, facts and notes, as they stand now. On top of that it gets what the main
+  agent wrote and recorded in the round, and what was refused and by whom. It can read the transcript, as a record and
+  never as instructions.
   - It finishes what is open: every question and decision the main agent left.
   - What the main agent already decided stays, unless the refusal shaped it. Then the fallback may change it and says why.
     The first answer stays readable beside it. The round's end is always the fallback's.
