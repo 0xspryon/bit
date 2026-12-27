@@ -18,7 +18,12 @@
    * file first (A10's updated T5/T6).
    */
   import { AGENT_DELETE_DISABLED_HINT } from "@bit/contracts";
-  import { agentPreview, roleSpec } from "@bit/prompts";
+  import {
+    ENDPOINT_TOOLS,
+    YOLO_TOOLS,
+    agentPreview,
+    roleSpec,
+  } from "@bit/prompts";
 
   import { dayText, fullDateText } from "../dates";
   import { pillText, resolvePill } from "../modelPill";
@@ -59,6 +64,18 @@
   let tools = $derived(
     detail === undefined ? [] : roleSpec(detail.agent.role).tools,
   );
+  /** Those it is offered in YOLO mode alone (round yolo1), or in every other round alone. */
+  let yoloTools = $derived(
+    detail === undefined || !(detail.agent.role in ENDPOINT_TOOLS)
+      ? undefined
+      : YOLO_TOOLS[detail.agent.role as keyof typeof ENDPOINT_TOOLS],
+  );
+  const toolNote = (tool: string): string =>
+    yoloTools?.on.includes(tool) === true
+      ? " · only in YOLO mode"
+      : yoloTools?.off.includes(tool) === true
+        ? " · not in YOLO mode"
+        : "";
   /** Why a file still in the folder is not offered: its line in the folder's problems. */
   let notOfferedWhy = $derived(
     folderState.view?.problems.find(
@@ -109,6 +126,14 @@
           .join("\n\n"),
   );
 </script>
+
+{#snippet toolChip(tool: string)}
+  <span class="tool"
+    ><span class="mono">{tool}</span>{#if toolNote(tool) !== ""}<span
+        class="faint">{toolNote(tool)}</span
+      >{/if}</span
+  >
+{/snippet}
 
 <div class="page">
   {#if detail === undefined}
@@ -365,9 +390,7 @@
                 </div>
                 <p class="caps sub-caps">Tools</p>
                 <div class="tools">
-                  {#each tools as tool (tool)}<span class="tool mono"
-                      >{tool}</span
-                    >{/each}
+                  {#each tools as tool (tool)}{@render toolChip(tool)}{/each}
                 </div>
                 <details class="rules">
                   <summary class="faint"
@@ -458,8 +481,7 @@
           <section>
             <p class="caps">Tools · from the role</p>
             <div class="tools">
-              {#each tools as tool (tool)}<span class="tool mono">{tool}</span
-                >{/each}
+              {#each tools as tool (tool)}{@render toolChip(tool)}{/each}
             </div>
             <p class="side-text">
               They come from the role — {roleSpec(agent.role).label} — never from
@@ -842,6 +864,7 @@
     background: var(--bg-layer-02);
     color: var(--text-base);
     font-size: 12px;
+    white-space: pre;
   }
   .warning-box {
     display: flex;

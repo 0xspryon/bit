@@ -210,6 +210,7 @@ import {
   type StageDrafts,
   type WhatChanged,
   type WorkerSkillLine,
+  waitingItemsSection,
 } from "@bit/prompts";
 import { agentNamed, briefText, definitionText } from "../agent/promptTexts";
 import { intentResultOf } from "../briefing/intentResult";
@@ -1473,6 +1474,16 @@ const make = Effect.fnUntraced(function* (options?: {
                           roundId,
                         }),
                         wrote: mainAgentReplies(resolver, main),
+                        // What it decided for the operator, in YOLO mode (round yolo1).
+                        decided: Effect.map(
+                          store.decisionsOf(input.goalId),
+                          (made) =>
+                            made.filter(
+                              (each) =>
+                                each.roundId === roundId &&
+                                each.agent === "main",
+                            ),
+                        ),
                       }),
                       (did) => mainAgentRun({ main, ...did }),
                     ),
@@ -1608,7 +1619,12 @@ const make = Effect.fnUntraced(function* (options?: {
             agent.success.persona,
             kind === "evaluator"
               ? { role: "main_evaluator" }
-              : { role: stageRole(kind), opening: prepared.opening },
+              : {
+                  role: stageRole(kind),
+                  opening: prepared.opening,
+                  ...(ctx.chain.yolo === true ? { yolo: true } : {}),
+                  ...(kind === "fallback" ? { fallback: true } : {}),
+                },
           ),
           ...(thinking.options === undefined
             ? {}
@@ -1646,9 +1662,10 @@ const make = Effect.fnUntraced(function* (options?: {
         roundId,
         roundFence: authority.writeFence,
       };
+      const yolo = ctx.chain.yolo === true ? { yolo: true as const } : {};
       const credential = yield* credentials.issue(
         kind === "butler"
-          ? { _tag: "butler", ...round }
+          ? { _tag: "butler", ...round, ...yolo }
           : kind === "challenger"
             ? { _tag: "challenger", ...round, stage: plan.stage }
             : prepared.judges !== undefined
@@ -1662,6 +1679,7 @@ const make = Effect.fnUntraced(function* (options?: {
                   _tag: "round",
                   ...round,
                   ...(kind === "fallback" ? { fallback: true as const } : {}),
+                  ...yolo,
                 },
       );
       // Counted when this scope closes, beside the revocation the mint registered.
@@ -2277,8 +2295,23 @@ const make = Effect.fnUntraced(function* (options?: {
     trigger: RoundContext["trigger"],
     whatChanged: WhatChanged,
     butlerUnfinished: boolean,
+    /** The round's list of waiting items is up to this time: only in YOLO mode. */
+    yoloUpTo: number | undefined,
   ) =>
     Effect.gen(function* () {
+      // What the main agent decides for the operator, first of all (round yolo1).
+      const toDecide =
+        yoloUpTo === undefined
+          ? ""
+          : waitingItemsSection({
+              items: yield* store.waitingItems(input.goalId, yoloUpTo),
+              overruled: (yield* store.decisionsOf(input.goalId)).filter(
+                // A positive checked after all was checked by the triager, not decided by
+                // the operator: the briefing's own lines say what it is now.
+                (made) =>
+                  made.overruledAt !== null && made.decision !== "unchecked",
+              ),
+            });
       const work = yield* store.workInFlight(input.goalId);
       const kind = openingKindFor(trigger.startedBy, work);
       // Why open intents wait, read only for the "waiting" opening (goal port D1).
@@ -2309,7 +2342,7 @@ const make = Effect.fnUntraced(function* (options?: {
       return {
         // Only the main agent is told that the butler did not finish: it is the stage
         // that resolves the round's notes and records the disposition.
-        main: roundOpeningSection(kind, { ...values, butlerUnfinished }),
+        main: `${toDecide === "" ? "" : `${toDecide}\n\n`}${roundOpeningSection(kind, { ...values, butlerUnfinished })}`,
         challenger: roundOpeningSection(undefined, {
           ...values,
           reader: "challenger",
@@ -2347,6 +2380,7 @@ const make = Effect.fnUntraced(function* (options?: {
         ctx.trigger,
         ctx.opening.whatChanged,
         unfinished,
+        ctx.chain.yolo === true ? ctx.opening.briefedAt.at : undefined,
       );
       const built = yield* buildGoalBriefing(
         ctx.input.goalId,
@@ -2848,10 +2882,18 @@ const make = Effect.fnUntraced(function* (options?: {
   ): Effect.Effect<RoundChain, PlanRefused> =>
     Effect.scoped(
       Effect.flatMap(stores.open(input.targetId), (store) =>
-        store.goalSettings(input.goalId),
+        Effect.all({
+          stored: store.goalSettings(input.goalId),
+          yolo: store.yoloOf(input.goalId),
+        }),
       ),
     ).pipe(
-      Effect.map((stored) => roundChainOf(stored.settings)),
+      // YOLO mode as it stands when the round opens (round yolo1): turned on later, it
+      // applies from the next round.
+      Effect.map(({ stored, yolo }): RoundChain => ({
+        ...roundChainOf(stored.settings),
+        ...(yolo === undefined ? {} : { yolo: true as const }),
+      })),
       Effect.catch((error) =>
         error._tag === "SettingsGoalMissing"
           ? // Left to the briefing read, which refuses `goal_not_found` for it.
@@ -3028,6 +3070,7 @@ const make = Effect.fnUntraced(function* (options?: {
                 whatChanged,
                 // No butler has run yet; its outcome is told after it (`rebrief`).
                 false,
+                chain.yolo === true ? briefedAt.at : undefined,
               )),
               whatChanged,
               briefedAt,

@@ -77,6 +77,7 @@ import {
   isNullWord,
   optionalNone,
   optionalNoneId,
+  PlannerDecision,
 } from "@bit/contracts";
 import {
   InconclusiveReason,
@@ -264,6 +265,16 @@ export class PlannerToolRefused extends Schema.TaggedError<PlannerToolRefused>()
       "unsettled_positive",
       /** `pause_goal` named no approved constraint of this target (round savepause1). */
       "unknown_constraint",
+      /** `ask_operator` in YOLO mode, and a round's end over an undecided item (yolo1). */
+      "nobody_answers",
+      "items_undecided",
+      /** `decide_waiting`'s own (round yolo1): its detail says what to do instead. */
+      "not_in_yolo",
+      "wrong_decision",
+      "reason_missing",
+      "answer",
+      "already_decided",
+      "already_started",
     ]),
     detail: Schema.String,
     /**
@@ -328,6 +339,21 @@ export const CHANNEL_REASONS = [
   "note_resolved",
   "notes_unresolved",
   "butler_unfinished",
+  "nobody_answers",
+  "items_undecided",
+] as const;
+
+/** What `decide_waiting` is refused with (round yolo1), answered as it is. */
+const YOLO_REASONS = [
+  "not_in_yolo",
+  "not_waiting",
+  "wrong_decision",
+  "reason_missing",
+  "answer",
+  "already_decided",
+  "already_started",
+  "conflict",
+  "goal_ended",
 ] as const;
 
 const refused = (
@@ -1992,6 +2018,75 @@ export const AskOperator = Tool.make("ask_operator", {
   failureMode: "return",
 }).addDependency(McpInvocation);
 
+/* ── decide_waiting (round yolo1) ───────────────────────────────────────────── */
+
+export const DECIDE_WAITING_DESCRIPTION = [
+  'Decide one item of "WAITING FOR YOUR DECISION" in your briefing. This goal is in YOLO',
+  "mode: nobody else answers it. What you decide is carried out at once, as if the",
+  "operator had done it, and the operator reads it later with your reason.",
+  "",
+  "Each item names the decisions it takes:",
+  "  a proposed intent or side-quest — run: it is approved for a worker.",
+  "                                    decline: it is rejected and never runs.",
+  "  a planner question              — answer: your answer settles it, in answer.",
+  "                                    decline: it is put away without an answer.",
+  "  an intent whose worker stopped  — resume: a worker goes on from where it stopped.",
+  "                                    withdraw: it is given up.",
+  "",
+  "Decide every item before you end the round: record_round_disposition is refused",
+  "while one is left. When you cannot tell, decline or withdraw it and say why.",
+  "operation_id is yours: reuse it to retry safely.",
+].join("\n");
+
+export const DecideWaitingArgs = Schema.Struct({
+  operation_id: Schema.NonEmptyString.annotate({
+    description:
+      "Stable operation identity. An exact retry replays; the same id with different arguments is refused as a conflict.",
+  }),
+  item_id: Schema.NonEmptyString.annotate({
+    description: "The item, by the item_id your briefing lists it under.",
+  }),
+  decision: PlannerDecision.annotate({
+    description:
+      "run or decline for a proposed intent or side-quest; answer or decline for a planner question; resume or withdraw for an intent whose worker stopped.",
+  }),
+  reason: Schema.NonEmptyString.annotate({
+    description:
+      "Why, in one or two sentences the operator reads later, and what you assumed.",
+  }),
+  answer: optionalNone(Schema.String, {
+    description:
+      "Only with decision answer: the answer every later round takes as settled. Left out otherwise.",
+  }),
+});
+
+export const DecideWaitingOutcome = Schema.Struct({
+  item_id: Schema.String,
+  decision: PlannerDecision,
+  /** What it did, in a sentence. */
+  note: Schema.String,
+  /** The items of the briefing's list still to decide, by id. */
+  still_waiting: Schema.Array(Schema.String),
+  replayed: Schema.Boolean,
+});
+
+export const DecideWaiting = Tool.make("decide_waiting", {
+  description: DECIDE_WAITING_DESCRIPTION,
+  parameters: DecideWaitingArgs,
+  success: DecideWaitingOutcome,
+  failure: PlannerToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
+const DECIDED_NOTES: Readonly<Record<PlannerDecision, string>> = {
+  run: "Approved. A worker starts it when there is room; with Plan automatically off, when the operator presses Run.",
+  decline: "Declined. It does not come back to you.",
+  answer:
+    "Answered: this round and every later one take your answer as settled.",
+  resume: "Resumed: a worker goes on with it as soon as there is room.",
+  withdraw: "Withdrawn: no worker goes on with it.",
+};
+
 /* ── update_finding (findings loop F6a) ─────────────────────────────────────── */
 
 export const UpdateFindingArgs = Schema.Struct({
@@ -2314,6 +2409,8 @@ export const PLANNER_TOOLS = {
   pause_goal: PauseGoal,
   resolve_planner_note: ResolvePlannerNote,
   ask_operator: AskOperator,
+  // Only in YOLO mode (round yolo1): the endpoint lists it to no other round.
+  decide_waiting: DecideWaiting,
   list_intents: PlannerListIntents,
   read_intent: ReadIntent,
   list_observations: ListObservations,
@@ -2449,6 +2546,11 @@ const asRefusal = (error: {
       return refused(
         CHANNEL_REASONS.find((reason) => reason === error.reason) ?? "invalid",
         error.detail ?? error.message ?? "that write was refused",
+      );
+    case "YoloWriteRefused":
+      return refused(
+        YOLO_REASONS.find((reason) => reason === error.reason) ?? "invalid",
+        error.detail ?? error.message ?? "that decision was refused",
       );
     case "FindingWriteRefused":
       return refused(
@@ -3180,6 +3282,7 @@ export const PLANNER_WRITES = [
   "pause_goal",
   "resolve_planner_note",
   "ask_operator",
+  "decide_waiting",
   "update_finding",
 ] as const satisfies readonly (keyof typeof PLANNER_TOOLS)[];
 
@@ -3498,6 +3601,14 @@ export const makePlannerHandlers = Effect.gen(function* () {
               input.from_draft_id ?? null,
             ),
         );
+        // In YOLO mode it is open at once (round yolo1): the goal loop may start it.
+        if (proposed.status === "open" && !proposed.replayed)
+          yield* announce(signals, {
+            _tag: "intentOpened",
+            targetId: caller.targetId,
+            goalId: caller.goalId,
+            intentId: proposed.intentId,
+          });
         return {
           intent_id: proposed.intentId,
           status: proposed.status,
@@ -3752,6 +3863,45 @@ export const makePlannerHandlers = Effect.gen(function* () {
             0,
             PLANNER_QUESTIONS_PER_ROUND - asked.askedThisRound,
           ),
+        };
+      }),
+
+      decide_waiting: Effect.fn("decide_waiting")(function* (input) {
+        const caller = yield* roundCaller();
+        const decided = yield* onCallersStore(
+          stores,
+          caller.targetId,
+          (store) =>
+            store.decideWaiting(caller, {
+              operationId: input.operation_id,
+              itemId: input.item_id.trim(),
+              decision: input.decision,
+              reason: input.reason,
+              answer: input.answer,
+            }),
+        );
+        // Approved or resumed: the goal loop may start its worker.
+        if (
+          !decided.replayed &&
+          (input.decision === "run" || input.decision === "resume")
+        )
+          yield* announce(signals, {
+            _tag: "intentOpened",
+            targetId: caller.targetId,
+            goalId: caller.goalId,
+            intentId: decided.itemId,
+          });
+        const waiting = yield* onCallersStore(
+          stores,
+          caller.targetId,
+          (store) => store.roundWaitingItems(caller.roundId),
+        );
+        return {
+          item_id: decided.itemId,
+          decision: input.decision,
+          note: DECIDED_NOTES[input.decision],
+          still_waiting: waiting.map((item) => item.itemId),
+          replayed: decided.replayed,
         };
       }),
 

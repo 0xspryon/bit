@@ -164,8 +164,13 @@ import {
   type ObservationAssetLink,
   type ObservationAssetRelation,
   GoalPauseView,
+  GoalYoloView,
   PausingAgent,
   type PlannedDisposition,
+  type PlannerDecides,
+  type PlannerDecision,
+  WAITING_DECISIONS,
+  rejectedByWords,
   type RoundDisposition,
   type StageCheck,
   type RoundStop,
@@ -229,8 +234,24 @@ import {
   makeConstraintOperations,
   type ConstraintOperations,
 } from "./constraintStore";
-import { NeedsYouColumn, type StoredNeedsYou, needsYouSql } from "./needsYou";
+import {
+  FRUITLESS_WORKERS_MAX,
+  NeedsYouColumn,
+  type StoredNeedsYou,
+  needsYouSql,
+} from "./needsYou";
 import { INTENT_WORKER_PARKED_SQL } from "./parked";
+import {
+  DECIDED_ANSWER_MAX,
+  DECISION_REASON_MAX,
+  type WaitingItem,
+  YoloWriteRefused,
+  type YoloOperations,
+  makeYoloOperations,
+  markOverruled,
+  plannerDecides,
+} from "./yoloStore";
+import { UNCHECKED_OBSERVATION_SQL } from "./unchecked";
 import { BIT_WORKER_SKILLS } from "../skills/catalogue";
 import { makeReportOperations, type ReportOperations } from "./reportStore";
 import {
@@ -269,6 +290,7 @@ import {
 import {
   CHAIN_LEFT_OPEN_KINDS,
   LEAVE_KINDS,
+  RESUME_QUEUED_KIND,
   isInFlight,
   makeGoalLoopOperations,
   type GoalLoopOperations,
@@ -354,6 +376,54 @@ const criterionOrNull = (value: string | null | undefined): string | null => {
   const trimmed = (value ?? "").trim();
   return trimmed === "" ? null : trimmed;
 };
+
+/** Which of a round's two planning agents decides (round yolo1). */
+const decidingAgentOf = (planner: RoundCaller): "main" | "fallback" =>
+  planner.fallback === true ? "fallback" : "main";
+
+/** How many stopped rounds in a row pause a goal in YOLO mode (round yolo1). */
+export const STOPS_BEFORE_PAUSE = 2;
+
+/** What the operator reads of such a pause: what happened, and what they can do. */
+const stopsWords = (stop: RoundStop): string =>
+  `The last ${String(STOPS_BEFORE_PAUSE)} planner rounds were stopped, the latest because ${stop.by === "filter" ? "a safety filter stopped its agent" : "its agent refused the work"} (“${clippedWords(stop.words, 300)}”). No round got further, so another would end the same way. Reword the goal, or give it another main agent or fallback in its settings, then resume it.`;
+
+const clippedWords = (text: string, most: number): string => {
+  const one = text.replace(/\s+/g, " ").trim();
+  return one.length <= most ? one : `${one.slice(0, most - 1).trimEnd()}…`;
+};
+
+/** What waits, by its kind, as a refusal names it. */
+const WAITING_KIND_WORDS: Readonly<Record<PlannerDecides, string>> = {
+  approval: "a proposed intent",
+  side_quest: "a proposed side-quest",
+  planner_question: "an open question",
+  paused_for_you: "an intent whose workers stopped without a result",
+  outcome_unknown: "an intent whose last worker's outcome is unknown",
+};
+
+/** One undecided item, as the refusal of a disposition lists it. */
+const waitingItemWords = (item: WaitingItem): string =>
+  `${item.itemId} (${WAITING_KIND_WORDS[item.kind]}, takes ${WAITING_DECISIONS[item.kind].map((each) => `"${each}"`).join(" or ")}): "${clippedWords(item.question, 160)}"`;
+
+const RejectionJson = Schema.fromJsonString(IntentRejection);
+const rejectionOf = (stored: string | null): IntentRejection | undefined =>
+  stored === null
+    ? undefined
+    : Option.getOrUndefined(Schema.decodeUnknownOption(RejectionJson)(stored));
+
+const startUpper = (words: string): string =>
+  words.charAt(0).toUpperCase() + words.slice(1);
+
+/** What `decide_waiting` takes (round yolo1). */
+export interface DecideWaitingInput {
+  readonly operationId: string;
+  readonly itemId: string;
+  readonly decision: PlannerDecision;
+  readonly reason: string;
+  /** The answer, with the decision `answer` alone. */
+  readonly answer?: string | undefined;
+}
 
 /** Which agent of its round a caller is, as a pause names it. */
 const agentOf = (caller: RoundCaller | ButlerCaller): PausingAgent =>
@@ -653,6 +723,8 @@ export interface RoundCaller {
    * so it is the same kind of caller; it writes under a scope of its own.
    */
   readonly fallback?: true | undefined;
+  /** The round opened in YOLO mode (round yolo1): what its endpoint lists follows it. */
+  readonly yolo?: true | undefined;
 }
 
 /**
@@ -705,6 +777,8 @@ export interface ButlerCaller {
   readonly roundId: string;
   /** The round's fence when the stage began; a superseded round refuses its writes. */
   readonly roundFence: number;
+  /** The round opened in YOLO mode (round yolo1), as {@link RoundCaller.yolo} says it. */
+  readonly yolo?: true | undefined;
 }
 
 export interface GoalCaller {
@@ -1437,6 +1511,8 @@ export interface StoredGoal {
   readonly negativeCriterion: string | null;
   /** What its planner's close rests on (round goaldef); null for every other ending. */
   readonly endBasis: GoalEndBasis | null;
+  /** Its YOLO mode while that is on (round yolo1); null while it is off or the goal is over. */
+  readonly yolo: GoalYoloView | null;
   readonly status: GoalStatus;
   readonly createdAt: number;
   /** When the operator first started it; null for a goal that has never run (bug-forge 5). */
@@ -2578,6 +2654,7 @@ const GoalRow = Schema.Struct({
   ended_round_number: Schema.Int,
   ended_round_streak: Schema.NullOr(Schema.Int),
   paused_by_planner: Schema.NullOr(Schema.fromJsonString(GoalPauseView)),
+  yolo: Schema.NullOr(Schema.fromJsonString(GoalYoloView)),
   intent_count: Schema.Int,
   attempt_count: Schema.Int,
   observation_count: Schema.Int,
@@ -2629,7 +2706,7 @@ const goalSelect = `SELECT goals.id AS id, goals.target_id AS target_id,
     ) AS ended_round_number,
     (SELECT nothing_new_streak FROM planner_rounds
        WHERE planner_rounds.id = goals.ended_round_id) AS ended_round_streak,
-    (SELECT json_object('at', pause.paused_at, 'agent', pause.agent,
+    (SELECT json_object('at', pause.paused_at, 'agent', COALESCE(pause.agent, 'bit'),
          'roundId', pause.round_id, 'reason', pause.reason,
          'roundNumber', (SELECT COUNT(*) FROM planner_rounds AS earlier
             WHERE earlier.goal_id = goals.id
@@ -2642,6 +2719,10 @@ const goalSelect = `SELECT goals.id AS id, goals.target_id AS target_id,
        INNER JOIN planner_rounds AS pauser ON pauser.id = pause.round_id
        WHERE pause.goal_id = goals.id AND goals.status = 'paused'
          AND pause.resumed_at IS NULL) AS paused_by_planner,
+    (SELECT json_object('since', goal_yolo.turned_on_at, 'by', goal_yolo.turned_on_by)
+       FROM goal_yolo
+       WHERE goal_yolo.goal_id = goals.id AND goal_yolo.turned_off_at IS NULL
+         AND goals.status IN ('running', 'paused')) AS yolo,
     (SELECT COUNT(*) FROM intents WHERE intents.goal_id = goals.id) AS intent_count,
     (SELECT COUNT(*) FROM attempts INNER JOIN intents ON intents.id = attempts.intent_id
        WHERE intents.goal_id = goals.id) AS attempt_count,
@@ -2721,6 +2802,7 @@ const toStoredGoal = (row: typeof GoalRow.Type): StoredGoal => ({
   endedRoundNumber: row.ended_round_number,
   endedRoundStreak: row.ended_round_streak,
   pausedByPlanner: row.paused_by_planner,
+  yolo: row.yolo,
   intentCount: row.intent_count,
   attemptCount: row.attempt_count,
   observationCount: row.observation_count,
@@ -4036,6 +4118,8 @@ const makeStore = Effect.fnUntraced(function* () {
     );
     const sequence = cursor.value;
     const eventId = `evt_${sequence.toString().padStart(6, "0")}`;
+    // The operator's opposite of what was decided for them (round yolo1, `yoloStore.ts`).
+    yield* markOverruled(sql, input);
     yield* sql`INSERT INTO events (
         id, sequence, target_id, kind, payload, caller_scope, intent_id, attempt_id,
         operation, operation_id, subject_id, recorded_at
@@ -4081,6 +4165,8 @@ const makeStore = Effect.fnUntraced(function* () {
   const goalLoopOperations = yield* makeGoalLoopOperations({ appendEvent });
   /** Pause's and End's wind-down (`windDownStore.ts`, slice 6d). */
   const windDownOperations = yield* makeWindDownOperations({ appendEvent });
+  /** YOLO mode: the switch, what waits and what was decided (`yoloStore.ts`, round yolo1). */
+  const yoloOperations = yield* makeYoloOperations({ appendEvent });
   /** Who paused a goal, and why (`goalPauses.ts`, round savepause1). */
   const goalPauseOperations = yield* makeGoalPauseOperations;
   /** A session's compactions, recorded once each (`compactionStore.ts`, findings loop PC). */
@@ -4110,6 +4196,7 @@ const makeStore = Effect.fnUntraced(function* () {
   const constraintOperations = yield* makeConstraintOperations({
     appendEvent,
     surface: surfaceOperations,
+    recordDecision: yoloOperations.recordDecision,
   });
   /** This target's facts (`factStore.ts`, findings loop F2; on nodes, surface tree ST4). */
   const factOperations = yield* makeFactOperations({
@@ -9065,7 +9152,10 @@ const makeStore = Effect.fnUntraced(function* () {
           from: "default",
           stage: null,
         });
-      const bySettings = chain?.requireApproval === true;
+      // In YOLO mode nothing waits for approval (round yolo1): the round's agent, which
+      // would have left it to the operator, has decided it by promoting it.
+      const decides = yield* decidesForOperator(planner);
+      const bySettings = chain?.requireApproval === true && !decides;
       // A side-quest is held whatever the goal's setting, and says so (findings loop F8b):
       // proposed with propose_intent, or a challenger's side-quest draft promoted (fix 1).
       const sideQuest =
@@ -9093,12 +9183,44 @@ const makeStore = Effect.fnUntraced(function* () {
               : "main_agent",
       };
       yield* sql`UPDATE intents
-          SET status = ${needsApproval ? "proposed" : "open"},
+          SET status = ${needsApproval && !decides ? "proposed" : "open"},
               promotion = ${JSON.stringify(record)},
               workers = ${JSON.stringify(workers)}
           WHERE id = ${intentId}`.pipe(
         Effect.mapError(asDatabaseError("transaction")),
       );
+      if (needsApproval && decides)
+        yield* yoloOperations.recordDecision({
+          goalId: planner.goalId,
+          targetId: planner.targetId,
+          roundId: planner.roundId,
+          agent: decidingAgentOf(planner),
+          kind: sideQuest ? "side_quest" : "approval",
+          subjectId: intentId,
+          intentId,
+          decision: "run",
+          reason: record.approvalReason ?? "the main agent flagged it",
+          at: yield* Clock.currentTimeMillis,
+        });
+    });
+
+  /**
+   * Whether this round's agent decides for the operator now (round yolo1): the round opened
+   * in YOLO mode, and YOLO is still on. Read in the caller's transaction, so turning it off
+   * holds from that moment on.
+   */
+  const decidesForOperator = (planner: {
+    readonly roundId: string;
+    readonly goalId: string;
+  }) =>
+    Effect.gen(function* () {
+      const round = yield* roundOrFail(planner.roundId);
+      const chain =
+        round?.chain === null || round?.chain === undefined
+          ? undefined
+          : Option.getOrUndefined(decodeRoundChain(round.chain));
+      if (chain?.yolo !== true) return false;
+      return (yield* yoloOperations.yoloOf(planner.goalId)) !== undefined;
     });
 
   /** One intent's ownership and status, inside whatever transaction is in force. */
@@ -9266,6 +9388,7 @@ const makeStore = Effect.fnUntraced(function* () {
       promotion: string | null;
       last_kind: string | null;
       operator_moved: number;
+      rejection: string | null;
     }>`SELECT goal_id, target_id, status, claimed_by_attempt_id, question, promotion,
           (SELECT events.kind FROM events
             WHERE events.subject_id = intents.id
@@ -9273,8 +9396,9 @@ const makeStore = Effect.fnUntraced(function* () {
             ORDER BY events.sequence DESC LIMIT 1) AS last_kind,
           EXISTS (SELECT 1 FROM events
             WHERE events.subject_id = intents.id
-              AND events.kind IN ('intent.approved', 'intent.reopened'))
-            AS operator_moved
+              AND events.kind IN ('intent.approved', 'intent.reopened')
+              AND COALESCE(events.caller_scope, '') NOT LIKE '%/round/%')
+            AS operator_moved, rejection
         FROM intents WHERE id = ${intentId}`.pipe(
       Effect.mapError(asDatabaseError("transaction")),
     );
@@ -9290,12 +9414,14 @@ const makeStore = Effect.fnUntraced(function* () {
     readonly status: string;
     readonly claimed_by_attempt_id: string | null;
     readonly last_kind: string | null;
+    readonly rejection: string | null;
   }): string | undefined => {
     if (standing.status === "claimed")
       return `it already started: attempt ${standing.claimed_by_attempt_id ?? "(unrecorded)"} holds it`;
     if (standing.status.startsWith("completed_"))
       return `it already ended ${standing.status}`;
-    if (standing.status === "rejected") return "the operator rejected it";
+    if (standing.status === "rejected")
+      return `${rejectedByWords(rejectionOf(standing.rejection))} rejected it`;
     if (standing.status === "closed_by_planner")
       return "a planner round already closed it";
     if (standing.status !== "open") return `its status is ${standing.status}`;
@@ -9514,6 +9640,14 @@ const makeStore = Effect.fnUntraced(function* () {
                 reason: "not_waiting",
                 detail: `intent ${intentId} was not withdrawn: ${why}. ${instead}`,
               });
+            if (
+              standing.status === "proposed" &&
+              (yield* decidesForOperator(planner))
+            )
+              return yield* notWaiting(
+                "it is proposed, so it has not been decided whether it runs",
+                `Decide that: decide_waiting with item_id ${intentId} and decision "run" or "decline"`,
+              );
             if (standing.status === "proposed")
               return yield* notWaiting(
                 "it is proposed, and whether it runs is the operator's decision",
@@ -9972,7 +10106,7 @@ const makeStore = Effect.fnUntraced(function* () {
       if (known === undefined) return;
       const decline =
         known.status === "rejected" && known.rejection !== null
-          ? ` The operator ${isDeclinedProposal(known) ? "declined" : "rejected"} it${isSideQuest(known) ? " as a side-quest" : ""}, for this reason: ${known.rejection.reason}`
+          ? ` ${startUpper(rejectedByWords(known.rejection))} ${isDeclinedProposal(known) ? "declined" : "rejected"} it${isSideQuest(known) ? " as a side-quest" : ""}, for this reason: ${known.rejection.reason}`
           : "";
       return yield* new RoundIntentRefused({
         reason: "duplicate",
@@ -9983,7 +10117,7 @@ const makeStore = Effect.fnUntraced(function* () {
             ? `draft ${draft.draftId} is a side-quest, and this goal already has its question: intent ${known.intentId} is ${intentStatusWords(known)}, asking: ${known.question}.${decline} So nothing was proposed. Leave the draft, or close it.`
             : known.status === "proposed"
               ? `this question is already proposed to the operator as a side-quest (intent ${known.intentId}, asking: ${known.question}), waiting for their answer. So this intent was NOT created: a side-quest is not run unless the operator approves it, and then it opens in this goal. Do not create or propose it again, in these words or others.`
-              : `the operator declined this question as a side-quest (intent ${known.intentId}, asking: ${known.question}), for this reason: ${known.rejection?.reason ?? ""} So this intent was NOT created. Do not create or propose it again, in these words or others.`,
+              : `${rejectedByWords(known.rejection)} declined this question as a side-quest (intent ${known.intentId}, asking: ${known.question}), for this reason: ${known.rejection?.reason ?? ""} So this intent was NOT created. Do not create or propose it again, in these words or others.`,
       });
     });
 
@@ -10774,6 +10908,9 @@ const makeStore = Effect.fnUntraced(function* () {
         from: status,
         to: next,
         first,
+        ...(pausedBy?._tag === "bit"
+          ? { by: "bit", roundId: pausedBy.roundId, reason: pausedBy.reason }
+          : {}),
         ...(pausedBy?._tag === "planner"
           ? {
               by: pausedBy.agent,
@@ -11274,6 +11411,8 @@ const makeStore = Effect.fnUntraced(function* () {
   const rejectIntent = Effect.fn("ObservationStore.rejectIntent")(function* (
     host: HostContext,
     input: RejectIntentInput,
+    /** The round's agent that decides it for the operator (round yolo1). */
+    by?: IntentRejection["by"],
   ) {
     const at = yield* Clock.currentTimeMillis;
     const key = `${host.callerScope}:reject_intent:${input.operationId}`;
@@ -11338,7 +11477,7 @@ const makeStore = Effect.fnUntraced(function* () {
           const from = row.status === "proposed" ? "proposed" : "open";
           const updated = yield* sql<{ id: string }>`UPDATE intents
             SET status = 'rejected',
-                rejection = ${JSON.stringify({ reason: input.reason, at, from })}
+                rejection = ${JSON.stringify({ reason: input.reason, at, from, ...(by === undefined ? {} : { by }) })}
             WHERE id = ${input.intentId} AND status IN ('open', 'proposed')
             RETURNING id`.pipe(Effect.mapError(asDatabaseError("transaction")));
           if (updated.length === 0) {
@@ -12386,6 +12525,7 @@ const makeStore = Effect.fnUntraced(function* () {
     readonly triage_cause: TriageCause | null;
     readonly triage_decided_by: "triager" | "operator" | null;
     readonly triage_reason: string | null;
+    readonly triage_unchecked_at: number | null;
     readonly triage_checking: number;
   }
 
@@ -12420,6 +12560,7 @@ const makeStore = Effect.fnUntraced(function* () {
           o.intent_id AS intent_id, i.goal_id AS goal_id, g.title AS goal_title,
           t.id AS triage_id, t.status AS triage_status, t.cause AS triage_cause,
           t.decided_by AS triage_decided_by, t.verdict_reason AS triage_reason,
+          t.unchecked_at AS triage_unchecked_at,
           (t.id IS NOT NULL AND EXISTS (
              SELECT 1 FROM triage_runs AS r
               WHERE r.triage_id = t.id AND r.ended_at IS NULL)) AS triage_checking
@@ -12529,6 +12670,9 @@ const makeStore = Effect.fnUntraced(function* () {
               status,
               cause: row.triage_cause,
               decidedBy: row.triage_decided_by,
+              ...(status === "pending" && row.triage_unchecked_at !== null
+                ? { unchecked: true as const }
+                : {}),
               reason: status === "dismissed" ? row.triage_reason : null,
               ...(status === "valid" && contested !== undefined
                 ? {
@@ -13832,6 +13976,57 @@ const makeStore = Effect.fnUntraced(function* () {
   });
 
   /**
+   * Pauses a goal in YOLO mode whose last {@link STOPS_BEFORE_PAUSE} rounds were each stopped,
+   * by a safety filter or by the agents' own refusal, this one the last (round yolo1). Nobody
+   * is there to look, and another round would meet the same. A round the operator stopped,
+   * or one that failed, says nothing either way and is passed over; a Resume, and YOLO going
+   * on, start the count anew.
+   */
+  const pauseAfterStops = Effect.fnUntraced(function* (
+    round: typeof RoundRow.Type,
+    stop: RoundStop | null,
+    now: number,
+  ) {
+    if (stop === null) return false;
+    const yolo = yield* yoloOperations.yoloOf(round.goal_id);
+    if (yolo === undefined) return false;
+    const from = Math.max(
+      yolo.since,
+      (yield* goalPauseOperations.lastResumedAt(round.goal_id)) ?? 0,
+    );
+    const last = yield* sql<{ stopped: string | null }>`SELECT stopped
+        FROM planner_rounds
+        WHERE goal_id = ${round.goal_id} AND started_at >= ${from}
+          AND status = 'settled'
+        ORDER BY started_at DESC, id DESC LIMIT ${STOPS_BEFORE_PAUSE}`.pipe(
+      Effect.mapError(asDatabaseError("transaction")),
+    );
+    if (
+      last.length < STOPS_BEFORE_PAUSE ||
+      last.some((each) => each.stopped === null)
+    )
+      return false;
+    const goal = (yield* sql<{ status: GoalStatus }>`SELECT status FROM goals
+        WHERE id = ${round.goal_id}`.pipe(
+      Effect.mapError(asDatabaseError("transaction")),
+    ))[0];
+    if (goal?.status !== "running") return false;
+    return (yield* changeGoalPausedWithin(
+      {
+        targetId: round.target_id,
+        callerScope: operatorScope(round.target_id),
+      },
+      round.goal_id,
+      {
+        _tag: "bit",
+        roundId: round.id,
+        reason: stopsWords(stop),
+      },
+      now,
+    ).pipe(Effect.catchTag("MutationError", Effect.die))).changed;
+  });
+
+  /**
    * Records the round's terminal status.
    *
    * Guarded to `status = 'running'`, exactly as {@link settleAttempt} is and for the same
@@ -13941,12 +14136,9 @@ const makeStore = Effect.fnUntraced(function* () {
             },
             recordedAt: endedAt,
           });
-          const pausedGoal = yield* pauseGoalOf(
-            before,
-            settledBy,
-            stop,
-            endedAt,
-          );
+          const pausedGoal =
+            (yield* pauseGoalOf(before, settledBy, stop, endedAt)) ||
+            (yield* pauseAfterStops(before, stop, endedAt));
           return {
             requested,
             effective: status,
@@ -14057,6 +14249,23 @@ const makeStore = Effect.fnUntraced(function* () {
         );
       }
 
+      // One bit gave up checking supports no close (round yolo1).
+      const unchecked =
+        observationIds.length === 0
+          ? []
+          : yield* sql<{ id: string }>`SELECT observations.id AS id
+               FROM counted_observations AS observations
+              WHERE observations.id IN ${sql.in(observationIds)}
+                AND ${sql.literal(UNCHECKED_OBSERVATION_SQL("observations.id"))}`.pipe(
+              inTx,
+            );
+      if (unchecked.length > 0) {
+        return yield* refuse(
+          "close_basis",
+          `observation_ids names ${unchecked.map((each) => each.id).join(", ")}, which ${unchecked.length === 1 ? "is an unchecked positive" : "are unchecked positives"}: bit could not check ${unchecked.length === 1 ? "it" : "them"}, so no close rests on ${unchecked.length === 1 ? "it" : "them"}. Cite what was checked, or open an intent that tests the claim again.`,
+        );
+      }
+
       if (disposition === "ruled_out") {
         if (observationIds.length === 0) {
           return yield* refuse(
@@ -14092,8 +14301,10 @@ const makeStore = Effect.fnUntraced(function* () {
         const unsettled = yield* sql<{
           observation_id: string | null;
           status: string;
+          unchecked: number;
         }>`SELECT observation_triage.observation_id AS observation_id,
-                  observation_triage.status AS status
+                  observation_triage.status AS status,
+                  observation_triage.unchecked_at IS NOT NULL AS unchecked
              FROM observation_triage
              INNER JOIN intents ON intents.id = observation_triage.intent_id
             WHERE intents.goal_id = ${goalId}
@@ -14106,12 +14317,14 @@ const makeStore = Effect.fnUntraced(function* () {
               .slice(0, 5)
               .map((each) =>
                 each.status === "pending"
-                  ? `${each.observation_id ?? "a positive"}: its check waits for the operator`
+                  ? Number(each.unchecked) === 1
+                    ? `${each.observation_id ?? "a positive"}: bit could not check it`
+                    : `${each.observation_id ?? "a positive"}: its check waits for the operator`
                   : `${each.observation_id ?? "a positive"}: its check is running`,
               )
               .join(
                 "; ",
-              )}). A goal with an unsettled positive is not ruled out: record 'waiting'.`,
+              )}). A goal with an unsettled positive is not ruled out: ${unsettled.every((each) => Number(each.unchecked) === 1) ? "open an intent that tests that claim again, or, with nothing left to try, record 'no_useful_next_action'" : "record 'waiting'"}.`,
           );
         }
         return {
@@ -14302,6 +14515,294 @@ const makeStore = Effect.fnUntraced(function* () {
   });
 
   /**
+   * An agent of a round decides one waiting item for the operator (`decide_waiting`, round
+   * yolo1), in YOLO mode only. Each decision goes through the function the operator's own
+   * button uses, so what that refuses is refused here; the author is the round's agent.
+   *
+   * | Item | Decisions |
+   * | --- | --- |
+   * | a proposed intent, a side-quest | `run` approves it, `decline` rejects it |
+   * | a planner question | `answer` answers it, `decline` dismisses it |
+   * | an intent its workers left open, or whose worker's outcome is unknown | `resume` queues its Resume, which the goal loop carries out; `withdraw` rejects it |
+   *
+   * The round's **fallback** may decide anew what its main agent decided in this same round —
+   * it runs because that agent was refused, and a refusal shapes what it decides — with a
+   * reason, and only what nothing has been started on since.
+   */
+  const decideWaiting = Effect.fn("ObservationStore.decideWaiting")(function* (
+    caller: CallerContext,
+    input: DecideWaitingInput,
+  ) {
+    const planner = yield* roundCallerOrFail(caller, "decide a waiting item");
+    const agent = decidingAgentOf(planner);
+    const host: HostContext = {
+      callerScope: planner.callerScope,
+      targetId: planner.targetId,
+    };
+    const reason = input.reason.trim();
+    const answer = input.answer?.trim() ?? "";
+    const nothing = "Nothing was changed.";
+    return yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const made = yield* yoloOperations.decisionByOperation(
+            planner.callerScope,
+            input.operationId,
+          );
+          if (made !== undefined) {
+            if (
+              made.subject_id !== input.itemId ||
+              made.decision !== input.decision ||
+              made.reason !== reason ||
+              (made.answer ?? "") !== answer
+            )
+              return yield* new YoloWriteRefused({
+                reason: "conflict",
+                detail: `operation ${input.operationId} already decided another item, or this one otherwise; use a new operation_id for a new decision. ${nothing}`,
+              });
+            return {
+              itemId: input.itemId,
+              decision: input.decision,
+              replayed: true,
+            };
+          }
+          yield* checkRoundAuthority(planner);
+          yield* goalStillOpen(planner, "decide");
+          if (!(yield* decidesForOperator(planner)))
+            return yield* new YoloWriteRefused({
+              reason: "not_in_yolo",
+              detail: `the operator turned YOLO mode off, so what waits is theirs to decide again. ${nothing} Leave the waiting items as they are and go on with your round.`,
+            });
+          if (reason === "" || reason.length > DECISION_REASON_MAX)
+            return yield* new YoloWriteRefused({
+              reason: "reason_missing",
+              detail: `${reason === "" ? "reason is empty" : `the reason has ${String(reason.length)} characters, and ${String(DECISION_REASON_MAX)} fit`}. The operator reads it later, in a list of what was decided for them: say in one or two sentences why. ${nothing}`,
+            });
+          const waiting = (yield* yoloOperations.waitingItems(
+            planner.goalId,
+          )).find((item) => item.itemId === input.itemId);
+          const last = yield* yoloOperations.lastDecisionOn(
+            planner.goalId,
+            input.itemId,
+          );
+          // The fallback on what its own round's main agent decided.
+          const anew =
+            waiting === undefined &&
+            planner.fallback === true &&
+            last?.agent === "main" &&
+            last.round_id === planner.roundId &&
+            last.overruled_at === null
+              ? last
+              : undefined;
+          const kind =
+            waiting?.kind ??
+            (anew !== undefined && plannerDecides(anew.kind)
+              ? anew.kind
+              : undefined);
+          if (kind === undefined)
+            return yield* new YoloWriteRefused({
+              reason: "not_waiting",
+              detail:
+                last === undefined
+                  ? `nothing with item_id ${input.itemId} waits for a decision. Copy the id from WAITING FOR YOUR DECISION in your briefing; an item the operator settled meanwhile is off that list. ${nothing}`
+                  : last.overruled_at !== null
+                    ? `the operator has decided ${input.itemId} themselves since, and that stands. ${nothing}`
+                    : (yield* yoloOperations.leftToOperator(
+                          planner.goalId,
+                          input.itemId,
+                        ))
+                      ? `the last ${String(FRUITLESS_WORKERS_MAX)} workers of ${input.itemId} recorded nothing, so it now waits for the operator. ${nothing} Plan the rest of the goal without it.`
+                      : `${input.itemId} was already decided: "${last.decision}", by ${last.round_id === planner.roundId ? "an agent of this round" : "an earlier round"}. ${nothing}`,
+            });
+          const takes = WAITING_DECISIONS[kind];
+          if (!takes.includes(input.decision))
+            return yield* new YoloWriteRefused({
+              reason: "wrong_decision",
+              detail: `${input.itemId} is ${WAITING_KIND_WORDS[kind]}, which takes ${takes.map((each) => `"${each}"`).join(" or ")}, not "${input.decision}". ${nothing}`,
+            });
+          if ((input.decision === "answer") !== (answer !== ""))
+            return yield* new YoloWriteRefused({
+              reason: "answer",
+              detail:
+                input.decision === "answer"
+                  ? `answer is empty: "answer" gives the question an answer to work with. Write the answer you will act on in answer, and in reason what you assumed. ${nothing}`
+                  : `answer goes with the decision "answer" alone. ${nothing}`,
+            });
+          if (answer.length > DECIDED_ANSWER_MAX)
+            return yield* new YoloWriteRefused({
+              reason: "answer",
+              detail: `the answer has ${String(answer.length)} characters, and ${String(DECIDED_ANSWER_MAX)} fit. ${nothing}`,
+            });
+          const now = yield* Clock.currentTimeMillis;
+          if (anew !== undefined) {
+            if (anew.decision === input.decision && input.decision !== "answer")
+              return yield* new YoloWriteRefused({
+                reason: "already_decided",
+                detail: `the main agent already decided "${anew.decision}" for ${input.itemId}, and that stands; there is nothing to change. ${nothing}`,
+              });
+            const standing =
+              kind === "planner_question"
+                ? undefined
+                : yield* intentStanding(input.itemId);
+            if (
+              standing !== undefined &&
+              standing.status !== "rejected" &&
+              !(
+                standing.status === "open" &&
+                [
+                  "intent.added",
+                  "intent.approved",
+                  "intent.reopened",
+                  RESUME_QUEUED_KIND,
+                ].includes(standing.last_kind ?? "intent.added")
+              )
+            )
+              return yield* new YoloWriteRefused({
+                reason: "already_started",
+                detail: `the main agent decided "${anew.decision}" for ${input.itemId}, and it has started since, so that stays. ${nothing}`,
+              });
+            yield* yoloOperations.replaceDecision(anew.id, now);
+          }
+          const reject = rejectIntent(
+            host,
+            {
+              operationId: `decide:${input.operationId}`,
+              intentId: input.itemId,
+              reason,
+            },
+            { agent, roundId: planner.roundId },
+          );
+          switch (input.decision) {
+            case "run":
+              yield* anew === undefined
+                ? approveIntent(host, input.itemId)
+                : reopenIntent(host, input.itemId);
+              break;
+            case "decline":
+              yield* kind === "planner_question"
+                ? channelOperations.dismissQuestion({
+                    targetId: planner.targetId,
+                    goalId: planner.goalId,
+                    questionId: input.itemId,
+                    callerScope: planner.callerScope,
+                    ...(anew === undefined ? {} : { answered: true as const }),
+                  })
+                : reject;
+              break;
+            case "withdraw":
+              yield* reject;
+              break;
+            case "answer":
+              yield* channelOperations.answerForOperator(
+                {
+                  ...host,
+                  goalId: planner.goalId,
+                  roundId: planner.roundId,
+                  agent,
+                },
+                {
+                  operationId: input.operationId,
+                  questionId: input.itemId,
+                  answer,
+                },
+              );
+              break;
+            case "resume":
+              if (anew !== undefined) yield* reopenIntent(host, input.itemId);
+              yield* queueResume(planner, input.itemId, now);
+              break;
+          }
+          yield* yoloOperations.recordDecision({
+            goalId: planner.goalId,
+            targetId: planner.targetId,
+            roundId: planner.roundId,
+            agent,
+            kind,
+            subjectId: input.itemId,
+            intentId: kind === "planner_question" ? null : input.itemId,
+            decision: input.decision,
+            reason,
+            ...(input.decision === "answer" ? { answer } : {}),
+            callerScope: planner.callerScope,
+            operationId: input.operationId,
+            at: now,
+          });
+          return {
+            itemId: input.itemId,
+            decision: input.decision,
+            replayed: false,
+          };
+        }),
+      )
+      .pipe(
+        Effect.mapError((error) =>
+          error._tag === "SqlError"
+            ? asDatabaseError("transaction")(error)
+            : error,
+        ),
+      );
+  });
+
+  /**
+   * What a round still has to decide for the operator (round yolo1): what waits now and was
+   * waiting when it was briefed. What began to wait since is the next round's.
+   */
+  const roundWaitingItems = Effect.fnUntraced(function* (roundId: string) {
+    const round = (yield* sql<{ goal_id: string; at: number }>`SELECT goal_id,
+        COALESCE(briefed_at, started_at) AS at FROM planner_rounds
+        WHERE id = ${roundId}`.pipe(
+      Effect.mapError(asDatabaseError("query")),
+    ))[0];
+    return round === undefined
+      ? []
+      : yield* yoloOperations.waitingItems(round.goal_id, Number(round.at));
+  });
+
+  /**
+   * Queues a Resume (`intent.resume_queued`), in the caller's transaction: the goal loop
+   * carries it out as it does one a pause held, under the same caps, also after a restart. It
+   * goes on from the newest attempt, at that worker's place in the chain — or at the first
+   * worker, when the chain had run through to its end.
+   */
+  const queueResume = Effect.fnUntraced(function* (
+    planner: RoundCaller,
+    intentId: string,
+    now: number,
+  ) {
+    const newest = (yield* sql<{ id: string; chain_index: number | null }>`
+        SELECT id, chain_index FROM attempts
+          WHERE intent_id = ${intentId} AND start_refusal IS NULL
+            AND status <> 'running'
+          ORDER BY started_at DESC, id DESC LIMIT 1`.pipe(
+      Effect.mapError(asDatabaseError("transaction")),
+    ))[0];
+    const through =
+      (yield* intentStanding(intentId))?.last_kind === "intent.chain.no_result";
+    yield* appendEvent({
+      kind: RESUME_QUEUED_KIND,
+      targetId: planner.targetId,
+      callerScope: planner.callerScope,
+      intentId: null,
+      attemptId: null,
+      operation: "decide_waiting",
+      operationId: null,
+      subjectId: intentId,
+      payload: {
+        intentId,
+        goalId: planner.goalId,
+        roundId: planner.roundId,
+        ...(newest === undefined
+          ? {}
+          : {
+              resumeFrom: newest.id,
+              workerIndex: through ? 0 : (newest.chain_index ?? 0),
+            }),
+      },
+      recordedAt: now,
+    });
+  });
+
+  /**
    * Records that an agent that plans the goal pauses it (round savepause1): the store half of
    * `pause_goal`, for a round's main agent, its fallback and its butler. It is an end of the
    * round like {@link recordRoundDisposition}'s five and in place of one, held like them in a
@@ -14442,6 +14943,17 @@ const makeStore = Effect.fnUntraced(function* () {
               reason: "notes_unresolved",
               detail: `the disposition was NOT recorded: this round took ${String(unresolved.length)} note(s) from the operator that you have not resolved — ${unresolved.map((note) => `note #${String(note.number)} (note_id ${note.noteId}): "${note.text}"`).join("; ")}. Resolve each with resolve_planner_note — adopted, naming the intents it became, or declined, saying why — then record the disposition again. A note is the operator's idea; declining one with a real reason is a legitimate answer.`,
             });
+          }
+          // In YOLO mode everything its briefing listed as waiting is decided first (round
+          // yolo1). What began to wait since is the next round's; and `goal_paused`, which
+          // is no disposition of this tool, is never held up: a pause puts nothing off.
+          if (yield* decidesForOperator(planner)) {
+            const undecided = yield* roundWaitingItems(planner.roundId);
+            if (undecided.length > 0)
+              return yield* new ChannelWriteRefused({
+                reason: "items_undecided",
+                detail: `the disposition was NOT recorded: ${undecided.length === 1 ? "one item still waits" : `${String(undecided.length)} items still wait`} for a decision, and in YOLO mode nobody but you makes it — ${undecided.map(waitingItemWords).join("; ")}. Decide each with decide_waiting, then record the disposition again. When you cannot tell, decline or withdraw it and say why: the operator can undo that later.`,
+              });
           }
           // Refused now, while the agent can still answer again; checked once more when
           // it takes effect.
@@ -17979,7 +18491,33 @@ const makeStore = Effect.fnUntraced(function* () {
     appendSuggestion: chainOperations.appendSuggestion,
     plannerQuestions: channelOperations.plannerQuestions,
     briefingQuestions: channelOperations.briefingQuestions,
-    askOperator: channelOperations.askOperator,
+    // Nobody answers in YOLO mode (round yolo1): refused, saying what to do instead.
+    askOperator: (writer, input) =>
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            if (yield* decidesForOperator(writer))
+              return yield* new ChannelWriteRefused({
+                reason: "nobody_answers",
+                detail:
+                  "this goal is in YOLO mode, so nobody answers questions, and this one was NOT asked. Decide it yourself now: take the answer the evidence supports best, plan by it, and write down what you assumed — in the note of the intent that rests on it, or in your rationale. When only the operator could know it, a login for example, plan the work that does not need it.",
+              });
+            return yield* channelOperations.askOperator(writer, input);
+          }),
+        )
+        .pipe(
+          Effect.mapError((error) =>
+            error._tag === "SqlError"
+              ? asDatabaseError("transaction")(error)
+              : error._tag === "StoredRowError"
+                ? new DatabaseError({
+                    operation: "query",
+                    reason: error.message,
+                    cause: error,
+                  })
+                : error,
+          ),
+        ),
     answerQuestion: channelOperations.answerQuestion,
     reopenQuestion: channelOperations.reopenQuestion,
     dismissQuestion: channelOperations.dismissQuestion,
@@ -18119,6 +18657,23 @@ const makeStore = Effect.fnUntraced(function* () {
     recordRoundDisposition,
     recordRoundPause,
     openPause: goalPauseOperations.openPause,
+    decideWaiting,
+    yoloOf: yoloOperations.yoloOf,
+    goalsInYolo: yoloOperations.goalsInYolo,
+    turnOnYolo: yoloOperations.turnOnYolo,
+    turnOffYolo: yoloOperations.turnOffYolo,
+    waitingItems: yoloOperations.waitingItems,
+    roundWaitingItems,
+    yoloRoundDue: yoloOperations.yoloRoundDue,
+    decisionsOf: yoloOperations.decisionsOf,
+    markUnchecked: yoloOperations.markUnchecked,
+    yoloRequest: yoloOperations.requestById,
+    openYoloRequest: yoloOperations.openYoloRequest,
+    settleYoloRequest: yoloOperations.settleYoloRequest,
+    pendingYoloRequests: yoloOperations.pendingYoloRequests,
+    openYoloRequestOf: yoloOperations.openRequestOf,
+    untoldYoloRequests: yoloOperations.untoldYoloRequests,
+    markYoloRequestTold: yoloOperations.markYoloRequestTold,
     recordStageCheck,
     judgePlanningAgent,
     mainAgentRecords,
@@ -18350,7 +18905,10 @@ export class ObservationStore extends Context.Service<
     TriageOperations &
     ReportOperations &
     Omit<ChainOperations, "insertStages" | "closeOpenStages"> &
-    Omit<PlannerChannelOperations, "takeNotes" | "unresolvedRoundNotes"> &
+    Omit<
+      PlannerChannelOperations,
+      "takeNotes" | "unresolvedRoundNotes" | "answerForOperator"
+    > &
     WorkerChainOperations &
     GoalLoopOperations &
     WindDownOperations &
@@ -19128,6 +19686,45 @@ export class ObservationStore extends Context.Service<
       >;
       /** The pause a goal is in now, whoever made it (`goalPauses.ts`). */
       readonly openPause: GoalPauseOperations["openPause"];
+      /** An agent of a round decides one waiting item, in YOLO mode (round yolo1). */
+      readonly decideWaiting: (
+        caller: CallerContext,
+        input: DecideWaitingInput,
+      ) => Effect.Effect<
+        {
+          readonly itemId: string;
+          readonly decision: PlannerDecision;
+          readonly replayed: boolean;
+        },
+        | YoloWriteRefused
+        | RoundIntentRefused
+        | ChannelWriteRefused
+        | MutationError
+        | DatabaseError
+        | StoredRowError
+      >;
+      readonly yoloOf: YoloOperations["yoloOf"];
+      readonly goalsInYolo: YoloOperations["goalsInYolo"];
+      readonly turnOnYolo: YoloOperations["turnOnYolo"];
+      readonly turnOffYolo: YoloOperations["turnOffYolo"];
+      readonly waitingItems: YoloOperations["waitingItems"];
+      /** What a round still has to decide of the list it was briefed with (round yolo1). */
+      readonly roundWaitingItems: (
+        roundId: string,
+      ) => Effect.Effect<
+        readonly WaitingItem[],
+        DatabaseError | StoredRowError
+      >;
+      readonly yoloRoundDue: YoloOperations["yoloRoundDue"];
+      readonly decisionsOf: YoloOperations["decisionsOf"];
+      readonly markUnchecked: YoloOperations["markUnchecked"];
+      readonly yoloRequest: YoloOperations["requestById"];
+      readonly openYoloRequest: YoloOperations["openYoloRequest"];
+      readonly settleYoloRequest: YoloOperations["settleYoloRequest"];
+      readonly pendingYoloRequests: YoloOperations["pendingYoloRequests"];
+      readonly openYoloRequestOf: YoloOperations["openRequestOf"];
+      readonly untoldYoloRequests: YoloOperations["untoldYoloRequests"];
+      readonly markYoloRequestTold: YoloOperations["markYoloRequestTold"];
       /**
        * What bit saw itself of an agent that planned a round, or that nobody could look at
        * it (round fallback1); an end that stands takes effect with it. See the

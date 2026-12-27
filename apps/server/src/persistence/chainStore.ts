@@ -76,6 +76,12 @@ export const RoundChain = Schema.Struct({
    * exactly where {@link fallbackMain} is. Its pill is resolved as the round opens.
    */
   mainEvaluator: Schema.optionalKey(WorkerChoice),
+  /**
+   * The goal was in YOLO mode when the round opened (round yolo1): its agents decide what
+   * waits, for as long as YOLO stays on. Absent: it was not, and turning YOLO on does not
+   * reach a round that runs.
+   */
+  yolo: Schema.optionalKey(Schema.Literal(true)),
 });
 export type RoundChain = typeof RoundChain.Type;
 

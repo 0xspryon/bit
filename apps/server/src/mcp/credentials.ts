@@ -252,6 +252,7 @@ export const callerOf = (grant: Grant): CallerContext => {
         roundId: grant.roundId,
         roundFence: grant.roundFence,
         ...(grant.fallback === true ? { fallback: true as const } : {}),
+        ...(grant.yolo === true ? { yolo: true as const } : {}),
       };
     case "challenger":
       return {
@@ -271,6 +272,7 @@ export const callerOf = (grant: Grant): CallerContext => {
         goalId: grant.goalId,
         roundId: grant.roundId,
         roundFence: grant.roundFence,
+        ...(grant.yolo === true ? { yolo: true as const } : {}),
       };
     case "evaluator":
       return {

@@ -73,6 +73,8 @@ import {
 } from "./savedFromChat";
 import { DatabaseError, asDatabaseError } from "./sql";
 import type { SurfaceOperations } from "./surfaceStore";
+import { inYoloSql } from "./inYolo";
+import type { YoloOperations } from "./yoloStore";
 
 /**
  * The remark on a proposal its goal's butler never judged, handed to the operator when the
@@ -290,6 +292,8 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
     SurfaceOperations,
     "surfaceNodeOrder" | "resolveSurfaceNodes" | "releaseNode"
   >;
+  /** Writes down what was decided for the operator (round yolo1), in this transaction. */
+  readonly recordDecision: YoloOperations["recordDecision"];
 }) {
   const sql = yield* SqlClient.SqlClient;
 
@@ -546,9 +550,22 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
         const approved = [
           ...(yield* inTx(selectByStatus({ targetId, status: "approved" }))),
         ].sort(inTreeOrder(reach));
-        const pending = (yield* inTx(
-          selectByStatus({ targetId, status: "pending" }),
-        )).filter((row) => row.goal_id === goalId);
+        // In YOLO mode (round yolo1) what a butler sent to the operator is a butler's again.
+        const inYolo =
+          (yield* inTx(
+            sql<{ id: string }>`SELECT id FROM goals WHERE id = ${goalId}
+                  AND ${sql.literal(inYoloSql("goals.id"))}`,
+          )).length > 0;
+        const pending = [
+          ...(yield* inTx(selectByStatus({ targetId, status: "pending" }))),
+          ...(inYolo
+            ? yield* inTx(
+                selectByStatus({ targetId, status: "operator_review" }),
+              )
+            : []),
+        ]
+          .filter((row) => row.goal_id === goalId)
+          .sort((a, b) => a.created_at - b.created_at);
         const running = (yield* runningAttempts(targetId)).filter(
           (attempt) => attempt.goalId === goalId,
         );
@@ -893,12 +910,16 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
       Effect.map((rows) => new Map(rows.map((row) => [row.id, row.rule]))),
     );
 
-  /** The constraints that wait for the operator, longest wait first (round needsyou). */
+  /**
+   * The constraints that wait for the operator, longest wait first (round needsyou). Not
+   * those of a goal in YOLO mode (round yolo1): its butler decides them.
+   */
   const waitingConstraints = (targetId: string) =>
     query(
       sql<{ id: string; created_at: number }>`
         SELECT id, created_at FROM constraints
           WHERE target_id = ${targetId} AND status = 'operator_review'
+            AND NOT (goal_id IS NOT NULL AND ${sql.literal(inYoloSql("constraints.goal_id"))})
           ORDER BY created_at, id`,
     ).pipe(
       Effect.map((rows) =>
@@ -1248,6 +1269,11 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
    * The butler judges one pending constraint of its goal: approves it, hands it to the
    * operator, or marks it a duplicate of an approved one (which hands it to the operator to
    * discard). It never approves a `policy`: only the operator does.
+   *
+   * **In YOLO mode** (round yolo1) it decides every one itself, a policy too: `approve` or
+   * `reject`, each written down as decided for the operator. What a butler had sent to the
+   * operator before is its again. Turned off while the round ran, a decision it could not
+   * have made without it goes to the operator instead, with its reason as the remark.
    */
   const judgeConstraint = Effect.fn("ConstraintStore.judgeConstraint")(
     function* (
@@ -1262,9 +1288,11 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
       input: {
         readonly operationId: string;
         readonly constraintId: string;
-        readonly decision: "approve" | "to_operator" | "duplicate";
+        readonly decision: "approve" | "to_operator" | "duplicate" | "reject";
         readonly duplicateOf: string | null;
         readonly remark: string | null;
+        /** From the tool a butler has in YOLO mode, which decides every constraint. */
+        readonly inYolo?: boolean | undefined;
       },
     ) {
       const key = `${judge.callerScope}:judge_constraint:${input.operationId}`;
@@ -1293,7 +1321,11 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
             sql<{
               status: string;
               write_fence: number;
-            }>`SELECT status, write_fence FROM planner_rounds
+              yolo: number;
+            }>`SELECT status, write_fence,
+                  (COALESCE(json_extract(chain, '$.yolo'), 0) = 1
+                   AND ${sql.literal(inYoloSql("planner_rounds.goal_id"))}) AS yolo
+                FROM planner_rounds
                 WHERE id = ${judge.roundId} AND goal_id = ${judge.goalId}
                   AND target_id = ${judge.targetId}`,
           );
@@ -1306,12 +1338,14 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
               id,
               `round ${judge.roundId} no longer holds write authority${round[0] === undefined ? "" : round[0].status !== "running" ? `: it is ${round[0].status}` : ": it was superseded"}, so nothing was judged`,
             );
+          const inYolo = Number(round[0].yolo) === 1;
           const found = yield* inTx(
             selectOne({ targetId: judge.targetId, id }),
           );
           if (
             Option.isNone(found) ||
-            found.value.status !== "pending" ||
+            (found.value.status !== "pending" &&
+              !(inYolo && found.value.status === "operator_review")) ||
             found.value.goal_id !== judge.goalId
           )
             return yield* refused(
@@ -1323,8 +1357,22 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
           const now = yield* Clock.currentTimeMillis;
           let change: ConstraintChange | undefined;
           let status: ConstraintStatus;
-          if (input.decision === "approve") {
-            if (row.kind === "policy")
+          const decision =
+            !inYolo &&
+            (input.decision === "reject" ||
+              (input.decision === "approve" &&
+                input.inYolo === true &&
+                row.kind === "policy"))
+              ? ("to_operator" as const)
+              : input.decision;
+          if (decision === "reject") {
+            yield* inTx(sql`UPDATE constraints
+                  SET status = 'rejected', reject_reason = ${input.remark},
+                      decided_by = 'butler', decided_at = ${now}
+                WHERE id = ${id}`);
+            status = "rejected";
+          } else if (decision === "approve") {
+            if (row.kind === "policy" && !inYolo)
               return yield* refused(
                 "policy",
                 id,
@@ -1340,7 +1388,7 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
             );
             status = "approved";
           } else {
-            if (input.decision === "duplicate") {
+            if (decision === "duplicate") {
               const other =
                 input.duplicateOf === null
                   ? Option.none<ConstraintRow>()
@@ -1360,7 +1408,7 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
             yield* inTx(sql`UPDATE constraints
                   SET status = 'operator_review', remark = ${input.remark},
                       sent_by = 'butler',
-                      duplicate_of = ${input.decision === "duplicate" ? input.duplicateOf : null}
+                      duplicate_of = ${decision === "duplicate" ? input.duplicateOf : null}
                 WHERE id = ${id}`);
             status = "operator_review";
           }
@@ -1386,7 +1434,7 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
               payload: {
                 constraintId: id,
                 goalId: judge.goalId,
-                decision: input.decision,
+                decision,
                 duplicateOf: input.duplicateOf,
                 remark: input.remark,
                 rule: row.rule,
@@ -1395,6 +1443,23 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
               recordedAt: now,
             }),
           );
+          if (inYolo && (decision === "approve" || decision === "reject"))
+            yield* inTx(
+              deps.recordDecision({
+                goalId: judge.goalId,
+                targetId: judge.targetId,
+                roundId: judge.roundId,
+                agent: "butler",
+                kind: "constraint",
+                subjectId: id,
+                intentId: row.intent_id,
+                decision,
+                reason: input.remark ?? "",
+                callerScope: judge.callerScope,
+                operationId: input.operationId,
+                at: now,
+              }),
+            );
           return { id, status, replayed: false, change };
         }),
       );
@@ -1493,7 +1558,10 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
     },
   );
 
-  /** The operator approves one that waits for them, as proposed or in their own words. */
+  /**
+   * The operator approves one that waits for them, as proposed or in their own words — or one
+   * a butler rejected for them in YOLO mode (round yolo1), which is how they overrule it.
+   */
   const approveConstraint = Effect.fn("ConstraintStore.approveConstraint")(
     function* (
       targetId: string,
@@ -1505,12 +1573,35 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
     ) {
       return yield* transaction(
         Effect.gen(function* () {
-          const row = yield* constraintIn(
-            targetId,
-            id,
-            ["operator_review"],
-            "approve",
-          );
+          const rejected = yield* inTx(selectOne({ targetId, id }));
+          let row =
+            Option.isSome(rejected) &&
+            rejected.value.status === "rejected" &&
+            rejected.value.decided_by === "butler"
+              ? rejected.value
+              : yield* constraintIn(
+                  targetId,
+                  id,
+                  ["operator_review"],
+                  "approve",
+                );
+          // A rejected rule holds its node no longer: gone, the rule has no place to stand.
+          if (row.status === "rejected" && row.node_id === null) {
+            const place = (yield* inTx(
+              sql<{
+                node_path: string | null;
+              }>`SELECT node_path FROM constraints
+                    WHERE id = ${id}`,
+            ))[0]?.node_path;
+            if (place != null) {
+              const nodeId = yield* nodeOf(targetId, id, place);
+              yield* inTx(
+                sql`UPDATE constraints SET node_id = ${nodeId}, node_path = NULL
+                    WHERE id = ${id}`,
+              );
+              row = { ...row, node_id: nodeId };
+            }
+          }
           const now = yield* Clock.currentTimeMillis;
           const wording = {
             rule: edits.rule ?? row.rule,

@@ -349,6 +349,14 @@ const NOT_KINDS = new Set([
   // A goal's column in a query (`needsYouSql`).
   "g.id",
   "goals.id",
+  // Columns the YOLO reads name (`inYoloSql`, `unchecked.ts`).
+  "intents.goal_id",
+  "constraints.goal_id",
+  "observations.id",
+  "attempts.id",
+  "standing.id",
+  "intents.id",
+  "waits.subject_id",
 ]);
 
 /** A dotted literal that names a file, not an event. */

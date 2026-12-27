@@ -124,6 +124,7 @@ import { ConstraintsState } from "./constraints.svelte";
 import { SurfaceGraphState } from "./surfaceGraph.svelte";
 import { TargetOptionState } from "./targetOption.svelte";
 import { TriageState } from "./triage.svelte";
+import { YoloState } from "./yolo.svelte";
 import { ReportDecisions } from "./reports.svelte";
 import {
   DEFAULT_GOAL_TAB,
@@ -145,7 +146,7 @@ import { switchedNotice } from "./conversationChat";
 import { dayText } from "./dates";
 import { browserParkedStore, type ParkedStore } from "./conversationParked";
 import { noteState, noteToEdit, type NoteState } from "./plannerChannels";
-import { answerBriefLine } from "@bit/prompts";
+import { PREPARE_YOLO_MESSAGE, answerBriefLine } from "@bit/prompts";
 import { resumeWorkerIndex } from "./goalFormat";
 import { startErrorReporting } from "./errorReporting";
 import type { ErrorNotice } from "./components/ErrorDialog.svelte";
@@ -228,6 +229,20 @@ export const AGENT_SESSIONS_REFRESH_MS = 2_500;
  * read again (bug-forge C1 fix 2, L1): a round that adds five intents is one read, not five.
  */
 export const GOALS_REFRESH_MS = 500;
+
+/**
+ * The records after which what was decided for the operator is read again (round yolo1): a
+ * decision, or what overrules one, writes one of these.
+ */
+const DECISION_KINDS = [
+  "intent.",
+  "plan.question.",
+  "plan.round.",
+  "constraint.",
+  "triage.",
+  "report.",
+  "run.",
+] as const;
 
 /** How long the frames that move what needs the operator settle before it is read again. */
 export const NEEDS_YOU_REFRESH_MS = 450;
@@ -1105,6 +1120,33 @@ export class App {
       },
       signOut(reason: "expired") {
         app.signOut(reason);
+      },
+    }))(this),
+  );
+  /** The open goal's YOLO mode (round yolo1): its switch, and what was decided for you. */
+  readonly yolo = new YoloState(
+    ((app: App) => ({
+      get client() {
+        return app.client;
+      },
+      get serverUrl() {
+        return app.serverUrl;
+      },
+      get viewTargetId() {
+        return app.viewTargetId;
+      },
+      get openGoalId() {
+        return app.openGoalId;
+      },
+      signOut(reason: "expired") {
+        app.signOut(reason);
+      },
+      placed(goal: GoalView) {
+        app.#placeGoal(goal);
+        void app.loadRunningRounds();
+      },
+      stale(goalId: string) {
+        void app.refreshGoal(goalId);
       },
     }))(this),
   );
@@ -3324,6 +3366,7 @@ export class App {
     this.roundStopDetail = "";
     this.butlerStopping = "";
     this.butlerStopDetail = "";
+    this.yolo.clear();
   }
 
   /**
@@ -3950,6 +3993,7 @@ export class App {
     void this.loadGoalBriefing(goalId);
     void this.loadPlanRounds(goalId);
     void this.loadPlannerChannels(goalId);
+    void this.yolo.load(goalId);
     // And the other agent's half of the page, for the same reason: a reloaded tab has no
     // conversation of its own, and the harness is the only other place it exists.
     void this.loadGoalConversation(goalId);
@@ -4842,6 +4886,22 @@ export class App {
     } finally {
       this.goalPausing = this.goalPausing.filter((each) => each !== goalId);
     }
+  }
+
+  /**
+   * YOLO mode's Prepare in chat (round yolo1): the goal chat, with the message that asks its
+   * agent to prepare the goal in the box, for the operator to change and send. What was being
+   * written stays, under it.
+   */
+  prepareYolo(): void {
+    this.yolo.closeDialog();
+    const draft = this.goalMessage.trim();
+    if (!draft.includes(PREPARE_YOLO_MESSAGE))
+      this.goalMessage =
+        draft === ""
+          ? PREPARE_YOLO_MESSAGE
+          : `${PREPARE_YOLO_MESSAGE}\n\n${draft}`;
+    this.showGoalTab("chat");
   }
 
   /**
@@ -5767,7 +5827,8 @@ export class App {
         this.goalAnswerNotice = { session, text: call.value.notice };
       // A critical action answered (slice 6a): Needs you and the picker's dot
       // move with it.
-      if (question.tag === "critical") {
+      // YOLO mode's question (round yolo1): the goal may be in it now.
+      if (question.tag !== undefined) {
         void this.loadGoalSessions(goalId);
         void this.refreshGoal(goalId);
       }
@@ -7825,6 +7886,10 @@ export class App {
               void this.loadIntents(this.openGoalId);
               this.#readIntentRecordsAgain();
               void this.loadPlanRounds(this.openGoalId);
+              // What was decided for the operator meanwhile, and the planner's questions
+              // (round yolo1, R1-M2).
+              void this.yolo.load(this.openGoalId);
+              void this.loadPlannerChannels(this.openGoalId);
             }
             // The constraints that wait, for the rail's count and their open page.
             void this.constraints.load(targetId);
@@ -8211,6 +8276,7 @@ export class App {
     this.#refreshGoalBriefingFor(targetId, frame);
     this.#refreshPlanRoundsFor(targetId, frame);
     this.#refreshPlannerChannelsFor(targetId, frame);
+    this.#refreshDecisionsFor(targetId, frame);
     this.#refreshFactsFor(targetId, frame);
     this.#refreshConstraintsFor(targetId, frame);
     this.#refreshNeedsYouFor(targetId, frame);
@@ -8297,6 +8363,7 @@ export class App {
         frame.kind === "run.settled" ||
         // What makes a goal need the operator, or no longer (round intentgroups).
         frame.goalStatus !== undefined ||
+        frame.goalYolo !== undefined ||
         ["intent.", "triage.", "report.", "plan.question."].some((part) =>
           frame.kind.startsWith(part),
         ));
@@ -8588,6 +8655,8 @@ export class App {
     const moved =
       frame.kind === "goal.ended" ||
       frame.goalStatus?.goalId === this.openGoalId ||
+      // YOLO mode went on or off (round yolo1): what waits, and what it says, moves with it.
+      frame.goalYolo?.goalId === this.openGoalId ||
       windingDown ||
       edited;
     if (!moved) return;
@@ -8675,6 +8744,26 @@ export class App {
       if (frame.kind === "plan.note.resolved")
         void this.loadPlanRounds(this.openGoalId);
     }
+  }
+
+  /**
+   * Re-reads what was decided for the operator (round yolo1) when a record can have added a
+   * decision or overruled one. A goal that never was in YOLO mode has none to read again.
+   */
+  #refreshDecisionsFor(targetId: string, frame: LiveItem) {
+    if (!this.liveCaughtUp || this.viewTargetId !== targetId) return;
+    if (this.openGoalId === "") return;
+    if (
+      this.openGoalView?.yolo === undefined &&
+      this.yolo.decisions.length === 0 &&
+      frame.goalYolo?.goalId !== this.openGoalId
+    )
+      return;
+    if (
+      frame.goalYolo !== undefined ||
+      DECISION_KINDS.some((kind) => frame.kind.startsWith(kind))
+    )
+      void this.yolo.load(this.openGoalId);
   }
 
   #refreshGoalBriefingFor(targetId: string, frame: LiveItem) {

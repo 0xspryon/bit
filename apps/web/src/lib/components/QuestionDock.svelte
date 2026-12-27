@@ -84,7 +84,8 @@
 
   let pending = $derived(question.pending);
   let fields = $derived(pending.fields);
-  let critical = $derived(pending.tag === "critical");
+  /** A question only your answer settles: a critical action, or YOLO mode (round yolo1). */
+  let critical = $derived(pending.tag !== undefined);
   let key = $derived(draftKey(pending));
   let signature = $derived(questionSignature(pending));
   let canMessage = $derived(question.sendAsMessage !== undefined);
@@ -99,7 +100,7 @@
 
   // svelte-ignore state_referenced_locally
   const kept: { draft: DockDraft; index: number } | undefined =
-    question.pending.tag === "critical"
+    question.pending.tag !== undefined
       ? undefined
       : (drafts.get(draftKey(question.pending)) ??
         (isTranscriptCopy(question.pending)
@@ -436,9 +437,14 @@
   <header class="head">
     <span class="mark" aria-hidden="true"><IconHelp /></span>
     <span class="counter" id="{uid}-counter">
-      {#if question.pending.tag === "critical"}
+      {#if critical}
         <!-- A critical action (A9 H2): what it is, not a count of one. -->
-        <strong>{question.asker} needs your approval</strong>
+        <strong
+          >{question.asker}
+          {pending.tag === "yolo"
+            ? "asks to turn on YOLO mode"
+            : "needs your approval"}</strong
+        >
       {:else}
         Question <strong>{index + 1}</strong>
         <span class="of">of</span>
@@ -590,11 +596,13 @@
       {#if question.pending.tag === "critical"}
         <!-- A critical action the goal agent must have your yes for (A9 H2, slice 6a). -->
         <span class="tag critical">Critical action</span>
+      {:else if question.pending.tag === "yolo"}
+        <span class="tag critical">YOLO mode</span>
       {/if}
       <span class="tag">{kindTag(field.kind)}</span>
       <span class="requirement">{requirementLabel(field, draft)}</span>
-      {#if field.header !== null && question.pending.tag !== "critical"}<span
-          class="header-name">{field.header}</span
+      {#if field.header !== null && !critical}<span class="header-name"
+          >{field.header}</span
         >{/if}
     </div>
     {#if parts !== undefined}

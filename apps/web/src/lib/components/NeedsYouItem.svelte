@@ -32,7 +32,7 @@
     waitingWords,
   } from "../needsYouText";
   import { applyPlace } from "../place";
-  import { namesAttempts } from "../refText";
+  import { namesIntents } from "../refText";
   import Button from "./Button.svelte";
   import ConstraintRule from "./ConstraintRule.svelte";
   import LinkedText from "./LinkedText.svelte";
@@ -111,7 +111,7 @@
   let refsGoalId = $derived(
     item.kind === "goal_paused" &&
       row.settled === undefined &&
-      namesAttempts(item.pause.reason)
+      namesIntents(item.pause.reason)
       ? item.goalId
       : "",
   );

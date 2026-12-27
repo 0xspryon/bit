@@ -431,8 +431,26 @@ export const IntentRejection = Schema.Struct({
    * Absent on a rejection written before F8b.
    */
   from: Schema.optionalKey(Schema.Literals(["proposed", "open"])),
+  /**
+   * The agent that decided it for the operator, while its goal was in YOLO mode (round
+   * yolo1), and the round it did so in. Absent: the operator did.
+   */
+  by: Schema.optionalKey(
+    Schema.Struct({
+      agent: Schema.Literals(["main", "fallback"]),
+      roundId: Schema.String,
+    }),
+  ),
 });
 export type IntentRejection = typeof IntentRejection.Type;
+
+/** Who rejected an intent, in words for an agent. */
+export const rejectedByWords = (
+  rejection: Pick<IntentRejection, "by"> | null | undefined,
+): string =>
+  rejection?.by === undefined
+    ? "the operator"
+    : `the ${rejection.by.agent === "fallback" ? "fallback main agent" : "main agent"} of an earlier round, for the operator (YOLO mode)`;
 
 /**
  * An intent's suggestion for how it would like to be run, as a browser reads it.
@@ -975,6 +993,12 @@ export const IntentView = Schema.Struct({
    * pending one waits for the operator's Re-triage, Mark valid or Dismiss. Absent when none.
    */
   triagePending: Schema.optionalKey(Schema.Array(TriageView)),
+  /**
+   * Its positives left unchecked in YOLO mode (round yolo1): the triager could not check them,
+   * they hold nothing back and support no finding, and the operator can still check each.
+   * Absent when none.
+   */
+  triageUnchecked: Schema.optionalKey(Schema.Array(TriageView)),
   /**
    * This intent's reports whose review failed (findings loop F6b-1): three runs of a stage
    * gave no verdict, or the stage could not run. Each waits for the operator's Re-run,

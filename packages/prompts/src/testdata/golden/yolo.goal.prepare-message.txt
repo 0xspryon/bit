@@ -1,0 +1,6 @@
+I want to turn on YOLO mode for this goal: it then runs without asking me anything. Help me prepare it.
+
+1. Read the goal, the scope, the facts and the constraints.
+2. Ask me only about what could stop this goal while I am away and is not written down yet. For example: logins and test accounts, how long the lab or the target stays up, rate limits, where to look for the flag, what should pause the goal, and what agents may do with services they reach through our hosts.
+3. Save what I answer: a fact with save_fact, a rule with save_constraint. What is neither, such as the scope or what agents may do with a reached service, only I can change: tell me where.
+4. When nothing is left to ask, call request_yolo_mode.

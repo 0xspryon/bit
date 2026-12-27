@@ -78,7 +78,7 @@ import {
   TriageCause,
   CONNECTION_WITHDRAWN_HEADLINE,
   PERMISSION_SET_HEADLINE,
-  PAUSING_AGENT_WORDS,
+  GOAL_PAUSER_WORDS,
   RECORDED_OPTION_LABELS,
   SURFACE_MERGED_HEADLINE,
   SURFACE_SPLIT_HEADLINE,
@@ -192,13 +192,15 @@ const text = (payload: unknown, name: string): string => {
   return typeof value === "string" ? value : "";
 };
 
-/** Who paused a goal: the operator, or the round's agent the record names. */
+/** Who paused a goal: the operator, or the round's agent, or bit, as the record names. */
 const goalPausedBy = (payload: unknown): string => {
   const by = text(payload, "by");
-  const agent = (PAUSING_AGENT_WORDS as Readonly<Record<string, string>>)[by];
+  const agent = (GOAL_PAUSER_WORDS as Readonly<Record<string, string>>)[
+    by
+  ]?.replace(/^the /u, "its ");
   return agent === undefined
     ? "The goal was paused"
-    : `The goal was paused by its ${agent}`;
+    : `The goal was paused by ${agent}`;
 };
 
 /** An agent's own reason for its pause, after the sentence; empty for the operator's. */
@@ -871,7 +873,7 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
       // A proposal is declined, not rejected (F8b): a side-quest's says so (fix 1, RV-L4).
       const declined = text(event.payload, "from") === "proposed";
       const sideQuest = field(event.payload, "sideQuest") === true;
-      const sentence = `${intentPhrase(event)} was ${declined ? "declined" : "rejected"} by the operator.`;
+      const sentence = `${intentPhrase(event)} was ${declined ? "declined" : "rejected"} by ${roundIdFromScope(event.callerScope) !== undefined ? "the main agent, for the operator (YOLO mode)" : "the operator"}.`;
       return {
         ...base,
         kind: "intent.rejected",
@@ -902,6 +904,7 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
     case "intent.closed_by_planner":
     case "intent.reopened":
     case "intent.approved":
+    case "intent.resume_queued": // decided for the operator (round yolo1)
     case "intent.goal_message":
     case "intent.critical_action.requested":
     case "intent.critical_action.settled": {
@@ -992,6 +995,34 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
             : (event.payload as { first?: unknown } | null)?.first === true
               ? "The goal was started: planner rounds and attempts may start."
               : "The goal was resumed: planner rounds and attempts may start again.",
+        outcome: null,
+      };
+    // YOLO mode (round yolo1): the switch, and the goal agent's question.
+    case "goal.yolo_on":
+    case "goal.yolo_off":
+      return {
+        ...base,
+        kind: "record.other",
+        goalYolo: {
+          goalId: event.subjectId,
+          on: event.kind === "goal.yolo_on",
+        },
+        headline:
+          event.kind === "goal.yolo_on"
+            ? "YOLO mode turned on"
+            : "YOLO mode turned off",
+        body:
+          event.kind === "goal.yolo_on"
+            ? "The operator turned YOLO mode on: from the next round, bit's agents decide what would wait for them."
+            : "The operator turned YOLO mode off: what waits is theirs to decide again.",
+        outcome: null,
+      };
+    case "goal.yolo_requested":
+      return {
+        ...base,
+        kind: "record.other",
+        headline: "YOLO mode asked for",
+        body: "The goal agent asked the operator whether to turn YOLO mode on.",
         outcome: null,
       };
     // A goal's wind-down finished (slice 6d): every worker and planner stage it asked has
@@ -1278,6 +1309,14 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
         outcome: "pending",
       };
     }
+    case "observation.triage.unchecked":
+      return {
+        ...base,
+        kind: "triage.unchecked",
+        headline: "Left unchecked",
+        body: `The goal is in YOLO mode, so bit does not wait for this check: ${text(event.payload, "reason")} The positive supports no finding and cannot end the goal until it is checked.`,
+        outcome: null,
+      };
     case "observation.triage.retriage_requested":
       return {
         ...base,
@@ -1301,6 +1340,7 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
     case "report.dismissed":
     case "report.review_failed":
     case "report.rerun":
+    case "report.unchecked":
       return {
         ...base,
         kind: event.kind,

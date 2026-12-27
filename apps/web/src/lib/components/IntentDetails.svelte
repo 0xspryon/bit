@@ -26,6 +26,7 @@
     promotionNote,
   } from "../intentText";
   import { ticking } from "../ticking.svelte";
+  import { leftUnchecked } from "../triageWords";
   import IntentAttempts from "./IntentAttempts.svelte";
   import IntentCited from "./IntentCited.svelte";
   import IntentHistory from "./IntentHistory.svelte";
@@ -181,7 +182,7 @@
                     ? observation.triage.decidedBy === "operator"
                       ? "Triage · marked valid by you"
                       : "Triage · valid"
-                    : `Triage pending${observation.triage.cause === null ? "" : ` · ${TRIAGE_CAUSE_LABELS[observation.triage.cause].toLowerCase()}`}`}</span
+                    : `Triage ${leftUnchecked(observation.triage) ? "left unchecked" : "pending"}${observation.triage.cause === null ? "" : ` · ${TRIAGE_CAUSE_LABELS[observation.triage.cause].toLowerCase()}`}`}</span
                 >
                 {#if observation.triage.contested !== undefined}
                   <!-- Its own attempt's result check was dismissed over a request it

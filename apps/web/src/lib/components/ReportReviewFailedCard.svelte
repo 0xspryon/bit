@@ -24,16 +24,21 @@
     app,
     report,
     worker = "the worker",
+    ended = false,
     page = false,
   }: {
     app: App;
     report: ReportReviewFailedView;
     /** "Worker 1": who the report goes back to on Return. */
     worker?: string;
+    /** Its intent is over: no worker starts on it until it is reopened. */
+    ended?: boolean;
     /** On the intent's own page (A20): the page's width. */
     page?: boolean;
   } = $props();
 
+  /** Left unchecked in YOLO mode (round yolo1): it holds nothing back. */
+  let unchecked = $derived(report.uncheckedAt !== undefined);
   let returning = $state(false);
   let accepting = $state(false);
   let notes = $state("");
@@ -42,23 +47,36 @@
 </script>
 
 <section
-  class={["report-card", { page }]}
+  class={["report-card", { page, unchecked }]}
+  data-unchecked={unchecked ? "" : undefined}
   data-report={report.reportId}
   data-failure={report.failureKind}
-  aria-label="Report review failed"
+  aria-label={unchecked ? "Report left unchecked" : "Report review failed"}
 >
   <p class="head">
     <strong
-      >{report.stage === "triage" ? "Triage failed" : "Review failed"}</strong
+      >{unchecked
+        ? "Left unchecked"
+        : report.stage === "triage"
+          ? "Triage failed"
+          : "Review failed"}</strong
     >
     <span class="what"
       >· {reviewFailedHead(report)} ·
       <span class="mono">{report.reportId}</span>
       <CopyButton text={report.reportId} label="Copy report id" /></span
     >
-    <span class="holds">· holds this intent open</span>
+    <span class="holds"
+      >· {unchecked ? "holds nothing back" : "holds this intent open"}</span
+    >
   </p>
   <p class="why" data-part="cause">{reviewFailedCause(report)}</p>
+  {#if unchecked}
+    <p class="detail" data-part="unchecked">
+      In YOLO mode bit does not wait for you: the worker was not told a verdict,
+      and no finding was made of this report. You can still decide it here.
+    </p>
+  {/if}
   <p class="claim">{report.claim}</p>
   {#if report.stage === "review"}
     <p class="detail" data-part="triage">
@@ -79,7 +97,8 @@
       <p class="follows">
         It goes back to {worker} with your note, the same as a reviewer return: the
         worker fixes it and submits again, or, if it has ended, the next worker is
-        told.
+        told.{#if ended}{" "}This intent has ended: reopen it to start that
+          worker.{/if}
       </p>
       <div class="actions">
         <Button
@@ -106,7 +125,8 @@
     <div class="decide">
       <p class="follows">
         You are accepting this without the reviewer. The finding is created from
-        the report as {worker} wrote it, and says it was accepted by you without review.
+        the report as {worker} wrote it, and says it was accepted by you without review.{#if ended}{" "}The
+          intent itself stays as it ended.{/if}
       </p>
       <div class="actions">
         <Button
@@ -170,6 +190,12 @@
   }
   .page {
     max-width: none;
+  }
+  .unchecked {
+    border-color: var(--border-base);
+  }
+  .unchecked .head {
+    color: var(--text-base);
   }
   .head {
     display: flex;

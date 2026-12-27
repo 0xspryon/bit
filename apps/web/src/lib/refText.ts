@@ -1,7 +1,8 @@
 /**
- * The ids an agent writes in its text (`att_…`, `obs_…`, `con_…`), as the short names bit
- * uses for them, with where each one is: "Attempt 1", "observation 2", "constraint". An id
- * bit cannot match with what it has read stays as the agent wrote it.
+ * The ids an agent writes in its text (`int_…`, `att_…`, `obs_…`, `con_…`), as the short names
+ * bit uses for them, with where each one is: an intent's question, "Attempt 1",
+ * "observation 2", "constraint". An id bit cannot match with what it has read stays as the
+ * agent wrote it.
  */
 import type { IntentView } from "@bit/contracts";
 
@@ -25,11 +26,19 @@ export interface RefPart {
 
 /** An id, with the word for it when the agent wrote that in front: they become one name. */
 const REF =
-  /(?:\b(attempt|observation|constraint)\s+)?\b((?:att|obs|con)_\w*[a-z\d])/giu;
+  /(?:\b(attempt|observation|constraint)\s+)?\b((?:int|att|obs|con)_\w*[a-z\d])/giu;
 
-/** Whether a text names an attempt or an observation: those need the goal's intents. */
-export const namesAttempts = (text: string): boolean =>
-  /\b(?:att|obs)_\w/u.test(text);
+/** Whether a text names an intent, an attempt or an observation: those need the goal's intents. */
+export const namesIntents = (text: string): boolean =>
+  /\b(?:int|att|obs)_\w/u.test(text);
+
+/** How much of an intent's question stands for it inside a sentence. */
+const QUESTION_MAX = 60;
+
+const quoted = (question: string): string => {
+  const one = question.replace(/\s+/gu, " ").trim();
+  return `“${one.length <= QUESTION_MAX ? one : `${one.slice(0, QUESTION_MAX - 1).trimEnd()}…`}”`;
+};
 
 /**
  * Where a constraint is shown, and its rule when that was read; `undefined` once the target's
@@ -65,6 +74,16 @@ const refOf = (
           text: "constraint",
           place: found.place,
           ...(found.rule === undefined ? {} : { title: found.rule }),
+        };
+  }
+  if (id.startsWith("int_")) {
+    const intent = intents.find((each) => each.intentId === id);
+    return intent === undefined
+      ? undefined
+      : {
+          text: quoted(intent.question),
+          title: intent.question,
+          place: { kind: "intent", targetId, goalId, intentId: id },
         };
   }
   const attemptId = id.replace(/^obs_\d+_(?=att_)/u, "");

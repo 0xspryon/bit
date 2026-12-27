@@ -25,6 +25,7 @@
 import { Schema } from "effect";
 
 import { GoalSettingsSource } from "./goalSettings";
+import { GoalYoloView } from "./yolo";
 
 /** Epoch milliseconds. `Schema.Finite` so NaN and Infinity are refused, not shipped. */
 const EpochMillis = Schema.Finite.annotate({
@@ -309,10 +310,25 @@ export const PAUSING_AGENT_WORDS: Readonly<Record<PausingAgent, string>> = {
   fallback: "fallback main agent",
 };
 
-/** The pause a goal is in, when an agent that plans it made it (round savepause1). */
+/**
+ * Who paused a goal other than its operator: an agent of a round, or bit itself, after two
+ * rounds in a row were stopped while the goal was in YOLO mode (round yolo1).
+ */
+export const GoalPauser = Schema.Literals([...PausingAgent.literals, "bit"]);
+export type GoalPauser = typeof GoalPauser.Type;
+
+/** That one, in words, as a sentence names it. */
+export const GOAL_PAUSER_WORDS: Readonly<Record<GoalPauser, string>> = {
+  butler: `the ${PAUSING_AGENT_WORDS.butler}`,
+  main: `the ${PAUSING_AGENT_WORDS.main}`,
+  fallback: `the ${PAUSING_AGENT_WORDS.fallback}`,
+  bit: "bit",
+};
+
+/** The pause a goal is in, when an agent that plans it, or bit, made it. */
 export const GoalPauseView = Schema.Struct({
   at: EpochMillis,
-  agent: PausingAgent,
+  agent: GoalPauser,
   roundId: Schema.String,
   /** The round's place among the goal's, from 1. */
   roundNumber: Schema.Int,
@@ -425,6 +441,8 @@ export const GoalView = Schema.Struct({
    * not paused, and for one the operator paused.
    */
   pausedByPlanner: Schema.optionalKey(GoalPauseView),
+  /** The goal is in YOLO mode (round yolo1); absent while it is off. */
+  yolo: Schema.optionalKey(GoalYoloView),
 });
 export type GoalView = typeof GoalView.Type;
 

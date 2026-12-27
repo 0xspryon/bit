@@ -31,7 +31,7 @@ import {
 } from "@bit/contracts";
 import type { AttemptResult, IntentKind } from "@bit/contracts";
 import type { InconclusiveReason } from "@bit/contracts";
-import { GOAL_RULED_OUT_WORDS } from "@bit/contracts";
+import { DECIDING_AGENT_WORDS, GOAL_RULED_OUT_WORDS } from "@bit/contracts";
 import { pillText, resolvePill } from "./modelPill";
 
 /**
@@ -1131,6 +1131,9 @@ export const notRunnableBecause = (
   ) {
     return "It is completed; Reopen it to run it again.";
   }
+  if (intent.status === "rejected" && intent.rejection?.by !== undefined)
+    // Decided for the operator in YOLO mode (round yolo1).
+    return `The ${DECIDING_AGENT_WORDS[intent.rejection.by.agent]} decided against it for you; Reopen it to run it.`;
   if (intent.status === "rejected")
     return isDeclinedProposal({
       status: intent.status,

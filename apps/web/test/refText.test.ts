@@ -2,7 +2,12 @@
 import { describe, expect, test } from "bun:test";
 
 import { pathOf } from "../src/lib/place";
-import { plainRefs, textRefs, type RefSource } from "../src/lib/refText";
+import {
+  namesIntents,
+  plainRefs,
+  textRefs,
+  type RefSource,
+} from "../src/lib/refText";
 import { CONSTRAINT, PAUSED } from "./needsYouFixtures";
 
 const RULE = CONSTRAINT.constraint;
@@ -14,6 +19,13 @@ const app: RefSource = {
         ...each,
         attemptId: "att_orders_c1ZX3W",
       })),
+    },
+    {
+      ...PAUSED.intent,
+      intentId: "int_e3f9ee048a6b05676a57d5c5ee",
+      question:
+        "Does a second WELCOME10 submission on the same cart leave the total at 18.00 instead of dropping again?",
+      attemptList: [],
     },
   ],
   intentsGoalId: "goal_1",
@@ -42,6 +54,25 @@ describe("ids in an agent's text", () => {
       textRefs(app, text, "goal_1").find((part) => part.text === "Attempt 1")
         ?.title,
     ).toBe("Attempt 1 of “Does the limiter reset?”");
+  });
+
+  test("an intent is its question, cut to fit a sentence, with the whole of it as the title", () => {
+    const text = "I promoted intent int_e3f9ee048a6b05676a57d5c5ee: a gap.";
+    expect(plainRefs(app, text, "goal_1")).toBe(
+      "I promoted intent “Does a second WELCOME10 submission on the same cart leave t…”: a gap.",
+    );
+    const part = textRefs(app, text, "goal_1").find(
+      (each) => each.place !== undefined,
+    );
+    expect(part?.title).toContain("instead of dropping again?");
+    expect(part?.place).toEqual({
+      kind: "intent",
+      targetId: "acme-corp",
+      goalId: "goal_1",
+      intentId: "int_e3f9ee048a6b05676a57d5c5ee",
+    });
+    expect(plainRefs(app, "int_other", "goal_1")).toBe("int_other");
+    expect(namesIntents(text)).toBe(true);
   });
 
   test("the word in front is said once, and only when it is the right word", () => {

@@ -60,6 +60,9 @@ export const EVENT_KIND_LABELS: Readonly<Record<string, string>> = {
   "goal.resumed": "Goal resumed",
   "goal.ended": "Goal ended",
   "goal.wound_down": "Goal wound down",
+  "goal.yolo_requested": "YOLO mode asked for",
+  "goal.yolo_on": "YOLO mode turned on",
+  "goal.yolo_off": "YOLO mode turned off",
   "goal.reads.linked": "Goal reads linked",
   "goal.reads.unlinked": "Goal reads unlinked",
   "goal.loop.round_refused": "Planner round refused",
@@ -88,6 +91,7 @@ export const EVENT_KIND_LABELS: Readonly<Record<string, string>> = {
   "intent.released": "Intent released",
   "intent.reopened": "Intent reopened",
   "intent.reopened_without_outcome": "Intent reopened without an outcome",
+  "intent.resume_queued": "Resume queued by the planner",
   "intent.closed_by_planner": "Intent closed by planner",
   "intent.completed": "Intent completed",
   "intent.attempt_ended": "Attempt ended",
@@ -124,6 +128,7 @@ export const EVENT_KIND_LABELS: Readonly<Record<string, string>> = {
   "observation.triage.dismissed": "Triage dismissed",
   "observation.triage.operator_dismissed": "Dismissed by you",
   "observation.triage.voided": "Triage voided",
+  "observation.triage.unchecked": "Positive left unchecked",
   "intent.chain.triage_pending": "Intent waits on triage",
   // Findings
   "finding.stored": "Finding stored",
@@ -137,6 +142,7 @@ export const EVENT_KIND_LABELS: Readonly<Record<string, string>> = {
   "report.dismissed": "Report dismissed",
   "report.returned": "Report returned",
   "report.rerun": "Report check re-run",
+  "report.unchecked": "Report left unchecked",
   // Facts & constraints
   "fact.written": "Fact written",
   "fact.edited": "Fact edited",

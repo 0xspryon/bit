@@ -116,6 +116,7 @@ import {
   PlannerToolkit,
   PlannerToolkitLayer,
 } from "./plannerTools";
+import { asksForTools, hiddenTools, toolsListedFor } from "./yoloTools";
 import { FallbackToolkit, FallbackToolkitLayer } from "./fallbackTools";
 import { EvaluatorToolkit, EvaluatorToolkitLayer } from "./evaluatorTools";
 import { ImporterToolkit, ImporterToolkitLayer } from "./importerTools";
@@ -583,7 +584,21 @@ const authMiddlewareFor = (
             return HttpServerResponse.jsonUnsafe(guide);
           }
         }
-        return yield* Effect.provideService(httpEffect, McpInvocation, caller);
+        const answered = Effect.provideService(
+          httpEffect,
+          McpInvocation,
+          caller,
+        );
+        // A round's list follows whether it opened in YOLO mode (`mcp/yoloTools.ts`).
+        const listing =
+          request.method === "POST" && hiddenTools(caller).length > 0
+            ? yield* Effect.option(request.json)
+            : Option.none<unknown>();
+        return Option.isSome(listing) && asksForTools(listing.value)
+          ? yield* Effect.flatMap(answered, (response) =>
+              toolsListedFor(caller, response),
+            )
+          : yield* answered;
       });
     }),
   ).layer;

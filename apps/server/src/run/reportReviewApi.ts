@@ -77,6 +77,8 @@ export const verdictAnswerOf = (
   dismissals: number,
   /** Which return or dismissal of its session it is; null when it is neither. */
   count: number | null = null,
+  /** Its goal is in YOLO mode (round yolo1): bit tries a failed review again by itself. */
+  inYolo = false,
 ): ReportVerdictAnswer => {
   const base = {
     reportId: report.reportId,
@@ -119,11 +121,19 @@ export const verdictAnswerOf = (
      * the operator decides it, and the decision is what wakes it.
      */
     case "review_failed":
+      // Given up in YOLO mode (round yolo1): no verdict comes, so the worker ends.
+      if (report.uncheckedAt !== null)
+        return {
+          ...base,
+          answer: "unchecked",
+          notes: null,
+          next: `No verdict will come: bit could not check this report, and nobody else will. It confirms nothing. Do not submit it again. End your attempt now with end_attempt, verdict "inconclusive" and inconclusive_reason "tooling_failure", and say in handoff_summary what you found and that report ${report.reportId} is unchecked.`,
+        };
       return {
         ...base,
         answer: "still_reviewing",
         notes: null,
-        next: `No verdict yet: its ${report.stage === "triage" ? "triage" : "review"} could not be completed, so the operator decides it. ${STILL_REVIEWING_NEXT}`,
+        next: `No verdict yet: its ${report.stage === "triage" ? "triage" : "review"} could not be completed, so ${inYolo ? "bit tries it once more" : "the operator decides it"}. ${STILL_REVIEWING_NEXT}`,
       };
     case "received":
     case "triaging":
@@ -178,6 +188,14 @@ export class ReportReview extends Context.Service<
       reportId: string,
       decision: ReportOperatorDecision,
     ) => Effect.Effect<ReportMove, ReportDecisionRefused>;
+    /**
+     * Runs a failed stage of a report once more, in YOLO mode (round yolo1): the first
+     * failure is final. Whether it was started.
+     */
+    readonly tryOnceMore: (
+      targetId: string,
+      reportId: string,
+    ) => Effect.Effect<boolean>;
     /** Whether a check of this report runs in this process now. */
     readonly checking: (reportId: string) => boolean;
     /**
@@ -211,6 +229,7 @@ export const noReportReview: ReportReview["Service"] = {
     Effect.fail(
       new ReportDecisionRefused({ reason: "busy", detail: NO_HARNESS }),
     ),
+  tryOnceMore: () => Effect.succeed(false),
   checking: () => false,
   begin: Effect.void,
   holdMs: REPORT_VERDICT_HOLD_MS,

@@ -1108,6 +1108,51 @@ describe("a report's review, in the background of its receipt", () => {
     }
   });
 
+  test("a failed review in YOLO mode is run once more by bit, says so, and is then found to have had its try (round yolo1)", async () => {
+    const each = world({
+      budgetMs: 300,
+      scripts: [
+        { _tag: "verdict", verdict: "valid", reason: "185 shows it." },
+        ...Array.from({ length: 6 }, () => ({ _tag: "silent" }) as const),
+      ],
+    });
+    try {
+      await each.ready;
+      const receipt = await each.submitted(each.report("op-1"));
+      const failed = () =>
+        eventually(
+          async () =>
+            (await each.stateOf(receipt.reportId)) === "review_failed",
+        );
+      expect(await failed()).toBe(true);
+      const goalId = await each.inStore((store) =>
+        Effect.map(store.reviewFailedReports(TARGET), (all) => all[0]?.goalId),
+      );
+      const tried = () =>
+        each.inStore((store) =>
+          Effect.map(store.failedReportsOfGoal(goalId ?? ""), (all) =>
+            all.map((report) => [report.reportId, report.stage, report.tried]),
+          ),
+        );
+      expect(await tried()).toEqual([[receipt.reportId, "review", false]]);
+      expect(
+        await each.service((review) =>
+          review.tryOnceMore(TARGET, receipt.reportId),
+        ),
+      ).toBe(true);
+      expect(await failed()).toBe(true);
+      expect(await tried()).toEqual([[receipt.reportId, "review", true]]);
+      const runs = await each.inStore((store) =>
+        store.reportRuns(receipt.reportId),
+      );
+      expect(
+        runs.slice(4).map((run) => `${String(run.number)}:${run.trigger}`),
+      ).toEqual(["4:yolo"]);
+    } finally {
+      await each.runtime.dispose();
+    }
+  });
+
   test("no proxy tool to read the cited requests with: no triager is started and the report waits for the operator at once", async () => {
     const each = world({
       holdMs: 20_000,

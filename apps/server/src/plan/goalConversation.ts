@@ -172,6 +172,7 @@ import {
 } from "../harness/modelSwitch";
 import { HarnessResolver } from "../harness/resolver";
 import { runsWithFullAccess } from "@bit/prompts";
+import { untoldYoloNotice, yoloQuestion } from "./yoloQuestion";
 import { turnStopped, turnStopRefusal } from "../harness/turnStop";
 import {
   roleDirectoryMatcher,
@@ -704,6 +705,8 @@ const sessionView = (
   held: { readonly running: boolean; readonly waiting: boolean } | undefined,
   pendingCritical: number,
   driver: string | undefined,
+  /** Its question whether to turn on YOLO mode waits for the operator (round yolo1). */
+  asksYolo: boolean,
 ): GoalSessionView => ({
   goalSessionId: row.goalSessionId,
   goalId: row.goalId,
@@ -712,7 +715,7 @@ const sessionView = (
   state:
     row.endedAt !== null
       ? "ended"
-      : pendingCritical > 0 || held?.waiting === true
+      : pendingCritical > 0 || asksYolo || held?.waiting === true
         ? "needs_attention"
         : held?.running === true
           ? "running"
@@ -750,10 +753,11 @@ const listSessions = (
         goal: store.loadGoal(input.goalId),
         rows: store.goalSessionsForGoal(input.goalId),
         pending: store.pendingCriticalActions({ goalId: input.goalId }),
+        asksYolo: store.pendingYoloRequests,
       }),
     ),
     Effect.scoped,
-    Effect.flatMap(({ goal, rows, pending }) =>
+    Effect.flatMap(({ goal, rows, pending, asksYolo }) =>
       Effect.forEach(rows, (row) =>
         Effect.gen(function* () {
           const status = held(row.goalSessionId);
@@ -768,6 +772,7 @@ const listSessions = (
             row.harnessInstanceId === null
               ? undefined
               : driverOf(row.harnessInstanceId),
+            asksYolo.some((each) => each.goalSessionId === row.goalSessionId),
           );
         }),
       ),
@@ -882,7 +887,10 @@ const make = Effect.fnUntraced(function* () {
       const actions = yield* store.pendingCriticalActions({
         goalSessionId: entry.id,
       });
-      return actions.length > 0;
+      return (
+        actions.length > 0 ||
+        (yield* store.openYoloRequestOf(entry.id)) !== undefined
+      );
     }).pipe(
       Effect.scoped,
       Effect.orElseSucceed(() => true),
@@ -2003,6 +2011,7 @@ const make = Effect.fnUntraced(function* () {
     /** Recording that the resume's message told the session the changed facts (F2 fix 1). */
     let factsTold: Effect.Effect<void> | undefined = undefined;
     let permissionsTold: Effect.Effect<void> | undefined = undefined;
+    let yoloTold: readonly string[] = [];
     /**
      * The harness's own refusal of this open — its session would not open, or would not
      * take the opening message (an expired key) — and the instance it was on, kept for the
@@ -2335,6 +2344,23 @@ const make = Effect.fnUntraced(function* () {
               ? undefined
               : yield* permissionsNoticeFor(input.targetId, goalSessionId);
           permissionsTold = permissionsNotice?.told;
+          // What came of its questions about YOLO mode while it was not held (round yolo1).
+          const yoloNotice =
+            resume === undefined
+              ? undefined
+              : yield* stores.open(input.targetId).pipe(
+                  Effect.flatMap((store) => store.untoldYoloRequests),
+                  Effect.scoped,
+                  Effect.map((rows) =>
+                    untoldYoloNotice(
+                      rows.filter(
+                        (each) => each.goalSessionId === goalSessionId,
+                      ),
+                    ),
+                  ),
+                  Effect.orElseSucceed(() => undefined),
+                );
+          yoloTold = yoloNotice?.ids ?? [];
           /*
            * What was settled without this session being told (fix 2 to 4, L1): settled while
            * it was dormant, or by a server that stopped before bit's answer reached it. Named in
@@ -2458,7 +2484,7 @@ const make = Effect.fnUntraced(function* () {
             openingPrompt: () =>
               // The open planner questions (round uata), as a live message carries them:
               // after the facts, in a tag of their own, before the opening and the words.
-              `${[factsNotice, permissionsNotice]
+              `${[factsNotice, permissionsNotice, yoloNotice]
                 .map((each) => (each === undefined ? "" : `${each.text}\n\n`))
                 .join("")}${
                 questionsAhead === undefined ? "" : `${questionsAhead}\n\n`
@@ -2505,6 +2531,12 @@ const make = Effect.fnUntraced(function* () {
             // The message that resumed it was accepted: the facts it carried are told.
             if (factsTold !== undefined) yield* factsTold;
             if (permissionsTold !== undefined) yield* permissionsTold;
+            for (const requestId of yoloTold)
+              yield* stores.open(input.targetId).pipe(
+                Effect.flatMap((store) => store.markYoloRequestTold(requestId)),
+                Effect.scoped,
+                Effect.ignore,
+              );
             // The resume note reached the session: what it named is told (fix 4, L1).
             if (namedInResume.length > 0)
               yield* stores.open(input.targetId).pipe(
@@ -2708,6 +2740,20 @@ const make = Effect.fnUntraced(function* () {
       here.sessionId,
     );
     if (critical !== undefined) return { ...view, question: critical };
+    // Then its question whether to turn on YOLO mode (round yolo1), which is bit's too.
+    const yolo = yield* stores.open(input.targetId).pipe(
+      Effect.flatMap((store) => store.openYoloRequestOf(goalSessionId)),
+      Effect.scoped,
+      Effect.orElseSucceed(() => undefined),
+    );
+    if (yolo !== undefined)
+      return {
+        ...view,
+        question: yoloQuestion({
+          request: yolo,
+          harnessSessionId: here.sessionId,
+        }),
+      };
     const pending = yield* Effect.result(
       here.harness.pendingQuestions(here.sessionId),
     );

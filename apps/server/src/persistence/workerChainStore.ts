@@ -27,6 +27,7 @@ import { Clock, Effect, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 
 import { INTENT_WORKER_PARKED_SQL } from "./parked";
+import { UNCHECKED_ATTEMPT_SQL, UNCHECKED_OBSERVATION_SQL } from "./unchecked";
 import { DatabaseError, asDatabaseError } from "./sql";
 
 type AppendEvent = (input: {
@@ -591,6 +592,10 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
     },
   );
 
+  const UNCHECKED_OBSERVATION = sql.literal(
+    UNCHECKED_OBSERVATION_SQL("observations.id"),
+  );
+
   /**
    * What a chain run's attempts came to: what the intent's outcome is derived from when its
    * chain ends. An attempt its worker ended with a verdict (bug-forge C3, `end_attempt`)
@@ -619,6 +624,9 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
    * attempt whose report was accepted counts Positive whether or not its worker ended it
    * — a worker gone while its report was reviewed still confirms the intent.
    *
+   * **What bit gave up checking counts as inconclusive** (round yolo1, `unchecked.ts`): a
+   * positive observation, a Positive verdict that rests on nothing else, a report.
+   *
    * An exploration intent is as it was: its observations are its answer.
    * `positiveVerdictVoided` and `unendedOutcomes` are this rule in TypeScript, for the
    * chain's step, the page and `list_attempts`.
@@ -626,7 +634,9 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
   const chainRunOutcomes = Effect.fn("ObservationStore.chainRunOutcomes")(
     function* (intentId: string, run: number) {
       const rows = yield* query(
-        sql<{ outcome: string }>`SELECT observations.outcome AS outcome
+        sql<{ outcome: string }>`SELECT
+              CASE WHEN ${UNCHECKED_OBSERVATION} THEN 'inconclusive'
+                ELSE observations.outcome END AS outcome
           FROM counted_observations AS observations
           JOIN attempts ON attempts.id = observations.attempt_id
           JOIN intents ON intents.id = observations.intent_id
@@ -641,7 +651,17 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
             AND attempts.chain_run = ${run}
             AND report_submissions.state = 'accepted'
           UNION ALL
-          SELECT attempts.end_verdict AS outcome FROM attempts
+          SELECT 'inconclusive' AS outcome FROM report_submissions
+          JOIN attempts ON attempts.id = report_submissions.attempt_id
+          WHERE report_submissions.intent_id = ${intentId}
+            AND attempts.chain_run = ${run}
+            AND report_submissions.state = 'review_failed'
+            AND report_submissions.unchecked_at IS NOT NULL
+          UNION ALL
+          SELECT CASE WHEN attempts.end_verdict = 'positive'
+                AND ${sql.literal(UNCHECKED_ATTEMPT_SQL("attempts.id"))}
+              THEN 'inconclusive' ELSE attempts.end_verdict END AS outcome
+          FROM attempts
           JOIN intents ON intents.id = attempts.intent_id
           WHERE attempts.intent_id = ${intentId} AND attempts.chain_run = ${run}
             AND attempts.end_verdict IS NOT NULL
@@ -682,7 +702,9 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
       const rows = yield* query(
         sql<{
           outcome: string;
-        }>`SELECT outcome FROM counted_observations AS observations
+        }>`SELECT CASE WHEN ${UNCHECKED_OBSERVATION} THEN 'inconclusive'
+              ELSE outcome END AS outcome
+          FROM counted_observations AS observations
           WHERE attempt_id = ${attemptId}`,
       );
       return rows.map((row) => row.outcome);

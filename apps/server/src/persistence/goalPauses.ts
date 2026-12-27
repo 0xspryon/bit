@@ -12,13 +12,16 @@
  * of an agent's pause, and what the next round is told: that the goal was paused, by whom,
  * why and when, and that the operator resumed it.
  */
-import type { PausingAgent } from "@bit/contracts";
+import type { GoalPauser, PausingAgent } from "@bit/contracts";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 
 import { DatabaseError, asDatabaseError } from "./sql";
 
-/** Who pauses a goal: the operator, or an agent of one of its rounds. */
+/**
+ * Who pauses a goal: the operator, an agent of one of its rounds, or bit, when two rounds in
+ * a row were stopped in YOLO mode (round yolo1). `roundId` is then the last of the two.
+ */
 export type PausedBy =
   | { readonly _tag: "operator" }
   | {
@@ -27,6 +30,11 @@ export type PausedBy =
       readonly agent: PausingAgent;
       readonly reason: string;
       readonly constraintId: string | null;
+    }
+  | {
+      readonly _tag: "bit";
+      readonly roundId: string;
+      readonly reason: string;
     };
 
 /** One pause, as a round that starts after it is told. */
@@ -36,7 +44,7 @@ export interface StoredPause {
   /** Null when the operator paused it. */
   readonly planner: {
     readonly roundId: string;
-    readonly agent: PausingAgent;
+    readonly agent: GoalPauser;
     readonly reason: string;
     readonly constraint: {
       readonly constraintId: string;
@@ -78,7 +86,7 @@ export const PAUSE_REASON_MAX = 1000;
 
 interface PauseRow {
   readonly paused_at: number;
-  readonly paused_by: "operator" | "planner";
+  readonly paused_by: "operator" | "planner" | "bit";
   readonly round_id: string | null;
   readonly agent: PausingAgent | null;
   readonly reason: string | null;
@@ -91,11 +99,11 @@ const toPause = (row: PauseRow): StoredPause => ({
   pausedAt: row.paused_at,
   resumedAt: row.resumed_at,
   planner:
-    row.round_id === null || row.agent === null || row.reason === null
+    row.paused_by === "operator" || row.round_id === null || row.reason === null
       ? null
       : {
           roundId: row.round_id,
-          agent: row.agent,
+          agent: row.agent ?? "bit",
           reason: row.reason,
           constraint:
             row.constraint_id === null || row.constraint_rule === null
@@ -158,6 +166,7 @@ export const makeGoalPauseOperations = Effect.gen(function* () {
     at: number,
   ) =>
     Effect.gen(function* () {
+      const own = by._tag === "operator" ? null : by;
       const planner = by._tag === "planner" ? by : null;
       const constraintId = planner?.constraintId ?? null;
       // Its rule as it stands now; one deleted since the round named it is left out.
@@ -169,8 +178,8 @@ export const makeGoalPauseOperations = Effect.gen(function* () {
             round_id, agent, reason, constraint_id, constraint_rule)
           VALUES (${goalId},
             (SELECT COALESCE(MAX(number), 0) + 1 FROM goal_pauses WHERE goal_id = ${goalId}),
-            ${at}, ${by._tag}, ${planner?.roundId ?? null}, ${planner?.agent ?? null},
-            ${planner?.reason ?? null},
+            ${at}, ${by._tag}, ${own?.roundId ?? null}, ${planner?.agent ?? null},
+            ${own?.reason ?? null},
             ${rule === undefined ? null : constraintId}, ${rule ?? null})`.pipe(
         inTx,
       );

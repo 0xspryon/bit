@@ -318,6 +318,8 @@ export const AgentSessionView = Schema.Struct({
        * older run's row must not go on asking.
        */
       claimPending: Schema.Boolean,
+      /** The claim was left unchecked in YOLO mode (round yolo1): it waits for nobody. */
+      unchecked: Schema.optionalKey(Schema.Literal(true)),
     }),
   ),
   /**
@@ -348,6 +350,8 @@ export const AgentSessionView = Schema.Struct({
       reason: Schema.NullOr(Schema.String),
       /** Where the report stands now, whatever this run came to. */
       reportState: ReportState,
+      /** The report was left unchecked in YOLO mode (round yolo1): it waits for nobody. */
+      unchecked: Schema.optionalKey(Schema.Literal(true)),
       /** The finding its acceptance stored ("F-6"), for an accepted report. */
       findingId: Schema.NullOr(Schema.String),
       /** Which return (or dismissal) of its worker session the report was: "1 of 3". */

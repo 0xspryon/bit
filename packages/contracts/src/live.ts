@@ -351,6 +351,8 @@ export const LIVE_ITEM_KINDS = [
   "triage.voided",
   "triage.pending",
   "triage.retriage",
+  /** bit left it unchecked, on a goal in YOLO mode (round yolo1): it holds nothing back. */
+  "triage.unchecked",
   /**
    * A report's moves through its review (findings loop F6b-1; F6b-2 review 1, M1):
    * submitted, being triaged, under review, accepted, returned, dismissed, its review
@@ -367,6 +369,7 @@ export const LIVE_ITEM_KINDS = [
   "report.dismissed",
   "report.review_failed",
   "report.rerun",
+  "report.unchecked",
   "record.other",
   /* Live activity. */
   "turn.reply",
@@ -598,6 +601,10 @@ export const LiveItem = Schema.Struct({
       // `ended` on a finished wind-down of an ended or completed goal (slice 6d).
       status: Schema.Literals(["running", "paused", "ended"]),
     }),
+  ),
+  /** A goal's YOLO mode went on or off (round yolo1): what a reader re-reads the goal on. */
+  goalYolo: Schema.optionalKey(
+    Schema.Struct({ goalId: Schema.String, on: Schema.Boolean }),
   ),
   /**
    * The scope import this item belongs to, when it is part of an importer **conversation**.

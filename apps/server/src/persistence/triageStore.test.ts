@@ -14,10 +14,13 @@ import { join } from "node:path";
 import {
   MAX_TRIAGE_DISMISSALS,
   TRIAGE_STRIKES_REFUSAL,
+  builtInGoalSettings,
   triageClaimKey,
 } from "@bit/contracts";
 import { Effect } from "effect";
 
+import { intentViewsOf } from "../http/intentViews";
+import { roundChainOf } from "./chainStore";
 import { multiCaseInput } from "./fixtures";
 import { LEAVE_KINDS } from "./goalLoopStore";
 import {
@@ -883,6 +886,7 @@ describe("a positive recorded pending, and what is made of it later", () => {
         testedClaim: positive("op-1").testedClaim,
         reason: "The response is the caller's own invoice.",
         decidedBy: "operator",
+        uncheckedAt: null,
       },
     ]);
     expect(read.triages).toBe(0);
@@ -1162,6 +1166,174 @@ describe("the hold on an intent", () => {
     );
     expect(read.reclaimed).toBeUndefined();
     expect(read.held).toEqual([]);
+  });
+});
+
+describe("a positive bit gave up checking, in YOLO mode (round yolo1)", () => {
+  test("it lets its intent go and counts as inconclusive, closes no goal, and stands as a positive once the operator marks it valid", async () => {
+    const path = newDatabasePath();
+    const read = await onStore(path, (store) =>
+      Effect.gen(function* () {
+        yield* seed(store, "att-1");
+        const pending = (operationId: string) =>
+          Effect.gen(function* () {
+            const triageId = yield* begin(
+              store,
+              callerFor("att-1"),
+              operationId,
+            );
+            const settled = yield* store.settleTriage(triageId, {
+              status: "pending",
+              cause: "proxy_unreachable",
+              reason: null,
+            });
+            if (settled._tag !== "recorded") throw new Error("not recorded");
+            return { triageId, observationId: settled.result.observationId };
+          });
+        const claim = yield* pending("op-1");
+        yield* store.claimIntent(HOST, INTENT, "att-1");
+        yield* store.settleAttempt("att-1", "succeeded");
+        yield* store.endChain({
+          intentId: INTENT,
+          heldBy: "att-1",
+          status: "open",
+          kind: TRIAGE_HOLD_KIND,
+          payload: { chainRun: 1, triages: [claim.triageId] },
+        });
+        const outcomes = () =>
+          Effect.all([
+            store.attemptOutcomes("att-1"),
+            store.chainRunOutcomes(INTENT, 1),
+          ]);
+        const held = {
+          outcomes: yield* outcomes(),
+          reclaimed: yield* store.reclaimTriageHeld(INTENT, LEAVE_KINDS),
+        };
+        yield* store.turnOnYolo(HOST, GOAL, { by: "switch" });
+        yield* store.markUnchecked(
+          { kind: "triage_pending", id: claim.triageId },
+          "bit could not check it",
+        );
+        const given = {
+          outcomes: yield* outcomes(),
+          holds: yield* store.uncheckedPositives(INTENT),
+          reclaimed: yield* store.reclaimTriageHeld(INTENT, LEAVE_KINDS),
+          view: (yield* store.observationTriages(T)).get(claim.observationId),
+          // What the two pages read of it (round yolo1).
+          row: (yield* store.targetObservationsPage({ page: 1, pageSize: 25 }))
+            .observations[0]?.triage,
+          intent: (yield* intentViewsOf(store, [
+            (yield* store.intent(INTENT)) ?? (yield* Effect.die("no intent")),
+          ]))[0],
+        };
+        yield* store.openRound(HOST, {
+          goalId: GOAL,
+          roundId: "r1",
+          budget: 3,
+          harnessInstanceId: null,
+          providerId: null,
+          modelId: null,
+          harnessSessionId: null,
+          chain: roundChainOf(builtInGoalSettings()),
+        });
+        const close = yield* refusalOf(
+          store.recordRoundDisposition(
+            {
+              _tag: "round",
+              callerScope: callerScopeOf({
+                _tag: "round",
+                targetId: T,
+                roundId: "r1",
+                fallback: undefined,
+              }),
+              targetId: T,
+              goalId: GOAL,
+              roundId: "r1",
+              roundFence: 0,
+              fallback: undefined,
+            },
+            "objective_met",
+            "The invoices are listed.",
+            { observationIds: [claim.observationId] },
+          ),
+        );
+        yield* store.resolvePendingTriage(claim.triageId, {
+          status: "valid",
+          decidedBy: "operator",
+          reason: null,
+        });
+        return {
+          held,
+          given,
+          close,
+          marked: {
+            outcomes: yield* outcomes(),
+            decision: (yield* store.decisionsOf(GOAL))[0],
+          },
+        };
+      }),
+    );
+    expect(read.held.outcomes).toEqual([["positive"], ["positive"]]);
+    expect(read.held.reclaimed).toBeUndefined();
+    expect(read.given.outcomes).toEqual([["inconclusive"], ["inconclusive"]]);
+    expect(read.given.holds).toEqual([]);
+    expect(read.given.reclaimed).toEqual({ attemptId: "att-1", targetId: T });
+    expect(read.given.view).toMatchObject({
+      status: "pending",
+      unchecked: true,
+    });
+    expect(read.given.row).toMatchObject({
+      status: "pending",
+      unchecked: true,
+    });
+    expect(read.given.intent?.triagePending).toBeUndefined();
+    expect(read.given.intent?.triageUnchecked).toMatchObject([
+      { status: "pending", uncheckedAt: expect.any(Number) },
+    ]);
+    expect(read.close.reason).toBe("close_basis");
+    expect(read.close.detail).toContain("is an unchecked positive");
+    expect(read.marked.outcomes).toEqual([["positive"], ["positive"]]);
+    expect(read.marked.decision).toMatchObject({
+      decision: "unchecked",
+      overruledBy: "observation.triage.marked_valid",
+    });
+  });
+
+  test("a Positive end that rests on it alone counts as inconclusive; one with a checked positive beside it stays positive", async () => {
+    const outcomesWith = async (checkedToo: boolean) => {
+      const path = newDatabasePath();
+      await onStore(path, (store) =>
+        Effect.gen(function* () {
+          yield* seed(store, "att-1");
+          yield* store.turnOnYolo(HOST, GOAL, { by: "switch" });
+          const triageId = yield* begin(store, callerFor("att-1"), "op-1");
+          yield* store.settleTriage(triageId, {
+            status: "pending",
+            cause: "timed_out",
+            reason: null,
+          });
+          if (checkedToo) {
+            const other = yield* begin(store, callerFor("att-1"), "op-2", {
+              testedClaim: "A second account lists them too.",
+            });
+            yield* store.settleTriage(other, {
+              status: "valid",
+              reason: "The replay shows it.",
+            });
+          }
+          yield* store.markUnchecked(
+            { kind: "triage_pending", id: triageId },
+            "bit could not check it",
+          );
+        }),
+      );
+      const file = new Database(path);
+      file.run("UPDATE attempts SET end_verdict = 'positive'");
+      file.close();
+      return onStore(path, (store) => store.chainRunOutcomes(INTENT, 1));
+    };
+    expect(await outcomesWith(false)).toEqual(["inconclusive"]);
+    expect(await outcomesWith(true)).toEqual(["positive"]);
   });
 });
 

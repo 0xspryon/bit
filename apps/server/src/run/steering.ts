@@ -303,7 +303,7 @@ export type LoopSignal =
       readonly intentId: string;
     }
   | {
-      readonly _tag: "goalChanged" | "goalStarted";
+      readonly _tag: "goalChanged" | "goalStarted" | "yoloTurnedOn";
       readonly targetId: string;
       readonly goalId: string;
     };

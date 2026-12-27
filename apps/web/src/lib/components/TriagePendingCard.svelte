@@ -21,6 +21,7 @@
 
   import type { App } from "../app.svelte";
   import { observationLabel } from "../intentText";
+  import { leftUnchecked } from "../triageWords";
   import Button from "./Button.svelte";
   import CitedRequests from "./CitedRequests.svelte";
   import CopyButton from "./CopyButton.svelte";
@@ -50,6 +51,13 @@
   let checking = $derived(app.triage.checking(triage));
   /** A result is named as the result: the observation it rests on was checked (L1). */
   let isResult = $derived(triage.subject === "result");
+  /** Left unchecked in YOLO mode (round yolo1): it holds nothing back, and can be checked. */
+  let unchecked = $derived(!checking && leftUnchecked(triage));
+  let holds = $derived(
+    unchecked || triage.uncheckedAt !== undefined
+      ? "holds nothing back"
+      : "holds this intent open",
+  );
   let label = $derived(
     isResult
       ? "the result this attempt ended with"
@@ -60,20 +68,19 @@
 </script>
 
 <section
-  class={["triage-card", { page }]}
+  class={["triage-card", { page, unchecked }]}
   data-triage={triage.triageId}
-  aria-label="Triage pending"
+  data-unchecked={unchecked ? "" : undefined}
+  aria-label={unchecked ? "Left unchecked" : "Triage pending"}
 >
   <p class="head">
-    <strong>Triage pending</strong>
+    <strong>{unchecked ? "Left unchecked" : "Triage pending"}</strong>
     {#if lean}
-      <span class="what">· holds this intent open</span>
+      <span class="what">· {holds}</span>
     {:else if checking}
-      <span class="what">· {label} being checked · holds this intent open</span>
+      <span class="what">· {label} being checked · {holds}</span>
     {:else}
-      <span class="what"
-        >· {label} could not be checked · holds this intent open</span
-      >
+      <span class="what">· {label} could not be checked · {holds}</span>
     {/if}
     {#if triage.cause !== null && !checking}
       <span class="cause">{TRIAGE_CAUSE_LABELS[triage.cause]}</span>
@@ -83,8 +90,14 @@
     <div class="said">
       <p class="why">
         {#if checking}
-          The triager is checking this {isResult ? "result" : "positive"} now. The
-          intent stays open until it answers.
+          The triager is checking this {isResult ? "result" : "positive"} now.{triage.uncheckedAt ===
+          undefined
+            ? " The intent stays open until it answers."
+            : ""}
+        {:else if unchecked}
+          bit could not check it, and in YOLO mode it does not wait for you. No
+          finding rests on this {isResult ? "result" : "positive"} and it cannot end
+          the goal until you check it here.
         {:else}
           {triagePendingSentence(triage.cause, workerRunning)}
         {/if}
@@ -215,6 +228,16 @@
     border: 1px solid var(--state-border-warning);
     border-radius: 6px;
     background: var(--bg-base);
+  }
+  /* It waits for nobody (round yolo1). */
+  .unchecked {
+    border-color: var(--border-base);
+  }
+  .unchecked .head {
+    color: var(--text-base);
+  }
+  .unchecked .cause {
+    border-color: var(--border-base);
   }
   /* Only on the page are there columns; elsewhere the card is one. */
   .beside,

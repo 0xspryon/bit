@@ -1,0 +1,1 @@
+decided to decline it: item int_41aa, "Does redeeming a coupon change the stock of a sold-out item?", because "It would change what other customers see."

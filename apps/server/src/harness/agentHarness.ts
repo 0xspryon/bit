@@ -917,7 +917,7 @@ export interface HarnessQuestion {
    * Set only on bit's own question, never a harness's (goal-loop slice 6a): a critical
    * action a goal-agent session asked the operator to approve, which the dock tags.
    */
-  readonly tag?: "critical" | undefined;
+  readonly tag?: "critical" | "yolo" | undefined;
 }
 
 /**

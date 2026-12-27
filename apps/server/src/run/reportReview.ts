@@ -549,6 +549,8 @@ export const reportReviewLayer = (options?: {
           // your turn — so it parks now rather than at the end of its hold (F6c).
           if (move.state === "review_failed") {
             yield* wake(report.reportId);
+            // Heard by YOLO mode, which tries it once more (round yolo1); nothing else moves.
+            yield* settled(report);
             return;
           }
           if (!SETTLED.includes(move.state)) return;
@@ -970,6 +972,7 @@ export const reportReviewLayer = (options?: {
                   { reportId, stage, reason: run.reason },
                 );
                 yield* wake(reportId);
+                yield* settled(report);
               }
               return;
             }
@@ -1144,7 +1147,18 @@ export const reportReviewLayer = (options?: {
                 by: "await",
               }),
             );
-          return verdictAnswerOf(report, dismissals, sentBack?.count ?? null);
+          const yolo =
+            report.state === "review_failed"
+              ? yield* withStore(report.targetId, (store) =>
+                  store.yoloOf(report.goalId),
+                )
+              : undefined;
+          return verdictAnswerOf(
+            report,
+            dismissals,
+            sentBack?.count ?? null,
+            yolo !== undefined,
+          );
         });
 
       const awaitVerdict: ReportReview["Service"]["awaitVerdict"] = (
@@ -1239,6 +1253,36 @@ export const reportReviewLayer = (options?: {
           ),
         );
 
+      const tryOnceMore: ReportReview["Service"]["tryOnceMore"] = (
+        targetId,
+        reportId,
+      ) =>
+        Effect.gen(function* () {
+          if (driving.has(reportId)) return false;
+          const proofsFolderOf = yield* proofsBase(targetId);
+          yield* withStore(targetId, (store) =>
+            store.decideReport(
+              targetId,
+              reportId,
+              { action: "rerun" },
+              proofsFolderOf,
+              true,
+            ),
+          );
+          yield* drive(targetId, reportId, "yolo");
+          return true;
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.as(
+              Effect.logInfo("a report was not run once more", {
+                reportId,
+                cause,
+              }),
+              false,
+            ),
+          ),
+        );
+
       const begin: ReportReview["Service"]["begin"] = Effect.gen(function* () {
         const targets = yield* fleet
           .targets()
@@ -1306,6 +1350,7 @@ export const reportReviewLayer = (options?: {
           }),
         proxyNotLookedUp: lookups.refuse,
         decide,
+        tryOnceMore,
         checking: (reportId) => driving.has(reportId),
         begin,
         holdMs,

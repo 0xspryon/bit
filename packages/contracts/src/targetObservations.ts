@@ -63,6 +63,11 @@ export const ObservationTriageState = Schema.Struct({
   decidedBy: Schema.NullOr(TriageDecider),
   /** The dismissal's reason (yours, or the triager's). Untrusted text. */
   reason: Schema.NullOr(Schema.String),
+  /**
+   * Left unchecked in YOLO mode (round yolo1): still `pending`, checked by nobody, and it
+   * holds nothing back. Absent otherwise.
+   */
+  unchecked: Schema.optionalKey(Schema.Literal(true)),
   contested: Schema.optionalKey(
     Schema.Struct({
       decidedBy: Schema.NullOr(TriageDecider),

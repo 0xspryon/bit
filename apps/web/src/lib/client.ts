@@ -58,6 +58,7 @@ import {
   type GoalDraft,
   type GoalEndDraft,
   type GoalPauseDraft,
+  type GoalYoloDraft,
   type GoalPinDraft,
   type GoalSettingsDraft,
   type GoalSettingsResetDraft,
@@ -340,6 +341,8 @@ export const REFUSAL_TAGS = new Set([
   // already answered, one with no answer to reopen, an ended goal. Each is a sentence
   // Overview prints beside the question.
   "PlannerQuestionRefused",
+  // Turning YOLO mode on (round yolo1): what the goal needs first, which the dialog prints.
+  "YoloRefused",
   // Saying something to a goal's agent. **Every reason is a sentence the composer prints
   // beside itself**: no harness configured, a harness that would not take a session, a goal
   // that has ended, a goal directory that could not be made. Classifying any of
@@ -1448,6 +1451,27 @@ export const server = {
     run(
       Effect.flatMap(client(baseUrl), (api) =>
         api.fleet.pauseGoal({ params: { targetId, goalId }, payload: draft }),
+      ),
+    ),
+
+  /** Turns a goal's YOLO mode on or off (round yolo1); a refusal says what it needs first. */
+  setGoalYolo: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    draft: GoalYoloDraft,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.setGoalYolo({ params: { targetId, goalId }, payload: draft }),
+      ),
+    ),
+
+  /** What was decided for the operator while the goal was in YOLO mode, newest first. */
+  goalDecisions: (baseUrl: string, targetId: string, goalId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.goalDecisions({ params: { targetId, goalId } }),
       ),
     ),
 

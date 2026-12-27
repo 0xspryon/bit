@@ -4318,6 +4318,192 @@ const goalPauses = statements(
 );
 
 /**
+ * `0071`: **YOLO mode** (round yolo1).
+ *
+ * - `goal_yolo` has one row for each time the operator turned it on, closed when they turn it
+ *   off: `turned_on_by` says whether with the switch or by answering the goal agent's
+ *   question in a chat. A goal is in YOLO while its newest row is open.
+ * - `yolo_requests` keeps the goal agent's `request_yolo_mode`, one row a question.
+ * - `waiting_decisions` keeps what an agent, or bit, decided for the operator: the item, the
+ *   decision, the reason, and since when it is no longer its — the fallback main agent
+ *   decided it anew (`replaced_at`), or the operator did (`overruled_at`, with the kind of
+ *   event that did).
+ * - `planner_question_answers.agent`, `round_id` — who answered a planner question, when it
+ *   was an agent. Null for the operator's own.
+ * - `observation_triage.unchecked_at`, `report_submissions.unchecked_at` — since when bit has
+ *   given up checking one. Its status stays `pending`, or `review_failed`: the operator can
+ *   still check it.
+ * - `triage_runs`, `report_runs`: the trigger `yolo`, bit's one more try. `goal_pauses`: a
+ *   pause of bit's own, which names its round and its reason and no agent. Each CHECK is a
+ *   list, so each table is rebuilt; nothing refers to them.
+ */
+const yoloMode = statements(
+  `CREATE TABLE goal_yolo (
+     goal_id TEXT NOT NULL REFERENCES goals(id),
+     number INTEGER NOT NULL CHECK (number >= 1),
+     turned_on_at INTEGER NOT NULL,
+     turned_on_by TEXT NOT NULL CHECK (turned_on_by IN ('switch', 'chat')),
+     goal_session_id TEXT REFERENCES goal_sessions(id),
+     turned_off_at INTEGER,
+     PRIMARY KEY (goal_id, number),
+     CHECK ((turned_on_by = 'chat') = (goal_session_id IS NOT NULL))
+   )`,
+  `CREATE UNIQUE INDEX goal_yolo_open ON goal_yolo (goal_id)
+     WHERE turned_off_at IS NULL`,
+  `CREATE TABLE yolo_requests (
+     id TEXT PRIMARY KEY,
+     goal_id TEXT NOT NULL REFERENCES goals(id),
+     target_id TEXT NOT NULL,
+     goal_session_id TEXT NOT NULL REFERENCES goal_sessions(id),
+     caller_scope TEXT NOT NULL,
+     operation_id TEXT NOT NULL,
+     summary TEXT NOT NULL CHECK (length(summary) > 0),
+     state TEXT NOT NULL DEFAULT 'pending'
+       CHECK (state IN ('pending', 'turned_on', 'refused', 'not_yet', 'withdrawn')),
+     outcome TEXT,
+     requested_at INTEGER NOT NULL,
+     settled_at INTEGER,
+     told_at INTEGER,
+     UNIQUE (caller_scope, operation_id),
+     CHECK ((state = 'pending') = (settled_at IS NULL))
+   )`,
+  `CREATE UNIQUE INDEX yolo_requests_open ON yolo_requests (goal_session_id)
+     WHERE state = 'pending'`,
+  `CREATE TABLE waiting_decisions (
+     id TEXT PRIMARY KEY,
+     goal_id TEXT NOT NULL REFERENCES goals(id),
+     target_id TEXT NOT NULL,
+     round_id TEXT REFERENCES planner_rounds(id),
+     agent TEXT NOT NULL CHECK (agent IN ('main', 'fallback', 'butler', 'bit')),
+     kind TEXT NOT NULL CHECK (kind IN ('approval', 'side_quest', 'planner_question',
+       'paused_for_you', 'outcome_unknown', 'constraint', 'triage_pending',
+       'report_waiting')),
+     subject_id TEXT NOT NULL,
+     intent_id TEXT REFERENCES intents(id),
+     decision TEXT NOT NULL CHECK (decision IN ('run', 'decline', 'answer', 'resume',
+       'withdraw', 'approve', 'reject', 'unchecked')),
+     reason TEXT NOT NULL CHECK (length(reason) > 0),
+     answer TEXT CHECK ((decision = 'answer') = (answer IS NOT NULL)),
+     caller_scope TEXT,
+     operation_id TEXT,
+     decided_at INTEGER NOT NULL,
+     replaced_at INTEGER,
+     overruled_at INTEGER,
+     overruled_by TEXT CHECK ((overruled_by IS NULL) = (overruled_at IS NULL)),
+     UNIQUE (caller_scope, operation_id),
+     CHECK ((agent = 'bit') = (round_id IS NULL))
+   )`,
+  `CREATE INDEX waiting_decisions_by_goal ON waiting_decisions (goal_id, decided_at)`,
+  `CREATE INDEX waiting_decisions_by_subject ON waiting_decisions (subject_id)`,
+  `ALTER TABLE planner_question_answers ADD COLUMN agent TEXT
+     CHECK (agent IS NULL OR agent IN ('main', 'fallback'))`,
+  `ALTER TABLE planner_question_answers ADD COLUMN round_id TEXT
+     REFERENCES planner_rounds(id) CHECK ((round_id IS NULL) = (agent IS NULL))`,
+  `ALTER TABLE observation_triage ADD COLUMN unchecked_at INTEGER`,
+  `ALTER TABLE report_submissions ADD COLUMN unchecked_at INTEGER`,
+  `CREATE TABLE triage_runs_with_yolo (
+     id TEXT PRIMARY KEY,
+     triage_id TEXT NOT NULL REFERENCES observation_triage(id),
+     target_id TEXT NOT NULL,
+     number INTEGER NOT NULL CHECK (number > 0),
+     trigger TEXT NOT NULL CHECK (trigger IN ('call', 'restart', 'operator', 'yolo')),
+     definition_id TEXT,
+     harness_session_id TEXT,
+     harness_instance_id TEXT,
+     driver TEXT,
+     permissions TEXT CHECK (permissions IS NULL
+       OR permissions IN ('full', 'preapproved', 'reads')),
+     provider_id TEXT,
+     model_id TEXT,
+     model TEXT,
+     thinking TEXT,
+     started_at INTEGER NOT NULL,
+     ended_at INTEGER,
+     verdict TEXT CHECK (verdict IS NULL
+       OR verdict IN ('valid', 'dismissed', 'couldnt_check')),
+     cause TEXT CHECK (cause IS NULL OR cause IN ('proxy_unreachable',
+       'request_not_found', 'timed_out', 'triager_failed')),
+     reason TEXT,
+     UNIQUE (triage_id, number)
+   )`,
+  `INSERT INTO triage_runs_with_yolo (
+     id, triage_id, target_id, number, trigger, definition_id, harness_session_id,
+     harness_instance_id, driver, permissions, provider_id, model_id, model, thinking,
+     started_at, ended_at, verdict, cause, reason
+   )
+   SELECT id, triage_id, target_id, number, trigger, definition_id, harness_session_id,
+          harness_instance_id, driver, permissions, provider_id, model_id, model, thinking,
+          started_at, ended_at, verdict, cause, reason
+     FROM triage_runs`,
+  `DROP TABLE triage_runs`,
+  `ALTER TABLE triage_runs_with_yolo RENAME TO triage_runs`,
+  `CREATE INDEX triage_runs_by_target ON triage_runs (target_id, started_at)`,
+  `CREATE TABLE report_runs_with_yolo (
+     id TEXT PRIMARY KEY,
+     report_id TEXT NOT NULL REFERENCES report_submissions(id),
+     target_id TEXT NOT NULL,
+     stage TEXT NOT NULL CHECK (stage IN ('triage', 'review')),
+     number INTEGER NOT NULL CHECK (number > 0),
+     trigger TEXT NOT NULL
+       CHECK (trigger IN ('submit', 'retry', 'restart', 'operator', 'yolo')),
+     definition_id TEXT,
+     harness_session_id TEXT,
+     harness_instance_id TEXT,
+     driver TEXT,
+     permissions TEXT CHECK (permissions IS NULL
+       OR permissions IN ('full', 'preapproved', 'reads')),
+     provider_id TEXT,
+     model_id TEXT,
+     model TEXT,
+     thinking TEXT,
+     started_at INTEGER NOT NULL,
+     ended_at INTEGER,
+     verdict TEXT CHECK (verdict IS NULL OR verdict IN ('valid', 'dismissed',
+       'couldnt_check', 'accepted', 'returned')),
+     cause TEXT,
+     reason TEXT,
+     UNIQUE (report_id, stage, number)
+   )`,
+  `INSERT INTO report_runs_with_yolo (
+     id, report_id, target_id, stage, number, trigger, definition_id, harness_session_id,
+     harness_instance_id, driver, permissions, provider_id, model_id, model, thinking,
+     started_at, ended_at, verdict, cause, reason
+   )
+   SELECT id, report_id, target_id, stage, number, trigger, definition_id,
+          harness_session_id, harness_instance_id, driver, permissions, provider_id,
+          model_id, model, thinking, started_at, ended_at, verdict, cause, reason
+     FROM report_runs`,
+  `DROP TABLE report_runs`,
+  `ALTER TABLE report_runs_with_yolo RENAME TO report_runs`,
+  `CREATE TABLE goal_pauses_with_bit (
+     goal_id TEXT NOT NULL REFERENCES goals(id),
+     number INTEGER NOT NULL CHECK (number >= 1),
+     paused_at INTEGER NOT NULL,
+     paused_by TEXT NOT NULL CHECK (paused_by IN ('operator', 'planner', 'bit')),
+     round_id TEXT REFERENCES planner_rounds(id),
+     agent TEXT CHECK (agent IS NULL OR agent IN ('butler', 'main', 'fallback')),
+     reason TEXT,
+     constraint_id TEXT,
+     constraint_rule TEXT,
+     resumed_at INTEGER,
+     PRIMARY KEY (goal_id, number),
+     CHECK ((paused_by = 'operator') = (round_id IS NULL)),
+     CHECK ((paused_by = 'planner') = (agent IS NOT NULL)),
+     CHECK ((paused_by = 'operator') = (reason IS NULL)),
+     CHECK ((constraint_id IS NULL) = (constraint_rule IS NULL))
+   )`,
+  `INSERT INTO goal_pauses_with_bit (goal_id, number, paused_at, paused_by, round_id,
+     agent, reason, constraint_id, constraint_rule, resumed_at)
+   SELECT goal_id, number, paused_at, paused_by, round_id, agent, reason, constraint_id,
+          constraint_rule, resumed_at
+     FROM goal_pauses`,
+  `DROP TABLE goal_pauses`,
+  `ALTER TABLE goal_pauses_with_bit RENAME TO goal_pauses`,
+  `CREATE UNIQUE INDEX goal_pauses_open ON goal_pauses (goal_id)
+     WHERE resumed_at IS NULL`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -4406,6 +4592,7 @@ export const MIGRATIONS: Record<
   "0068_main_evaluator_role": mainEvaluatorRole,
   "0069_saved_from_chat": savedFromChat,
   "0070_goal_pauses": goalPauses,
+  "0071_yolo_mode": yoloMode,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

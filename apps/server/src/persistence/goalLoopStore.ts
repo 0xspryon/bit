@@ -46,6 +46,7 @@ import {
 } from "@bit/contracts";
 
 import type { ConstraintStop, StoredPause } from "./goalPauses";
+import { inYoloSql } from "./inYolo";
 import { INTENT_WORKER_PARKED_SQL } from "./parked";
 import { DatabaseError, asDatabaseError } from "./sql";
 import { TRIAGE_HOLD_KIND } from "./triageStore";
@@ -71,9 +72,17 @@ export const CHAIN_LEFT_OPEN_KINDS = [
 ] as const;
 
 /**
+ * A planner's Resume of an intent its workers left open (round yolo1, `decide_waiting`):
+ * `{ resumeFrom, workerIndex }`, or neither where no worker of it ever ran. The loop resumes
+ * it from there as it does one its goal's pause held, so it keeps to the caps and is there
+ * after a restart.
+ */
+export const RESUME_QUEUED_KIND = "intent.resume_queued";
+
+/**
  * The events that say what last put an open intent where it is: added, approved or reopened
- * (the loop may start it), left open for the operator by its chain, or held by its goal's
- * pause (`intent.chain.wound_down`, slice 6d: the loop resumes it).
+ * (the loop may start it), left open for the operator by its chain, held by its goal's
+ * pause (`intent.chain.wound_down`, slice 6d: the loop resumes it), or resumed by a planner.
  */
 export const LEAVE_KINDS = [
   "intent.added",
@@ -81,6 +90,7 @@ export const LEAVE_KINDS = [
   "intent.reopened",
   ...CHAIN_LEFT_OPEN_KINDS,
   "intent.chain.wound_down",
+  RESUME_QUEUED_KIND,
   // Held open by a positive nobody has checked yet (findings loop F4): neither the
   // operator's Resume nor the loop moves it; its triage does (`triageStore.ts`).
   TRIAGE_HOLD_KIND,
@@ -182,8 +192,10 @@ export interface WaitingIntent {
    * swap with another intent of its goal (`intents.turn_at`).
    */
   readonly turnAt: number;
-  /** Where it resumes from, for one its goal's pause held. */
+  /** Where it resumes from, for one its goal's pause held or a planner resumed. */
   readonly resume: PauseHeld | undefined;
+  /** A side-quest while its goal is in YOLO mode: after all the goal's own (round yolo1). */
+  readonly lastOfAll?: boolean | undefined;
 }
 
 /** The list a goal's planner saved last, less what no longer waits. */
@@ -211,12 +223,24 @@ const orderedIds = (stored: string | null | undefined): readonly string[] => {
 /**
  * One goal's waiting intents in the order they start: what the pause held, then the listed
  * ones in list order, then the rest. `waiting` is oldest first, which is the order within
- * the first and the last group.
+ * the first and the last group. In YOLO mode the side-quests come after all of those, in the
+ * same order among themselves.
  */
 export const inRunOrder = (
   waiting: readonly WaitingIntent[],
   listed: readonly string[],
 ): readonly WaitingIntent[] => {
+  const own = waiting.filter((each) => each.lastOfAll !== true);
+  if (own.length < waiting.length)
+    return [
+      ...inRunOrder(own, listed),
+      ...inRunOrder(
+        waiting.flatMap((each) =>
+          each.lastOfAll === true ? [{ ...each, lastOfAll: false }] : [],
+        ),
+        listed,
+      ),
+    ];
   const place = new Map(listed.map((intentId, at) => [intentId, at]));
   const held = waiting.filter((each) => each.resume !== undefined);
   const fresh = waiting.filter((each) => each.resume === undefined);
@@ -385,12 +409,15 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
           last_kind: string | null;
           last_payload: string | null;
           listed: string | null;
-        }>`SELECT id, created_at, turn_at, last_kind, last_payload,
+          last_of_all: number;
+        }>`SELECT id, created_at, turn_at, last_kind, last_payload, last_of_all,
             (SELECT intent_ids FROM intent_orders
               WHERE goal_id = ${goalId}) AS listed
           FROM (
             SELECT intents.id AS id, intents.created_at AS created_at,
               intents.turn_at AS turn_at,
+              (json_extract(intents.promotion, '$.approvalBy') IS 'side_quest'
+                AND ${sql.literal(inYoloSql("intents.goal_id"))}) AS last_of_all,
               (SELECT events.kind FROM events
                 WHERE events.subject_id = intents.id
                   AND events.kind IN ${sql.in(LEAVE_KINDS)}
@@ -412,9 +439,11 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
           createdAt: Number(row.created_at),
           turnAt: Number(row.turn_at ?? row.created_at),
           resume:
-            row.last_kind === "intent.chain.wound_down"
+            row.last_kind === "intent.chain.wound_down" ||
+            row.last_kind === RESUME_QUEUED_KIND
               ? pauseHeldOf(row.last_payload)
               : undefined,
+          lastOfAll: Number(row.last_of_all) === 1,
         })),
         orderedIds(rows[0]?.listed),
       );

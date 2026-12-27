@@ -1,0 +1,1 @@
+YOLO mode is on: while this goal runs, the planner decides what would wait for the operator, instead of asking. The goal's Overview lists each decision with its reason and a button that overrules it. Only the operator turns YOLO mode off, with the switch on the goal's page. In this chat the operator does answer: ask them as you always do.

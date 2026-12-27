@@ -79,6 +79,8 @@ export const ReportAwaitAnswer = Schema.Literals([
   "returned",
   "dismissed",
   "still_reviewing",
+  // bit could not check it, twice, in YOLO mode: no verdict will come (round yolo1).
+  "unchecked",
 ]);
 export type ReportAwaitAnswer = typeof ReportAwaitAnswer.Type;
 
@@ -154,6 +156,8 @@ export const ReportReviewFailedView = Schema.Struct({
   ),
   failedAt: Schema.Finite,
   submittedAt: Schema.Finite,
+  /** Left unchecked in YOLO mode (round yolo1), since when: it holds nothing back. */
+  uncheckedAt: Schema.optionalKey(Schema.Finite),
 });
 export type ReportReviewFailedView = typeof ReportReviewFailedView.Type;
 
@@ -214,6 +218,8 @@ export const IntentReportView = Schema.Struct({
   needsOperator: Schema.Boolean,
   /** The finding its acceptance stored. */
   findingId: Schema.NullOr(Schema.String),
+  /** Since when bit has given up checking it (YOLO mode); absent for any other. */
+  uncheckedAt: Schema.optionalKey(Schema.Finite),
   submittedAt: Schema.Finite,
   /** When it left the pipeline, or when it last moved while in it. */
   updatedAt: Schema.Finite,

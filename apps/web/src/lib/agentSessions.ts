@@ -242,8 +242,8 @@ export const checkLine = (
   // waited on (F4 review 1, N4): a later run, or the operator, may have settled it since.
   return check.claimPending
     ? {
-        text: `${couldnt} · the intent waits on you${run}`,
-        tone: "warning",
+        text: `${couldnt} · ${check.unchecked === true ? "left unchecked" : "the intent waits on you"}${run}`,
+        tone: check.unchecked === true ? "muted" : "warning",
         mark: "unchecked",
       }
     : {
@@ -310,9 +310,10 @@ export const reportCheckLine = (
         mark: "valid",
       };
     default: {
-      const waits = check.reportState === "review_failed";
+      const failed = check.reportState === "review_failed";
+      const waits = failed && check.unchecked !== true;
       return {
-        text: `${check.verdict === "couldnt_check" ? "Couldn't check" : "No verdict"}${reason === "" ? "" : ` · ${reason}`}${waits ? " · the report waits on you" : ""}${run}`,
+        text: `${check.verdict === "couldnt_check" ? "Couldn't check" : "No verdict"}${reason === "" ? "" : ` · ${reason}`}${waits ? " · the report waits on you" : failed ? " · the report was left unchecked" : ""}${run}`,
         tone: waits ? "warning" : "muted",
         mark: "unchecked",
       };

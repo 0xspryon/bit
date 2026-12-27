@@ -74,6 +74,8 @@ export interface TaskGoal {
   readonly status: string | null;
   /** Who paused it and why, while it is paused: a goal agent's task only. */
   readonly paused?: string;
+  /** That YOLO mode is on (round yolo1): a goal agent's task only. */
+  readonly yolo?: string;
 }
 
 /** An intent as a task lists it. */

@@ -109,6 +109,8 @@ export interface StoredTriage {
   readonly requests: readonly StoredCitedRequest[];
   readonly runCount: number;
   readonly autoRetriaged: boolean;
+  /** Since when bit has given up checking it (round yolo1), while it is pending; else null. */
+  readonly uncheckedAt: number | null;
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly runs: readonly StoredTriageRun[];
@@ -153,6 +155,7 @@ interface TriageRow {
   readonly requests: string;
   readonly runs: number;
   readonly auto_retriaged: number;
+  readonly unchecked_at: number | null;
   readonly created_at: number;
   readonly updated_at: number;
 }
@@ -244,6 +247,10 @@ const triageOf = (
     requests,
     runCount: Number(row.runs),
     autoRetriaged: Number(row.auto_retriaged) === 1,
+    uncheckedAt:
+      row.unchecked_at === null || row.status !== "pending"
+        ? null
+        : Number(row.unchecked_at),
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
     runs: runs.filter((run) => run.triageId === row.id),
@@ -313,6 +320,7 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
     observation_triage.result_line AS result_line,
     observation_triage.requests AS requests, observation_triage.runs AS runs,
     observation_triage.auto_retriaged AS auto_retriaged,
+    observation_triage.unchecked_at AS unchecked_at,
     observation_triage.created_at AS created_at,
     observation_triage.updated_at AS updated_at`;
 
@@ -414,7 +422,8 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
           status: string;
           cause: string | null;
           decided_by: string | null;
-        }>`SELECT id, observation_id, status, cause, decided_by
+          unchecked_at: number | null;
+        }>`SELECT id, observation_id, status, cause, decided_by, unchecked_at
             FROM observation_triage
             WHERE target_id = ${targetId} AND observation_id IS NOT NULL
               -- A result's row (F5) rests on an observation; it is not that
@@ -430,6 +439,9 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
             status: row.status as "valid" | "pending",
             cause: row.cause as TriageCause | null,
             decidedBy: row.decided_by as TriageDecider | null,
+            ...(row.status === "pending" && row.unchecked_at !== null
+              ? { unchecked: true as const }
+              : {}),
           },
         ]),
       );
@@ -442,6 +454,8 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
    * operator (`report: true`; its id in `triageId`). While there is one the intent cannot
    * reach an outcome: a report's verdict decides whether a finding intent is confirmed,
    * even when its worker is gone.
+   *
+   * What bit gave up checking (`unchecked_at`, round yolo1) holds nothing.
    */
   const uncheckedPositives = Effect.fn("ObservationStore.uncheckedPositives")(
     function* (intentId: string) {
@@ -453,13 +467,15 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
           with_operator: number;
         }>`SELECT id, observation_id, 0 AS report, 0 AS with_operator, created_at
             FROM observation_triage
-            WHERE intent_id = ${intentId} AND status IN ('running', 'pending')
+            WHERE intent_id = ${intentId}
+              AND (status = 'running' OR (status = 'pending' AND unchecked_at IS NULL))
           UNION ALL
           SELECT id, NULL AS observation_id, 1 AS report,
                  (state = 'review_failed') AS with_operator, created_at
             FROM report_submissions
             WHERE intent_id = ${intentId}
-              AND state IN ('received', 'triaging', 'reviewing', 'review_failed')
+              AND (state IN ('received', 'triaging', 'reviewing')
+                   OR (state = 'review_failed' AND unchecked_at IS NULL))
           ORDER BY created_at, id`,
       );
       return rows.map((row) => ({
@@ -526,6 +542,7 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
         RunRow & {
           readonly triage_status: string;
           readonly triage_cause: string | null;
+          readonly triage_unchecked_at: number | null;
           readonly observation_id: string | null;
           readonly attempt_id: string;
           readonly intent_id: string;
@@ -538,6 +555,7 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
             observation_triage.status AS triage_status,
             observation_triage.subject AS subject,
             observation_triage.cause AS triage_cause,
+            observation_triage.unchecked_at AS triage_unchecked_at,
             observation_triage.observation_id AS observation_id,
             observation_triage.attempt_id AS attempt_id,
             observation_triage.intent_id AS intent_id,
@@ -554,6 +572,8 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
     return rows.map((row) => ({
       run: runOf(row),
       triageStatus: row.triage_status as TriageStatus,
+      unchecked:
+        row.triage_status === "pending" && row.triage_unchecked_at !== null,
       subject:
         row.subject === "result"
           ? ("result" as const)
@@ -1082,7 +1102,7 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
   /**
    * What the triager dismissed **after** a positive of this attempt had been recorded — a
    * re-triage, or the operator's Dismiss — oldest first: what the next worker's handoff
-   * says, one line each. A dismissal in the call is the worker's own failed tool result
+   * says, one line each — and what bit could not check and gave up on. A dismissal in the call is the worker's own failed tool result
    * and is not here.
    */
   const lateDismissalsOf = Effect.fn("ObservationStore.lateDismissalsOf")(
@@ -1093,9 +1113,13 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
           verdict_reason: string | null;
           decided_by: string | null;
           subject: string;
-        }>`SELECT tested_claim, verdict_reason, decided_by, subject
+          unchecked_at: number | null;
+        }>`SELECT tested_claim, verdict_reason, decided_by, subject,
+              CASE WHEN status = 'pending' THEN unchecked_at END AS unchecked_at
             FROM observation_triage
-            WHERE attempt_id = ${attemptId} AND status = 'dismissed'
+            WHERE attempt_id = ${attemptId}
+              AND (status = 'dismissed'
+                   OR (status = 'pending' AND unchecked_at IS NOT NULL))
               AND observation_id IS NOT NULL
             ORDER BY updated_at, id`,
       );
@@ -1103,6 +1127,8 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
         testedClaim: row.tested_claim,
         reason: row.verdict_reason ?? "",
         decidedBy: (row.decided_by ?? "triager") as TriageDecider,
+        // One bit gave up checking in YOLO mode (round yolo1): it counts no more either.
+        uncheckedAt: row.unchecked_at,
         // A result the attempt ended with (findings loop F5), not a positive it recorded.
         ...(row.subject === "result" ? { subject: "result" as const } : {}),
       }));
@@ -1125,11 +1151,14 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
           // A report under review holds it too (findings loop F6b-1).
           const unchecked = yield* sql<{ id: string }>`SELECT id
               FROM observation_triage
-              WHERE intent_id = ${intentId} AND status IN ('running', 'pending')
+              WHERE intent_id = ${intentId}
+                AND (status = 'running'
+                     OR (status = 'pending' AND unchecked_at IS NULL))
             UNION ALL
             SELECT id FROM report_submissions
               WHERE intent_id = ${intentId}
-                AND state IN ('received', 'triaging', 'reviewing', 'review_failed')
+                AND (state IN ('received', 'triaging', 'reviewing')
+                     OR (state = 'review_failed' AND unchecked_at IS NULL))
             LIMIT 1`;
           if (unchecked.length > 0) return undefined;
           const last = yield* sql<{
@@ -1176,7 +1205,39 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
     },
   );
 
+  /**
+   * The claims of a goal nobody has checked and no check runs on, with whether bit's one more
+   * try in YOLO mode was made (round yolo1): those are marked, the others tried.
+   */
+  const pendingTriagesOfGoal = Effect.fn(
+    "ObservationStore.pendingTriagesOfGoal",
+  )(function* (goalId: string) {
+    const rows = yield* query(
+      sql<{ id: string; tried: number; verdict_reason: string | null }>`
+          SELECT observation_triage.id AS id,
+              observation_triage.verdict_reason AS verdict_reason,
+              EXISTS (SELECT 1 FROM triage_runs
+                WHERE triage_runs.triage_id = observation_triage.id
+                  AND triage_runs.trigger = 'yolo') AS tried
+            FROM observation_triage
+            INNER JOIN intents ON intents.id = observation_triage.intent_id
+            WHERE intents.goal_id = ${goalId}
+              AND observation_triage.status = 'pending'
+              AND observation_triage.unchecked_at IS NULL
+              AND NOT EXISTS (SELECT 1 FROM triage_runs
+                WHERE triage_runs.triage_id = observation_triage.id
+                  AND triage_runs.ended_at IS NULL)
+            ORDER BY observation_triage.created_at, observation_triage.id`,
+    );
+    return rows.map((row) => ({
+      triageId: row.id,
+      tried: Number(row.tried) === 1,
+      reason: row.verdict_reason,
+    }));
+  });
+
   return {
+    pendingTriagesOfGoal,
     triage,
     triagesForAttempt,
     triagesForGoal,

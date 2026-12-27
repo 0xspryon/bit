@@ -76,7 +76,7 @@
  * session that has read its task learns of that only from its gate's refusal, or with the
  * next message bit sends it anyway (`agent/sessionTasks.ts`).
  */
-import { Context, Effect, FiberMap, Layer, PubSub } from "effect";
+import { Context, Effect, FiberMap, Layer, Option, PubSub } from "effect";
 
 import { FleetStore } from "../persistence/fleet";
 import type { WaitingIntent } from "../persistence/goalLoopStore";
@@ -85,6 +85,7 @@ import { RunSupervisor } from "../run/supervisor";
 import { LoopSignals, type LoopSignal } from "../run/steering";
 import { PlanSupervisor } from "./planSupervisor";
 import { RoundOpener } from "./roundOpener";
+import { YoloMode } from "./yoloMode";
 import { GoalLoopMonitor } from "../errors/goalLoopMonitor";
 
 /** The heartbeat: ten minutes, the operator's decision (`BIT_ROUND_HEARTBEAT_MS` in tests). */
@@ -184,6 +185,8 @@ export class GoalLoop extends Context.Service<
         const runs = yield* RunSupervisor;
         const stores = yield* TargetStores;
         const fleet = yield* FleetStore;
+        /** YOLO mode (round yolo1): optional, as a suite without a harness builds none. */
+        const yolo = yield* Effect.serviceOption(YoloMode);
         /** The `goal-loop` cron monitor (`errors/goalLoopMonitor.ts`); a no-op without a DSN. */
         const monitor = yield* GoalLoopMonitor;
 
@@ -771,6 +774,23 @@ export class GoalLoop extends Context.Service<
               yield* arm(targetId, goalId);
           });
 
+        /**
+         * What YOLO mode does for a goal by itself (round yolo1), off the signal fiber: one
+         * more try for what could not be checked, and the round it begins with.
+         */
+        const forYolo = (targetId: string, goalId: string) =>
+          Option.isNone(yolo)
+            ? Effect.void
+            : Effect.asVoid(
+                Effect.forkIn(
+                  Effect.andThen(
+                    yolo.value.checkWaiting({ targetId, goalId }),
+                    openYoloRound(targetId, goalId),
+                  ),
+                  layerScope,
+                ),
+              );
+
         const handle = (signal: LoopSignal): Effect.Effect<void> => {
           const { targetId, goalId } = signal;
           switch (signal._tag) {
@@ -779,6 +799,8 @@ export class GoalLoop extends Context.Service<
               return disarm(targetId, goalId);
             case "roundEnded":
               return Effect.gen(function* () {
+                // YOLO mode went on while this round ran: its own begins now.
+                yield* forYolo(targetId, goalId);
                 const state = yield* goalState(targetId, goalId);
                 if (!state.eligible) {
                   pending.delete(goalKey(targetId, goalId));
@@ -804,13 +826,25 @@ export class GoalLoop extends Context.Service<
             case "goalChanged":
               return Effect.andThen(
                 reconsider(targetId, goalId),
-                requestCheck(targetId),
+                Effect.andThen(
+                  requestCheck(targetId),
+                  forYolo(targetId, goalId),
+                ),
               );
+            case "yoloTurnedOn":
+              return forYolo(targetId, goalId);
             // The first Start of a goal that had never run (bug-forge B): its first round
             // opens now, in a fiber of its own, rather than at the heartbeat.
             case "goalStarted":
               return Effect.asVoid(
-                Effect.forkIn(openFirstRound(targetId, goalId), layerScope),
+                Effect.forkIn(
+                  Effect.andThen(
+                    openFirstRound(targetId, goalId),
+                    // In YOLO mode whatever Plan automatically says.
+                    openYoloRound(targetId, goalId),
+                  ),
+                  layerScope,
+                ),
               );
             // A positive of the intent was checked or decided (findings loop F4): an intent
             // it held open is driven on by its chain — in a fiber of its own, since a chain
@@ -831,6 +865,8 @@ export class GoalLoop extends Context.Service<
                       title: `bit: ${row.name}`,
                     });
                     yield* requestCheck(targetId);
+                    // One that could not be checked, in a goal in YOLO mode.
+                    yield* forYolo(targetId, goalId);
                   }).pipe(
                     Effect.catchCause((cause) =>
                       Effect.logError(
@@ -859,6 +895,46 @@ export class GoalLoop extends Context.Service<
           Effect.gen(function* () {
             const state = yield* goalState(targetId, goalId);
             if (!state.eligible) return;
+            yield* openNow(targetId, goalId, "at its first Start");
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logError("a goal's first round could not be opened", {
+                targetId,
+                goalId,
+                cause,
+              }),
+            ),
+          );
+
+        /**
+         * Opens the round YOLO mode begins with (round yolo1), whatever Plan automatically
+         * says: the operator turned it on. Read from the rows, so a restart between the two
+         * opens it too; while another round of the goal runs, its end asks again.
+         */
+        const openYoloRound = (
+          targetId: string,
+          goalId: string,
+        ): Effect.Effect<void> =>
+          Effect.gen(function* () {
+            if (Option.isNone(yolo)) return;
+            const due = yield* Effect.scoped(
+              Effect.flatMap(stores.open(targetId), (store) =>
+                store.yoloRoundDue(goalId),
+              ),
+            );
+            if (due) yield* openNow(targetId, goalId, "in YOLO mode");
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logError(
+                "the round YOLO mode begins with could not be opened",
+                { targetId, goalId, cause },
+              ),
+            ),
+          );
+
+        /** One round, now, unless one of the goal runs; a refusal is recorded. */
+        const openNow = (targetId: string, goalId: string, when: string) =>
+          Effect.gen(function* () {
             const rounds = yield* planner.running;
             if (rounds.some((round) => round.goalId === goalId)) return;
             const opened = yield* Effect.result(
@@ -870,7 +946,7 @@ export class GoalLoop extends Context.Service<
             );
             if (opened._tag === "Success") {
               yield* Effect.logInfo(
-                "the goal loop opened a goal's first round at its first Start",
+                `the goal loop opened a goal's first round ${when}`,
                 { targetId, goalId, roundId: opened.success.roundId },
               );
               return;
@@ -892,15 +968,7 @@ export class GoalLoop extends Context.Service<
                   ? failure.detail
                   : failure.message,
             });
-          }).pipe(
-            Effect.catchCause((cause) =>
-              Effect.logError("a goal's first round could not be opened", {
-                targetId,
-                goalId,
-                cause,
-              }),
-            ),
-          );
+          });
 
         const begin = Effect.gen(function* () {
           if (begun) return;
@@ -929,6 +997,15 @@ export class GoalLoop extends Context.Service<
             // Every running goal, planned by hand or not: what a pause held is resumed
             // (bug-forge B fix 1, M2).
             if (running.length > 0) yield* requestCheck(row.targetId);
+            const inYolo = yield* Effect.scoped(
+              Option.isNone(yolo)
+                ? Effect.succeed([] as readonly string[])
+                : Effect.flatMap(
+                    stores.open(row.targetId),
+                    (store) => store.goalsInYolo,
+                  ),
+            ).pipe(Effect.orElseSucceed(() => [] as readonly string[]));
+            for (const goalId of inYolo) yield* forYolo(row.targetId, goalId);
           }
           yield* Effect.logInfo(
             "the goal loop is running: heartbeats armed from startup",

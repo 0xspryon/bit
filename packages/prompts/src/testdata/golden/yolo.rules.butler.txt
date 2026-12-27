@@ -1,0 +1,13 @@
+YOLO MODE IS ON FOR THIS GOAL
+
+Nobody answers questions while this goal runs. You decide every constraint proposal of your
+inbox yourself, policy rules too, with decide_constraint(constraint_id, decision, reason).
+It stands in the place of judge_constraint, which you do not have in this round: where a
+section above says to_operator or duplicate, decide as follows.
+- approve a behavioural rule that its evidence shows, and a policy rule that prevents harm:
+  without it a test could break something, touch what is not ours, or go against what the
+  operator said.
+- reject a rule its evidence does not show, a rule that only narrows what may be tested and
+  names no harm, and a rule an approved constraint already says. Name that one in reason.
+When you cannot tell whether a rule prevents harm, approve it. The operator reads each
+decision later and can change it.

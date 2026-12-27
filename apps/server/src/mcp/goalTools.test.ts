@@ -292,6 +292,8 @@ const planning = Layer.succeed(
     operatorInputs: () => Effect.sync(() => operatorInputs.count),
     messageWorker: (input) => GOAL_WORKERS.message(input),
     requestCritical: (input) => GOAL_WORKERS.critical(input),
+    requestYolo: () =>
+      Effect.fail({ reason: "unavailable", detail: "not in this suite" }),
     steer: (input) =>
       Effect.sync(() => {
         if (!script.live) return { _tag: "noLiveRound" as const };
@@ -661,7 +663,7 @@ const readStore = <A>(
 /* ── The toolkit this role is actually given ─────────────────────────────────── */
 
 describe("the goal agent's tool surface", () => {
-  test("it is offered exactly its twenty-eight tools (save_fact and save_constraint since round savepause1, set_service_permission since round contexts4, edit_goal since round goaldef, read_task since goal port slice F, read_observation since G2, read_intent since F5, the three surface reads since ST2, read_constraints since ST3b-2, read_facts since ST4, list_findings and read_finding since F6a, read_scope since round uata; register_fact went with ST3b-2) and neither write the other roles have", async () => {
+  test("it is offered exactly its twenty-nine tools (request_yolo_mode since round yolo1, save_fact and save_constraint since round savepause1, set_service_permission since round contexts4, edit_goal since round goaldef, read_task since goal port slice F, read_observation since G2, read_intent since F5, the three surface reads since ST2, read_constraints since ST3b-2, read_facts since ST4, list_findings and read_finding since F6a, read_scope since round uata; register_fact went with ST3b-2) and neither write the other roles have", async () => {
     const names = await toolNames(goalUrl, goalToken);
     expect(names).toEqual([
       "answer_planner_question",
@@ -692,6 +694,8 @@ describe("the goal agent's tool surface", () => {
       "read_surface",
       "read_task",
       "request_worker_stop",
+      // It asks; the operator's Turn on turns YOLO mode on (round yolo1).
+      "request_yolo_mode",
       // What should last, on the operator's word (round savepause1).
       "save_constraint",
       "save_fact",

@@ -41,10 +41,17 @@ export const triageView = (triage: StoredTriage): TriageView => ({
   resultLine: triage.resultLine,
   requests: triage.requests,
   runs: triage.runs.map(triageRunView),
+  ...(triage.uncheckedAt === null ? {} : { uncheckedAt: triage.uncheckedAt }),
   createdAt: triage.createdAt,
   updatedAt: triage.updatedAt,
 });
 
-/** Whether a claim holds its intent open: pending, or still with the triager. */
-export const holdsIntent = (triage: Pick<StoredTriage, "status">): boolean =>
-  triage.status === "pending" || triage.status === "running";
+/**
+ * Whether a claim holds its intent open: pending, or still with the triager. One bit gave up
+ * checking in YOLO mode holds nothing.
+ */
+export const holdsIntent = (
+  triage: Pick<StoredTriage, "status" | "uncheckedAt">,
+): boolean =>
+  triage.uncheckedAt === null &&
+  (triage.status === "pending" || triage.status === "running");

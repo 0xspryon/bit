@@ -78,6 +78,8 @@
   import { routedInApp } from "../placeLink";
   import type { App } from "../app.svelte";
 
+  import { LEFT_UNCHECKED_TITLE, leftUnchecked } from "../triageWords";
+
   let { app }: { app: App } = $props();
 
   let attemptId = $derived(app.transcriptAttemptId);
@@ -960,7 +962,7 @@
           title="A triager session is checking the positive this worker just recorded. The worker's call returns when it answers."
           >Waiting for the triager</span
         >
-      {:else if (attempt?.triage ?? []).some((claim) => claim.status === "pending")}
+      {:else if (attempt?.triage ?? []).some((claim) => claim.status === "pending" && !leftUnchecked(claim))}
         <span
           class="triage-wait pending"
           data-triage-wait="pending"
@@ -970,6 +972,12 @@
             ? "The result this attempt ended with could not be checked: it holds its intent open until you decide on the Intents tab"
             : "A positive of this attempt could not be checked: it holds its intent open until you decide on the Intents tab"}
           >Triage pending</span
+        >
+      {:else if (attempt?.triage ?? []).some(leftUnchecked)}
+        <span
+          class="triage-wait"
+          data-triage-wait="unchecked"
+          title={LEFT_UNCHECKED_TITLE}>Unchecked</span
         >
       {/if}
       {#if attempt !== undefined}

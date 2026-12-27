@@ -186,6 +186,22 @@ describe("how a round stands, in a line (A25 S20)", () => {
         "Planned by nobody.",
       ],
       [
+        "stopped, and the second in a row in YOLO mode",
+        {
+          disposition: null,
+          dispositionRationale: null,
+          stopped: {
+            stage: 2,
+            kind: "main",
+            by: "filter",
+            words: "Flagged.",
+            quote: null,
+          },
+          pause: { by: "bit", tookEffect: true },
+        },
+        "Planned by nobody. | After it, bit paused the goal.",
+      ],
+      [
         "nothing new, counted",
         {
           disposition: "no_useful_next_action",

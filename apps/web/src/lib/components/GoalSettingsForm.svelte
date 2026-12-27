@@ -59,6 +59,7 @@
     instances,
     editable,
     showGoalAgent = false,
+    inYolo = false,
     briefingCeilingChars,
     saving,
     serverWarnings,
@@ -77,6 +78,8 @@
     instances: readonly HarnessInstanceView[];
     editable: boolean;
     showGoalAgent?: boolean;
+    /** The goal is in YOLO mode (round yolo1): the approval setting does not count now. */
+    inYolo?: boolean;
     /** The server's configured ceiling on a rendered briefing, once read. */
     briefingCeilingChars: number | undefined;
     /**
@@ -357,6 +360,12 @@
         Off: they arrive Open — except any the main agent flags as needing
         approval.
       </p>
+      {#if inYolo}
+        <p data-part="yolo-approval">
+          Off for as long as YOLO mode is on. What is set here counts again once
+          you turn it off.
+        </p>
+      {/if}
     </div>
     <div class="control">
       {@render toggle(

@@ -1,8 +1,13 @@
 <script lang="ts" module>
-  import type { PlanRoundView } from "@bit/contracts";
+  import type { PlanRoundView, WaitingDecisionView } from "@bit/contracts";
 
   /** Whether a round has anything to say in its details; without, Details is not offered. */
-  export const hasRoundDetails = (round: PlanRoundView): boolean =>
+  export const hasRoundDetails = (
+    round: PlanRoundView,
+    /** What was decided for the operator on this goal (round yolo1). */
+    decisions: readonly WaitingDecisionView[] = [],
+  ): boolean =>
+    decisions.some((each) => each.roundId === round.roundId) ||
     (round.dispositionRationale ?? "") !== "" ||
     round.pauseConstraintId !== undefined ||
     round.notes.length > 0 ||
@@ -13,13 +18,16 @@
   /**
    * What the first line over a planner round leaves out (A25 S4): why it ended this way in
    * full, the constraint that asked for its pause, the notes it took and what became of them,
-   * and the messages the goal agent queued for its main agent. Only the lines that apply.
+   * and the messages the goal agent queued for its main agent. In YOLO mode also what it
+   * decided for the operator (round yolo1); Overview's list has the reasons and what
+   * overrules each. Only the lines that apply.
    */
   import { steerNotDeliveredWords } from "@bit/contracts";
 
   import type { App } from "../app.svelte";
   import { carriedLine, notesCarried } from "../plannerChannels";
   import { constraintRef } from "../refText";
+  import { deciderWords, decisionWords, overruledWords } from "../yoloText";
   import LinkedText from "./LinkedText.svelte";
   import PlaceLink from "./PlaceLink.svelte";
   import When from "./When.svelte";
@@ -41,6 +49,11 @@
         "constraint",
     };
   });
+  let decided = $derived(
+    app.yolo.decisions
+      .filter((each) => each.roundId === round.roundId)
+      .toReversed(),
+  );
   const noteText = (number: number): string | undefined =>
     app.plannerNote(number)?.view.text;
 </script>
@@ -63,6 +76,32 @@
           {app}
           place={constraint.place}>{constraint.rule}</PlaceLink
         >{/if}
+    </dd>
+  {/if}
+  {#if decided.length > 0}
+    <dt id="round-decided">Decided for you</dt>
+    <dd data-part="round-decided">
+      <ul aria-labelledby="round-decided">
+        {#each decided as each (each.decisionId)}
+          <li>
+            {decisionWords(each)}: {each.about}
+            <span class="after"
+              >{deciderWords(each)}{each.overruledAt === null
+                ? ""
+                : ` · ${overruledWords(each).toLowerCase()}`}</span
+            >
+          </li>
+        {/each}
+      </ul>
+      <PlaceLink
+        {app}
+        place={{
+          kind: "goal",
+          targetId: app.viewTargetId,
+          goalId: round.goalId,
+          tab: "overview",
+        }}>Why, and what overrules each, on Overview</PlaceLink
+      >
     </dd>
   {/if}
   {#if round.notes.length > 0}

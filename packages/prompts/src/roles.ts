@@ -115,6 +115,8 @@ export const ROLE_TOOLS = {
     "save_constraint",
     "message_worker",
     "request_worker_stop",
+    // Asks the operator whether to turn on YOLO mode (round yolo1); it turns nothing on.
+    "request_yolo_mode",
     "get_goal_briefing",
     "read_graph",
     "read_constraints",
@@ -151,6 +153,8 @@ export const ROLE_TOOLS = {
     "pause_goal",
     "resolve_planner_note",
     "ask_operator",
+    // What waits for the operator, in YOLO mode alone (round yolo1): listed to no other round.
+    "decide_waiting",
     "read_drafts",
     "list_intents",
     "read_intent",
@@ -224,6 +228,8 @@ export const ROLE_TOOLS = {
     "resolve_planner_note",
     "merge_path_segments",
     "judge_constraint",
+    // In judge_constraint's place in YOLO mode (round yolo1): it decides every rule itself.
+    "decide_constraint",
     "pause_goal",
     "read_constraints",
     "read_facts",
@@ -251,6 +257,39 @@ export const ENDPOINT_TOOLS = {
   ...ROLE_TOOLS,
   fallback: FALLBACK_TOOLS,
 } as const;
+
+/**
+ * The tools a round's endpoint offers in **YOLO mode** alone (round yolo1), and the ones it
+ * offers in every other round alone: the butler decides a constraint with a tool of its own
+ * there. {@link offeredTools} is what a session's tool list holds.
+ */
+export const YOLO_TOOLS: Readonly<
+  Partial<
+    Record<
+      keyof typeof ENDPOINT_TOOLS,
+      { readonly on: readonly string[]; readonly off: readonly string[] }
+    >
+  >
+> = {
+  main: { on: ["decide_waiting"], off: [] },
+  fallback: { on: ["decide_waiting"], off: [] },
+  butler: { on: ["decide_constraint"], off: ["judge_constraint"] },
+};
+
+/** The tools of an endpoint a round's session is not offered, in YOLO mode or out of it. */
+export const toolsNotOffered = (
+  endpoint: keyof typeof ENDPOINT_TOOLS,
+  inYolo: boolean,
+): readonly string[] => YOLO_TOOLS[endpoint]?.[inYolo ? "off" : "on"] ?? [];
+
+/** The tools an endpoint offers, in its order. */
+export const offeredTools = (
+  endpoint: keyof typeof ENDPOINT_TOOLS,
+  inYolo: boolean,
+): readonly string[] =>
+  ENDPOINT_TOOLS[endpoint].filter(
+    (tool) => !toolsNotOffered(endpoint, inYolo).includes(tool),
+  );
 
 /**
  * What a stale `register_fact` is answered (surface tree ST3b-2), for a role that is not a

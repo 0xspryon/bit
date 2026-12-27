@@ -179,6 +179,11 @@ export const newContextId = (): string => prefixed("ctx");
 /** One way in to such a context. */
 export const newRelationshipId = (): string => prefixed("rel");
 
+/** One thing decided for the operator while a goal is in YOLO mode (round yolo1). */
+export const newDecisionId = (): string => prefixed("dec");
+/** The goal agent's question whether to turn YOLO mode on (round yolo1). */
+export const newYoloRequestId = (): string => prefixed("yrq");
+
 /**
  * Resets the process-local clock and counter.
  *

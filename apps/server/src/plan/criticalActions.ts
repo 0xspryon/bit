@@ -89,6 +89,7 @@ import {
   type GoalWorkerMessageInput,
 } from "../run/steering";
 import { GoalConversations } from "./goalConversation";
+import { yoloNarration } from "./yoloQuestion";
 import {
   APPROVE_ONCE,
   CRITICAL_FIELD_KEY,
@@ -445,9 +446,19 @@ const make = Effect.fnUntraced(function* () {
   const askOldest = (targetId: string, goalSessionId: string) =>
     Effect.gen(function* () {
       const next = yield* oldestOpen(targetId, goalSessionId);
-      if (next === undefined) return;
       const harnessSessionId = yield* harnessSessionOf(targetId, goalSessionId);
       if (harnessSessionId === undefined) return;
+      if (next === undefined) {
+        // The session's question about YOLO mode waited behind them (round yolo1).
+        const request = yield* onStore(targetId, (store) =>
+          store.openYoloRequestOf(goalSessionId),
+        );
+        if (request !== undefined)
+          yield* narrations.publish(
+            yoloNarration(request, harnessSessionId, "asked"),
+          );
+        return;
+      }
       const question = yield* questionOf(next, harnessSessionId);
       yield* narrate(next, { _tag: "asked", question });
     }).pipe(Effect.orElseSucceed(() => undefined));

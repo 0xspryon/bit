@@ -44,6 +44,7 @@ import {
 } from "effect";
 import {
   GOAL_OPENING,
+  offeredTools,
   RETIRED_ROLE_TOOLS,
   ROLE_TOOLS,
   answerQuestionMessage,
@@ -2430,7 +2431,9 @@ describe.skipIf(!hasPi)("the main agent on Pi (goal port P4)", () => {
         .filter((name) => name.startsWith("bit_"))
         .sort();
       expect(offered).toEqual(
-        ROLE_TOOLS.main.map((name) => `bit_${name}`).sort(),
+        offeredTools("main", false)
+          .map((name) => `bit_${name}`)
+          .sort(),
       );
       expect(offered).toContain("bit_ask_operator");
       expect(offered).toContain("bit_resolve_planner_note");
@@ -3301,7 +3304,7 @@ describe("the butler's grant is its tool list (surface tree ST3b-1)", () => {
       "steer_attempt",
       "stop_attempt",
     ]);
-    expect(names).toEqual([...ROLE_TOOLS.butler].sort());
+    expect(names).toEqual([...offeredTools("butler", false)].sort());
   });
 
   test("its credential opens no other endpoint, and no other credential opens its own", async () => {
