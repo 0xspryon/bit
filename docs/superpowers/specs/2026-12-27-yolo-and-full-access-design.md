@@ -70,9 +70,14 @@ was down, or leaves the operator unable to see what was decided for them.
     the round ended. For that there is the **main agent evaluator**.
 - **The main agent evaluator** runs after each main-agent run in which bit saw no refusal, where a fallback is set. A small,
   fast model, chosen in goal settings beside the fallback; by default one that is not of the main agent's family where
-  there is one. bit hands it what the main agent wrote and what it recorded; it has one tool, its answer: refused or not,
-  and if so what was refused, quoted. It judges nothing else: a plan it would not have made is no refusal. bit labels the
-  round with the answer, and "refused" starts the fallback.
+  there is one.
+  - **It knows what the main agent knew** (operator): the same task, briefing, scope, constraints and facts. Only so can it
+    see that something asked for was left out without a word, or that a limit is the operator's and no refusal.
+  - **And what came of it:** what the main agent wrote, the tools it called and what it recorded, with its transcript to
+    look things up in.
+  - It has one answer to give: refused or not, and if so what was refused, quoted, or what was left out. When unsure it says
+    refused. It judges nothing else: a plan it would not have made is no refusal. bit labels the round with the answer, and
+    "refused" starts the fallback.
 - An evaluator that fails is tried once more. Then what the main agent recorded stands, marked "not checked", and the round
   does not count towards "End as not met".
 - **What the fallback does:** it takes over the main agent's job, with its tools and task. It is told what was refused and by
