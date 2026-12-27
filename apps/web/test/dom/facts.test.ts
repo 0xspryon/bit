@@ -14,6 +14,8 @@ import {
 
 import { App, GOALS_REFRESH_MS } from "../../src/lib/app.svelte";
 import Sidebar from "../../src/lib/components/Sidebar.svelte";
+import { matchingFacts, savedBy } from "../../src/lib/factsText";
+import { applyPlace, factPlace } from "../../src/lib/place";
 import Facts from "../../src/lib/screens/Facts.svelte";
 import { FakeCountdown } from "../fakeCountdown";
 import {
@@ -152,7 +154,7 @@ const callsTo = (fake: FakeServer, method: string) =>
     .map((call) => JSON.stringify(call.args.slice(1)));
 
 describe("the Facts rail item", () => {
-  test("it sits right after Goals and the Surface graph (SGP) and carries no count: only the operator writes a fact, so nothing waits there (surface tree ST3b-2)", async () => {
+  test("it sits right after Goals and the Surface graph (SGP) and carries no count: a fact is the operator's word, so nothing waits there (surface tree ST3b-2)", async () => {
     const { app } = await open(
       pageOf({ approved: [byWorker("a", "A."), fact("b")] }),
     );
@@ -260,11 +262,12 @@ describe("an empty target", () => {
       "What only this app's behaviour reveals",
       "A distilled claim from the target's own documents",
       "Not worth storing",
-      "Only you write facts",
+      "Facts are your word",
+      "the goal agent saves it for you",
       "a constraint a worker proposes",
     ])
       expect(page).toContain(needle);
-    // Nothing says an agent can save one: none can (surface tree ST3b-2).
+    // Nothing says an agent saves one of its own: none does (surface tree ST3b-2).
     expect(page).not.toContain("Agents save facts too");
     expect(page).not.toContain("until you approve it");
     expect(all("button").filter((each) => each === "New fact")).toHaveLength(2);
@@ -783,5 +786,85 @@ describe("facts by node (surface tree ST4)", () => {
       `["acme-corp","host","${HOST}/api/users"]`,
     ]);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+});
+
+describe("a fact said in a goal chat (round savepause1)", () => {
+  const said = fact("login", {
+    body: "The test login is alice.",
+    fromChat: {
+      goalId: "goal_1",
+      goalTitle: "Account isolation",
+      goalSessionId: "gs_1",
+      words: "use alice from now on",
+    },
+  });
+
+  test("it says 'You said in' its goal, links that chat, shows the operator's words, and is edited and retired as any other", async () => {
+    await show(pageOf({ revision: 2, approved: [said, fact("own")] }));
+    expect(all('[data-part="attribution"]')[0]).toStartWith(
+      "You said in Account isolation ·",
+    );
+    expect(all('[data-part="attribution"]')[1]).toStartWith("Written by you");
+    expect(all('[data-part="said"]')).toEqual(["“use alice from now on”"]);
+    const link = document.querySelector('[data-part="attribution"] a');
+    expect(link?.textContent).toBe("Account isolation");
+    expect(link?.getAttribute("href")).toContain("goal_1");
+    expect(link?.getAttribute("href")).toContain("gs_1");
+    expect(
+      document.querySelectorAll('[aria-label="Actions for this fact"]').length,
+    ).toBe(2);
+  });
+
+  test("a search finds it by the operator's words", async () => {
+    // And by the line, and by what the line said before A26.
+    for (const query of ["from now on", "you said", "saved by the goal"])
+      expect(
+        matchingFacts([said, fact("own")], query).map((each) => each.id),
+      ).toEqual(["login"]);
+    expect(savedBy(said)).toBe("You said in Account isolation");
+  });
+});
+
+describe("one fact opened by its address (A26, S11)", () => {
+  const landOn = async (page: FactsView, id: string) => {
+    const scrolled: string[] = [];
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this.getAttribute("data-fact") ?? "");
+    };
+    try {
+      const { app } = await open(page);
+      mounted = mountInto(Facts, { app });
+      void applyPlace(app, factPlace("acme-corp", id));
+      await settle();
+      return { app, scrolled };
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  };
+  const marked = () =>
+    [...document.querySelectorAll(".marked")].map((each) =>
+      each.getAttribute("data-fact"),
+    );
+  const page = pageOf({ revision: 2, approved: [fact("one"), fact("two")] });
+
+  test("it is scrolled to and marked; the section by itself marks none", async () => {
+    const { app, scrolled } = await landOn(page, "two");
+    expect(marked()).toEqual(["two"]);
+    expect(scrolled).toEqual(["two"]);
+    expect(all('[data-part="gone"]')).toEqual([]);
+    app.toSection("facts");
+    await settle();
+    expect(marked()).toEqual([]);
+  });
+
+  test("one that is gone opens the page and says so", async () => {
+    const { scrolled } = await landOn(page, "retired");
+    expect(all('[data-part="gone"]')).toEqual([
+      "This fact is no longer there.",
+    ]);
+    expect(marked()).toEqual([]);
+    expect(scrolled).toEqual([]);
   });
 });

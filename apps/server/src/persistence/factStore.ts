@@ -5,9 +5,11 @@
  *
  * ## The states
  *
- * `approved → retired`. Only the operator writes a fact, and it is `approved` at once
- * (surface tree ST3b-2: `register_fact` is gone, and with it the pending save, the approval
- * and the decline). The table still allows `pending` and `declined`: rows from before, which
+ * `approved → retired`. A fact is the operator's word and is `approved` at once: written on
+ * the Facts page, or saved for them by the goal agent from what they said in its chat (round
+ * savepause1), which the row keeps (`goal_session_id`, `operator_words`). No agent saves one
+ * of its own (surface tree ST3b-2: `register_fact` is gone, and with it the pending save, the
+ * approval and the decline). The table still allows `pending` and `declined`: rows from before, which
  * no read here returns — `0042` declined every fact that was still pending. An approved
  * fact an agent saved then keeps who saved it and why.
  *
@@ -60,6 +62,12 @@ import {
   selectRunningAttemptRows,
   sitsBelow,
 } from "./reach";
+import {
+  type ChatSave,
+  alreadySaid,
+  fromChatOf,
+  saveScope,
+} from "./savedFromChat";
 import { DatabaseError, asDatabaseError } from "./sql";
 import type { SurfaceOperations } from "./surfaceStore";
 
@@ -143,6 +151,11 @@ export interface FactChange {
   readonly notices: readonly Notice[];
 }
 
+/** What {@link FactChange} is for a save: `written` false when it was said there already. */
+export interface FactSaved extends FactChange {
+  readonly written: boolean;
+}
+
 /** The target's scope as the goal agent's facts are filtered by (`targetScope`). */
 interface ScopeForFacts {
   readonly entries: readonly ScopeEntry[];
@@ -212,6 +225,8 @@ const FactRow = Schema.Struct({
   agent_role: Schema.NullOr(Schema.String),
   goal_id: Schema.NullOr(Schema.String),
   goal_title: Schema.NullOr(Schema.String),
+  goal_session_id: Schema.NullOr(Schema.String),
+  operator_words: Schema.NullOr(Schema.String),
   intent_id: Schema.NullOr(Schema.String),
   intent_question: Schema.NullOr(Schema.String),
   attempt_id: Schema.NullOr(Schema.String),
@@ -276,6 +291,7 @@ const viewOf = (reach: Reach, row: typeof FactRow.Type): FactView => ({
           harnessSessionId: row.harness_session_id,
         }
       : null,
+  ...fromChatOf(row),
   why: row.why,
   source:
     row.source_observation_id !== null &&
@@ -526,6 +542,7 @@ export const makeFactOperations = Effect.fnUntraced(function* (deps: {
             f.id AS id, f.status AS status, f.body AS body, f.node_id AS node_id,
             f.created_by AS created_by,
             f.agent_role AS agent_role, f.goal_id AS goal_id, g.title AS goal_title,
+            f.goal_session_id AS goal_session_id, f.operator_words AS operator_words,
             f.intent_id AS intent_id, i.question AS intent_question,
             f.attempt_id AS attempt_id,
             CASE WHEN a.id IS NULL THEN NULL ELSE (
@@ -747,12 +764,13 @@ export const makeFactOperations = Effect.fnUntraced(function* (deps: {
     factId: string,
     payload: Record<string, unknown>,
     at: number,
+    from?: ChatSave,
   ) =>
     inTx(
       deps.appendEvent({
         kind,
         targetId,
-        callerScope: `${targetId}/operator`,
+        callerScope: saveScope(targetId, from),
         intentId: null,
         attemptId: null,
         operation,
@@ -763,21 +781,46 @@ export const makeFactOperations = Effect.fnUntraced(function* (deps: {
       }),
     );
 
-  /** The operator writes a fact: approved on save, on a node or on the whole target. */
+  /**
+   * The operator writes a fact: approved on save, on a node or on the whole target. `from`:
+   * the goal agent saves it on their word. One that an approved fact says there already, word
+   * for word, is then not written again (a retried call, or a second chat), and the session
+   * that saved it is not told of its own save.
+   */
   const writeFact = Effect.fn("FactStore.writeFact")(function* (
     targetId: string,
     body: string,
     nodePath: string | null = null,
+    from?: ChatSave,
   ) {
     const id = prefixed("fact");
     return yield* transaction(
       Effect.gen(function* () {
         const nodeId = yield* nodeOf(targetId, id, nodePath);
+        if (from !== undefined) {
+          const at = yield* rowsAt(targetId);
+          const said = alreadySaid(
+            at.reach,
+            at.rows.map((row) => ({ ...row, text: row.body })),
+            body,
+            nodeId,
+          );
+          if (said !== undefined)
+            return {
+              id: said.id,
+              revision: at.revision,
+              fact: givenOf(at.reach, said),
+              notices: [],
+              written: false,
+            } satisfies FactSaved;
+        }
         const now = yield* Clock.currentTimeMillis;
         yield* inTx(sql`INSERT INTO facts (
-              id, target_id, body, status, created_by, created_at, decided_at, node_id
+              id, target_id, body, status, created_by, created_at, decided_at, node_id,
+              goal_id, goal_session_id, operator_words
             ) VALUES (${id}, ${targetId}, ${body}, 'approved', 'operator', ${now}, ${now},
-                      ${nodeId})`);
+                      ${nodeId}, ${from?.goalId ?? null}, ${from?.goalSessionId ?? null},
+                      ${from?.words ?? null})`);
         const state = {
           body,
           nodeId,
@@ -792,9 +835,19 @@ export const makeFactOperations = Effect.fnUntraced(function* (deps: {
           "fact.written",
           "write_fact",
           id,
-          { body, nodePath: fact.nodePath, revision },
+          {
+            body,
+            nodePath: fact.nodePath,
+            revision,
+            ...(from === undefined ? {} : { words: from.words }),
+          },
           now,
+          from,
         );
+        // What it saved it knows; an older change it was not told of still comes.
+        if (from !== undefined)
+          yield* inTx(sql`UPDATE goal_sessions SET facts_revision = ${revision}
+                WHERE id = ${from.goalSessionId} AND facts_revision = ${revision - 1}`);
         return {
           id,
           revision,
@@ -806,7 +859,8 @@ export const makeFactOperations = Effect.fnUntraced(function* (deps: {
             { nodeId },
             false,
           ),
-        } satisfies FactChange;
+          written: true,
+        } satisfies FactSaved;
       }),
     );
   });

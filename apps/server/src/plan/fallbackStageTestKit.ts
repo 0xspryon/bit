@@ -160,7 +160,7 @@ export interface Agent {
 }
 
 export type Play = (agent: Agent) => Promise<void> | void;
-export type Stage = "planner" | "evaluator" | "fallback";
+export type Stage = "butler" | "planner" | "evaluator" | "fallback";
 
 /** What each stage's sessions do, in the order they are opened. */
 export type Plays = Partial<Record<Stage, readonly Play[]>>;
@@ -439,6 +439,7 @@ export const fallbackWorld = async (
   const opened: { readonly stage: Stage; readonly agent: Agent }[] = [];
   const crashes: unknown[] = [];
   const queues: Record<Stage, Play[]> = {
+    butler: [...(plays.butler ?? [])],
     planner: [...(plays.planner ?? [])],
     evaluator: [...(plays.evaluator ?? [])],
     fallback: [...(plays.fallback ?? [])],
@@ -539,6 +540,13 @@ export const fallbackWorld = async (
       yield* seedEveryTargetsTestAgents;
     }).pipe(Effect.orDie),
   );
+  // What a page of the goal is told while a round runs.
+  const signals: LoopSignal[] = [];
+  runtime.runFork(
+    Stream.runForEach(Stream.fromPubSub(hub), (signal) =>
+      Effect.sync(() => signals.push(signal)),
+    ),
+  );
   await onStore((store) =>
     Effect.gen(function* () {
       yield* openStartedGoal(store, HOST, {
@@ -603,6 +611,7 @@ export const fallbackWorld = async (
     opened,
     crashes,
     logged,
+    signals,
     onStore,
     plan,
     start,

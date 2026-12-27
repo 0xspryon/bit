@@ -2,7 +2,8 @@
  * `read_facts(path?)` (surface tree ST4): every planner stage, the butler, the goal agent and
  * a worker read the operator's approved facts on one node, above it and below it — the
  * read a worker's "below" pointer line names, as `read_constraints` is for rules. Only the
- * operator writes a fact; nothing here writes.
+ * operator's word makes a fact; nothing here writes (the goal agent's `save_fact`, on that
+ * word, is in `goalTools.ts`).
  */
 import { factLines, optionalNone } from "@bit/contracts";
 import { Effect, Schema } from "effect";

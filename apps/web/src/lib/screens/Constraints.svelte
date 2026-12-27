@@ -8,12 +8,19 @@
    * shown beside the approved rule it repeats. Given to no agent until approved. **Approved**:
    * what agents are given, grouped by node in tree order, the whole target first.
    *
-   * The operator writes a rule here too (approved on save), edits one in place, moves it to
-   * another node, retires it (the next planning round is told the intents it blocked can be
-   * explored again) or deletes it (nobody is told). Every write answers with the whole view.
+   * The operator writes a rule here too (approved on save), or says one in a goal chat, where
+   * the goal agent saves it for them and it shows their words (round savepause1). They edit
+   * one in place, move it to another node, retire it (the next planning round is told the
+   * intents it blocked can be explored again) or delete it (nobody is told). Every write answers with the whole view.
    * Which running workers are told is the server's work, after the write: nothing here
    * steers anybody.
+   *
+   * A rule has an address of its own (A26): the page opens on the tab that holds it, scrolls
+   * to it and marks it, or says it is no longer there. A rule a planner agent paused a goal
+   * for says so on top until the goal is resumed.
    */
+  import { tick } from "svelte";
+
   import {
     CONSTRAINT_KIND_LABELS,
     CONSTRAINT_KINDS_HINT,
@@ -26,11 +33,18 @@
   } from "@bit/contracts";
   import Banner from "../components/Banner.svelte";
   import Button from "../components/Button.svelte";
+  import FromChat from "../components/FromChat.svelte";
   import MenuButton from "../components/MenuButton.svelte";
   import Modal from "../components/Modal.svelte";
   import NodeField from "../components/NodeField.svelte";
   import When from "../components/When.svelte";
-  import { IconEllipsisH, IconPlus, IconSearch, IconTrash } from "../icons";
+  import {
+    IconEllipsisH,
+    IconPause,
+    IconPlus,
+    IconSearch,
+    IconTrash,
+  } from "../icons";
   import {
     approvalNote,
     decisionWords,
@@ -74,6 +88,53 @@
   const tab = $derived(
     chosenTab ?? (waiting.length > 0 ? "waiting" : "approved"),
   );
+
+  /* ── The one rule an address opens (A26, S11) ─────────────────────────── */
+  let page = $state<HTMLElement>();
+  const openIn = $derived(
+    waiting.some((each) => each.id === constraints.openId)
+      ? "waiting"
+      : groups.some((group) =>
+            group.constraints.some((each) => each.id === constraints.openId),
+          )
+        ? "approved"
+        : undefined,
+  );
+  /** The rule the last landing was on, and the one a finished read did not have. */
+  let landedId = "";
+  let goneId = $state("");
+  const gone = $derived(
+    constraints.openId !== "" &&
+      goneId === constraints.openId &&
+      openIn === undefined,
+  );
+  $effect(() => {
+    const id = constraints.openId;
+    if (id === "") landedId = "";
+    if (id === "" || view === undefined) return;
+    if (openIn === undefined) {
+      // Only once this visit's read is in: the last visit's page may not have it yet.
+      if (!constraints.reading && constraints.detail === "") goneId = id;
+      return;
+    }
+    if (landedId === id) return;
+    landedId = id;
+    query = "";
+    chosenTab = openIn;
+    void tick().then(() =>
+      page
+        ?.querySelector(`[data-constraint="${CSS.escape(id)}"]`)
+        ?.scrollIntoView?.({ block: "center" }),
+    );
+  });
+
+  /** The goals this rule has paused right now; none once they are resumed. */
+  const pausedBy = (constraintId: string) =>
+    app.goals.filter(
+      (goal) =>
+        goal.status === "paused" &&
+        goal.pausedByPlanner?.constraint?.constraintId === constraintId,
+    );
 
   /** "How constraints reach agents": the empty state shows it; later the subtitle opens it. */
   let guideOpen = $state(false);
@@ -352,7 +413,15 @@
 <!-- An approved rule's line: who wrote it, where, from what, who approved it, when. -->
 {#snippet provenance(constraint: ConstraintView)}
   <p class="by" data-part="provenance">
-    <span>{proposedBy(constraint, app.harnesses)}</span>
+    {#if constraint.fromChat === undefined}
+      <span>{proposedBy(constraint, app.harnesses)}</span>
+    {:else}
+      <FromChat
+        from={constraint.fromChat}
+        targetId={app.viewTargetId}
+        onplace={(place) => void applyPlace(app, place)}
+      />
+    {/if}
     {@render goalAndIntent(constraint, true)}
     {@render attemptLink(constraint)}
     {#if constraint.evidence.length > 0}
@@ -383,6 +452,9 @@
       >
     {/if}
   </p>
+  {#if constraint.fromChat !== undefined}
+    <p class="said" data-part="said">“{constraint.fromChat.words}”</p>
+  {/if}
 {/snippet}
 
 {#snippet blockedList(constraint: ConstraintView, withGoal: boolean)}
@@ -502,6 +574,10 @@
         rule the butler is not sure of, waits here for you.
       </li>
       <li>
+        Tell a goal chat a rule that holds from now on, and the goal agent saves
+        it for you, approved as one you write here.
+      </li>
+      <li>
         A worker whose only way on breaks a constraint ends its attempt as
         blocked by it. Retiring the rule tells the next planning round those
         intents can be explored again; deleting it tells nobody.
@@ -513,7 +589,10 @@
 {#snippet waitingCard(constraint: ConstraintView)}
   {@const attempt = attemptPlace(constraint)}
   {@const duplicate = constraint.duplicateOf}
-  <section class="card waiting" data-constraint={constraint.id}>
+  <section
+    class={["card waiting", constraints.openId === constraint.id && "marked"]}
+    data-constraint={constraint.id}
+  >
     <header class="card-head">
       {@render chip(constraint.kind)}
       <span class="where" title={constraint.nodePath ?? undefined}
@@ -692,9 +771,29 @@
   </section>
 {/snippet}
 
+<!-- The goals a planner agent paused for this rule (A26 S1), on top of it. -->
+{#snippet pausedNow(constraint: ConstraintView)}
+  {#each pausedBy(constraint.id) as goal (goal.goalId)}
+    {@const place = goalPlace(goal.goalId)}
+    <p class="paused" data-part="paused">
+      <IconPause width="12" height="12" />
+      <b>Paused now:</b>
+      <a
+        title={goal.title}
+        href={pathOf(place)}
+        onclick={(event) => follow(place, event)}>{goal.title}</a
+      >
+    </p>
+  {/each}
+{/snippet}
+
 {#snippet approvedRow(constraint: ConstraintView)}
   <li
-    class={["rule", editingId === constraint.id && "editing"]}
+    class={[
+      "rule",
+      editingId === constraint.id && "editing",
+      constraints.openId === constraint.id && "marked",
+    ]}
     data-constraint={constraint.id}
   >
     {#if editingId === constraint.id}
@@ -738,7 +837,17 @@
     {:else}
       <div class="row">
         {@render chip(constraint.kind)}
-        <p class="body">{constraint.rule}</p>
+        <div class="col">
+          {@render pausedNow(constraint)}
+          <p class="body">{constraint.rule}</p>
+          {#if constraint.why !== null}
+            <p class="why" data-part="why">Why: {constraint.why}</p>
+          {/if}
+          {@render provenance(constraint)}
+          {#if blockedOpenId === constraint.id}
+            {@render blockedList(constraint, true)}
+          {/if}
+        </div>
         <MenuButton
           label="Actions for this constraint"
           triggerClass="more"
@@ -755,18 +864,11 @@
           {#snippet trigger()}<IconEllipsisH width="14" height="14" />{/snippet}
         </MenuButton>
       </div>
-      {#if constraint.why !== null}
-        <p class="why" data-part="why">Why: {constraint.why}</p>
-      {/if}
-      {@render provenance(constraint)}
-      {#if blockedOpenId === constraint.id}
-        {@render blockedList(constraint, true)}
-      {/if}
     {/if}
   </li>
 {/snippet}
 
-<div class={["page", app.drawerHidden && "centered"]}>
+<div bind:this={page} class={["page", app.drawerHidden && "centered"]}>
   <div class="inner">
     <header class="head">
       <div class="titles">
@@ -810,6 +912,12 @@
     </header>
 
     {#if moving === undefined}{@render refusal()}{/if}
+
+    {#if view !== undefined && gone}
+      <p class="quiet gone" role="status" data-part="gone">
+        This constraint is no longer there.
+      </p>
+    {/if}
 
     {#if view === undefined}
       {#if constraints.readState === "failed"}
@@ -1462,6 +1570,44 @@
     background: var(--overlay-hover);
     color: var(--icon-base);
   }
+  .col {
+    flex: 1;
+    min-width: 0;
+  }
+  .paused {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    margin: 0 0 4px;
+    color: var(--text-muted);
+    font: 400 12px/18px var(--font-sans);
+  }
+  .paused :global(svg) {
+    flex: none;
+    color: var(--icon-base);
+  }
+  .paused b {
+    flex: none;
+    color: var(--text-base);
+    font-weight: 500;
+  }
+  .paused a {
+    overflow: hidden;
+    color: inherit;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* The one an address opened (A26, S11). */
+  .rule.marked,
+  .waiting.marked {
+    border-radius: var(--radius-lg);
+    outline: 2px solid var(--border-focus);
+    outline-offset: -2px;
+  }
+  .gone {
+    margin: 0 0 16px;
+  }
   .why {
     margin: 4px 0 0;
     color: var(--text-muted);
@@ -1477,6 +1623,13 @@
     margin: 6px 0 0;
     color: var(--text-faint);
     font: 400 11px/16px var(--font-sans);
+  }
+  /* The operator's words a goal chat saved it from. */
+  .said {
+    margin: 2px 0 0;
+    color: var(--text-muted);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   .by a,
   .proposed a,

@@ -1,0 +1,10 @@
+
+The goal was paused and resumed (3)
+- 2026-12-23 04:26 UTC: the main agent of round 4 paused it, saying "The shop's test login answers 401 since 09:10. Put a working login in the facts, then resume." It named constraint con_1: "When the login stops working, pause the goal." The operator resumed it at 2026-12-23 05:26 UTC.
+- 2026-12-23 07:13 UTC: the operator paused it. The operator resumed it at 2026-12-23 10:00 UTC.
+- 2026-12-23 12:46 UTC: the butler of round 6 paused it, saying "The lab expired. Start a new one." The operator resumed it at 2026-12-23 15:33 UTC.
+The operator has seen to it. What was recorded before the Resume no longer shows the problem: look at what stands now.
+
+Attempts a constraint ended (2)
+- att_7 (intent int_3), before the goal was resumed: con_1 says "When the login stops working, pause the goal." Its worker said "Every request with the test login gets 401."
+- att_7 (intent int_3): con_1 says "When the login stops working, pause the goal." Its worker said "Every request with the test login gets 401."

@@ -66,14 +66,18 @@ import {
 import { ReadScopeOutcome, scopeEntriesRead } from "./importerTools";
 import { ReadTask, gateHandlers, readTaskHandler } from "./taskTool";
 import {
+  ConstraintKind,
   ExecutionContextKind,
   FollowUpStatus,
   GOAL_CRITERION_MAX_CHARS,
   IntentStatus,
+  MAX_CONSTRAINT_RULE_CHARS,
+  MAX_FACT_CHARS,
   PLANNER_NOTE_MAX_CHARS,
   PlanRefused,
   SERVICE_OPTIONS,
   ServiceOption,
+  constraintLines,
   optionalNone,
   optionalNoneId,
   steerNotDeliveredWords,
@@ -83,7 +87,11 @@ import { InconclusiveReason } from "@bit/contracts";
 import { Context, Effect, Layer, Option, Schema, Semaphore } from "effect";
 import { Tool } from "effect/ai";
 import { permissionWords } from "@bit/prompts";
-import { PermissionNotices } from "../run/steering";
+import {
+  ConstraintNotices,
+  FactNotices,
+  PermissionNotices,
+} from "../run/steering";
 import { roleHandlers, roleToolkit } from "./roleToolkit";
 
 import { McpInvocation } from "./invocation";
@@ -1221,6 +1229,150 @@ export const SetServicePermission = Tool.make("set_service_permission", {
   failureMode: "return",
 }).addDependency(McpInvocation);
 
+/* ── Facts and constraints on the operator's word (round savepause1) ─────────── */
+
+const SAVE_NODE_DESCRIPTION =
+  "The node it holds on, by its path exactly as read_surface prints it: a host (shop.test:8080), a path under it (shop.test:8080/admin), an operation (POST shop.test:8080/admin/users). It holds there and on everything under it. Leave it out for the whole target.";
+
+const SAVE_WORDS_DESCRIPTION =
+  "The operator's own words that say it, copied from their message. Shown beside it on the page.";
+
+export const SAVE_FACT_DESCRIPTION = [
+  "Save a fact about this target on the operator's word: something true of it that every",
+  "agent working on it should know. A test login, the header that carries the tenant, a host",
+  "that moved. It is approved as you save it and holds for every goal of this target. Agents",
+  "get it from now on, and running workers it reaches are told.",
+  "",
+  "Call it once, straight away, when the operator's own message plainly says it, and it",
+  "holds from now on. Ask them first when it does not say what exactly, where, or whether it",
+  "is meant to last. Do not call it for something meant for one test (put that in your",
+  "directive to the planner), for what the target's pages or the record say, or for what you",
+  "worked out yourself.",
+  "",
+  "What agents must do or leave alone is a rule: save_constraint. A login the operator gives",
+  "you is a fact: save it with the name and password as they gave them.",
+  "",
+  "You cannot change or retire a fact: the operator does that on the target's Facts page.",
+].join("\n");
+
+export const SaveFactArgs = Schema.Struct({
+  fact: Schema.NonEmptyString.annotate({
+    description: `The fact, in one or two sentences an agent that never saw this chat can use. Only what the operator said. At most ${String(MAX_FACT_CHARS)} characters.`,
+  }),
+  node: optionalNone(Schema.String, { description: SAVE_NODE_DESCRIPTION }),
+  operator_words: Schema.NonEmptyString.annotate({
+    description: SAVE_WORDS_DESCRIPTION,
+  }),
+});
+
+export const SaveFactOutcome = Schema.Struct({
+  /** False when an approved fact said it there already: nothing was written. */
+  saved: Schema.Boolean,
+  fact_id: Schema.String,
+  /** What to tell the operator, in a sentence. */
+  said: Schema.String,
+  workers_told: Schema.Int,
+});
+
+export const SaveFact = Tool.make("save_fact", {
+  description: SAVE_FACT_DESCRIPTION,
+  parameters: SaveFactArgs,
+  success: SaveFactOutcome,
+  failure: GoalToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
+export const SAVE_CONSTRAINT_DESCRIPTION = [
+  "Save a constraint on the operator's word: a rule every agent working on this target must",
+  'follow. "Leave /billing alone", "at most 5 logins a minute", "when the login stops',
+  'working, pause the goal". It is approved as you save it and holds for every goal of this',
+  "target. Agents get it from now on, and running workers it reaches are told.",
+  "",
+  "kind:",
+  "- policy: what the operator wants agents to do or leave alone. Out of scope, do not touch,",
+  "  use only this account, pause the goal when something happens.",
+  "- behavioural: how the target itself behaves, which a test has to respect. A rate limit, a",
+  "  lockout, a nightly reset.",
+  "Any rule that reduces what may be tested is policy, whatever its reason.",
+  "",
+  "Call it once, straight away, when the operator's own message plainly says it, and it",
+  "holds from now on. Ask them first when it does not say what exactly, where, or whether it",
+  "is meant to last. Do not call it for something meant for one test (put that in your",
+  "directive to the planner), for what the target's pages or the record say, or for what you",
+  "worked out yourself.",
+  "",
+  "The answer lists the other constraints that hold there. When one contradicts the new one,",
+  "tell the operator which: both hold until they edit or retire the older on the target's",
+  "Constraints page. You cannot change or retire one.",
+].join("\n");
+
+export const SaveConstraintArgs = Schema.Struct({
+  kind: ConstraintKind.annotate({
+    description:
+      "policy: what the operator wants done or left alone. behavioural: how the target behaves.",
+  }),
+  rule: Schema.NonEmptyString.annotate({
+    description: `The rule, in one or two sentences an agent that never saw this chat can follow. Only what the operator said: add no ban and no condition of your own. At most ${String(MAX_CONSTRAINT_RULE_CHARS)} characters.`,
+  }),
+  node: optionalNone(Schema.String, { description: SAVE_NODE_DESCRIPTION }),
+  operator_words: Schema.NonEmptyString.annotate({
+    description: SAVE_WORDS_DESCRIPTION,
+  }),
+});
+
+export const SaveConstraintOutcome = Schema.Struct({
+  /** False when an approved constraint said it there already: nothing was written. */
+  saved: Schema.Boolean,
+  constraint_id: Schema.String,
+  /** What to tell the operator, in a sentence. */
+  said: Schema.String,
+  /** The other approved constraints on its node, above it and below it, as lines. */
+  others_there: Schema.Array(Schema.String),
+  workers_told: Schema.Int,
+});
+
+export const SaveConstraint = Tool.make("save_constraint", {
+  description: SAVE_CONSTRAINT_DESCRIPTION,
+  parameters: SaveConstraintArgs,
+  success: SaveConstraintOutcome,
+  failure: GoalToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
+/** The operator's words as a record keeps them: one the page puts its own quotes around. */
+const keptWords = (given: string): string => {
+  // Models hand the words over in quotes.
+  const words = given.trim().replace(/^["“]([^"“”]+)["”]$/su, "$1");
+  return words.length <= OPTION_WORDS_MAX_CHARS
+    ? words
+    : `${words.slice(0, OPTION_WORDS_MAX_CHARS - 1).trimEnd()}…`;
+};
+
+/** A text to save, trimmed, or the refusal that says how long it may be. */
+const textToSave = (given: string, most: number, what: string) => {
+  const kept = given.trim();
+  return kept === ""
+    ? Effect.fail(refused("invalid", `the ${what} is empty; nothing was saved`))
+    : kept.length > most
+      ? Effect.fail(
+          refused(
+            "invalid",
+            `the ${what} is ${String(kept.length)} characters long and at most ${String(most)} fit; nothing was saved. Say it shorter, or save each part on its own.`,
+          ),
+        )
+      : Effect.succeed(kept);
+};
+
+const holdsOn = (nodePath: string | null): string =>
+  nodePath === null
+    ? "on the whole target"
+    : `on ${nodePath} and everything under it`;
+
+const andTold = (told: number): string =>
+  told === 0
+    ? ""
+    : ` ${String(told)} running worker${told === 1 ? " was" : "s were"} told.`;
+
 /* ── Workers (goal-loop slice 6a) ────────────────────────────────────────────── */
 
 /** The most a message to a worker may hold. */
@@ -1430,6 +1582,9 @@ export const GoalToolkit = roleToolkit("goal", {
   edit_goal: EditGoal,
   // What agents may do with a reached service (round contexts4): on the operator's word.
   set_service_permission: SetServicePermission,
+  // What should last, on the operator's word (round savepause1): no other role's.
+  save_fact: SaveFact,
+  save_constraint: SaveConstraint,
   message_worker: MessageWorker,
   request_worker_stop: RequestWorkerStop,
   get_goal_briefing: GetGoalBriefing,
@@ -1503,6 +1658,10 @@ const asRefusal = (error: {
       }
     case "OptionRefused":
       return refused("conflict", detail);
+    // Only a node path that names no node: a save changes no record that is there.
+    case "FactWriteRefused":
+    case "ConstraintWriteRefused":
+      return refused("invalid", detail);
     case "MutationError":
       switch (error.reason) {
         case "conflict":
@@ -1777,6 +1936,8 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
 
     // Where an option this agent set is told to running workers, when this process runs any.
     const permissionNotices = yield* Effect.serviceOption(PermissionNotices);
+    const factNotices = yield* Effect.serviceOption(FactNotices);
+    const constraintNotices = yield* Effect.serviceOption(ConstraintNotices);
 
     return GoalToolkit.of(
       // The writes wait for the session to read its task (goal port slice F).
@@ -2385,10 +2546,7 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                       by: "goal_agent",
                       goalId: caller.goalId,
                       goalSessionId: caller.goalSessionId,
-                      // Models hand the words over in quotes, and the page adds its own.
-                      words: input.operator_words
-                        .trim()
-                        .replace(/^["“]([^"“”]+)["”]$/su, "$1"),
+                      words: keptWords(input.operator_words),
                     },
                   }),
               );
@@ -2412,6 +2570,91 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
             },
             Effect.uninterruptible,
           ),
+          /**
+           * A fact, and a constraint, on the operator's word (round savepause1): the writes
+           * their pages make, with this session and the words. bit cannot check that they
+           * said so: both stay beside it on the page. A call repeated finds its text saved
+           * and writes nothing. Written first; then the running workers it reaches are told.
+           */
+          save_fact: Effect.fn("save_fact")(function* (input) {
+            const caller = yield* goalCaller();
+            const fact = yield* textToSave(input.fact, MAX_FACT_CHARS, "fact");
+            const change = yield* onCallersStore(
+              stores,
+              caller.targetId,
+              (store) =>
+                store.writeFact(caller.targetId, fact, input.node ?? null, {
+                  goalId: caller.goalId,
+                  goalSessionId: caller.goalSessionId,
+                  words: keptWords(input.operator_words),
+                }),
+            );
+            const told =
+              change.written && Option.isSome(factNotices)
+                ? yield* factNotices.value.tell(caller.targetId, change)
+                : 0;
+            return {
+              saved: change.written,
+              fact_id: change.id,
+              said: change.written
+                ? `Saved as ${change.id}. It holds ${holdsOn(change.fact.nodePath)}, for every goal of this target.${andTold(told)} The operator edits or retires it on the Facts page.`
+                : `Nothing to save: ${change.id} says it already, ${holdsOn(change.fact.nodePath)}.`,
+              workers_told: told,
+            };
+          }, Effect.uninterruptible),
+          save_constraint: Effect.fn("save_constraint")(function* (input) {
+            const caller = yield* goalCaller();
+            const rule = yield* textToSave(
+              input.rule,
+              MAX_CONSTRAINT_RULE_CHARS,
+              "rule",
+            );
+            const { change, others } = yield* onCallersStore(
+              stores,
+              caller.targetId,
+              (store) =>
+                Effect.gen(function* () {
+                  const change = yield* store.writeConstraint(
+                    caller.targetId,
+                    {
+                      nodePath: input.node ?? null,
+                      kind: input.kind,
+                      rule,
+                      why: null,
+                    },
+                    {
+                      goalId: caller.goalId,
+                      goalSessionId: caller.goalSessionId,
+                      words: keptWords(input.operator_words),
+                    },
+                  );
+                  const there = yield* store.readConstraints(
+                    caller.targetId,
+                    change.constraint.nodePath ?? undefined,
+                  );
+                  return {
+                    change,
+                    others: [...there.applying, ...there.below].filter(
+                      (each) => each.id !== change.id,
+                    ),
+                  };
+                }),
+            );
+            const told =
+              change.written && Option.isSome(constraintNotices)
+                ? yield* constraintNotices.value.tell(caller.targetId, change)
+                : 0;
+            const holds = `${change.constraint.kind}, ${holdsOn(change.constraint.nodePath)}`;
+            return {
+              saved: change.written,
+              constraint_id: change.id,
+              said: change.written
+                ? `Saved as ${change.id} (${holds}), for every goal of this target.${andTold(told)} The operator edits or retires it on the Constraints page.`
+                : `Nothing to save: ${change.id} says it already (${holds}).`,
+              others_there: [...constraintLines(others)],
+              workers_told: told,
+            };
+          }, Effect.uninterruptible),
           read_node_observations: surface.read_node_observations,
           read_ancestor_observations: surface.read_ancestor_observations,
 
@@ -2693,6 +2936,8 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
           "answer_planner_question",
           "edit_goal",
           "set_service_permission",
+          "save_fact",
+          "save_constraint",
           "message_worker",
           "request_worker_stop",
         ],

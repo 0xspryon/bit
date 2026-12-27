@@ -11,12 +11,19 @@
    * carries the check's mark — its attempt and reason — until the operator edits it or
    * keeps it as is.
    *
-   * Only the operator writes a fact (surface tree ST3b-2): agents save none, so nothing
-   * waits here for review. A fact an agent saved and the operator approved before that
-   * keeps its line: who saved it, from what, and that it was approved.
+   * A fact is the operator's word: written here, or said in a goal chat, where the goal
+   * agent saves it for them (round savepause1) and it shows their words. No agent saves one
+   * of its own (surface tree ST3b-2), so nothing waits here for review. A fact an agent saved
+   * and the operator approved before that keeps its line: who saved it, from what, and that
+   * it was approved.
    *
    * Credentials are ordinary facts here: nothing is masked.
+   *
+   * A fact has an address of its own (A26): the page scrolls to it and marks it, or says it
+   * is no longer there.
    */
+  import { tick } from "svelte";
+
   import {
     FACT_PROPAGATION_COPY,
     MAX_FACT_CHARS,
@@ -25,6 +32,7 @@
   } from "@bit/contracts";
   import Banner from "../components/Banner.svelte";
   import Button from "../components/Button.svelte";
+  import FromChat from "../components/FromChat.svelte";
   import MenuButton from "../components/MenuButton.svelte";
   import Modal from "../components/Modal.svelte";
   import NodeField from "../components/NodeField.svelte";
@@ -60,6 +68,38 @@
 
   let query = $state("");
   const groupsShown = $derived(matchingGroups(groups, query));
+
+  /* ── The one fact an address opens (A26, S11) ─────────────────────────── */
+  let page = $state<HTMLElement>();
+  const openHere = $derived(
+    groups.some((group) =>
+      group.facts.some((each) => each.id === facts.openId),
+    ),
+  );
+  /** The fact the last landing was on, and the one a finished read did not have. */
+  let landedId = "";
+  let goneId = $state("");
+  const gone = $derived(
+    facts.openId !== "" && goneId === facts.openId && !openHere,
+  );
+  $effect(() => {
+    const id = facts.openId;
+    if (id === "") landedId = "";
+    if (id === "" || view === undefined) return;
+    if (!openHere) {
+      // Only once this visit's read is in: the last visit's page may not have it yet.
+      if (!facts.reading && facts.detail === "") goneId = id;
+      return;
+    }
+    if (landedId === id) return;
+    landedId = id;
+    query = "";
+    void tick().then(() =>
+      page
+        ?.querySelector(`[data-fact="${CSS.escape(id)}"]`)
+        ?.scrollIntoView?.({ block: "center" }),
+    );
+  });
 
   /** "What belongs here": the empty state shows it; later it opens from the subtitle. */
   let guideOpen = $state(false);
@@ -254,7 +294,15 @@
 {#snippet attribution(fact: FactView)}
   {@const attempt = attemptPlace(fact)}
   <p class="by" data-part="attribution">
-    <span>{savedBy(fact)}</span>
+    {#if fact.fromChat === undefined}
+      <span>{savedBy(fact)}</span>
+    {:else}
+      <FromChat
+        from={fact.fromChat}
+        targetId={app.viewTargetId}
+        onplace={(place) => void applyPlace(app, place)}
+      />
+    {/if}
     {@render goalAndIntent(fact)}
     {#if attempt !== undefined && fact.agent?.attemptNumber != null}
       <span class="sep" aria-hidden="true">·</span>
@@ -279,6 +327,9 @@
       <span>edited by you <When at={fact.editedAt} /></span>
     {/if}
   </p>
+  {#if fact.fromChat !== undefined}
+    <p class="said" data-part="said">“{fact.fromChat.words}”</p>
+  {/if}
 {/snippet}
 
 <!-- A fact a check disagreed with (ST4): the check's attempt and its one-line reason, and
@@ -421,18 +472,20 @@
           insists on.
         </p>
         <hr />
-        <h4>Only you write facts</h4>
+        <h4>Facts are your word</h4>
         <p>
-          Agents save none. What an agent finds out about the target is an
-          observation under its goal, and a rule every later worker must follow
-          is a constraint a worker proposes: those are on the Constraints page.
+          Write one here, or tell a goal chat something that holds from now on
+          and the goal agent saves it for you. No agent saves one of its own:
+          what it finds out is an observation under its goal, and a rule every
+          later worker must follow is a constraint a worker proposes, on the
+          Constraints page.
         </p>
       </div>
     </div>
   </section>
 {/snippet}
 
-<div class={["page", app.drawerHidden && "centered"]}>
+<div bind:this={page} class={["page", app.drawerHidden && "centered"]}>
   <div class="inner">
     <header class="head">
       <div class="titles">
@@ -443,7 +496,7 @@
             A fact sits on the whole target or on one node of its surface: the
             goal agent and every planner stage get them all, and a worker gets
             those on its intent's nodes, above them and on the whole target.
-            Only you write them. On a new target, start by writing your test
+            They are your word. On a new target, start by writing your test
             accounts and the limits you know: that is how a target is set up.
           </p>
         {:else}
@@ -483,6 +536,12 @@
     </header>
 
     {#if moving === undefined}{@render refusal()}{/if}
+
+    {#if view !== undefined && gone}
+      <p class="quiet gone" role="status" data-part="gone">
+        This fact is no longer there.
+      </p>
+    {/if}
 
     {#if view === undefined}
       {#if facts.readState === "failed"}
@@ -543,8 +602,10 @@
                 class={[
                   "fact",
                   editingId === fact.id && "editing",
+                  facts.openId === fact.id && "marked",
                   fact.contradicted !== null && "contradicted",
                 ]}
+                data-fact={fact.id}
               >
                 {#if editingId === fact.id}
                   <label class="field-label" for="fact-edit">Edit fact</label>
@@ -799,7 +860,12 @@
   .none {
     margin: 24px 2px;
   }
-  .caps,
+  .caps {
+    color: var(--text-faint);
+    font: 600 10px/14px var(--font-sans);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
   .card {
     border: 1px solid var(--border-base);
     border-radius: var(--radius-lg);
@@ -985,6 +1051,15 @@
   .fact + .fact {
     border-top: 1px solid var(--border-muted);
   }
+  /* The one an address opened (A26, S11). */
+  .fact.marked {
+    border-radius: var(--radius-lg);
+    outline: 2px solid var(--border-focus);
+    outline-offset: -2px;
+  }
+  .gone {
+    margin: 0 0 16px;
+  }
   .fact.editing {
     background: var(--bg-layer-02);
   }
@@ -1030,6 +1105,13 @@
     margin: 6px 0 0;
     color: var(--text-faint);
     font: 400 11px/16px var(--font-sans);
+  }
+  /* The operator's words a goal chat saved it from. */
+  .said {
+    margin: 2px 0 0;
+    color: var(--text-muted);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   .foot .by {
     margin-top: 0;

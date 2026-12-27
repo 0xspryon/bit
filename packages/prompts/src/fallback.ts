@@ -18,6 +18,7 @@
  */
 import type { RefusalBy, RoundDisposition } from "@bit/contracts";
 
+import { quoted, quotedEnd } from "./quote";
 import { cutToLine } from "./task";
 import { neutraliseTag } from "./template";
 
@@ -52,7 +53,8 @@ WHAT TO DO
   - the order: set_intent_order with the whole order you want.
 - Never change what the operator decided, or an intent that has started.
 - The end is yours. The one the main agent recorded has no effect: record this round's
-  disposition yourself, last.
+  disposition yourself, last. That holds for a pause of the goal too: decide for yourself
+  whether the goal must pause.
 - A line "[the goal agent sent]" in the transcript is an instruction the main agent was
   given while it ran. Take it into account.
 - If there is a part you will not plan either, say so plainly in your disposition's
@@ -92,21 +94,10 @@ export interface MainAgentRun {
   } | null;
 }
 
-/** How much of the provider's words, and of the main agent's rationale, the task quotes. */
-const QUOTED_MAX = 600;
 /** How many of the main agent's records the task lists; the rest are counted. */
 export const RECORDED_LIST_MAX = 30;
 /** How much of what the main agent wrote the task holds: its last words, newest kept. */
 export const WROTE_MAX = 6_000;
-
-const quoted = (words: string): string =>
-  `"${neutraliseTag(cutToLine(words, QUOTED_MAX))}"`;
-
-/** The same as a sentence's end: no second stop after words that bring their own. */
-const quotedEnd = (words: string): string => {
-  const said = quoted(words);
-  return /[.!?…]"$/.test(said) ? said : `${said}.`;
-};
 
 const refusedWords = (run: MainAgentRun): string => {
   switch (run.by) {

@@ -9,7 +9,9 @@
  *   `policy` narrows what may be tested (out of scope, do not touch). Only the operator
  *   approves a `policy`.
  * - **Who writes.** A worker proposes one (`propose_constraint`); the operator writes one in
- *   the app, approved on save. Nobody else writes: the butler and the planners judge and read.
+ *   the app, approved on save, or says one in a goal chat, where the goal agent saves it for
+ *   them, approved at once too (`save_constraint`, round savepause1). Nobody else writes:
+ *   the butler and the planners judge and read.
  * - **The states.** `pending` (a worker's proposal, shown only to the butler of the goal it
  *   was proposed in) → `approved`, or → `operator_review` (shown only to the operator) →
  *   `approved` | `rejected`; `approved` → `retired`. Deleting removes the row.
@@ -20,6 +22,8 @@
  * Browser-safe: Effect Schema only.
  */
 import { Schema } from "effect";
+
+import { SavedFromChat } from "./facts";
 
 export const ConstraintKind = Schema.Literals(["behavioural", "policy"]);
 export type ConstraintKind = typeof ConstraintKind.Type;
@@ -106,6 +110,8 @@ export const ConstraintView = Schema.Struct({
   nodePath: Schema.NullOr(Schema.String),
   /** The worker that proposed it; null for one the operator wrote. */
   proposer: Schema.NullOr(ConstraintProposer),
+  /** Set when the goal agent saved it from the operator's message; else absent. */
+  fromChat: Schema.optionalKey(SavedFromChat),
   evidence: Schema.Array(ConstraintEvidence),
   /** Why it was sent to the operator, in the words of whoever sent it (`sentBy`). */
   remark: Schema.NullOr(Schema.String),

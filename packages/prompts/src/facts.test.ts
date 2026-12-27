@@ -114,7 +114,7 @@ describe("the facts block", () => {
     expect(factsBlock([])).toBe(`${FACTS_HEADING}\n\n${NO_FACTS_SENTENCE}`);
   });
 
-  test("it points at no tool for saving a fact, with facts or without: only the operator writes one (surface tree ST3b-2)", () => {
+  test("it points at no tool for saving a fact, with facts or without: a fact is the operator's word (surface tree ST3b-2)", () => {
     for (const block of [factsBlock([]), factsBlock(FACTS)]) {
       expect(block).not.toContain("register_fact");
       expect(block).not.toContain("save it");

@@ -20,6 +20,9 @@
  * - the reads — its goal's attempts, one observation, a node's observations and its
  *   ancestors', and the tree's skeleton.
  *
+ * - `pause_goal` — the goal, when nothing in it can go on without the operator (round
+ *   savepause1). It ends the round, so no later stage runs.
+ *
  * There is **no intent tool, no draft tool and no disposition**: a butler credential
  * presented at the planner endpoint is refused `401` before any tool list is produced, so it
  * cannot plan by naming a tool.
@@ -39,7 +42,10 @@
  * worker and to the attempt table it is the planner speaking. What changed is who holds the
  * tool, and the scope its receipts and events are filed under (`<target>/butler/<round>`).
  */
-import { MERGE_SEGMENTS_RULE } from "@bit/prompts";
+import {
+  BUTLER_PAUSE_GOAL_DESCRIPTION,
+  MERGE_SEGMENTS_RULE,
+} from "@bit/prompts";
 import { Effect, Option, Schema } from "effect";
 import { Tool } from "effect/ai";
 
@@ -69,6 +75,8 @@ import { ReadFacts, readFactsHandler } from "./factTools";
 import { ListAttemptsOutcome, goalAttemptsOf } from "./goalTools";
 import { McpInvocation } from "./invocation";
 import {
+  PauseGoalArgs,
+  PauseGoalOutcome,
   PlannerToolRefused,
   ReadObservationArgs,
   ReadObservationOutcome,
@@ -79,6 +87,7 @@ import {
   StopAttempt,
   StopAttemptRefused,
   onCallersStore,
+  pauseGoalFor,
   readObservationFor,
   resolveNoteFor,
   stopReasonProblem,
@@ -226,6 +235,14 @@ export const MergePathSegments = Tool.make("merge_path_segments", {
   failureMode: "return",
 }).addDependency(McpInvocation);
 
+export const ButlerPauseGoal = Tool.make("pause_goal", {
+  description: BUTLER_PAUSE_GOAL_DESCRIPTION,
+  parameters: PauseGoalArgs,
+  success: PauseGoalOutcome,
+  failure: PlannerToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
 /* ── The toolkit ────────────────────────────────────────────────────────────── */
 
 export const ButlerToolkit = roleToolkit("butler", {
@@ -238,6 +255,7 @@ export const ButlerToolkit = roleToolkit("butler", {
   merge_path_segments: MergePathSegments,
   // Its goal's proposals, judged (surface tree ST3b-2), and the approved ones by node.
   judge_constraint: JudgeConstraint,
+  pause_goal: ButlerPauseGoal,
   read_constraints: ReadConstraints,
   read_facts: ReadFacts,
   read_observation: ButlerReadObservation,
@@ -582,6 +600,14 @@ export const ButlerToolkitLayer = ButlerToolkit.toLayer(
                     },
                   ),
 
+                  pause_goal: Effect.fn("pause_goal")(function* (input) {
+                    return yield* pauseGoalFor(
+                      stores,
+                      yield* butlerCaller(),
+                      input,
+                    );
+                  }),
+
                   merge_path_segments: Effect.fn("merge_path_segments")(
                     function* (input) {
                       const caller = yield* McpInvocation;
@@ -649,7 +675,7 @@ export const ButlerToolkitLayer = ButlerToolkit.toLayer(
               ["judge_constraint"],
               (detail) => constraintRefused("task_unread", detail),
             ),
-            ["resolve_planner_note"],
+            ["resolve_planner_note", "pause_goal"],
             (detail) => refused("task_unread", detail),
           ),
           ["steer_attempt"],

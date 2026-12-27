@@ -47,6 +47,7 @@
   import { untrack, type Snippet } from "svelte";
 
   import ChatItem from "./ChatItem.svelte";
+  import SavedReceipt from "./SavedReceipt.svelte";
   import ToolRun from "./ToolRun.svelte";
   import {
     SUBAGENT_KIND,
@@ -518,6 +519,10 @@
               {#each threadEntries(group.rows, questionLive, decisions) as entry (entry.key)}
                 {#if entry._tag === "tools"}
                   <ToolRun rows={entry.rows} summary={entry.summary} />
+                {:else if entry.saved !== undefined}
+                  <li class="saved-card">
+                    <SavedReceipt saved={entry.saved} />
+                  </li>
                 {:else if subagent !== undefined && entry.row.item.kind === SUBAGENT_KIND}
                   <li class="subagent-card" data-origin={entry.row.item.origin}>
                     {@render subagent(entry.row)}
@@ -727,7 +732,8 @@
     padding: 0;
     list-style: none;
   }
-  .subagent-card {
+  .subagent-card,
+  .saved-card {
     display: block;
   }
   .controls {

@@ -99,8 +99,10 @@ describe("a role's card says what its tools write, and nothing its tools cannot 
     { words: "notes it resolves", tools: ["resolve_planner_note"] },
     {
       words: "constraints",
-      tools: ["propose_constraint", "judge_constraint"],
+      // The goal agent's on the operator's word (round savepause1).
+      tools: ["propose_constraint", "judge_constraint", "save_constraint"],
     },
+    { words: "facts", tools: ["save_fact"] },
     { words: "stops of stray workers", tools: ["stop_attempt"] },
     { words: "Steers into running workers", tools: ["steer_attempt"] },
   ] as const;

@@ -30,7 +30,9 @@
   import ContextMeter from "./ContextMeter.svelte";
   import GoalModelPicker from "./GoalModelPicker.svelte";
   import GoalSessionPicker from "./GoalSessionPicker.svelte";
+  import { applyPlace, constraintPlace, factPlace } from "../place";
   import { setNoteContext } from "../plannerChannels";
+  import { setSavedContext } from "../savedReceipt";
   import type {
     ChatComposerSource,
     ChatQuestion,
@@ -88,6 +90,15 @@
     // a state that may no longer be true (slice 4b L3).
     note: (number) =>
       app.plannerChannelsStale ? undefined : app.plannerNote(number),
+  });
+
+  // Where a saved fact's or constraint's card opens it (A26 S4).
+  setSavedContext({
+    place: (saved) =>
+      saved.kind === "constraint"
+        ? constraintPlace(app.viewTargetId, saved.id)
+        : factPlace(app.viewTargetId, saved.id),
+    open: (place) => void applyPlace(app, place),
   });
 
   /**

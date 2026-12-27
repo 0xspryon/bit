@@ -16,6 +16,8 @@
  *   and not a second one: Run settles both;
  * - on a **running** goal: its newest round, when a safety filter stopped it (round
  *   fallback1). The next round takes the row away;
+ * - on a **paused** goal: the pause itself, when an agent that plans it made it (round
+ *   savepause1). Resume takes the row away;
  * - on a goal in **any** state: a side-quest still proposed, a positive whose triage is
  *   pending, a report whose review failed. The server takes the decision on those after the
  *   goal has ended too (a side-quest's is Decline alone).
@@ -32,9 +34,10 @@ import { INTENT_WORKER_PARKED_SQL } from "./parked";
 /** One thing the operator has to decide, as the store reads it. */
 export const StoredNeedsYou = Schema.Struct({
   kind: NeedsYouKind,
-  /** The question, the action, the round, the triage, the report, or the intent itself. */
+  /** The question, the action, the round, the triage, the report, or the intent itself.
+   *  For a pause, the round that made it. */
   subjectId: Schema.String,
-  /** Null for a planner question, a critical action and a round: none is an intent's. */
+  /** Null for a planner question, a critical action, a round and a pause. */
   intentId: Schema.NullOr(Schema.String),
   since: Schema.Finite,
 });
@@ -123,6 +126,11 @@ export const needsYouSql = (goal: string): string => `(
        AND planner_rounds.id = (SELECT newest.id FROM planner_rounds AS newest
          WHERE newest.goal_id = g.id
          ORDER BY newest.started_at DESC, newest.id DESC LIMIT 1)
+    UNION ALL
+    SELECT 'goal_paused', goal_pauses.round_id, NULL, goal_pauses.paused_at
+      FROM goal_pauses INNER JOIN goals AS g ON g.id = goal_pauses.goal_id
+     WHERE g.id = ${goal} AND g.status = 'paused'
+       AND goal_pauses.resumed_at IS NULL AND goal_pauses.paused_by = 'planner'
   ))`;
 
 /** The column {@link needsYouSql} answers. */

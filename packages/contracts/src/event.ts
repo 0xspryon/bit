@@ -256,7 +256,8 @@ export const EventKind = Schema.Literals([
   /*
    * A target's facts (findings loop F2), the operator's, under `<targetId>/operator`: a
    * fact written, an approved one edited (with the wording before) or retired. Each names
-   * the facts revision it produced.
+   * the facts revision it produced. One the goal agent saved from the operator's message
+   * (round savepause1) is written under its session, with `words`: the operator's own.
    *
    * Three more are in logs written before agents stopped saving facts (surface tree
    * ST3b-2) and are written no more: `fact.saved` (an agent's `register_fact`),

@@ -19,6 +19,8 @@ import { navItems } from "../src/lib/mock";
 import {
   PLAIN_SECTIONS,
   applyPlace,
+  constraintPlace,
+  factPlace,
   parsePath,
   pathOf,
   placeOf,
@@ -1000,6 +1002,44 @@ describe("an intent on the Intents tab (slice 5b fix 1, L7)", () => {
         "/t/acme/goals/goal_1/intents?intent=int_2",
       ),
     ).toBe("replace");
+  });
+});
+
+describe("one constraint and one fact in the address (round savepause1)", () => {
+  test("each travels in the query, round trips, and is dropped on another section", () => {
+    const rule = "/t/acme/constraints?constraint=con_9";
+    const fact = "/t/acme/facts?fact=fact_9";
+    expect(parsePath(rule)).toEqual(constraintPlace("acme", "con_9"));
+    expect(pathOf(constraintPlace("acme", "con_9"))).toBe(rule);
+    expect(parsePath(fact)).toEqual(factPlace("acme", "fact_9"));
+    expect(pathOf(factPlace("acme", "fact_9"))).toBe(fact);
+    expect(parsePath("/t/acme/facts?constraint=con_9")).toEqual({
+      kind: "section",
+      targetId: "acme",
+      section: "facts",
+    });
+    expect(parsePath("/t/acme/constraints?constraint=")).toEqual({
+      kind: "section",
+      targetId: "acme",
+      section: "constraints",
+    });
+  });
+
+  test("the place opens it, the app says it back, and the section by itself drops it", async () => {
+    const app = await landed(constraintPlace(T, "con_9"));
+    expect(app.navItem).toBe("constraints");
+    expect(app.constraints.openId).toBe("con_9");
+    expect(placeOf(app)).toEqual(constraintPlace(T, "con_9"));
+    applyPlace(app, factPlace(T, "fact_9"));
+    await settle();
+    expect(app.constraints.openId).toBe("");
+    expect(placeOf(app)).toEqual(factPlace(T, "fact_9"));
+    app.toSection("facts");
+    expect(placeOf(app)).toEqual({
+      kind: "section",
+      targetId: T,
+      section: "facts",
+    });
   });
 });
 

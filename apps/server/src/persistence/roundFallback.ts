@@ -31,6 +31,8 @@ export const HeldEnd = Schema.Struct({
     observationIds: Schema.optionalKey(Schema.Array(Schema.String)),
     noFindingReason: Schema.optionalKey(Schema.String),
   }),
+  /** The constraint a pause named (round savepause1), when it named one. */
+  constraintId: Schema.optionalKey(Schema.String),
 });
 export type HeldEnd = typeof HeldEnd.Type;
 

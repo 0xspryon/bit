@@ -26,7 +26,12 @@
   } = $props();
 </script>
 
-<span class={["chip", status]}>
+<span
+  class={["chip", status]}
+  title={status === "paused"
+    ? "This goal is paused: it starts no new rounds until it is resumed."
+    : undefined}
+>
   {#if status === "running"}
     <span class="dot" aria-hidden="true"></span>
   {:else if status === "paused"}

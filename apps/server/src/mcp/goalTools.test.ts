@@ -46,6 +46,8 @@ import { McpCredentials } from "./credentials";
 import { GoalBriefingCeiling, GoalPlanning } from "./goalTools";
 import type { PermissionChange } from "../persistence/permissionStore";
 import {
+  ConstraintNotices,
+  FactNotices,
   PermissionNotices,
   type GoalWorkerMessageInput,
 } from "../run/steering";
@@ -265,6 +267,25 @@ const permissionNotices = Layer.succeed(PermissionNotices, {
     }),
 });
 
+/** Facts and constraints handed on to running workers (round savepause1). */
+const savesTold: string[] = [];
+const saveNotices = Layer.mergeAll(
+  Layer.succeed(FactNotices, {
+    tell: (_targetId, change) =>
+      Effect.sync(() => {
+        savesTold.push(change.id);
+        return change.notices.length;
+      }),
+  }),
+  Layer.succeed(ConstraintNotices, {
+    tell: (_targetId, change) =>
+      Effect.sync(() => {
+        savesTold.push(change.id);
+        return change.notices.length;
+      }),
+  }),
+);
+
 const planning = Layer.succeed(
   GoalPlanning,
   GoalPlanning.of({
@@ -473,7 +494,7 @@ class Seeded extends Context.Service<
 const testLayer = Layer.mergeAll(
   ControlPlaneEndpoint.layer({
     planning,
-    workers: permissionNotices,
+    workers: Layer.mergeAll(permissionNotices, saveNotices),
     // The configured ceiling, which is what `main.ts` passes and what this suite exists to
     // check reaches the toolkit at all. See {@link SUITE_BRIEFING_CEILING}.
     briefingCeiling: GoalBriefingCeiling.at(SUITE_BRIEFING_CEILING),
@@ -640,7 +661,7 @@ const readStore = <A>(
 /* ── The toolkit this role is actually given ─────────────────────────────────── */
 
 describe("the goal agent's tool surface", () => {
-  test("it is offered exactly its twenty-six tools (set_service_permission since round contexts4, edit_goal since round goaldef, read_task since goal port slice F, read_observation since G2, read_intent since F5, the three surface reads since ST2, read_constraints since ST3b-2, read_facts since ST4, list_findings and read_finding since F6a, read_scope since round uata; register_fact went with ST3b-2) and neither write the other roles have", async () => {
+  test("it is offered exactly its twenty-eight tools (save_fact and save_constraint since round savepause1, set_service_permission since round contexts4, edit_goal since round goaldef, read_task since goal port slice F, read_observation since G2, read_intent since F5, the three surface reads since ST2, read_constraints since ST3b-2, read_facts since ST4, list_findings and read_finding since F6a, read_scope since round uata; register_fact went with ST3b-2) and neither write the other roles have", async () => {
     const names = await toolNames(goalUrl, goalToken);
     expect(names).toEqual([
       "answer_planner_question",
@@ -671,6 +692,9 @@ describe("the goal agent's tool surface", () => {
       "read_surface",
       "read_task",
       "request_worker_stop",
+      // What should last, on the operator's word (round savepause1).
+      "save_constraint",
+      "save_fact",
       "send_planner_note",
       // What agents may do with a reached service, on the operator's word (contexts4).
       "set_service_permission",
@@ -1642,7 +1666,7 @@ describe("the goal agent's worker tools", () => {
   });
 });
 
-describe("the goal agent saves no fact (surface tree ST3b-2)", () => {
+describe("the goal agent saves no fact of its own (surface tree ST3b-2)", () => {
   test("a resumed session's register_fact is refused in a sentence naming what replaces it, and nothing is saved", async () => {
     const called = await rpc(
       goalUrl,
@@ -1665,9 +1689,8 @@ describe("the goal agent saves no fact (surface tree ST3b-2)", () => {
     expect(result?.isError).toBe(true);
     const text = result?.content?.[0]?.text ?? "";
     expect(text).toBe(RETIRED_ROLE_TOOLS.goal?.["register_fact"] ?? "");
-    expect(text).toContain("record_observation");
-    expect(text).toContain("propose_constraint");
-    expect(text).toContain("tell the operator");
+    expect(text).toContain("save_fact");
+    expect(text).toContain("save_constraint");
     const page = await runtime.runPromise(
       Effect.flatMap(ObservationStore, (store) =>
         store.factsForTarget(TARGET),
@@ -2589,5 +2612,137 @@ describe("the goal agent reads what was reached through a host (contexts2)", () 
       (await setOption({ option: "full_access", operator_words: "" })).isError,
     ).toBe(true);
     expect(optionRows().length).toBe(before);
+  });
+});
+
+/* ── What should last, on the operator's word (round savepause1) ──────────────── */
+
+describe("save_fact and save_constraint", () => {
+  const HOST = "saves.test:8080";
+  const saved = () =>
+    runtime.runPromise(
+      Effect.flatMap(ObservationStore, (store) =>
+        Effect.all({
+          facts: store.factsForTarget(TARGET),
+          constraints: store.constraintsView(TARGET),
+        }),
+      ).pipe(
+        Effect.map(({ facts, constraints }) => ({
+          facts: facts.approved.flatMap((group) => group.facts),
+          constraints: constraints.approved.flatMap(
+            (group) => group.constraints,
+          ),
+        })),
+        Effect.orDie,
+      ),
+    );
+
+  beforeAll(async () => {
+    await readStore((store) =>
+      Effect.gen(function* () {
+        yield* store.recordGoalSession({
+          goalSessionId: GOAL,
+          goalId: GOAL,
+          targetId: TARGET,
+          harnessSessionId: "ses_goal",
+          harnessInstanceId: "pi",
+          model: "m",
+        });
+        yield* store.recordAsset(ATTEMPT, {
+          operationId: "op-saves-asset",
+          kind: "endpoint",
+          url: `http://${HOST}/billing`,
+          method: "GET",
+          note: "seen",
+        });
+      }),
+    );
+  });
+
+  test("a fact is saved once with the words, says where it holds, and the same call again answers with the one that is there", async () => {
+    savesTold.length = 0;
+    const args = {
+      fact: "The test login is alice / tulip-42.",
+      operator_words: '"use alice, tulip-42 from now on"',
+    };
+    const first = await callGoal("save_fact", args);
+    expect(first.isError ? first.text : "saved").toBe("saved");
+    const id = String(first.data["fact_id"]);
+    expect(first.data["saved"]).toBe(true);
+    expect(first.data["said"]).toStartWith(
+      `Saved as ${id}. It holds on the whole target, for every goal of this target.`,
+    );
+    expect(savesTold).toEqual([id]);
+    const again = await callGoal("save_fact", args);
+    expect(again.data).toEqual({
+      saved: false,
+      fact_id: id,
+      said: `Nothing to save: ${id} says it already, on the whole target.`,
+      workers_told: 0,
+    });
+    expect(savesTold).toEqual([id]);
+    const { facts } = await saved();
+    expect(facts).toHaveLength(1);
+    expect(facts[0]?.fromChat).toMatchObject({
+      goalId: GOAL,
+      goalSessionId: GOAL,
+      words: "use alice, tulip-42 from now on",
+    });
+  });
+
+  test("a constraint is saved on its node with its kind, and the answer lists the others that hold there", async () => {
+    const whole = await callGoal("save_constraint", {
+      kind: "policy",
+      rule: "When the login stops working, pause the goal.",
+      operator_words: "pause it when the login stops working",
+    });
+    expect(whole.isError ? whole.text : "saved").toBe("saved");
+    expect(whole.data["others_there"]).toEqual([]);
+    const id = String(whole.data["constraint_id"]);
+    const node = await callGoal("save_constraint", {
+      kind: "behavioural",
+      node: `${HOST}/billing`,
+      rule: "At most 5 calls a minute.",
+      operator_words: "billing takes 5 calls a minute",
+    });
+    expect(String(node.data["said"])).toStartWith(
+      `Saved as ${String(node.data["constraint_id"])} (behavioural, on ${HOST}/billing and everything under it), for every goal of this target.`,
+    );
+    expect(node.data["others_there"]).toEqual([
+      "On the whole target:",
+      `- [${id} · policy] When the login stops working, pause the goal.`,
+    ]);
+  });
+
+  test("a node that does not exist, a text that is too long and an empty one are refused in a sentence that says what to do; nothing is written", async () => {
+    const before = await saved();
+    const unknown = await callGoal("save_fact", {
+      fact: "It is slow.",
+      node: `${HOST}/biling`,
+      operator_words: "w",
+    });
+    expect([unknown.isError, unknown.data["reason"]]).toEqual([
+      true,
+      "invalid",
+    ]);
+    expect(String(unknown.data["detail"])).toContain(`${HOST}/billing`);
+    expect(String(unknown.data["detail"])).toContain("leave the node out");
+    const long = await callGoal("save_constraint", {
+      kind: "policy",
+      rule: "x".repeat(1001),
+      operator_words: "w",
+    });
+    expect(long.data["detail"]).toBe(
+      "the rule is 1001 characters long and at most 1000 fit; nothing was saved. Say it shorter, or save each part on its own.",
+    );
+    expect(
+      (await callGoal("save_fact", { fact: "   ", operator_words: "w" }))
+        .isError,
+    ).toBe(true);
+    const after = await saved();
+    expect([after.facts.length, after.constraints.length]).toEqual([
+      before.facts.length,
+      before.constraints.length,
+    ]);
   });
 });

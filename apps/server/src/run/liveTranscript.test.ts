@@ -563,6 +563,8 @@ describe("projecting the record", () => {
         of("fact.declined", { body: "B.", reason: "A duplicate." }, operator),
         of("fact.edited", { body: "C.", previousBody: "B." }, operator),
         of("fact.retired", { body: "C.", revision: 4 }, operator),
+        // Said in a goal chat, saved by its agent (round savepause1).
+        of("fact.written", { body: "D.", words: "it's D now" }),
       ].map(([kind, , headline, body]) => [kind, headline, body]),
     ).toEqual([
       ["fact.written", "Fact written", "The operator wrote a fact: “B.”"],
@@ -578,6 +580,11 @@ describe("projecting the record", () => {
         "The operator edited a fact. It now reads: “C.”",
       ],
       ["fact.retired", "Fact retired", "The operator retired a fact: “C.”"],
+      [
+        "fact.written",
+        "Fact written",
+        "The goal agent saved, on the operator's word, a fact on the whole target: “D.” Their words: “it's D now”",
+      ],
     ]);
   });
 
@@ -909,6 +916,20 @@ describe("projecting the record", () => {
       }),
     );
     expect(concluded.body).toContain("actionable");
+    // Whether the pause took effect is said by `goal.paused` (round savepause1).
+    const pausing = projectEvent(
+      event({
+        kind: "plan.round.settled",
+        attemptId: null,
+        subjectId: "rnd_live",
+        payload: {
+          status: "settled",
+          settledBy: "supervisor",
+          disposition: "goal_paused",
+        },
+      }),
+    );
+    expect(pausing.body).toEndWith("It recorded a pause of the goal.");
 
     // A refused round says who refused and why, and never "stopped" alone (round fallback1).
     const refused = projectEvent(
@@ -1143,6 +1164,18 @@ describe("projecting the record", () => {
     expect(paused.body).toContain("no new planner rounds or attempts start");
     // The stable half a reader keys on (bug-forge A fix 1, M1), not the headline.
     expect(paused.goalStatus).toEqual({ goalId: "goal-7", status: "paused" });
+    // Paused by an agent of a round (round savepause1): who, and in its words why.
+    const byAgent = projectEvent(
+      event({
+        kind: "goal.paused",
+        subjectId: "goal-7",
+        payload: { goalId: "goal-7", by: "main", reason: "The lab expired." },
+      }),
+    );
+    expect(byAgent.body).toContain("The goal was paused by its main agent:");
+    expect(byAgent.body).toContain("Its reason: The lab expired.");
+    expect(paused.body).toStartWith("The goal was paused: ");
+    expect(paused.body).not.toContain("Its reason");
     for (const first of [true, false]) {
       const resumed = projectEvent(
         event({

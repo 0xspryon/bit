@@ -118,9 +118,10 @@
   drops it: measured on turbo 2.11.9, it reaches the task even in strict env mode (only
   `TMPDIR` is dropped there). Whatever makes an outer `NODE_OPTIONS` ineffective, it is not
   that, and it has not been diagnosed. The server's own
-  `typecheck` script therefore sets `NODE_OPTIONS=--max-old-space-size=1536` inside the
+  `typecheck` script therefore sets `NODE_OPTIONS=--max-old-space-size=1650` inside the
   script: Node sizes its heap from the cgroup limit (~1.2 GB under 2 GB), and the server's
-  `tsc` no longer fits in that. The known cause of a
+  `tsc` no longer fits in that. (It was 1536 until round savepause1, whose first two tools
+  took `tsc` past it; at 1650 the scope's `memory.peak` is 1.95 GB of the 2 GB.) The known cause of a
   runaway test is a failing assertion on happy-dom nodes: never `toEqual` a node or an
   array of nodes — compare strings (`outerHTML`, `textContent`).
   When a test mutates a file to prove it can fail, copy the file first and restore from

@@ -5,6 +5,7 @@
  * Asserted on strings, never on nodes.
  */
 import { afterEach, describe, expect, test } from "bun:test";
+import { flushSync } from "svelte";
 
 import {
   CONSTRAINT_KINDS_HINT,
@@ -15,10 +16,13 @@ import {
 
 import { App, GOALS_REFRESH_MS } from "../../src/lib/app.svelte";
 import Sidebar from "../../src/lib/components/Sidebar.svelte";
+import { matchingConstraints } from "../../src/lib/constraintsText";
+import { applyPlace, constraintPlace } from "../../src/lib/place";
 import Constraints from "../../src/lib/screens/Constraints.svelte";
 import { FakeCountdown } from "../fakeCountdown";
 import {
   FakeServer,
+  goalView,
   liveCursor,
   liveItem,
   ok,
@@ -938,5 +942,149 @@ describe("an approved rule's menu", () => {
       "Constraint whole is not approved, so there is nothing to retire.",
     );
     expect(all('[data-part="node"]')).toHaveLength(2);
+  });
+});
+
+describe("a constraint said in a goal chat (round savepause1)", () => {
+  test("it says 'You said in' its goal, links that chat, and shows the operator's words; one written here shows none", async () => {
+    const fromChat = {
+      goalId: "goal_1",
+      goalTitle: "Rate limits",
+      goalSessionId: "gs_1",
+      words: "pause it if the login dies",
+    };
+    const said = rule("login", { fromChat });
+    await show(
+      pageOf({
+        revision: 2,
+        approved: [{ nodePath: null, constraints: [said, rule("own")] }],
+      }),
+    );
+    const lines = all('[data-part="provenance"]');
+    expect(lines[0]).toStartWith("You said in Rate limits ·");
+    expect(lines[1]).toStartWith("Written by you");
+    expect(all('[data-part="said"]')).toEqual(["“pause it if the login dies”"]);
+    const link = document.querySelector('[data-part="provenance"] a');
+    expect(link?.textContent).toBe("Rate limits");
+    expect(link?.getAttribute("href")).toContain("gs_1");
+    // By the operator's words, by the line, and by what the line said before A26.
+    for (const query of ["login dies", "you said rate", "saved by the goal"])
+      expect(
+        matchingConstraints([said, rule("own")], query, []).map(
+          (each) => each.id,
+        ),
+      ).toEqual(["login"]);
+  });
+});
+
+describe("a rule that paused a goal (A26 S1)", () => {
+  test("it names the goal and links it while the goal is paused, and no longer once resumed", async () => {
+    const { app } = await show(
+      pageOf({
+        revision: 2,
+        approved: [
+          { nodePath: null, constraints: [rule("login"), rule("own")] },
+        ],
+      }),
+    );
+    expect(all('[data-part="paused"]')).toEqual([]);
+    const paused = goalView({
+      targetId: "acme-corp",
+      goalId: "goal_1",
+      title: "Rate limits",
+      status: "paused",
+      pausedByPlanner: {
+        at: AT,
+        agent: "main",
+        roundId: "rnd_1",
+        roundNumber: 1,
+        reason: "The test login answers 401.",
+        constraint: { constraintId: "login", rule: "Rule login." },
+      },
+    });
+    app.goals = [paused];
+    await settle();
+    expect(all('[data-constraint="login"] [data-part="paused"]')).toEqual([
+      "Paused now: Rate limits",
+    ]);
+    expect(all('[data-part="paused"]').length).toBe(1);
+    expect(
+      document.querySelector('[data-part="paused"] a')?.getAttribute("href"),
+    ).toBe("/t/acme-corp/goals/goal_1");
+    app.goals = [{ ...paused, status: "running" }];
+    await settle();
+    expect(all('[data-part="paused"]')).toEqual([]);
+  });
+});
+
+describe("one constraint opened by its address (A26, S11)", () => {
+  const landOn = async (page: ConstraintsView, id: string) => {
+    const scrolled: string[] = [];
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this.getAttribute("data-constraint") ?? "");
+    };
+    try {
+      const { app } = await open(page);
+      mounted = mountInto(Constraints, { app });
+      void applyPlace(app, constraintPlace("acme-corp", id));
+      await settle();
+      return { app, scrolled };
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  };
+  const marked = () =>
+    [...document.querySelectorAll(".marked")].map((each) =>
+      each.getAttribute("data-constraint"),
+    );
+  const page = pageOf({
+    revision: 2,
+    waiting: [rule("waits", { status: "operator_review", decidedAt: null })],
+    approved: [{ nodePath: null, constraints: [rule("one"), rule("two")] }],
+  });
+  const chosen = () => text('[role="tab"][aria-selected="true"]');
+
+  test("an approved one opens the Approved tab though one waits, is scrolled to and marked", async () => {
+    const { app, scrolled } = await landOn(page, "two");
+    expect(chosen()).toStartWith("Approved");
+    expect(marked()).toEqual(["two"]);
+    expect(scrolled).toEqual(["two"]);
+    expect(all('[data-part="gone"]')).toEqual([]);
+    app.toSection("constraints");
+    await settle();
+    expect(marked()).toEqual([]);
+  });
+
+  test("a waiting one opens Waiting for you", async () => {
+    const { scrolled } = await landOn(page, "waits");
+    expect(chosen()).toStartWith("Waiting for you");
+    expect(marked()).toEqual(["waits"]);
+    expect(scrolled).toEqual(["waits"]);
+  });
+
+  test("one that is gone opens the page and says so", async () => {
+    const { scrolled } = await landOn(page, "deleted");
+    expect(all('[data-part="gone"]')).toEqual([
+      "This constraint is no longer there.",
+    ]);
+    expect(marked()).toEqual([]);
+    expect(scrolled).toEqual([]);
+    expect(chosen()).toStartWith("Waiting for you");
+  });
+
+  test("one saved since the last visit is not called gone while the page is read again", async () => {
+    const { app, fake } = await show(page);
+    app.toSection("goals");
+    fake.constraintsPage = pageOf({
+      revision: 3,
+      approved: [{ nodePath: null, constraints: [rule("new")] }],
+    });
+    void applyPlace(app, constraintPlace("acme-corp", "new"));
+    flushSync();
+    expect(all('[data-part="gone"]')).toEqual([]);
+    await settle();
+    expect(all('[data-part="gone"]')).toEqual([]);
+    expect(marked()).toEqual(["new"]);
   });
 });

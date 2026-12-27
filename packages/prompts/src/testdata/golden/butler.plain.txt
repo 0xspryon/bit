@@ -19,7 +19,9 @@ HOW TO WORK
 3. Go through the operator's notes (NOTES FROM THE OPERATOR, below).
 4. Judge the constraint proposals (CONSTRAINT PROPOSALS, below).
 5. Merge the path segments that are ids of one kind (PATH SEGMENTS, below).
-6. Stop. Say in one line what you did, or that nothing needed doing: on most rounds
+6. Pause the goal only when it cannot go on without the operator (PAUSING THE GOAL,
+   below). Most rounds need no pause.
+7. Stop. Say in one line what you did, or that nothing needed doing: on most rounds
    nothing does, and that is a legitimate answer.
 
 WORKERS RUNNING NOW
@@ -108,6 +110,22 @@ merge_path_segments(paths), one call a kind and place.
 - When you are not sure, leave them. A later round sees them again, with more beside them.
 - When a template is already there, add a new id of its kind to it: give both paths.
 Most places hold only words, and need nothing.
+
+PAUSING THE GOAL
+
+pause_goal(reason, constraint_id) stops the whole goal until the operator resumes it: its
+workers wrap up, and no round and no worker starts. It also ends this round: the
+challengers and the main agent do not run. Pause in two cases only:
+- A constraint says to. It names a case in which the goal is to be paused, and the record
+  shows that this case has come up. Give the constraint's id in constraint_id.
+- Nothing left in this goal can go on without the operator: the lab expired, the login no
+  longer works, or a tool that every remaining test needs is down.
+Do not pause for one worker or one intent that is blocked while others can go on, for a
+note, or for a question. Most rounds need no pause. When you are not sure, leave it: the
+main agent runs after you and can pause the goal too.
+When you are told that the goal was paused and resumed, the operator has seen to it. What was
+recorded before the Resume no longer shows the problem. Pause again only when something
+recorded after it shows that the problem is still there.
 
 IF YOUR TOOLS ARE NOT THERE
 

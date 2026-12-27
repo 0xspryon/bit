@@ -4263,6 +4263,61 @@ const mainEvaluatorRole = statements(
 );
 
 /**
+ * `0069`: **facts and constraints saved from a goal chat** (round savepause1). One the goal
+ * agent saved on the operator's word is the operator's (`created_by` as if they had written
+ * it), with the goal session it was said in, `goal_id`, and their own words. Null on every
+ * row from before, and on what the operator writes on the page.
+ */
+const savedFromChat = statements(
+  `ALTER TABLE facts ADD COLUMN goal_session_id TEXT REFERENCES goal_sessions(id)`,
+  `ALTER TABLE facts ADD COLUMN operator_words TEXT
+     CHECK ((operator_words IS NULL) = (goal_session_id IS NULL))`,
+  `ALTER TABLE constraints ADD COLUMN goal_session_id TEXT REFERENCES goal_sessions(id)`,
+  `ALTER TABLE constraints ADD COLUMN operator_words TEXT
+     CHECK ((operator_words IS NULL) = (goal_session_id IS NULL))`,
+);
+
+/**
+ * `0070`: **who paused a goal, and why** (round savepause1).
+ *
+ * - `goal_pauses` has one row for each pause, closed by the Resume that ends it: the next
+ *   round is told of it, and the pages show an agent's. An agent's pause names its round, the
+ *   agent, its reason and the constraint that asked for it, with the rule as it stood.
+ *   A goal paused now was paused by the operator, who alone could.
+ * - `planner_rounds.pause_agent`, `pause_constraint_id` — what a round's recorded pause
+ *   carries besides its rationale, until the round is over and it takes effect. The end
+ *   itself is `disposition = 'goal_paused'`; the column has no CHECK list.
+ */
+const goalPauses = statements(
+  `CREATE TABLE goal_pauses (
+     goal_id TEXT NOT NULL REFERENCES goals(id),
+     number INTEGER NOT NULL CHECK (number >= 1),
+     paused_at INTEGER NOT NULL,
+     paused_by TEXT NOT NULL CHECK (paused_by IN ('operator', 'planner')),
+     round_id TEXT REFERENCES planner_rounds(id),
+     agent TEXT CHECK (agent IS NULL OR agent IN ('butler', 'main', 'fallback')),
+     reason TEXT,
+     constraint_id TEXT,
+     constraint_rule TEXT,
+     resumed_at INTEGER,
+     PRIMARY KEY (goal_id, number),
+     CHECK ((paused_by = 'planner') = (round_id IS NOT NULL)),
+     CHECK ((paused_by = 'planner') = (agent IS NOT NULL)),
+     CHECK ((paused_by = 'planner') = (reason IS NOT NULL)),
+     CHECK ((constraint_id IS NULL) = (constraint_rule IS NULL))
+   )`,
+  `CREATE UNIQUE INDEX goal_pauses_open ON goal_pauses (goal_id)
+     WHERE resumed_at IS NULL`,
+  `INSERT INTO goal_pauses (goal_id, number, paused_at, paused_by)
+     SELECT id, 1, status_changed_at, 'operator' FROM goals
+      WHERE status = 'paused' AND started_at IS NOT NULL
+        AND status_changed_at IS NOT NULL`,
+  `ALTER TABLE planner_rounds ADD COLUMN pause_agent TEXT
+     CHECK (pause_agent IS NULL OR pause_agent IN ('butler', 'main', 'fallback'))`,
+  `ALTER TABLE planner_rounds ADD COLUMN pause_constraint_id TEXT`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -4349,6 +4404,8 @@ export const MIGRATIONS: Record<
   "0066_read_only_option_goes": readOnlyOptionGoes,
   "0067_fallback_main_agent": fallbackMainAgent,
   "0068_main_evaluator_role": mainEvaluatorRole,
+  "0069_saved_from_chat": savedFromChat,
+  "0070_goal_pauses": goalPauses,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

@@ -20,7 +20,8 @@
  * agent's opening what to do with an operator's agreement to more (contexts2); since the
  * operator can set another option, that rule names the one that holds, and the opening tells
  * a lasting option from an agreement for one test (contexts4). `full_access` took
- * `read_only`'s place there (access1).
+ * `read_only`'s place there (access1). The round's and the butler's have the section on
+ * pausing the goal (savepause1).
  */
 import { describe, expect, test } from "bun:test";
 

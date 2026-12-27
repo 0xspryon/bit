@@ -248,7 +248,9 @@ export type IntentStatusCounts = typeof IntentStatusCounts.Type;
  * - `planner_question` — a round's main agent asked with `ask_operator` (goal-loop 4b);
  * - `critical_action` — a goal-agent session asks to approve a critical action (slice 6a);
  * - `round_stopped` — the newest round of a running goal was refused, by a safety filter or
- *   by the model itself, so nothing planned it (round fallback1).
+ *   by the model itself, so nothing planned it (round fallback1);
+ * - `goal_paused` — an agent that plans the goal paused it (round savepause1): see to the
+ *   reason, then Resume. A goal the operator paused waits for nothing.
  */
 export const NeedsYouKind = Schema.Literals([
   "approval",
@@ -260,6 +262,7 @@ export const NeedsYouKind = Schema.Literals([
   "planner_question",
   "critical_action",
   "round_stopped",
+  "goal_paused",
 ]);
 export type NeedsYouKind = typeof NeedsYouKind.Type;
 
@@ -270,8 +273,8 @@ export type NeedsYouKind = typeof NeedsYouKind.Type;
  * browser.
  *
  * What is counted: on a running or a paused goal, every {@link NeedsYouKind} (a
- * `paused_for_you` only while it runs with Plan automatically on, and a `round_stopped` only
- * while it runs). On an **ended** goal only
+ * `paused_for_you` only while it runs with Plan automatically on, a `round_stopped` only
+ * while it runs, and a `goal_paused` only while it is paused). On an **ended** goal only
  * what the server still takes a decision on: `side_quest`, `triage_pending` and
  * `report_waiting`; its other proposals and its open intents count for nothing. A triage
  * still running and a report still under review are bit's, and never count.
@@ -284,7 +287,8 @@ export const GoalAttention = Schema.Struct({
   /**
    * How many of the goal's intents need the operator. An intent with two things waiting —
    * two positives to triage — is one here and two in `count`; a planner question and a
-   * critical action are the goal chat's, a stopped round the Planner tab's, and no intent.
+   * critical action are the goal chat's, a stopped round the Planner tab's, a pause the
+   * goal's own, and no intent.
    */
   intents: Schema.Int,
   /** What it is made of, in {@link NeedsYouKind}'s order, without the kinds at 0. */
@@ -293,6 +297,33 @@ export const GoalAttention = Schema.Struct({
   ),
 });
 export type GoalAttention = typeof GoalAttention.Type;
+
+/** The agent of a planner round that paused its goal (round savepause1). */
+export const PausingAgent = Schema.Literals(["butler", "main", "fallback"]);
+export type PausingAgent = typeof PausingAgent.Type;
+
+/** The agent that paused a goal, in words. */
+export const PAUSING_AGENT_WORDS: Readonly<Record<PausingAgent, string>> = {
+  butler: "butler",
+  main: "main agent",
+  fallback: "fallback main agent",
+};
+
+/** The pause a goal is in, when an agent that plans it made it (round savepause1). */
+export const GoalPauseView = Schema.Struct({
+  at: EpochMillis,
+  agent: PausingAgent,
+  roundId: Schema.String,
+  /** The round's place among the goal's, from 1. */
+  roundNumber: Schema.Int,
+  /** What is wrong and what the operator needs to do, in the agent's words. */
+  reason: Schema.String,
+  /** The constraint that asked for it, with its rule as it stood; null when none did. */
+  constraint: Schema.NullOr(
+    Schema.Struct({ constraintId: Schema.String, rule: Schema.String }),
+  ),
+});
+export type GoalPauseView = typeof GoalPauseView.Type;
 
 /** Why a goal's agents wind down (slice 6d): what happened to the goal. */
 export const WindDownWhy = Schema.Literals(["paused", "ended", "completed"]);
@@ -389,6 +420,11 @@ export const GoalView = Schema.Struct({
    * them is force-stopped at the latest. Goal-agent chats are never part of it.
    */
   windDown: Schema.NullOr(GoalWindDownView),
+  /**
+   * While an agent's pause holds the goal ({@link GoalPauseView}). Absent for a goal that is
+   * not paused, and for one the operator paused.
+   */
+  pausedByPlanner: Schema.optionalKey(GoalPauseView),
 });
 export type GoalView = typeof GoalView.Type;
 

@@ -592,7 +592,7 @@ export const unionAgentSessions = (
         round === null
           ? null
           : round.status === "settled"
-            ? (round.disposition ?? round.status)
+            ? (round.disposition?.replaceAll("_", " ") ?? round.status)
             : round.status,
       tally: null,
       surface: { section: "goals", place: "Plan", gone: false },

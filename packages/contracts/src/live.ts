@@ -294,7 +294,7 @@ export const LIVE_ITEM_KINDS = [
   "plan.order.set",
   /**
    * A target's facts moved (findings loop F2; F2 review 1, L1): the operator wrote, edited
-   * or retired one. One item per Event-log entry of that kind, in words. A reader that
+   * or retired one, or the goal agent saved one from their message. One item per Event-log entry of that kind, in words. A reader that
    * shows the Facts page re-reads the facts when one arrives. What agents saved and the
    * operator approved or declined before `register_fact` went (surface tree ST3b-2) is
    * read back as `record.other`, in the same words.

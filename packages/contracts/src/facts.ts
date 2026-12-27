@@ -2,10 +2,13 @@
  * A target's facts (findings loop F2): a few sentences about a target that every agent
  * working it is told, in a locked block of its system prompt.
  *
- * - **Only the operator writes a fact** (surface tree ST3b-2): approved on save, and it can
- *   be edited and retired. No agent saves one: `register_fact` is gone, and with it the
- *   pending list, the approval and the decline. A fact an agent saved and the operator
- *   approved before that stays approved, and keeps who saved it and why.
+ * - **A fact is the operator's word**: approved on save, and only the operator edits and
+ *   retires it. They write it on the Facts page, or say it in a goal chat, where the goal
+ *   agent saves it for them (`save_fact`, round savepause1) and it keeps their words and the
+ *   chat ({@link SavedFromChat}). No agent saves one of its own (surface tree ST3b-2:
+ *   `register_fact` is gone, and with it the pending list, the approval and the decline). A
+ *   fact an agent saved and the operator approved before that stays approved, and keeps who
+ *   saved it and why.
  * - **Facts sit on nodes** (surface tree ST4), as constraints do: on one node of the surface
  *   tree, or on the whole target (`nodePath: null`). A fact reaches every intent that names
  *   its node or a node below it — never one above it, and never a sibling. A worker is given
@@ -58,6 +61,20 @@ export const FactBody = Schema.Trim.check(
   Schema.isMaxLength(MAX_FACT_CHARS),
 );
 
+/**
+ * Where a fact or a constraint the operator did not write on its page came from: the goal
+ * agent saved it on their word, from their message (round savepause1).
+ */
+export const SavedFromChat = Schema.Struct({
+  goalId: Schema.String,
+  goalTitle: Schema.NullOr(Schema.String),
+  /** The goal chat it was said in. */
+  goalSessionId: Schema.String,
+  /** The operator's own words that asked for it, as the goal agent copied them. */
+  words: Schema.String,
+});
+export type SavedFromChat = typeof SavedFromChat.Type;
+
 /** The agent that saved a fact, as the page names it. Null fields were not recorded. */
 export const FactAgentView = Schema.Struct({
   role: FactAgentRole,
@@ -105,6 +122,8 @@ export const FactView = Schema.Struct({
   contradicted: Schema.NullOr(FactContradiction),
   /** Who saved it: the operator (`null`) or an agent. */
   agent: Schema.NullOr(FactAgentView),
+  /** Set when the goal agent saved it from the operator's message; else absent. */
+  fromChat: Schema.optionalKey(SavedFromChat),
   /** The agent's reason for saving it. */
   why: Schema.NullOr(Schema.String),
   /**

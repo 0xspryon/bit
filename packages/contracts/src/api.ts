@@ -2731,7 +2731,7 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
     /**
      * A target's facts (findings loop F2): the approved set — what every agent on the target
      * is told. Retired facts are on no list. Every write below answers the page as it stands
-     * afterwards. Only the operator writes one (surface tree ST3b-2).
+     * afterwards. The goal agent's saves on their word (round savepause1) go through its tools.
      */
     HttpApiEndpoint.get("facts", "/targets/:targetId/facts", {
       params: { targetId: Schema.String },

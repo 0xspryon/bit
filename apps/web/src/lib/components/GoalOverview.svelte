@@ -21,6 +21,7 @@
   import When from "./When.svelte";
   import {
     GOAL_RULED_OUT_WORDS,
+    PAUSING_AGENT_WORDS,
     goalIsOpen,
     goalNeverStarted,
     type GoalOperatorEndStatus,
@@ -30,6 +31,9 @@
   import CopyButton from "./CopyButton.svelte";
   import Modal from "./Modal.svelte";
   import GoalGlance from "./GoalGlance.svelte";
+  import ConstraintRule from "./ConstraintRule.svelte";
+  import LinkedText from "./LinkedText.svelte";
+  import PlaceLink from "./PlaceLink.svelte";
   import PlannerChannels from "./PlannerChannels.svelte";
   import {
     IconArchive,
@@ -121,6 +125,40 @@
       {/each}
     </dl>
 
+    {#if goal.status === "paused" && goal.pausedByPlanner !== undefined}
+      <!-- An agent that plans it paused it (A26 S7): who, when, why. Resume is below. -->
+      {@const pause = goal.pausedByPlanner}
+      <div class="record paused-by" data-part="paused-by">
+        <IconPause width="13" height="13" />
+        <div class="record-text">
+          <p class="record-head">
+            Paused by the {PAUSING_AGENT_WORDS[pause.agent]}
+          </p>
+          <p class="basis">
+            <PlaceLink
+              {app}
+              place={{
+                kind: "goal",
+                targetId: app.viewTargetId,
+                goalId: goal.goalId,
+                tab: "planner",
+                round: pause.roundId,
+              }}>Round {pause.roundNumber}</PlaceLink
+            >
+            · <When at={pause.at} />
+          </p>
+          <p class="reason">
+            <LinkedText {app} text={pause.reason} goalId={goal.goalId} />
+          </p>
+          {#if pause.constraint !== null}
+            <p class="reason" data-part="constraint">
+              Constraint <ConstraintRule {app} constraint={pause.constraint} />
+            </p>
+          {/if}
+        </div>
+      </div>
+    {/if}
+
     <section aria-labelledby="goal-actions">
       <h2 id="goal-actions">Goal actions</h2>
       {#if open}
@@ -129,7 +167,7 @@
             <!-- Start on a goal that has never run: every goal is created paused (bug-forge 5). -->
             {@const start = goalNeverStarted(goal)}
             <Button
-              variant="outline"
+              variant={start ? "outline" : "primary"}
               size="sm"
               loading={app.goalPausing.includes(goal.goalId)}
               title={start
@@ -438,10 +476,12 @@
     min-height: 32px;
     padding: 0 11px;
     gap: 7px;
-    border-color: var(--border-base);
     border-radius: 6px;
-    color: var(--text-base);
     font: 500 12px/16px var(--font-sans);
+  }
+  .actions :global(.btn:not(.primary)) {
+    border-color: var(--border-base);
+    color: var(--text-base);
   }
   .actions :global(.btn[aria-disabled="true"]) {
     border-color: var(--border-muted);
@@ -464,8 +504,25 @@
     background: var(--bg-deep);
     color: var(--icon-base);
   }
+  /* It waits for the operator: the warning tone. */
+  .record.paused-by {
+    border-color: var(--state-border-warning);
+    color: var(--state-fg-warning);
+  }
+  .paused-by .record-head {
+    color: var(--state-fg-warning);
+  }
+  .paused-by .reason {
+    color: var(--text-base);
+  }
+  /* A long reason must not squeeze the icon away. */
+  .record > :global(svg) {
+    flex: none;
+    margin-top: 3px;
+  }
   .record-text {
     display: flex;
+    min-width: 0;
     flex-direction: column;
     gap: 4px;
   }

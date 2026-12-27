@@ -198,7 +198,7 @@ export const navGroups: ReadonlyArray<{
       // this page's now).
       { id: "surface", label: "Surface graph", icon: "surface" },
       // What every agent on the target is told (A11, findings loop F2): right after Goals,
-      // with no count: only the operator writes one, so nothing waits there.
+      // with no count: a fact is the operator's word, so nothing waits there.
       { id: "facts", label: "Facts", icon: "facts" },
       // The rules agents are given per node of the surface tree (surface tree ST3b-2):
       // beside Facts, with the count of those that wait for the operator.

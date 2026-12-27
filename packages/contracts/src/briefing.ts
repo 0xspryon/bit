@@ -240,6 +240,10 @@ export const GoalBriefingIntent = Schema.Struct({
         verdict: Schema.NullOr(Schema.String),
         /** Why an inconclusive verdict is inconclusive (findings loop F1); absent for none. */
         inconclusiveReason: Schema.optionalKey(InconclusiveReason),
+        /** The constraint an end `constraint_prohibited` named (round savepause1). */
+        constraintId: Schema.optionalKey(Schema.String),
+        /** It ended before the operator last resumed the goal (round savepause1). */
+        beforeResume: Schema.optionalKey(Schema.Literal(true)),
         reason: Schema.String,
       }),
     ),

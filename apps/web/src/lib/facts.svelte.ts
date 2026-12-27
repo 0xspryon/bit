@@ -1,7 +1,7 @@
 /**
  * A target's facts (A11, findings loop F2): the approved set as the server last said, by
- * node (surface tree ST4), and the operator's writes on it. Only the operator writes one
- * (surface tree ST3b-2).
+ * node (surface tree ST4), and the operator's writes on it. What the goal agent saves on
+ * their word (round savepause1) arrives as any change of the set does.
  *
  * Server-fed, one target at a time; a late answer for a target the operator has left is
  * dropped. Every write answers with the whole page, so nothing here is merged by hand.
@@ -42,6 +42,14 @@ export class FactsState {
   /** A write in flight: the page's buttons wait for it. */
   busy = $state(false);
   /**
+   * The fact the address opened (round savepause1); "" for none. The page scrolls to it and
+   * marks it, or says it is no longer there. Going to the section by itself drops it.
+   */
+  openId = $state("");
+  /** The section's read is on its way: what is on screen may be from the last visit. */
+  reading = $state(false);
+  #reads = 0;
+  /**
    * The shown refusal is a write's (ST4b, ST4 review 2 RV2-L4b): a background re-read keeps
    * it. A refused Keep is refused because a newer mark arrived, and that mark's own record
    * sets off the page's live re-read — which, landing a moment later, used to clear the
@@ -57,6 +65,7 @@ export class FactsState {
     this.detail = "";
     this.nearest = [];
     this.busy = false;
+    this.openId = "";
     this.#writeRefused = false;
   }
 
@@ -108,8 +117,23 @@ export class FactsState {
       this.targetId = targetId;
     }
     if (this.view === undefined) this.readState = "loading";
-    const call = await this.#host.client.facts(this.#host.serverUrl, targetId);
-    this.#take(targetId, call, "This target's facts could not be read.", true);
+    this.#reads += 1;
+    this.reading = true;
+    try {
+      const call = await this.#host.client.facts(
+        this.#host.serverUrl,
+        targetId,
+      );
+      this.#take(
+        targetId,
+        call,
+        "This target's facts could not be read.",
+        true,
+      );
+    } finally {
+      this.#reads -= 1;
+      this.reading = this.#reads > 0;
+    }
   }
 
   /** One write, then the page as the server answers it; true when it was done. */

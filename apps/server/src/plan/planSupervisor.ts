@@ -138,6 +138,7 @@ import {
   STOPPED_BY_SAFETY_FILTER,
   stageRole,
   STAGE_FORCE_STOPPED,
+  STAGE_BUTLER_PAUSED_GOAL,
   STAGE_FALLBACK_NOT_NEEDED,
   STAGE_NOTHING_TO_EVALUATE,
   STAGE_NOT_NEEDED,
@@ -2090,10 +2091,14 @@ const make = Effect.fnUntraced(function* (options?: {
     ctx: RoundContext,
     status: RoundTerminalStatus,
     end: SupervisionEnd,
+    stoppedByOperator: boolean,
   ) {
     const { input, roundId } = ctx;
     const settlement = yield* Effect.result(
-      store.settleRound(roundId, status, { _tag: "supervisor" }),
+      store.settleRound(roundId, status, {
+        _tag: "supervisor",
+        stoppedByOperator,
+      }),
     );
     const fence =
       settlement._tag === "Success" && settlement.success.changed
@@ -2239,6 +2244,22 @@ const make = Effect.fnUntraced(function* (options?: {
         "the planner finished a goal; its workers wind down and its goal-agent sessions stay open",
         { roundId, goalId: input.goalId },
       );
+    }
+    // An agent of the round paused the goal, and it takes effect with this settlement (round
+    // savepause1): its workers wind down as after the operator's Pause.
+    if (
+      settlement._tag === "Success" &&
+      settlement.success.pausedGoal === true
+    ) {
+      yield* announce(signals, {
+        _tag: "goalChanged",
+        targetId: input.targetId,
+        goalId: input.goalId,
+      });
+      yield* Effect.logInfo("a planner round paused its goal", {
+        roundId,
+        goalId: input.goalId,
+      });
     }
     return { status, grants, toolCallsSeen };
   });
@@ -2555,7 +2576,8 @@ const make = Effect.fnUntraced(function* (options?: {
               // Steers still queued never reached the main agent: each is marked not
               // delivered with why, and its event tells the goal's conversation. They stay
               // with this round; nothing moves them to a later one.
-              const reason = stopping.has(roundId)
+              const stoppedByOperator = stopping.has(roundId);
+              const reason = stoppedByOperator
                 ? "round_stopped"
                 : ending._tag === "stopped"
                   ? "server_stopped"
@@ -2603,7 +2625,13 @@ const make = Effect.fnUntraced(function* (options?: {
                     : ending._tag === "waited" && ctx.wind.asked !== undefined
                       ? "interrupted"
                       : "uncertain";
-              const settled = yield* settle(store, ctx, status, ending);
+              const settled = yield* settle(
+                store,
+                ctx,
+                status,
+                ending,
+                stoppedByOperator,
+              );
               remember(roundId, settled);
               // The heartbeat re-arms from here, and a trigger held while the round ran
               // starts one round now (slice 6c).
@@ -2664,7 +2692,20 @@ const make = Effect.fnUntraced(function* (options?: {
         let main:
           | { readonly plan: StagePlan; readonly result: StageResult }
           | undefined;
+        /** Its butler paused the goal: that ended the round, and no stage follows. */
+        let butlerPaused = false;
         for (const plan of ctx.stages) {
+          if (butlerPaused) {
+            yield* store
+              .finishStage(
+                roundId,
+                plan.stage,
+                "skipped",
+                STAGE_BUTLER_PAUSED_GOAL,
+              )
+              .pipe(Effect.ignore);
+            continue;
+          }
           // These run, or do not, by what the main agent came to: below.
           if (plan.kind === "evaluator" || plan.kind === "fallback") continue;
           if (plan.kind === "butler" && ctx.butlerInbox === undefined) {
@@ -2685,13 +2726,18 @@ const make = Effect.fnUntraced(function* (options?: {
           if (plan.kind === "main") main = { plan, result };
           // Whatever the butler came to, the stages after it are briefed from the record
           // as it left it.
-          if (plan.kind === "butler") yield* rebrief(ctx, store);
+          if (plan.kind === "butler") {
+            butlerPaused =
+              (yield* store.loadRound(roundId))?.disposition === "goal_paused";
+            if (!butlerPaused) yield* rebrief(ctx, store);
+          }
         }
 
         const [evaluator, fallback, second] = ctx.stages.filter(
           (plan) => plan.kind === "evaluator" || plan.kind === "fallback",
         );
-        if (
+        if (butlerPaused) jobDone = true;
+        else if (
           main === undefined ||
           evaluator === undefined ||
           fallback === undefined ||
@@ -3092,7 +3138,10 @@ const make = Effect.fnUntraced(function* (options?: {
       // The same read decides whether the butler runs and what it is handed: a worker of
       // the goal running now, or a note waiting.
       butlerInbox: butlerHasWork(prepared.success.briefing)
-        ? renderButlerInbox(prepared.success.briefing)
+        ? renderButlerInbox(
+            prepared.success.briefing,
+            opening.success.whatChanged,
+          )
         : undefined,
       briefingMaxChars:
         input.briefingMaxChars ?? DEFAULT_GOAL_BRIEFING_MAX_CHARS,
@@ -3489,6 +3538,53 @@ const endedWords = (attempt: StoredWhatChanged["attemptsEnded"][number]) =>
         ? `${attempt.status} · stopped by the operator`
         : attempt.status;
 
+/**
+ * The pauses the operator ended and the attempts a constraint ended, as a round is told them
+ * (round savepause1). An attempt that ended before the last Resume says so: the operator has
+ * seen to it since.
+ */
+const pausesAndStopsOf = (
+  changed: StoredWhatChanged,
+  oldestFirst: readonly { readonly roundId: string }[],
+): Pick<WhatChanged, "pauses" | "constraintStops" | "lastResumedAt"> => {
+  const pauses = changed.pauses ?? [];
+  const stops = changed.constraintStops ?? [];
+  const lastResume = changed.lastResumedAt ?? 0;
+  return {
+    ...(changed.lastResumedAt === undefined
+      ? {}
+      : { lastResumedAt: changed.lastResumedAt }),
+    ...(pauses.length === 0
+      ? {}
+      : {
+          pauses: pauses.map((pause) => ({
+            pausedAt: pause.pausedAt,
+            resumedAt: pause.resumedAt ?? pause.pausedAt,
+            by:
+              pause.planner === null
+                ? ("operator" as const)
+                : {
+                    agent: pause.planner.agent,
+                    round:
+                      oldestFirst.findIndex(
+                        (round) => round.roundId === pause.planner?.roundId,
+                      ) + 1,
+                    reason: pause.planner.reason,
+                    constraint: pause.planner.constraint,
+                  },
+          })),
+        }),
+    ...(stops.length === 0
+      ? {}
+      : {
+          constraintStops: stops.map(({ endedAt, ...stop }) => ({
+            ...stop,
+            beforeResume: endedAt <= lastResume,
+          })),
+        }),
+  };
+};
+
 /** The store's "what changed" in the prompt's shape, with the previous round's number. */
 export const whatChangedOf = (
   changed: StoredWhatChanged,
@@ -3552,5 +3648,6 @@ export const whatChangedOf = (
     ...((changed.constraintsRetired ?? []).length === 0
       ? {}
       : { constraintsRetired: changed.constraintsRetired }),
+    ...pausesAndStopsOf(changed, oldestFirst),
   };
 };

@@ -14,6 +14,7 @@ import {
   type NeedsYouItem,
   type ReportReviewFailedView,
   type TriageView,
+  PAUSING_AGENT_WORDS,
 } from "@bit/contracts";
 
 import { dayText } from "./dates";
@@ -55,6 +56,7 @@ const CHIPS: Readonly<Record<NeedsYouItem["kind"], string>> = {
   agent_question: "Agent question",
   constraint: "Constraint",
   round_stopped: "Planner round refused",
+  goal_paused: "Goal paused",
 };
 
 /** The claim a triage item is about, on its intent. */
@@ -191,6 +193,9 @@ const linesOf = (item: NeedsYouItem): readonly NeedsYouLine[] => {
         },
       ];
     }
+    case "goal_paused":
+      // Its round, reason and constraint hold links: the item draws them itself.
+      return [];
     case "agent_question":
       return [
         {
@@ -244,6 +249,8 @@ const subjectOf = (item: NeedsYouItem): string => {
       return item.constraint.rule;
     case "round_stopped":
       return `Round ${String(item.roundNumber)}: ${roundStopHeadline(item.stopped).toLowerCase()}`;
+    case "goal_paused":
+      return `The ${PAUSING_AGENT_WORDS[item.pause.agent]} paused the goal`;
     default:
       return item.intent.question;
   }
@@ -336,6 +343,18 @@ export const needsYouLink = (
           goalId: item.goalId,
           tab: "planner",
           round: item.roundId,
+        },
+      };
+    case "goal_paused":
+      // The reason and Resume are here already: the link is to the round that paused it.
+      return {
+        label: `Open round ${String(item.pause.roundNumber)} in the Planner tab`,
+        place: {
+          kind: "goal",
+          targetId,
+          goalId: item.goalId,
+          tab: "planner",
+          round: item.pause.roundId,
         },
       };
     case "critical_action":

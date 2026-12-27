@@ -58,6 +58,13 @@ import {
   MAIN_CONSTRAINTS_RULE,
 } from "./constraints";
 import { FACTS_BLOCK, factsBlock } from "./facts";
+import {
+  BUTLER_PAUSE_RULE,
+  MAIN_PAUSE_RULE,
+  pausesAndStopsLines,
+  type ToldConstraintStop,
+  type ToldPause,
+} from "./pause";
 import { cutToLine } from "./task";
 import { sideQuestDraftLine } from "./sideQuest";
 import { block, text, type TemplateSpec } from "./template";
@@ -393,7 +400,8 @@ them with set_intent_order: first the one that most advances the objective from 
 known now. Withdraw a waiting intent with withdraw_intent only when a result has answered
 it or made it pointless; one that is merely less interesting goes last in the order.
 
-${MAIN_CONSTRAINTS_RULE}`),
+${MAIN_CONSTRAINTS_RULE}
+${MAIN_PAUSE_RULE}`),
   block("worker_files"),
   block("worker_skills"),
   text(`WHAT TO AVOID
@@ -424,7 +432,8 @@ operator can simply run again.
 /** The disposition step: the main agent's output format. */
 export const ROUND_OUTPUT_FORMAT = `5. Resolve every note the briefing lists (none in a round whose butler did not
    finish), then call record_round_disposition
-   exactly once, last. THIS IS NOT OPTIONAL. A round
+   exactly once, last. THIS IS NOT OPTIONAL. Only pause_goal can stand in its place
+   (PAUSING THE GOAL, below). A round
    that promotes intents and records no disposition leaves nobody able to tell whether
    you finished. Record it even if you promoted nothing — 'waiting' and
    'no_useful_next_action' are the answers for that, and they are answers. When no
@@ -673,7 +682,9 @@ HOW TO WORK
 3. Go through the operator's notes (NOTES FROM THE OPERATOR, below).
 4. Judge the constraint proposals (CONSTRAINT PROPOSALS, below).
 5. Merge the path segments that are ids of one kind (PATH SEGMENTS, below).
-6. Stop. Say in one line what you did, or that nothing needed doing: on most rounds
+6. Pause the goal only when it cannot go on without the operator (PAUSING THE GOAL,
+   below). Most rounds need no pause.
+7. Stop. Say in one line what you did, or that nothing needed doing: on most rounds
    nothing does, and that is a legitimate answer.
 
 WORKERS RUNNING NOW
@@ -724,6 +735,7 @@ merge_path_segments(paths), one call a kind and place.
 ${MERGE_SEGMENTS_RULE}
 Most places hold only words, and need nothing.
 
+${BUTLER_PAUSE_RULE}
 IF YOUR TOOLS ARE NOT THERE
 
 If steer_attempt and resolve_planner_note are not in your tool list, say plainly that
@@ -801,6 +813,15 @@ DRAFTS FROM EARLIER STAGES OF THIS ROUND
  * every value.
  */
 export interface WhatChanged {
+  /**
+   * The pauses the operator ended since then, and the attempts an approved constraint ended
+   * (round savepause1): what a round looks at before it pauses the goal. Absent reads as none.
+   */
+  readonly pauses?: readonly ToldPause[] | undefined;
+  readonly constraintStops?: readonly ToldConstraintStop[] | undefined;
+  /** When the operator last resumed the goal, ever: said in each round, for the ends from
+   *  before it stay in the record. Absent when it was never paused. */
+  readonly lastResumedAt?: number | undefined;
   /**
    * The previous round's place in the goal, or `null` for the goal's first round. The block
    * is measured from when that round began.
@@ -885,7 +906,10 @@ export const renderWhatChanged = (
       : // From the moment that round's planner was briefed, not from its end (goal port G2
         // fix 2): what was recorded while it ran is new to the planner reading this.
         `since round ${String(changed.sinceRound)} began`;
-  const lines: string[] = [`WHAT CHANGED ${since.toUpperCase()}`];
+  const lines: string[] = [
+    `WHAT CHANGED ${since.toUpperCase()}`,
+    ...pausesAndStopsLines(changed),
+  ];
   // The most recent {@link WHAT_CHANGED_LIST_MAX}, and a line for the rest (ST4b, RV2-N1).
   const section = (
     heading: string,
