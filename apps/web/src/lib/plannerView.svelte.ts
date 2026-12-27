@@ -17,6 +17,7 @@ import {
   roundStopHeadline,
   roundStoppedByServer,
   roundTriggerWords,
+  STAGE_BUTLER_PAUSED_GOAL,
   stageNotNeeded,
   stageRole,
   type HarnessInstanceView,
@@ -254,6 +255,10 @@ export const defaultStage = (
   shown: readonly RoundStageView[],
 ): RoundStageView | undefined =>
   shown.find((stage) => stage.status === "running") ??
+  // A butler that paused the goal: no agent planned after it (round savepause1).
+  (shown.some((stage) => stage.failure === STAGE_BUTLER_PAUSED_GOAL)
+    ? shown.find((stage) => stage.kind === "butler")
+    : undefined) ??
   shown.findLast(plansRound) ??
   shown.at(-1);
 
@@ -295,6 +300,8 @@ export const stageWord = (
   )
     return "cut by a server stop";
   // A butler with an empty inbox (surface tree ST3b-1): skipped, and nothing failed.
+  if (stage.failure === STAGE_BUTLER_PAUSED_GOAL)
+    return "not run · the butler paused the goal";
   if (stageNotNeeded(stage)) return "skipped · nothing to do";
   if (stage.kind === "evaluator" && stage.status === "done")
     return judgedBy(stage, stages)?.check?.answer === "refused"
@@ -569,7 +576,26 @@ export const roundProgress = (round: PlanRoundView): string => {
     return `${roundStoppedByServer(round) ? "Server stopped" : "Stopped"} · ${promoted}${closed}`;
   if (round.status === "uncertain")
     return `Ended without a definite outcome · ${promoted}`;
-  return `${promoted}${closed}${round.notChecked ? " · not checked" : ""}`;
+  const paused =
+    round.disposition === "goal_paused"
+      ? `${dispositionLabel(round.disposition)} · `
+      : "";
+  return `${paused}${promoted}${closed}${round.notChecked ? " · not checked" : ""}`;
+};
+
+/**
+ * What stands before the reason of a round that recorded a pause of its goal (round
+ * savepause1): that it paused it, or that the operator or a safety filter stopped the round
+ * first, so that it did not. Empty for any other round.
+ */
+export const roundPauseWords = (round: PlanRoundView): string => {
+  if (round.disposition !== "goal_paused") return "";
+  if (round.status === "running") return "It pauses the goal when it is over";
+  if (round.stopped !== null)
+    return "It meant to pause the goal, but a safety filter had stopped it, so the goal went on";
+  if (round.status === "interrupted" && !roundStoppedByServer(round))
+    return "It meant to pause the goal, but you stopped the round, so the goal went on";
+  return dispositionLabel(round.disposition);
 };
 
 /**

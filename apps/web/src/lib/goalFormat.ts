@@ -1191,6 +1191,8 @@ export const dispositionLabel = (disposition: RoundDisposition): string => {
       return "Objective met — this ended the goal";
     case "ruled_out":
       return "Ruled out — this ended the goal as not met";
+    case "goal_paused":
+      return "Paused the goal";
   }
 };
 
@@ -1306,6 +1308,8 @@ const needWords = (
       return of("critical action", "critical actions");
     case "round_stopped":
       return "the last planner round was refused by a safety filter or its model";
+    case "goal_paused":
+      return "the goal, paused by one of its planner agents";
   }
 };
 

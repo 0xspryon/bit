@@ -337,6 +337,18 @@
               approve("Approve anyway"),
             ];
       }
+      case "goal_paused": {
+        const { goalId } = item;
+        return [
+          {
+            label: "Resume",
+            run: () =>
+              void act("Resumed", (url, targetId) =>
+                client.pauseGoal(url, targetId, goalId, { paused: false }),
+              ),
+          },
+        ];
+      }
       // Read on its page, and gone with the goal's next round: nothing to decide here.
       case "round_stopped":
         return [];

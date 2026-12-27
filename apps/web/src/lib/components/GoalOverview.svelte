@@ -21,6 +21,7 @@
   import When from "./When.svelte";
   import {
     GOAL_RULED_OUT_WORDS,
+    PAUSING_AGENT_WORDS,
     goalIsOpen,
     goalNeverStarted,
     type GoalOperatorEndStatus,
@@ -124,6 +125,25 @@
     <section aria-labelledby="goal-actions">
       <h2 id="goal-actions">Goal actions</h2>
       {#if open}
+        {#if goal.status === "paused" && goal.pausedByPlanner !== undefined}
+          <!-- An agent that plans it paused it (round savepause1): who, why, and Resume. -->
+          {@const pause = goal.pausedByPlanner}
+          <div class="record" data-part="paused-by">
+            <IconPause width="13" height="13" />
+            <div class="record-text">
+              <p class="record-head">
+                Paused by the {PAUSING_AGENT_WORDS[pause.agent]} · round {pause.roundNumber}
+                · <When at={pause.at} />
+              </p>
+              <p class="reason">“{pause.reason}”</p>
+              {#if pause.constraint !== null}
+                <p class="basis">
+                  Your constraint asks for it: “{pause.constraint.rule}”
+                </p>
+              {/if}
+            </div>
+          </div>
+        {/if}
         <div class="actions">
           {#if goal.status === "paused"}
             <!-- Start on a goal that has never run: every goal is created paused (bug-forge 5). -->

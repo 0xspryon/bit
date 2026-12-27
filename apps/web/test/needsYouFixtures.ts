@@ -5,6 +5,7 @@ import type {
   NeedsYouAgentItem,
   NeedsYouConstraintItem,
   NeedsYouCriticalItem,
+  NeedsYouPauseItem,
   NeedsYouRoundItem,
   NeedsYouIntentItem,
   NeedsYouPlannerItem,
@@ -223,6 +224,25 @@ export const ROUND_STOPPED: NeedsYouRoundItem = {
     quote: null,
   },
   hasFallback: false,
+};
+
+export const GOAL_PAUSED: NeedsYouPauseItem = {
+  key: "goal_paused:rnd_7",
+  kind: "goal_paused",
+  since: AT,
+  goalId: "goal_1",
+  pause: {
+    at: AT,
+    agent: "main",
+    roundId: "rnd_7",
+    roundNumber: 7,
+    reason:
+      "The shop's test login answers 401 since this morning. Put a working login in the facts, then resume.",
+    constraint: {
+      constraintId: "con_1",
+      rule: "When the login stops working, pause the goal.",
+    },
+  },
 };
 
 export const AGENT_QUESTION: NeedsYouAgentItem = {

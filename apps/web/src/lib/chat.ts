@@ -346,6 +346,8 @@ const WRITE_TOOLS: Record<string, string | undefined> = {
    * then the only evidence it took is the tool's own result.
    */
   record_round_disposition: "plan.round.settled",
+  /** A pause is an end of the round too, and is recorded where the others are. */
+  pause_goal: "plan.round.settled",
   /**
    * The goal agent steering a live round, and the record that says a steer landed.
    *
@@ -502,6 +504,7 @@ const WRITE_SUMMARY_FIELDS: Record<string, string | undefined> = {
   add_intent: "question",
   /** One of the four answers. `plannerTools.ts` takes it as `disposition`. */
   record_round_disposition: "disposition",
+  pause_goal: "reason",
   /**
    * The importer's writes name what they cover: the apex, host or block an entry is about,
    * and the host URL an asset is. `read_scope` takes no arguments, so it has no summary and

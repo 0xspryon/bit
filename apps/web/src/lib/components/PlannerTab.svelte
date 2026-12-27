@@ -37,6 +37,7 @@
     goalNeverStarted,
     isSideQuest,
     isWithdrawal,
+    STAGE_BUTLER_PAUSED_GOAL,
     stageNotNeeded,
     steerNotDeliveredWords,
   } from "@bit/contracts";
@@ -50,6 +51,7 @@
     IconLock,
     IconPlay,
     IconWarning,
+    IconPause,
   } from "../icons";
   import Button from "./Button.svelte";
   import ConfirmAction from "./ConfirmAction.svelte";
@@ -68,6 +70,7 @@
     plansRound,
     promotedChip,
     roundCheckLine,
+    roundPauseWords,
     shownStages,
     stageLabel,
     stageMarker,
@@ -845,6 +848,16 @@
           </span>
         </div>
       {/if}
+      {#if roundPauseWords(selected) !== ""}
+        <!-- The round paused its goal (round savepause1): the reason follows. -->
+        <p class="paused pad" data-part="round-pause">
+          <IconPause width="12" height="12" aria-hidden="true" />
+          {roundPauseWords(
+            selected,
+          )}{#if selected.pauseConstraintId !== undefined}{" "}· constraint
+            <code>{selected.pauseConstraintId}</code>{/if}
+        </p>
+      {/if}
       {#if selected.dispositionRationale !== null && selected.dispositionRationale !== ""}
         <p class="rationale pad">{selected.dispositionRationale}</p>
       {/if}
@@ -980,7 +993,11 @@
                 tool rows and thinking as the goal chat and the attempt page, read-only. The
                 marker says what the stage was given; a challenger's brief sits under it.
               -->
-              {#if stageNotNeeded(stage)}
+              {#if stage.failure === STAGE_BUTLER_PAUSED_GOAL}
+                <p class="not-needed" role="status">
+                  Not run this round: its butler paused the goal.
+                </p>
+              {:else if stageNotNeeded(stage)}
                 <!-- A butler with an empty inbox (ST3b-1): skipped, and nothing failed. -->
                 <p class="not-needed" role="status">
                   Not run this round: no worker of this goal was running and no
@@ -1203,7 +1220,7 @@
               {#if view.briefing?.key === stageKey && view.briefing.state === "ready"}
                 {#if view.briefing.value.text === ""}
                   <p class="hint">
-                    {stageNotNeeded(stage)
+                    {stage.kind === "butler" && stageNotNeeded(stage)
                       ? "Nothing was sent: the butler had nothing to do, so no session was started."
                       : "Nothing was sent to this stage: it never started."}
                   </p>
@@ -1535,6 +1552,10 @@
     border-color: var(--state-border-danger, var(--border-base));
     background: var(--state-bg-danger, transparent);
     color: var(--state-fg-danger, var(--text-base));
+  }
+  .paused {
+    color: var(--text-base);
+    font: 600 12px/18px var(--font-sans);
   }
   .rationale {
     font-size: 12px;

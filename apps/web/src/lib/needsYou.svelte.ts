@@ -228,7 +228,9 @@ export class NeedsYouState {
           words:
             item.kind === "round_stopped"
               ? "The goal has a newer round, or is no longer running"
-              : (this.#said.get(questionIdOf(item)) ?? SETTLED_ELSEWHERE),
+              : item.kind === "goal_paused"
+                ? "The goal was resumed, or is over"
+                : (this.#said.get(questionIdOf(item)) ?? SETTLED_ELSEWHERE),
           at: Date.now(),
           ...(refusal === undefined ? {} : { notice: refusal }),
         };
