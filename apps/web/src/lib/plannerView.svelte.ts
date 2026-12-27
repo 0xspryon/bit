@@ -695,7 +695,7 @@ export const roundProgress = (round: PlanRoundView): string => {
     }`;
   }
   if (round.stopped !== null && round.disposition === null)
-    return `Planned by nobody · ${String(round.intentsAdded)} promoted`;
+    return `Planned by nobody · ${String(round.intentsAdded)} promoted${round.pause?.by === "bit" ? " · bit paused the goal" : ""}`;
   // Found nothing new while work was still in flight (slice 6c decision 2): it neither
   // counted nor reset the streak.
   if (round.nothingNew === true && round.nothingNewInFlight)
@@ -791,7 +791,11 @@ export const roundLead = (round: PlanRoundView): RoundLead => {
     );
   }
   if (round.stopped !== null && round.disposition === null)
-    return of("Planned by nobody.", some);
+    return of(
+      "Planned by nobody.",
+      some,
+      round.pause?.by === "bit" ? "After it, bit paused the goal." : "",
+    );
   if (round.status === "interrupted")
     return of(
       roundStoppedByServer(round) ? "Cut by a server stop." : "Stopped by you.",

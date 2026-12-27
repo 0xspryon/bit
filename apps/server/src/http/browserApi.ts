@@ -1484,8 +1484,11 @@ const planRoundView = (
   ...(round.pauseConstraintRule === null
     ? {}
     : { pauseConstraintRule: round.pauseConstraintRule }),
+  // A pause after this round that no agent recorded is bit's own (round yolo1).
   ...(round.pauseAgent === null
-    ? {}
+    ? round.pausedGoal
+      ? { pause: { by: "bit" as const, tookEffect: true } }
+      : {}
     : { pause: { by: round.pauseAgent, tookEffect: round.pausedGoal } }),
   budget: round.budget,
   intentsAdded: round.intentsAdded,

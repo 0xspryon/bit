@@ -651,7 +651,8 @@ export const PlanRoundView = Schema.Struct({
   pauseConstraintRule: Schema.optionalKey(Schema.String),
   /**
    * The agent that recorded the pause, and whether it took effect: not when the operator
-   * paused or ended the goal, or stopped the round, first. Absent for any other end.
+   * paused or ended the goal, or stopped the round, first. `bit` for a round after which bit
+   * itself paused the goal (round yolo1). Absent for any other end.
    */
   pause: Schema.optionalKey(
     Schema.Struct({ by: GoalPauser, tookEffect: Schema.Boolean }),

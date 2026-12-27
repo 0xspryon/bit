@@ -14218,6 +14218,17 @@ describe("YOLO mode on the wire (round yolo1)", () => {
       ["yq-1", "change_answer"],
       ["yi-1", "withdraw_intent"],
     ]);
+    // bit's own pause belongs to the round after which it came (round yolo1).
+    onFile((database) =>
+      database.exec(`INSERT INTO goal_pauses (goal_id, number, paused_at, paused_by, round_id, reason, resumed_at)
+        VALUES ('${goalId}', 90, 3, 'bit', 'rnd', 'Stopped three times.', 4)`),
+    );
+    const rounds = await signedIn(at("/rounds")).then(read);
+    expect(
+      (rounds.body["rounds"] as { roundId: string; pause?: unknown }[]).find(
+        (each) => each.roundId === "rnd",
+      )?.pause,
+    ).toEqual({ by: "bit", tookEffect: true });
     const answering = await post(at("/planner-questions/yq-1/answer"));
     expect(answering.status).toBe(202);
     expect(bitMessagesSent.at(-1)?.text).toContain("Which account?");
