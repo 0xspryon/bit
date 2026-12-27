@@ -194,6 +194,14 @@ export const makeGoalPauseOperations = Effect.gen(function* () {
       Effect.map((rows) => rows.map(toPause)),
     );
 
+  /** When the operator last resumed the goal, or `undefined` when it was never paused. */
+  const lastResumedAt = (goalId: string) =>
+    sql<{ at: number | null }>`SELECT MAX(resumed_at) AS at FROM goal_pauses
+        WHERE goal_id = ${goalId}`.pipe(
+      query,
+      Effect.map((rows) => rows[0]?.at ?? undefined),
+    );
+
   /** The pause a goal is in now, or `undefined`. */
   const openPause = (goalId: string) =>
     sql<PauseRow>`SELECT goal_pauses.* FROM goal_pauses
@@ -246,6 +254,7 @@ export const makeGoalPauseOperations = Effect.gen(function* () {
     recordPause,
     recordResume,
     pausesResumedSince,
+    lastResumedAt,
     openPause,
     constraintStopsSince,
   };

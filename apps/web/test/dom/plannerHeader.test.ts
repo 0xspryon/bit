@@ -224,13 +224,30 @@ describe("how a round stands, in a line (A25 S20)", () => {
       ],
       [
         "paused by the fallback",
-        { disposition: "goal_paused", stages: [main, stage(4, "fallback")] },
+        {
+          disposition: "goal_paused",
+          pause: { by: "fallback", tookEffect: true },
+          stages: [main, stage(4, "fallback")],
+        },
         "Paused by the fallback main agent:",
+      ],
+      [
+        "paused, with a challenger that failed: no colon before that",
+        {
+          disposition: "goal_paused",
+          pause: { by: "main", tookEffect: true },
+          stages: [
+            stage(1, "challenger", { status: "skipped", failure: "it hung" }),
+            stage(2, "main"),
+          ],
+        },
+        "Paused by the main agent. | Challenger 1 failed.",
       ],
       [
         "paused by the butler",
         {
           disposition: "goal_paused",
+          pause: { by: "butler", tookEffect: true },
           stages: [
             stage(0, "butler"),
             stage(1, "main", {

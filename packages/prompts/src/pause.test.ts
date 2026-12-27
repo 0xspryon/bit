@@ -15,6 +15,7 @@ import {
   PAUSE_REASON_PARAMETER,
   PAUSE_RECORDED_NOTE,
   goalPausedWords,
+  CONSTRAINT_STOPS_LIST_MAX,
   pausesAndStopsLines,
   type ToldConstraintStop,
   type ToldPause,
@@ -94,6 +95,38 @@ describe("what an agent reads about pausing a goal", () => {
     });
     expect(own.join("\n")).toContain("the operator paused it");
     expect(own.join("\n")).not.toContain("has seen to it");
+  });
+
+  test("a later round is still told when the goal was last resumed", () => {
+    const lines = pausesAndStopsLines(
+      { lastResumedAt: BY_MAIN.resumedAt },
+      "## ",
+    );
+    expect(lines).toHaveLength(3);
+    expect(lines[1]).toBe(
+      "## The goal was paused and resumed before the previous round",
+    );
+    expect(lines[2]).toStartWith("- The last Resume was at ");
+    // The round after the Resume reads the pause itself.
+    expect(
+      pausesAndStopsLines({
+        pauses: [BY_MAIN],
+        lastResumedAt: BY_MAIN.resumedAt,
+      }).join("\n"),
+    ).not.toContain("last Resume");
+  });
+
+  test("the attempts a constraint ended are the most recent ones, and the rest are counted", () => {
+    const lines = pausesAndStopsLines({
+      constraintStops: Array.from(
+        { length: CONSTRAINT_STOPS_LIST_MAX + 2 },
+        (_, at) => ({ ...STOP, attemptId: `att_${String(at)}` }),
+      ),
+    });
+    expect(lines[1]).toBe("Attempts a constraint ended (22)");
+    expect(lines[2]).toBe("- … 2 earlier ones are not listed here.");
+    expect(lines[3]).toStartWith("- att_2 ");
+    expect(lines).toHaveLength(3 + CONSTRAINT_STOPS_LIST_MAX);
   });
 
   test("the goal agent's task says who paused the goal and why", async () => {

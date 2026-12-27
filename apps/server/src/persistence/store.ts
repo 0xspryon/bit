@@ -1917,6 +1917,12 @@ export interface StoredRound {
   readonly dispositionRationale: string | null;
   /** The constraint its pause named (round savepause1); null for any other end. */
   readonly pauseConstraintId: string | null;
+  /** That constraint's rule: as it was when the goal was paused, else as it stands now. */
+  readonly pauseConstraintRule: string | null;
+  /** The agent that recorded the pause; null for any other end. */
+  readonly pauseAgent: PausingAgent | null;
+  /** Whether that pause took effect: not when the operator came first. */
+  readonly pausedGoal: boolean;
   readonly startedAt: number;
   readonly endedAt: number | null;
   /** The settings it ran under, or `null` for a round from before the chain. */
@@ -3174,7 +3180,21 @@ const RoundRow = Schema.Struct({
   nothing_new_in_flight: Schema.Int,
   not_checked: Schema.Int,
   stopped: Schema.NullOr(RoundStopJson),
+  /** Not columns: read from the pause this round made ({@link roundColumns}). */
+  paused_goal: Schema.Int,
+  pause_constraint_rule: Schema.NullOr(Schema.String),
 });
+
+/** What {@link RoundRow} reads that is no column of `planner_rounds`. */
+const roundDerived: Readonly<Record<string, string>> = {
+  paused_goal: `EXISTS (SELECT 1 FROM goal_pauses
+    WHERE goal_pauses.round_id = planner_rounds.id)`,
+  pause_constraint_rule: `COALESCE(
+    (SELECT goal_pauses.constraint_rule FROM goal_pauses
+      WHERE goal_pauses.round_id = planner_rounds.id),
+    (SELECT constraints.rule FROM constraints
+      WHERE constraints.id = planner_rounds.pause_constraint_id))`,
+};
 
 /** A round's `started_for`, read leniently: anything but a list of strings is none. */
 const startedForOf = (raw: string | null): readonly string[] => {
@@ -3190,7 +3210,13 @@ const startedForOf = (raw: string | null): readonly string[] => {
 };
 
 /** Derived like {@link attemptColumns}, and for the same reason. */
-const roundColumns = Object.keys(RoundRow.fields).join(", ");
+const roundColumns = Object.keys(RoundRow.fields)
+  .map((name) =>
+    roundDerived[name] === undefined
+      ? name
+      : `${roundDerived[name]} AS ${name}`,
+  )
+  .join(", ");
 
 const toStoredRound = (row: typeof RoundRow.Type): StoredRound => ({
   roundId: row.id,
@@ -3217,6 +3243,9 @@ const toStoredRound = (row: typeof RoundRow.Type): StoredRound => ({
   disposition: row.disposition,
   dispositionRationale: row.disposition_rationale,
   pauseConstraintId: row.pause_constraint_id,
+  pauseConstraintRule: row.pause_constraint_rule,
+  pauseAgent: row.pause_agent,
+  pausedGoal: row.paused_goal === 1,
   startedAt: row.started_at,
   endedAt: row.ended_at,
 });
@@ -17985,8 +18014,10 @@ const makeStore = Effect.fnUntraced(function* () {
           goalId,
           from,
         );
+        const lastResumedAt = yield* goalPauseOperations.lastResumedAt(goalId);
         const told: StoredWhatChanged = {
           ...changed,
+          ...(lastResumedAt === undefined ? {} : { lastResumedAt }),
           ...(constraintsRetired.length === 0 ? {} : { constraintsRetired }),
           ...(pauses.length === 0 ? {} : { pauses }),
           ...(constraintStops.length === 0 ? {} : { constraintStops }),

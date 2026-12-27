@@ -123,6 +123,9 @@ export interface ToldConstraintStop {
   readonly beforeResume: boolean;
 }
 
+/** How many attempts a constraint ended are listed at most: the most recent ones. */
+export const CONSTRAINT_STOPS_LIST_MAX = 20;
+
 const pauseLine = (pause: ToldPause): string => {
   const { by } = pause;
   const resumed = `The operator resumed it at ${briefingTime(pause.resumedAt)}.`;
@@ -148,15 +151,23 @@ export const pausesAndStopsLines = (
   told: {
     readonly pauses?: readonly ToldPause[] | undefined;
     readonly constraintStops?: readonly ToldConstraintStop[] | undefined;
+    readonly lastResumedAt?: number | undefined;
   },
   /** What a section's heading starts with. */
   heading = "",
 ): readonly string[] => {
   const pauses = told.pauses ?? [];
   const stops = told.constraintStops ?? [];
+  const earlier = Math.max(0, stops.length - CONSTRAINT_STOPS_LIST_MAX);
   return [
     ...(pauses.length === 0
-      ? []
+      ? told.lastResumedAt === undefined
+        ? []
+        : [
+            "",
+            `${heading}The goal was paused and resumed before the previous round`,
+            `- The last Resume was at ${briefingTime(told.lastResumedAt)}. What was recorded before it no longer shows the problem.`,
+          ]
       : [
           "",
           `${heading}The goal was paused and resumed (${String(pauses.length)})`,
@@ -172,10 +183,17 @@ export const pausesAndStopsLines = (
       : [
           "",
           `${heading}Attempts a constraint ended (${String(stops.length)})`,
-          ...stops.map(
-            (stop) =>
-              `- ${stop.attemptId} (intent ${stop.intentId})${stop.beforeResume ? ", before the goal was resumed" : ""}: ${stop.constraintId} says ${quotedEnd(stop.rule)} Its worker said ${quotedEnd(stop.reason)}`,
-          ),
+          ...(earlier === 0
+            ? []
+            : [
+                `- … ${String(earlier)} earlier ${earlier === 1 ? "one is" : "ones are"} not listed here.`,
+              ]),
+          ...stops
+            .slice(earlier)
+            .map(
+              (stop) =>
+                `- ${stop.attemptId} (intent ${stop.intentId})${stop.beforeResume ? ", before the goal was resumed" : ""}: ${stop.constraintId} says ${quotedEnd(stop.rule)} Its worker said ${quotedEnd(stop.reason)}`,
+            ),
         ]),
   ];
 };

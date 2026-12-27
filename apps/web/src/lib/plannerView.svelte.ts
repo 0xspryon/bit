@@ -710,7 +710,7 @@ export const roundProgress = (round: PlanRoundView): string => {
     return `Ended without a definite outcome · ${promoted}`;
   const paused =
     round.disposition === "goal_paused"
-      ? `${dispositionLabel(round.disposition)} · `
+      ? `${round.pause?.tookEffect === true ? dispositionLabel(round.disposition) : "Meant to pause the goal"} · `
       : "";
   return `${paused}${promoted}${closed}${round.notChecked ? " · not checked" : ""}`;
 };
@@ -748,12 +748,13 @@ export interface RoundLead {
  * reason comes after it, from its start, and the width cuts it.
  */
 export const roundLead = (round: PlanRoundView): RoundLead => {
-  const of = (lead: string, ...facts: readonly string[]): RoundLead => ({
-    lead,
-    facts: [...facts, failedLine(round)]
+  const of = (lead: string, ...said: readonly string[]): RoundLead => {
+    const facts = [...said, failedLine(round)]
       .filter((each) => each !== "")
-      .join(" "),
-  });
+      .join(" ");
+    // A colon leads to the agent's reason, not to a fact between the two.
+    return { lead: facts === "" ? lead : lead.replace(/:$/, "."), facts };
+  };
   const promoted =
     round.closed === 0
       ? `${String(round.intentsAdded)} of ${String(round.budget)} promoted.`
@@ -765,14 +766,13 @@ export const roundLead = (round: PlanRoundView): RoundLead => {
       return of("Pauses the goal when the round is over:");
     if (round.stopped !== null)
       return of("Meant to pause the goal, but a safety filter had stopped it.");
-    if (round.status === "interrupted" && !roundStoppedByServer(round))
-      return of("Meant to pause the goal, but you stopped the round.");
-    const agent = round.stages.some(
-      (stage) => stage.failure === STAGE_BUTLER_PAUSED_GOAL,
-    )
-      ? "butler"
-      : plannedBy(round);
-    return of(`Paused by the ${PAUSING_AGENT_WORDS[agent]}:`);
+    if (round.pause?.tookEffect !== true)
+      return of(
+        round.status === "interrupted" && !roundStoppedByServer(round)
+          ? "Meant to pause the goal, but you stopped the round."
+          : "Meant to pause the goal, but you had paused or ended it first.",
+      );
+    return of(`Paused by the ${PAUSING_AGENT_WORDS[round.pause.by]}:`);
   }
   if (round.status === "running") {
     const stage = round.stages.find((each) => each.status === "running");

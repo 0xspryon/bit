@@ -1485,6 +1485,12 @@ const planRoundView = (
   ...(round.pauseConstraintId === null
     ? {}
     : { pauseConstraintId: round.pauseConstraintId }),
+  ...(round.pauseConstraintRule === null
+    ? {}
+    : { pauseConstraintRule: round.pauseConstraintRule }),
+  ...(round.pauseAgent === null
+    ? {}
+    : { pause: { by: round.pauseAgent, tookEffect: round.pausedGoal } }),
   budget: round.budget,
   intentsAdded: round.intentsAdded,
   harnessSessionId: round.harnessSessionId,

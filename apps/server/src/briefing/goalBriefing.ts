@@ -315,6 +315,8 @@ interface WorkerEnd {
   readonly inconclusiveReason?: InconclusiveReason;
   /** The constraint an end `constraint_prohibited` named. */
   readonly constraintId?: string;
+  /** It ended before the operator last resumed the goal, who has seen to it since. */
+  readonly beforeResume?: true;
   readonly reason: string;
 }
 
@@ -515,10 +517,12 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
           more: Math.max(0, untested.length - UNTESTED_ENDPOINTS_SHOWN),
         };
 
+  const changed = yield* store.whatChangedSince(goalId);
   // Each observation's line (thin briefing 2): what supersedes it, its flow, and whether it
   // landed since the previous round — the "what changed" block's own read.
   // How its workers ended their attempts (bug-forge C3, end_attempt), per intent.
   const ended = new Map<string, WorkerEnd[]>();
+  const lastResumedAt = changed.lastResumedAt ?? 0;
   // Every attempt's end as the intent's own reason is read from (findings loop F1).
   const attemptEnds = new Map<string, AttemptEndForReason[]>();
   // Every attempt's end as a non-exploration intent's result is read from (F5).
@@ -547,6 +551,7 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
       ...(row.end_constraint_id === null
         ? {}
         : { constraintId: row.end_constraint_id }),
+      ...(row.end_at <= lastResumedAt ? { beforeResume: true as const } : {}),
       reason: row.end_reason ?? "",
     });
     ended.set(row.intent_id, list);
@@ -596,7 +601,6 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
       intentNodes.get(intent.intentId),
     );
   });
-  const changed = yield* store.whatChangedSince(goalId);
   // Where path segments may be values of one kind (round graphids): the butler's to judge.
   const mergePlaces = yield* store.mergePlaces(goal.targetId);
   // The target's constraints (surface tree ST3b-2): the approved ones for every stage, and
@@ -2135,7 +2139,7 @@ const renderCompleted = (briefing: GoalBriefing): readonly string[] => {
       // one line each. The reason is the worker's words, tag-neutralised and on one line.
       ...(intent.workerEnds ?? []).map(
         (end) =>
-          `   ${end.attemptId} ended by its worker: ${withInconclusiveReason(end.verdict ?? "no verdict", end.inconclusiveReason)}${end.constraintId === undefined ? "" : `, ${end.constraintId}`} — ${oneLineClaim(end.reason, 300)}`,
+          `   ${end.attemptId} ended by its worker: ${withInconclusiveReason(end.verdict ?? "no verdict", end.inconclusiveReason)}${end.constraintId === undefined ? "" : `, ${end.constraintId}`}${end.beforeResume === true ? ", before the goal was resumed" : ""} — ${oneLineClaim(end.reason, 300)}`,
       ),
     );
   });
@@ -2301,7 +2305,10 @@ const renderRunningLines = (briefing: GoalBriefing): readonly string[] => {
 export const renderButlerInbox = (
   briefing: GoalBriefing,
   /** The pauses the operator ended, and the attempts a constraint ended. */
-  changed: Pick<WhatChanged, "pauses" | "constraintStops"> = {},
+  changed: Pick<
+    WhatChanged,
+    "pauses" | "constraintStops" | "lastResumedAt"
+  > = {},
 ): string => {
   const running = renderRunningNow(briefing);
   const notes = briefing.operatorNotes ?? [];

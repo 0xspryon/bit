@@ -112,6 +112,9 @@ describe("the main agent pauses the goal", () => {
       disposition: "goal_paused",
       dispositionRationale: REASON,
       pauseConstraintId: id,
+      pauseConstraintRule: RULE,
+      pauseAgent: "main",
+      pausedGoal: true,
     });
     expect(ended.goal).toMatchObject({
       status: "paused",
@@ -135,7 +138,29 @@ describe("the main agent pauses the goal", () => {
     expect(tasks[0]).toContain(REASON);
     expect(tasks[0]).toContain(id);
     expect(tasks[0]).toContain("The operator has seen to it.");
-    expect(tasks[1]).not.toContain("The goal was paused and resumed");
+    // The one after it has the pause no more, but still when the goal was last resumed: the
+    // ends from before it stay in the record.
+    expect(tasks[1]).not.toContain("The goal was paused and resumed (");
+    expect(tasks[1]).not.toContain(REASON);
+    expect(tasks[1]).toContain("- The last Resume was at ");
+  });
+
+  test("paused again for another reason between two messages of a goal chat: its task has a new revision", async () => {
+    const world = await worldOf(
+      { planner: [pauses(), pauses()] },
+      { fallback: null },
+    );
+    const goalTask = () =>
+      world.onStore((store) =>
+        goalAgentTask(store, { goalId: GOAL, targetName: "shop" }),
+      );
+    await world.round();
+    const first = await goalTask();
+    expect((await goalTask()).fingerprint).toBe(first.fingerprint);
+    await resume(world);
+    await Bun.sleep(5);
+    expect((await world.round()).goal?.status).toBe("paused");
+    expect((await goalTask()).fingerprint).not.toBe(first.fingerprint);
   });
 
   test("a refused call says what to do, and the round can still end either way", async () => {
@@ -197,6 +222,8 @@ describe("the main agent pauses the goal", () => {
     expect(ended.round).toMatchObject({
       status: "interrupted",
       disposition: "goal_paused",
+      pauseAgent: "main",
+      pausedGoal: false,
     });
     expect(ended.goal?.status).toBe("running");
   });

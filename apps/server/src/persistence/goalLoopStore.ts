@@ -328,6 +328,8 @@ export interface StoredWhatChanged {
    *  savepause1). Both filled in by the store, like {@link constraintsRetired}. */
   readonly pauses?: readonly StoredPause[];
   readonly constraintStops?: readonly ConstraintStop[];
+  /** When the operator last resumed the goal, whenever that was; absent when never. */
+  readonly lastResumedAt?: number;
   readonly observations: readonly {
     readonly observationId: string;
     readonly intentId: string;

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 
 import {
   STAGE_BUTLER_PAUSED_GOAL,
+  STAGE_STOPPED_BY_SERVER,
   type GoalPauseView,
   type GoalView,
   type PlanRoundView,
@@ -288,6 +289,7 @@ describe("the Planner tab", () => {
     disposition: "goal_paused",
     dispositionRationale: pause.reason,
     pauseConstraintId: "con_1",
+    pause: { by: "main", tookEffect: true },
   } as const;
 
   test("the round says who paused the goal and why; its details have the constraint and the whole reason", async () => {
@@ -297,7 +299,7 @@ describe("the Planner tab", () => {
     expect(text(document.querySelector("#round-details .rationale"))).toBe(
       pause.reason,
     );
-    // Its rule's words are not at hand: the link says what it is.
+    // An old server's round has no words for its rule: the link says what it is.
     const constraint = document.querySelector('[data-part="round-constraint"]');
     expect(text(constraint)).toBe("constraint");
     expect(constraint?.querySelector("a")?.getAttribute("href")).toContain(
@@ -309,8 +311,30 @@ describe("the Planner tab", () => {
     );
   });
 
-  test("a round the operator stopped, or a filter, did not pause it, and says so", async () => {
-    await openGoal("planner", {}, { ...over, status: "interrupted" });
+  test("a round the operator stopped or came before, or a filter, did not pause it, and says so", async () => {
+    const no = { ...over, pause: { by: "main", tookEffect: false } } as const;
+    await openGoal("planner", {}, no);
+    expect(line()).toStartWith(
+      "Meant to pause the goal, but you had paused or ended it first.",
+    );
+    expect(roundProgress(planRoundView(no))).toStartWith(
+      "Meant to pause the goal · ",
+    );
+    closeAll();
+    // A server stop after the agent recorded it: the goal is paused, by the agent it names.
+    await openGoal(
+      "planner",
+      { status: "paused" },
+      {
+        ...over,
+        status: "interrupted",
+        pause: { by: "butler", tookEffect: true },
+        stages: [stage(0, "main", { failure: STAGE_STOPPED_BY_SERVER })],
+      },
+    );
+    expect(line()).toStartWith("Paused by the butler:");
+    closeAll();
+    await openGoal("planner", {}, { ...no, status: "interrupted" });
     expect(line()).toStartWith(
       "Meant to pause the goal, but you stopped the round.",
     );
@@ -347,6 +371,7 @@ describe("the Planner tab", () => {
       { status: "paused" },
       {
         ...over,
+        pause: { by: "butler", tookEffect: true },
         stages: [
           stage(0, "butler", { status: "done" }),
           stage(1, "main", notRun),

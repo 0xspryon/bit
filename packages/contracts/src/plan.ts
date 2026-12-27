@@ -28,6 +28,7 @@
  */
 import { Schema } from "effect";
 
+import { PausingAgent } from "./goal";
 import { RoundNoteView } from "./plannerChannels";
 
 import { LiveItem } from "./live";
@@ -646,6 +647,15 @@ export const PlanRoundView = Schema.Struct({
   dispositionRationale: Schema.NullOr(Schema.String),
   /** The constraint its pause named (round savepause1). Absent otherwise. */
   pauseConstraintId: Schema.optionalKey(Schema.String),
+  /** That constraint's rule, so the page has its words without the target's list. */
+  pauseConstraintRule: Schema.optionalKey(Schema.String),
+  /**
+   * The agent that recorded the pause, and whether it took effect: not when the operator
+   * paused or ended the goal, or stopped the round, first. Absent for any other end.
+   */
+  pause: Schema.optionalKey(
+    Schema.Struct({ by: PausingAgent, tookEffect: Schema.Boolean }),
+  ),
   /** How many intents this round may add in total. */
   budget: Schema.Int,
   /** How many it has added. Never more than {@link budget}. */

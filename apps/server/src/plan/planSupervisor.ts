@@ -3546,14 +3546,14 @@ const endedWords = (attempt: StoredWhatChanged["attemptsEnded"][number]) =>
 const pausesAndStopsOf = (
   changed: StoredWhatChanged,
   oldestFirst: readonly { readonly roundId: string }[],
-): Pick<WhatChanged, "pauses" | "constraintStops"> => {
+): Pick<WhatChanged, "pauses" | "constraintStops" | "lastResumedAt"> => {
   const pauses = changed.pauses ?? [];
   const stops = changed.constraintStops ?? [];
-  const lastResume = Math.max(
-    ...pauses.map((pause) => pause.resumedAt ?? 0),
-    0,
-  );
+  const lastResume = changed.lastResumedAt ?? 0;
   return {
+    ...(changed.lastResumedAt === undefined
+      ? {}
+      : { lastResumedAt: changed.lastResumedAt }),
     ...(pauses.length === 0
       ? {}
       : {

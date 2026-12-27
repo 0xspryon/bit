@@ -17,6 +17,7 @@ import {
 import { Effect, Layer } from "effect";
 import { SqlClient } from "effect/sql";
 
+import { buildGoalBriefing } from "../briefing/goalBriefing";
 import { needsYouCountOf, needsYouViewOf } from "../http/needsYouViews";
 import { roundChainOf, type RoundChain } from "./chainStore";
 import { openStartedGoal } from "./fixtures";
@@ -704,5 +705,54 @@ describe("after Resume", () => {
       },
     ]);
     expect(read.retired).toEqual([]);
+  });
+
+  test("in every later briefing, an end from before the Resume says so", async () => {
+    const line = await withStore((store, sql) =>
+      Effect.gen(function* () {
+        yield* goal(store);
+        yield* store.seedAttempt({
+          targetId: TARGET,
+          goalId: "g",
+          goal: "Check that a coupon applies once per order",
+          intentId: "int_1",
+          question: "Does a coupon apply twice?",
+          attemptId: "att_1",
+          workerId: "worker-1",
+          harnessInstanceId: "pi",
+          providerId: "zai",
+          modelId: "glm",
+          modelOptions: null,
+          harnessSessionId: "ses_att_1",
+        });
+        yield* sql`UPDATE attempts SET end_at = 1000, end_verdict = 'inconclusive',
+            end_reason = 'The login answers 401.' WHERE id = 'att_1'`;
+        yield* sql`UPDATE intents SET status = 'completed_inconclusive',
+            completed_at = 1000 WHERE id = 'int_1'`;
+        const briefed = buildGoalBriefing("g").pipe(
+          Effect.provideService(ObservationStore, store),
+          Effect.map((briefing) =>
+            briefing.rendered
+              .split("\n")
+              .find((each) => each.includes("att_1 ended by its worker")),
+          ),
+        );
+        const before = yield* briefed;
+        yield* store.setGoalPaused(HOST, "g", true);
+        yield* store.setGoalPaused(HOST, "g", false);
+        yield* later;
+        // Two rounds later, the pause itself is told no more.
+        for (const round of ["r1", "r2"]) {
+          yield* open(store, round);
+          yield* settle(store, round);
+          yield* later;
+        }
+        return { before, after: yield* briefed };
+      }),
+    );
+    expect(line.before).toContain("inconclusive — The login answers 401.");
+    expect(line.after).toContain(
+      "inconclusive, before the goal was resumed — The login answers 401.",
+    );
   });
 });

@@ -49,7 +49,7 @@ export const constraintsBelowLine = (below: number): string =>
 
 /** How a worker ends when a constraint stands in the way; said in the block and in a notice. */
 export const CONSTRAINT_PROHIBITED_SENTENCE =
-  "When the only way on breaks a constraint, do not break it and do not look for a way round it: end your attempt with end_attempt — verdict inconclusive, inconclusive_reason constraint_prohibited, constraint_id the constraint's id.";
+  "When the only way on breaks a constraint, do not break it and do not look for a way round it: end your attempt with end_attempt — verdict inconclusive, inconclusive_reason constraint_prohibited, constraint_id the constraint's id. End it the same way when a constraint says to pause the goal in a case, and that case has come up.";
 
 /**
  * The rule that decides a proposal's kind (the brief, item 3): anything that takes surface

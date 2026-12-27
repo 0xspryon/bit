@@ -819,6 +819,9 @@ export interface WhatChanged {
    */
   readonly pauses?: readonly ToldPause[] | undefined;
   readonly constraintStops?: readonly ToldConstraintStop[] | undefined;
+  /** When the operator last resumed the goal, ever: said in each round, for the ends from
+   *  before it stay in the record. Absent when it was never paused. */
+  readonly lastResumedAt?: number | undefined;
   /**
    * The previous round's place in the goal, or `null` for the goal's first round. The block
    * is measured from when that round began.

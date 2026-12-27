@@ -229,11 +229,12 @@ export const goalAgentTask = (
     const goal = yield* store.loadGoal(input.goalId);
     const intents = yield* store.intentsForGoal(input.goalId);
     const nodes = yield* store.intentNodesForGoal(input.goalId);
-    // Who paused it and why (round savepause1): its status alone is in the fingerprint, and
-    // a pause always changes that.
+    // Who paused it and why (round savepause1). The pause's time is in the fingerprint: paused
+    // again for another reason between two messages, the goal has the same status.
     const pause = goal?.pausedByPlanner ?? null;
+    const open = yield* store.openPause(input.goalId);
     const paused =
-      (yield* store.openPause(input.goalId)) === undefined
+      open === undefined
         ? {}
         : {
             paused: goalPausedWords(
@@ -265,6 +266,10 @@ export const goalAgentTask = (
       });
     return {
       task: body(fittingCount(lines.length, body)),
-      fingerprint: fingerprintOf([goal?.title ?? null, goal?.status ?? null]),
+      fingerprint: fingerprintOf([
+        goal?.title ?? null,
+        goal?.status ?? null,
+        ...(open === undefined ? [] : [String(open.pausedAt)]),
+      ]),
     };
   });

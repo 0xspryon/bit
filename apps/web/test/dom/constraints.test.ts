@@ -1040,7 +1040,7 @@ describe("one constraint opened by its address (A26, S11)", () => {
     );
   const page = pageOf({
     revision: 2,
-    waiting: [rule("waits", { status: "waiting", decidedAt: null })],
+    waiting: [rule("waits", { status: "operator_review", decidedAt: null })],
     approved: [{ nodePath: null, constraints: [rule("one"), rule("two")] }],
   });
   const chosen = () => text('[role="tab"][aria-selected="true"]');

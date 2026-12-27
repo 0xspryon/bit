@@ -36,6 +36,7 @@
       place: found?.place,
       rule:
         found?.rule ??
+        round.pauseConstraintRule ??
         (held?.constraintId === id ? held.rule : undefined) ??
         "constraint",
     };
