@@ -2026,7 +2026,7 @@ export const DECIDE_WAITING_DESCRIPTION = [
   "operator had done it, and the operator reads it later with your reason.",
   "",
   "Each item names the decisions it takes:",
-  "  a proposed intent or side-quest — run: it is approved, and a worker starts it.",
+  "  a proposed intent or side-quest — run: it is approved for a worker.",
   "                                    decline: it is rejected and never runs.",
   "  a planner question              — answer: your answer settles it, in answer.",
   "                                    decline: it is put away without an answer.",
@@ -2079,7 +2079,7 @@ export const DecideWaiting = Tool.make("decide_waiting", {
 }).addDependency(McpInvocation);
 
 const DECIDED_NOTES: Readonly<Record<PlannerDecision, string>> = {
-  run: "Approved: a worker starts it as soon as there is room.",
+  run: "Approved. A worker starts it when there is room; with Plan automatically off, when the operator presses Run.",
   decline: "Declined. It does not come back to you.",
   answer:
     "Answered: this round and every later one take your answer as settled.",

@@ -107,7 +107,9 @@ export interface BriefedWaitingItem {
   readonly question: string;
   readonly why: string | null;
   readonly suggestedAnswers: readonly string[];
+  /** How many workers have begun it, and how many of the newest in a row recorded nothing. */
   readonly attempts: number;
+  readonly fruitless: number;
 }
 
 /** One decision the operator overruled. */
@@ -145,6 +147,13 @@ const DECISION_MEANING: Readonly<Record<PlannerDecides, string>> = {
   outcome_unknown: `"resume" lets a worker go on with it, "withdraw" gives it up`,
 };
 
+const workersWords = (item: BriefedWaitingItem): string =>
+  item.fruitless === 0
+    ? `${String(item.attempts)}, and the last one recorded an observation`
+    : item.fruitless === item.attempts
+      ? `${String(item.attempts)}, with nothing recorded`
+      : `${String(item.attempts)}, the last ${item.fruitless === 1 ? "one" : String(item.fruitless)} with nothing recorded`;
+
 const itemLines = (item: BriefedWaitingItem, at: number): readonly string[] => [
   `${String(at + 1)}. item_id ${item.itemId}: ${KIND_WORDS[item.kind]}`,
   `   ${said(item.question)}`,
@@ -153,6 +162,10 @@ const itemLines = (item: BriefedWaitingItem, at: number): readonly string[] => [
     : [
         `   ${item.kind === "paused_for_you" || item.kind === "outcome_unknown" ? "How the last worker ended" : "Why it waits"}: ${said(item.why)}`,
       ]),
+  ...(item.attempts === 0 ||
+  (item.kind !== "paused_for_you" && item.kind !== "outcome_unknown")
+    ? []
+    : [`   Workers so far: ${workersWords(item)}.`]),
   ...(item.suggestedAnswers.length === 0
     ? []
     : [

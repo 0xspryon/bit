@@ -28,7 +28,9 @@
  * **While the goal is in YOLO mode** (round yolo1) the kinds of `DECIDED_IN_YOLO` make no row
  * here: its agents and bit decide them, and {@link yoloWaitingSql} lists those of the main
  * agent. An item the operator decided anew stays theirs ({@link TAKEN_BACK}), so when it waits
- * again it is a row here and never on that list. A positive or a report bit gave up checking
+ * again it is a row here and never on that list. The same for an intent whose last workers
+ * recorded nothing, one after the other ({@link GOT_NOWHERE}): resuming it once more would
+ * end the same way, round after round, with nobody told. A positive or a report bit gave up checking
  * (`unchecked_at`) holds nothing back and makes no row, YOLO or not.
  */
 import { NeedsYouKind, PLANNER_DECIDES } from "@bit/contracts";
@@ -85,6 +87,25 @@ const TAKEN_BACK = `EXISTS (SELECT 1 FROM waiting_decisions
       AND waiting_decisions.kind = waits.kind
       AND waiting_decisions.overruled_at IS NOT NULL)`;
 
+/** How many workers in a row may leave an intent with nothing recorded before it is the
+ *  operator's, YOLO mode or not. */
+export const FRUITLESS_WORKERS_MAX = 3;
+
+/** How many of an intent's newest workers in a row recorded no observation. */
+export const fruitlessWorkersSql = (intentId: string): string =>
+  `(SELECT COUNT(*) FROM attempts AS tried
+    WHERE tried.intent_id = ${intentId}
+      AND tried.started_at > COALESCE((SELECT MAX(got.started_at) FROM attempts AS got
+        WHERE got.intent_id = ${intentId} AND EXISTS (SELECT 1 FROM observations
+          WHERE observations.attempt_id = got.id)), -1))`;
+
+/** An intent that worker after worker left with nothing recorded. */
+const GOT_NOWHERE = `(waits.kind IN ('paused_for_you', 'outcome_unknown')
+    AND ${fruitlessWorkersSql("waits.subject_id")} >= ${String(FRUITLESS_WORKERS_MAX)})`;
+
+/** What waits for the operator in YOLO mode too, of the kinds its agents decide. */
+const OPERATORS_ALONE = `(${TAKEN_BACK} OR ${GOT_NOWHERE})`;
+
 /**
  * A goal's rows as a JSON array, for a `SELECT` list: `goal` is the outer statement's own
  * column holding the goal's id. A constant of this code, never a value.
@@ -93,7 +114,7 @@ export const needsYouSql = (goal: string): string =>
   rowsSql(
     goal,
     `NOT (waits.kind IN (${quoted(DECIDED_IN_YOLO)}) AND ${inYoloSql(goal)}
-       AND NOT ${TAKEN_BACK})`,
+       AND NOT ${OPERATORS_ALONE})`,
   );
 
 /**
@@ -105,7 +126,7 @@ export const yoloWaitingSql = (goal: string): string =>
   rowsSql(
     goal,
     `waits.kind IN (${quoted(PLANNER_DECIDES)}) AND ${inYoloSql(goal)}
-       AND NOT ${TAKEN_BACK}
+       AND NOT ${OPERATORS_ALONE}
        AND NOT (waits.kind = 'outcome_unknown' AND EXISTS (SELECT 1 FROM intents AS held
          WHERE held.id = waits.subject_id AND held.status = 'claimed'))`,
   );

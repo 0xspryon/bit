@@ -344,6 +344,26 @@ describe("a report whose review failed (findings loop F6b-1)", () => {
     );
   });
 
+  test("left unchecked on an intent that has ended: Return says to reopen it, Accept that it stays as it ended", async () => {
+    await openGoal(undefined, {
+      ...waitingWith({ ...REPORT, uncheckedAt: AT + 95_000 }),
+      status: "completed_inconclusive",
+      needsYou: [],
+    });
+    click(cardButton("Return…"));
+    await settle();
+    expect(text(card())).toContain(
+      "the next worker is told. This intent has ended: reopen it to start that worker.",
+    );
+    click(cardButton("Cancel"));
+    await settle();
+    click(cardButton("Accept"));
+    await settle();
+    expect(text(card())).toContain(
+      "accepted by you without review. The intent itself stays as it ended.",
+    );
+  });
+
   test("Return… waits for notes, and sends them trimmed", async () => {
     const { fake } = await openGoal();
     click(cardButton("Return…"));

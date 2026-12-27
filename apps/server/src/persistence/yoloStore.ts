@@ -26,7 +26,7 @@ import { SqlClient } from "effect/sql";
 
 import { newDecisionId } from "./identifier";
 import { inYoloSql } from "./inYolo";
-import { yoloWaitingSql } from "./needsYou";
+import { fruitlessWorkersSql, needsYouSql, yoloWaitingSql } from "./needsYou";
 import { DatabaseError, asDatabaseError } from "./sql";
 
 /** A decision's, a switch's or a request's write this store declined, in words to act on. */
@@ -78,6 +78,8 @@ export interface WaitingItem {
   readonly suggestedAnswers: readonly string[];
   /** How many workers began the intent. */
   readonly attempts: number;
+  /** How many of its newest workers in a row recorded nothing. */
+  readonly fruitless: number;
 }
 
 /** One decision, as the pages and the next briefing read it. */
@@ -420,6 +422,7 @@ export const makeYoloOperations = Effect.fnUntraced(function* (deps: {
                 row.suggested_answers,
               ) as readonly string[],
               attempts: 0,
+              fruitless: 0,
             });
           continue;
         }
@@ -429,6 +432,7 @@ export const makeYoloOperations = Effect.fnUntraced(function* (deps: {
           end_reason: string | null;
           start_refusal: string | null;
           attempts: number;
+          fruitless: number;
         }>`SELECT intents.question AS question,
               json_extract(intents.promotion, '$.approvalReason') AS why,
               (SELECT attempts.end_reason FROM attempts
@@ -438,7 +442,8 @@ export const makeYoloOperations = Effect.fnUntraced(function* (deps: {
                 WHERE attempts.intent_id = intents.id
                 ORDER BY attempts.started_at DESC, attempts.id DESC LIMIT 1) AS start_refusal,
               (SELECT COUNT(*) FROM attempts WHERE attempts.intent_id = intents.id)
-                AS attempts
+                AS attempts,
+              ${sql.literal(fruitlessWorkersSql("intents.id"))} AS fruitless
             FROM intents WHERE intents.id = ${item.subjectId}`.pipe(query))[0];
         if (row !== undefined)
           read.push({
@@ -450,6 +455,7 @@ export const makeYoloOperations = Effect.fnUntraced(function* (deps: {
                 : (row.end_reason ?? row.start_refusal),
             suggestedAnswers: [],
             attempts: Number(row.attempts),
+            fruitless: Number(row.fruitless),
           });
       }
       return read as readonly WaitingItem[];
@@ -514,6 +520,22 @@ export const makeYoloOperations = Effect.fnUntraced(function* (deps: {
         ORDER BY decided_at DESC, rowid DESC LIMIT 1`.pipe(
       inTx,
       Effect.map((rows) => rows[0]),
+    );
+
+  /** Whether an item the agents decided before is on the operator's own list now. */
+  const leftToOperator = (goalId: string, subjectId: string) =>
+    sql<{
+      waiting: string;
+    }>`SELECT ${sql.literal(needsYouSql("goals.id"))} AS waiting
+        FROM goals WHERE goals.id = ${goalId}`.pipe(
+      inTx,
+      Effect.map((rows) =>
+        (
+          JSON.parse(rows[0]?.waiting ?? "[]") as readonly {
+            readonly subjectId: string;
+          }[]
+        ).some((row) => row.subjectId === subjectId),
+      ),
     );
 
   /** Marks a decision as replaced by a later one of its round's fallback. */
@@ -822,6 +844,7 @@ export const makeYoloOperations = Effect.fnUntraced(function* (deps: {
     recordDecision,
     decisionByOperation,
     lastDecisionOn,
+    leftToOperator,
     replaceDecision,
     decisionsOf,
     markUnchecked,

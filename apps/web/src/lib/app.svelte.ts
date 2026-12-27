@@ -7886,6 +7886,10 @@ export class App {
               void this.loadIntents(this.openGoalId);
               this.#readIntentRecordsAgain();
               void this.loadPlanRounds(this.openGoalId);
+              // What was decided for the operator meanwhile, and the planner's questions
+              // (round yolo1, R1-M2).
+              void this.yolo.load(this.openGoalId);
+              void this.loadPlannerChannels(this.openGoalId);
             }
             // The constraints that wait, for the rail's count and their open page.
             void this.constraints.load(targetId);

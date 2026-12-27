@@ -24,12 +24,15 @@
     app,
     report,
     worker = "the worker",
+    ended = false,
     page = false,
   }: {
     app: App;
     report: ReportReviewFailedView;
     /** "Worker 1": who the report goes back to on Return. */
     worker?: string;
+    /** Its intent is over: no worker starts on it until it is reopened. */
+    ended?: boolean;
     /** On the intent's own page (A20): the page's width. */
     page?: boolean;
   } = $props();
@@ -94,7 +97,8 @@
       <p class="follows">
         It goes back to {worker} with your note, the same as a reviewer return: the
         worker fixes it and submits again, or, if it has ended, the next worker is
-        told.
+        told.{#if ended}{" "}This intent has ended: reopen it to start that
+          worker.{/if}
       </p>
       <div class="actions">
         <Button
@@ -121,7 +125,8 @@
     <div class="decide">
       <p class="follows">
         You are accepting this without the reviewer. The finding is created from
-        the report as {worker} wrote it, and says it was accepted by you without review.
+        the report as {worker} wrote it, and says it was accepted by you without review.{#if ended}{" "}The
+          intent itself stays as it ended.{/if}
       </p>
       <div class="actions">
         <Button

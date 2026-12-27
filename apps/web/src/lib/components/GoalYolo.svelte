@@ -82,7 +82,8 @@
           On since <When at={goal.yolo.since} />{goal.yolo.by === "chat"
             ? ", turned on in the chat"
             : ""}. Nothing of this goal waits for your decision, except critical
-          actions and questions in a chat.
+          actions, questions in a chat, and an intent that three workers in a
+          row left with nothing recorded.
         </p>
         {#if goal.yolo.fallbackProblem !== undefined}
           <p class="problem" role="status">
@@ -117,7 +118,8 @@
         <ul>
           <li>
             <strong>The main agent decides</strong> proposed intents, side-quests,
-            its own questions and stopped workers.
+            its own questions and stopped workers. An intent that three workers in
+            a row left with nothing recorded waits for you.
           </li>
           <li><strong>The butler judges</strong> proposed constraints.</li>
           <li>
@@ -137,7 +139,8 @@
           {starts}
           {#if settings !== undefined && !settings.planAutomatically}
             Plan automatically is off: after the first round, a round starts
-            only when you press Plan next.
+            only when you press Plan next, and an approved or new intent only
+            when you press Run.
           {/if}
           {#if settings?.requireApproval === true}
             “New intents need my approval” is off for as long as YOLO mode is

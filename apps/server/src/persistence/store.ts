@@ -234,7 +234,12 @@ import {
   makeConstraintOperations,
   type ConstraintOperations,
 } from "./constraintStore";
-import { NeedsYouColumn, type StoredNeedsYou, needsYouSql } from "./needsYou";
+import {
+  FRUITLESS_WORKERS_MAX,
+  NeedsYouColumn,
+  type StoredNeedsYou,
+  needsYouSql,
+} from "./needsYou";
 import { INTENT_WORKER_PARKED_SQL } from "./parked";
 import {
   DECIDED_ANSWER_MAX,
@@ -13977,7 +13982,7 @@ const makeStore = Effect.fnUntraced(function* () {
    * or one that failed, says nothing either way and is passed over; a Resume, and YOLO going
    * on, start the count anew.
    */
-  const pauseAfterThreeStops = Effect.fnUntraced(function* (
+  const pauseAfterStops = Effect.fnUntraced(function* (
     round: typeof RoundRow.Type,
     stop: RoundStop | null,
     now: number,
@@ -14133,7 +14138,7 @@ const makeStore = Effect.fnUntraced(function* () {
           });
           const pausedGoal =
             (yield* pauseGoalOf(before, settledBy, stop, endedAt)) ||
-            (yield* pauseAfterThreeStops(before, stop, endedAt));
+            (yield* pauseAfterStops(before, stop, endedAt));
           return {
             requested,
             effective: status,
@@ -14602,7 +14607,12 @@ const makeStore = Effect.fnUntraced(function* () {
                   ? `nothing with item_id ${input.itemId} waits for a decision. Copy the id from WAITING FOR YOUR DECISION in your briefing; an item the operator settled meanwhile is off that list. ${nothing}`
                   : last.overruled_at !== null
                     ? `the operator has decided ${input.itemId} themselves since, and that stands. ${nothing}`
-                    : `${input.itemId} was already decided: "${last.decision}", by ${last.round_id === planner.roundId ? "an agent of this round" : "an earlier round"}. ${nothing}`,
+                    : (yield* yoloOperations.leftToOperator(
+                          planner.goalId,
+                          input.itemId,
+                        ))
+                      ? `the last ${String(FRUITLESS_WORKERS_MAX)} workers of ${input.itemId} recorded nothing, so it now waits for the operator. ${nothing} Plan the rest of the goal without it.`
+                      : `${input.itemId} was already decided: "${last.decision}", by ${last.round_id === planner.roundId ? "an agent of this round" : "an earlier round"}. ${nothing}`,
             });
           const takes = WAITING_DECISIONS[kind];
           if (!takes.includes(input.decision))

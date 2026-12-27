@@ -603,7 +603,6 @@ export const unendedOutcomes = (
 ): readonly string[] =>
   kind !== undefined && settledByResultOnly(kind) ? [] : outcomes;
 
-/** Whether a settled claim is an attempt's own result, dismissed after its end. */
 /**
  * Whether a recorded positive stopped counting after it was recorded: triage dismissed it, or
  * bit could not check it and gave up (round yolo1).

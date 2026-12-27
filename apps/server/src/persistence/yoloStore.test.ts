@@ -176,6 +176,22 @@ const needs = (store: Store) =>
   Effect.map(store.loadGoal("g"), (loaded) =>
     (loaded?.needsYou ?? []).map((each) => each.subjectId),
   );
+/** Its chain leaves the intent open, as after a worker that ended without a result. */
+const left = (store: Store, id: string) =>
+  store.endChain({
+    intentId: id,
+    heldBy: null,
+    status: "open",
+    kind: "intent.chain.no_result",
+    payload: {},
+  });
+/** An observation of one of its workers. */
+const observed = (sql: SqlClient.SqlClient, attemptId: string, id: string) =>
+  sql`INSERT INTO observations (id, sequence, record_format, target_id, intent_id,
+        attempt_id, harness_session_id, worker_id, tested_claim, outcome, interpretation,
+        limitations, untested_dimensions, recorded_at, setup, cases)
+      VALUES (${`obs-${attemptId}`}, 900, 'case_based', ${TARGET}, ${id}, ${attemptId},
+        'ses', 'w', 'claim', 'negative', 'i', '[]', '[]', 125, 'GET /', '[]')`;
 const statusOf = (store: Store, id: string) =>
   Effect.map(store.intent(id), (found) => found?.status);
 
@@ -357,6 +373,52 @@ describe("whose an item is", () => {
       { kind: "approval", why: "It changes stock." },
       { kind: "paused_for_you", itemId: "i-paused" },
     ]);
+  });
+
+  test("an intent three workers in a row left with nothing recorded is the operator's; one observation and it is the agents' again", async () => {
+    const read = await withStore((store, sql) =>
+      Effect.gen(function* () {
+        yield* everything(store, sql);
+        yield* turnOn(store);
+        yield* open(store, "r1");
+        const seen: unknown[] = [];
+        const look = Effect.gen(function* () {
+          const item = (yield* store.waitingItems("g")).find(
+            (each) => each.itemId === "i-paused",
+          );
+          seen.push([
+            item === undefined ? null : [item.attempts, item.fruitless],
+            (yield* needs(store)).includes("i-paused"),
+          ]);
+        });
+        yield* look;
+        yield* attempt(sql, "w1", "i-paused", "succeeded", 100, 101);
+        yield* attempt(sql, "w2", "i-paused", "succeeded", 110, 111);
+        yield* look;
+        yield* decide(store, agentOf("r1"), "i-paused", "resume");
+        yield* attempt(sql, "w3", "i-paused", "succeeded", 120, 121);
+        yield* left(store, "i-paused");
+        yield* look;
+        const again = yield* refusal(
+          decide(store, agentOf("r1"), "i-paused", "resume"),
+        );
+        const held = ids(yield* store.roundWaitingItems("r1"));
+        yield* observed(sql, "w3", "i-paused");
+        yield* look;
+        return { seen, again, held };
+      }),
+    );
+    expect(read.seen).toEqual([
+      [[0, 0], false],
+      [[2, 2], false],
+      [null, true],
+      [[3, 0], false],
+    ]);
+    expect(read.again).toBe(
+      "not_waiting: the last 3 workers of i-paused recorded nothing, so it now waits for the operator. Nothing was changed. Plan the rest of the goal without it.",
+    );
+    // It keeps no round from ending.
+    expect(read.held).not.toContain("i-paused");
   });
 
   test("with Plan automatically off, a stopped worker's intent still waits for the agents, since nobody runs it by hand", async () => {

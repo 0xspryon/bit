@@ -41,6 +41,7 @@ const ITEMS: readonly BriefedWaitingItem[] = [
     why: "It changes the stock of a real item.",
     suggestedAnswers: [],
     attempts: 0,
+    fruitless: 0,
   },
   {
     kind: "side_quest",
@@ -50,6 +51,7 @@ const ITEMS: readonly BriefedWaitingItem[] = [
     why: "Seen while testing coupons.",
     suggestedAnswers: [],
     attempts: 0,
+    fruitless: 0,
   },
   {
     kind: "planner_question",
@@ -59,6 +61,7 @@ const ITEMS: readonly BriefedWaitingItem[] = [
     why: "Both have a card on file.",
     suggestedAnswers: ["alice", "bob"],
     attempts: 0,
+    fruitless: 0,
   },
   {
     kind: "paused_for_you",
@@ -68,6 +71,7 @@ const ITEMS: readonly BriefedWaitingItem[] = [
     why: "The connection to the model was lost.",
     suggestedAnswers: [],
     attempts: 2,
+    fruitless: 2,
   },
   {
     kind: "outcome_unknown",
@@ -77,6 +81,7 @@ const ITEMS: readonly BriefedWaitingItem[] = [
     why: null,
     suggestedAnswers: [],
     attempts: 1,
+    fruitless: 0,
   },
 ];
 

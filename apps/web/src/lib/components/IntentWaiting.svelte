@@ -4,7 +4,7 @@
    * A9b K6) and reports whose review failed (F6b-1). Each holds the intent open. On the
    * intent's own page (`page`, A20) the cards take its width.
    */
-  import type { IntentView } from "@bit/contracts";
+  import { isIntentReopenable, type IntentView } from "@bit/contracts";
 
   import type { App } from "../app.svelte";
   import { workerName } from "../intentText";
@@ -50,6 +50,7 @@
           attemptOf(report.attemptId) ?? { chainIndex: null },
           "the worker",
         )}
+        ended={isIntentReopenable(intent.status)}
         {page}
       />
     {/each}

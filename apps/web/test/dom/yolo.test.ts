@@ -124,7 +124,7 @@ interface Setup {
 const openGoal = async (
   tab: "overview" | "planner" | "chat" | "intents" | "settings",
   setup: Setup = {},
-): Promise<{ app: App; fake: FakeServer }> => {
+): Promise<{ app: App; fake: FakeServer; clock: FakeCountdown }> => {
   const fake = new FakeServer();
   const goal = goalView({ goalId: "goal_1", startedAt: 1, ...setup.goal });
   fake.onGoals = () => ok({ goals: [goal] });
@@ -142,7 +142,8 @@ const openGoal = async (
     fake.onPlannerChannels = () => ok(channels);
   }
   setup.prepare?.(fake);
-  const app = new App(fake, new FakeCountdown());
+  const clock = new FakeCountdown();
+  const app = new App(fake, clock);
   app.password = "correct-horse";
   await app.connect();
   app.openTarget("acme-corp");
@@ -152,8 +153,32 @@ const openGoal = async (
   mounted.push(mountInto(TitleBar, { app }));
   mounted.push(mountInto(Target, { app }));
   for (let index = 0; index < 4; index += 1) await settle();
-  return { app, fake };
+  return { app, fake, clock };
 };
+
+describe("back after the live feed dropped", () => {
+  test("what was decided meanwhile, and the planner's questions, are read again", async () => {
+    let made: readonly WaitingDecisionView[] = [];
+    const { fake, clock } = await openGoal("overview", {
+      goal: { yolo: ON },
+      prepare: (server) => {
+        server.onGoalDecisions = () => ok({ decisions: [...made] });
+      },
+    });
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    const questions = calls(fake, "plannerChannels").length;
+    fake.watch.close({ _tag: "failed", detail: "Failed to fetch" });
+    await settle();
+    made = [decision({ decisionId: "d9", about: "Decided in the gap?" })];
+    clock.fire();
+    await settle();
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    for (let index = 0; index < 6; index += 1) await settle();
+    expect(text()).toContain("Decided in the gap?");
+    expect(calls(fake, "plannerChannels").length).toBe(questions + 1);
+  });
+});
 
 describe("the goal's switch", () => {
   test("off: it says what waits, and on asks first; Turn on now sends one request, and the page and the title bar say it is on", async () => {
@@ -205,13 +230,13 @@ describe("the goal's switch", () => {
     });
     await flip();
     expect(all("li", dialog() ?? document).map(text)).toEqual([
-      "The main agent decides proposed intents, side-quests, its own questions and stopped workers.",
+      "The main agent decides proposed intents, side-quests, its own questions and stopped workers. An intent that three workers in a row left with nothing recorded waits for you.",
       "The butler judges proposed constraints.",
       "A positive or a report nobody could check is tried once more, then left unchecked. It supports no finding until you check it.",
       "Still yours: critical actions, the scope, and what agents may do with services they reach. Agents can still pause the goal.",
     ]);
     expect(text(dialog()?.querySelector('[data-part="starts"]'))).toBe(
-      "It applies from the next round, which starts now or right after the one that runs. Plan automatically is off: after the first round, a round starts only when you press Plan next. “New intents need my approval” is off for as long as YOLO mode is on.",
+      "It applies from the next round, which starts now or right after the one that runs. Plan automatically is off: after the first round, a round starts only when you press Plan next, and an approved or new intent only when you press Run. “New intents need my approval” is off for as long as YOLO mode is on.",
     );
     await push("Cancel", dialog());
     expect(dialog()).toBeNull();

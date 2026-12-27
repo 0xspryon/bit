@@ -18,9 +18,11 @@ Decide each of these with decide_waiting(item_id, decision, reason) before you r
 4. item_id int_63cc: an intent whose worker stopped
    "Does the login limit count per account or per address?"
    How the last worker ended: "The connection to the model was lost."
+   Workers so far: 2, with nothing recorded.
    Decide "resume" or "withdraw": "resume" lets a worker go on with it, "withdraw" gives it up.
 5. item_id int_74dd: an intent whose worker ended without saying how it went
    "Does a refund restore a used coupon?"
+   Workers so far: 1, and the last one recorded an observation.
    Decide "resume" or "withdraw": "resume" lets a worker go on with it, "withdraw" gives it up.
 
 OVERRULED BY THE OPERATOR (3)

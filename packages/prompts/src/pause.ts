@@ -141,8 +141,11 @@ const pauseLine = (pause: ToldPause): string => {
   return `- ${briefingTime(pause.pausedAt)}: ${pauserWords(by, "round")} paused it, saying ${quotedEnd(by.reason)}${by.constraint === null ? "" : ` It named constraint ${by.constraint.constraintId}: ${quotedEnd(by.constraint.rule)}`} ${resumed}`;
 };
 
+/** bit's own name stays small, at the start of a sentence too. */
 const startUpper = (words: string): string =>
-  words.charAt(0).toUpperCase() + words.slice(1);
+  /^bit\b/u.test(words)
+    ? words
+    : words.charAt(0).toUpperCase() + words.slice(1);
 
 /** The pause a goal is in now, as its goal agent's task says it. */
 export const goalPausedWords = (by: ToldPause["by"]): string =>
