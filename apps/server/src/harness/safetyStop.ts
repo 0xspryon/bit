@@ -163,7 +163,23 @@ export const piMessageStop = (message: {
   const said = message.errorMessage ?? "";
   const raw = message.rawStopReason ?? "";
   if (!PI_RAW_STOPS.test(raw) && !PI_STOP_TEXT.test(said)) return undefined;
-  return wordsOf(said === "" ? raw : said);
+  return wordsOf(said === "" ? raw : withoutEnvelope(said));
+};
+
+/** `OpenAI API error (400): {"message":"…"}` as its message: what an operator reads. */
+const withoutEnvelope = (said: string): string => {
+  const from = said.indexOf("{");
+  if (from < 0) return said;
+  try {
+    const body: unknown = JSON.parse(said.slice(from));
+    const message =
+      typeof body === "object" && body !== null && "message" in body
+        ? body.message
+        : undefined;
+    return isText(message) ? message : said;
+  } catch {
+    return said;
+  }
 };
 
 /* ── Quota ───────────────────────────────────────────────────────────────── */

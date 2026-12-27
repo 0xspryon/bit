@@ -124,6 +124,8 @@ describe("Pi", () => {
     readonly what: string;
     readonly message: Parameters<typeof piMessageStop>[0];
     readonly stopped: boolean;
+    /** What the operator reads, where it is not the error as Pi gives it. */
+    readonly words?: string;
   }[] = [
     {
       what: "OpenAI's HTTP 400",
@@ -131,6 +133,12 @@ describe("Pi", () => {
         stopReason: "error",
         errorMessage: `OpenAI API error (400): {"message":"${FLAGGED}","code":"cyber_policy"}`,
       },
+      stopped: true,
+      words: FLAGGED,
+    },
+    {
+      what: "a body that cannot be read",
+      message: { stopReason: "error", errorMessage: '400: {"code":"1301",' },
       stopped: true,
     },
     {
@@ -173,6 +181,8 @@ describe("Pi", () => {
           '400: {"code":"1301","message":"System detected potentially unsafe or sensitive content in input or generation."}',
       },
       stopped: true,
+      words:
+        "System detected potentially unsafe or sensitive content in input or generation.",
     },
     {
       what: "a Claude refusal with a reason of its own",
@@ -217,7 +227,8 @@ describe("Pi", () => {
     test(`${each.what}: ${each.stopped ? "stopped" : "not a stop"}`, () => {
       const said = piMessageStop(each.message);
       expect(said !== undefined).toBe(each.stopped);
-      if (each.stopped) expect(said).toBe(each.message.errorMessage ?? "");
+      if (each.stopped)
+        expect(said).toBe(each.words ?? each.message.errorMessage ?? "");
     });
 
   const message = {
