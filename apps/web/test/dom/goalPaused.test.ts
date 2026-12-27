@@ -6,6 +6,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 
 import {
   STAGE_BUTLER_PAUSED_GOAL,
+  type GoalPauseView,
   type GoalView,
   type PlanRoundView,
   type RoundStageView,
@@ -25,7 +26,8 @@ import {
   refused,
   roundNarration,
 } from "../fakeServer";
-import { GOAL_PAUSED } from "../needsYouFixtures";
+import { constraintPlace, pathOf } from "../../src/lib/place";
+import { GOAL_PAUSED, PAUSED } from "../needsYouFixtures";
 import { click, mountInto, settle, type Mounted } from "./dom";
 
 const mounted: Mounted[] = [];
@@ -37,6 +39,7 @@ afterEach(closeAll);
 const text = (root: ParentNode | null = document.body): string =>
   (root?.textContent ?? "").replace(/\s+/g, " ").trim();
 const { pause } = GOAL_PAUSED;
+const PAUSED_INTENT = PAUSED.intent;
 const buttons = (root: ParentNode | null | undefined): readonly string[] =>
   [...(root?.querySelectorAll("button") ?? [])].map((each) => text(each));
 const press = async (root: ParentNode | null, name: string): Promise<void> => {
@@ -79,6 +82,10 @@ const openGoal = async (
   await settle();
   return { app, fake };
 };
+const links = (root: ParentNode | null): readonly string[] =>
+  [...(root?.querySelectorAll("a") ?? [])].map(
+    (each) => `${text(each)} → ${each.getAttribute("href") ?? ""}`,
+  );
 const pausedBy = (): Element | null =>
   document.querySelector('[data-part="paused-by"]');
 
@@ -88,15 +95,25 @@ describe("the goal's Overview", () => {
       status: "paused",
       pausedByPlanner: pause,
     });
-    expect(text(pausedBy())).toStartWith(
-      "Paused by the main agent · round 7 ·",
+    expect(text(pausedBy())).toStartWith("Paused by the main agent Round 7 ·");
+    expect(text(pausedBy())).toContain(pause.reason);
+    expect(text(pausedBy())).toEndWith(
+      "Constraint “When the login stops working, pause the goal.”",
     );
-    expect(text(pausedBy())).toContain(`“${pause.reason}”`);
-    expect(text(pausedBy())).toContain(
-      "Your constraint asks for it: “When the login stops working, pause the goal.”",
-    );
+    expect(links(pausedBy())).toEqual([
+      "Round 7 → /t/acme-corp/goals/goal_1/planner?round=rnd_7",
+      `“When the login stops working, pause the goal.” → ${pathOf(constraintPlace("acme-corp", "con_1"))}`,
+    ]);
     const actions = document.querySelector(
       'section[aria-labelledby="goal-actions"]',
+    );
+    // Right above the actions, with no button of its own.
+    expect(
+      pausedBy()?.nextElementSibling?.getAttribute("aria-labelledby"),
+    ).toBe("goal-actions");
+    expect(buttons(pausedBy())).toEqual([]);
+    expect(text(actions?.querySelector("button.primary") ?? null)).toBe(
+      "Resume",
     );
     fake.onGoal = () => ok(goalView({ goalId: "goal_1", startedAt: 1 }));
     await press(actions, "Resume");
@@ -107,6 +124,32 @@ describe("the goal's Overview", () => {
     expect(buttons(actions)).toContain("Pause");
   });
 
+  test("the ids in the reason read as short links; one it cannot match stays; a deleted rule is plain", async () => {
+    const { app } = await openGoal("overview", {
+      status: "paused",
+      pausedByPlanner: {
+        ...pause,
+        reason: "It failed (att_1, att_other), so constraint con_1 says pause.",
+      },
+    });
+    app.intents = [PAUSED_INTENT];
+    await settle();
+    expect(text(pausedBy())).toContain(
+      "It failed (Attempt 1, att_other), so constraint says pause.",
+    );
+    expect(links(pausedBy()).map((each) => each.split(" → ")[0])).toEqual([
+      "Round 7",
+      "Attempt 1",
+      "constraint",
+      "“When the login stops working, pause the goal.”",
+    ]);
+    app.constraints.targetId = "acme-corp";
+    app.constraints.view = new FakeServer().constraintsPage;
+    await settle();
+    expect(text(pausedBy())).toContain("so constraint con_1 says pause.");
+    expect(links(pausedBy()).length).toBe(2);
+  });
+
   test("a goal the operator paused names nobody", async () => {
     await openGoal("overview", { status: "paused" });
     expect(pausedBy()).toBeNull();
@@ -115,19 +158,22 @@ describe("the goal's Overview", () => {
 });
 
 describe("Needs you", () => {
-  const openPage = async (): Promise<{ fake: FakeServer; item: Element }> => {
+  const openPage = async (
+    paused: GoalPauseView = pause,
+  ): Promise<{ fake: FakeServer; item: Element }> => {
     const fake = new FakeServer();
+    fake.onIntents = () => ok({ intents: [PAUSED_INTENT] });
     fake.onPauseGoal = () => {
       fake.needsYouList = { items: [], goals: [], runningWorkers: 0 };
       return ok(goalView({ goalId: "goal_1", startedAt: 1 }));
     };
     fake.needsYouList = {
-      items: [GOAL_PAUSED],
+      items: [{ ...GOAL_PAUSED, pause: paused }],
       goals: [
         goalView({
           goalId: "goal_1",
           status: "paused",
-          pausedByPlanner: pause,
+          pausedByPlanner: paused,
         }),
       ],
       runningWorkers: 0,
@@ -147,15 +193,20 @@ describe("Needs you", () => {
     expect(document.querySelectorAll("li[data-item]").length).toBe(1);
     expect(text(item)).toContain("Goal paused");
     expect(text(item.querySelector("h2"))).toBe(
-      "The main agent of round 7 paused the goal",
+      "The main agent paused the goal",
     );
-    expect(text(item)).toContain(`Why: ${pause.reason}`);
-    expect(text(item)).toContain(
-      "Your constraint: When the login stops working, pause the goal.",
+    expect(text(item.querySelector('[data-part="reason"]'))).toBe(pause.reason);
+    expect(text(item.querySelector('[data-part="constraint"]'))).toBe(
+      "Constraint “When the login stops working, pause the goal.”",
     );
-    expect(item.querySelector("a")?.getAttribute("href")).toContain(
-      "/goals/goal_1",
-    );
+    const round = "/t/acme-corp/goals/goal_1/planner?round=rnd_7";
+    expect(links(item)).toContain(`Round 7 → ${round}`);
+    // The open icon goes there too, not to the Overview.
+    expect(
+      item
+        .querySelector('a[aria-label="Open round 7 in the Planner tab"]')
+        ?.getAttribute("href"),
+    ).toBe(round);
     expect(buttons(item.querySelector(".choices"))).toEqual(["Resume"]);
     await press(item.querySelector(".choices"), "Resume");
     expect(
@@ -166,6 +217,21 @@ describe("Needs you", () => {
     expect(
       text(document.querySelector("li[data-settled] .settled")),
     ).toStartWith("Resumed");
+  });
+
+  test("the attempts in the reason are read from the goal: short links", async () => {
+    const { item, fake } = await openPage({
+      ...pause,
+      reason: "Attempt att_1 got 401 (obs_000002_att_1).",
+      constraint: null,
+    });
+    expect(text(item.querySelector('[data-part="reason"]'))).toBe(
+      "Attempt 1 got 401 (observation 2).",
+    );
+    expect(item.querySelector('[data-part="constraint"]')).toBeNull();
+    expect(fake.calls.filter((call) => call.method === "intents").length).toBe(
+      1,
+    );
   });
 
   test("a Resume the server refuses says why and leaves it there", async () => {
@@ -216,7 +282,7 @@ describe("the Planner tab", () => {
     ...over,
   });
   const line = (): string =>
-    text(document.querySelector('[data-part="round-pause"]'));
+    text(document.querySelector('[data-part="round-standing"]'));
   const over = {
     status: "settled",
     disposition: "goal_paused",
@@ -224,10 +290,19 @@ describe("the Planner tab", () => {
     pauseConstraintId: "con_1",
   } as const;
 
-  test("the round reads Paused the goal, with its constraint and the reason", async () => {
+  test("the round says who paused the goal and why; its details have the constraint and the whole reason", async () => {
     await openGoal("planner", { status: "paused" }, over);
-    expect(line()).toBe("Paused the goal · constraint con_1");
-    expect(text(document.querySelector(".rationale"))).toBe(pause.reason);
+    expect(line()).toBe(`Paused by the main agent: ${pause.reason}`);
+    await press(document.querySelector(".toolbar"), "Details");
+    expect(text(document.querySelector("#round-details .rationale"))).toBe(
+      pause.reason,
+    );
+    // Its rule's words are not at hand: the link says what it is.
+    const constraint = document.querySelector('[data-part="round-constraint"]');
+    expect(text(constraint)).toBe("constraint");
+    expect(constraint?.querySelector("a")?.getAttribute("href")).toContain(
+      "con_1",
+    );
     // The round list's line.
     expect(roundProgress(planRoundView(over))).toStartWith(
       "Paused the goal · ",
@@ -236,7 +311,9 @@ describe("the Planner tab", () => {
 
   test("a round the operator stopped, or a filter, did not pause it, and says so", async () => {
     await openGoal("planner", {}, { ...over, status: "interrupted" });
-    expect(line()).toStartWith("It meant to pause the goal, but you stopped");
+    expect(line()).toStartWith(
+      "Meant to pause the goal, but you stopped the round.",
+    );
     closeAll();
     await openGoal(
       "planner",
@@ -252,10 +329,10 @@ describe("the Planner tab", () => {
         },
       },
     );
-    expect(line()).toStartWith("It meant to pause the goal, but a safety");
+    expect(line()).toStartWith("Meant to pause the goal, but a safety filter");
     closeAll();
     await openGoal("planner", {}, { status: "settled" });
-    expect(line()).toBe("");
+    expect(line()).not.toContain("ause");
   });
 
   test("a butler that paused it: the round opens on the butler, and the stages after it say why they did not run", async () => {
@@ -284,7 +361,8 @@ describe("the Planner tab", () => {
     expect(
       text(document.querySelector('.step[aria-selected="true"] .step-name')),
     ).toBe("Butler");
-    expect(text(steps[1])).toContain("not run · the butler paused the goal");
+    expect(steps[1]?.getAttribute("aria-label")).toBe("Main agent, not run");
+    expect(line()).toStartWith("Paused by the butler:");
     const main = steps[1];
     if (main === undefined) throw new Error("no main agent");
     click(main);

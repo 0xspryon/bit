@@ -41,6 +41,14 @@ export class ConstraintsState {
   nearest = $state<readonly string[]>([]);
   /** A write in flight: the view's buttons wait for it. */
   busy = $state(false);
+  /**
+   * The rule the address opened (round savepause1); "" for none. The page scrolls to it and
+   * marks it, or says it is no longer there. Going to the section by itself drops it.
+   */
+  openId = $state("");
+  /** The section's read is on its way: what is on screen may be from the last visit. */
+  reading = $state(false);
+  #reads = 0;
 
   /** How many constraints wait for the operator, when this is the open target's answer. */
   get waitingCount(): number | undefined {
@@ -56,6 +64,7 @@ export class ConstraintsState {
     this.detail = "";
     this.nearest = [];
     this.busy = false;
+    this.openId = "";
   }
 
   /** Takes a call's answer; true when it was the view. */
@@ -95,11 +104,22 @@ export class ConstraintsState {
       this.targetId = targetId;
     }
     if (this.view === undefined) this.readState = "loading";
-    const call = await this.#host.client.constraints(
-      this.#host.serverUrl,
-      targetId,
-    );
-    this.#take(targetId, call, "This target's constraints could not be read.");
+    this.#reads += 1;
+    this.reading = true;
+    try {
+      const call = await this.#host.client.constraints(
+        this.#host.serverUrl,
+        targetId,
+      );
+      this.#take(
+        targetId,
+        call,
+        "This target's constraints could not be read.",
+      );
+    } finally {
+      this.#reads -= 1;
+      this.reading = this.#reads > 0;
+    }
   }
 
   /** One write, then the view as the server answers it; true when it was done. */

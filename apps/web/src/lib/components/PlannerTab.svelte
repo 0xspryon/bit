@@ -1,8 +1,8 @@
 <script lang="ts">
   /**
    * The Planner tab (goal-loop slice 4a, A9 H3/H3b; A23): the open round, picked in a
-   * dropdown that is also its heading; its chain as a stepper, and the chosen stage's
-   * Transcript, Drafts (or the main agent's Promoted view) and Briefing.
+   * dropdown that is also its heading; its agents in a row, and the chosen one's Transcript,
+   * Drafts (or the main agent's Promoted view) and What it was given.
    *
    * **Read-only, by authority.** The planner can't be prompted: a round's messages are
    * assembled on the server from the goal's record and the stages before. What an operator
@@ -21,13 +21,17 @@
    * Worker stops are not stage output and have no row here yet: nothing stops a worker on
    * the planner's behalf until a later slice gives it that tool.
    *
-   * **Layout and keyboard (fix 1, H3, L7, M1; A23).** One row holds the round's heading with
-   * its menu, Previous and Next, Plan next, the stage's panel tabs, Stop butler and Stop
-   * round, and wraps when they do not fit; why a round did not start is under it. The
-   * stepper's stages carry the design's status icons. The stepper and the panel tabs are each
-   * an ARIA tablist with a roving tabindex: the arrows, Home and End move the selection and
-   * focus together. Stop round puts focus on Plan next once the round is stopped, or on the
-   * round's heading when Plan next is not offered — never the page.
+   * **Two rows (A25).** The first has the round's heading with its menu, how the round stands
+   * and the agent's reason in one line that the width cuts, Details, only the buttons that
+   * apply, and the view switch. The second has the round's agents ({@link AgentStrip}). Details
+   * float over the transcript ({@link RoundDetails}). What the operator must not miss — a round
+   * that could not start, a refusal, a run nobody could check, an action that failed — has its
+   * own full-width line under the rows.
+   *
+   * **Keyboard.** The view switch is an ARIA tablist with a roving tabindex: the arrows, Home
+   * and End move the selection and focus together. The agents' row moves focus alone and Enter
+   * selects. Stop round puts focus on Plan next once the round is stopped, or on the round's
+   * heading when Plan next is not offered — never the page.
    * Not yet: the T9 opening preview.
    */
   import When from "./When.svelte";
@@ -39,45 +43,34 @@
     isWithdrawal,
     STAGE_BUTLER_PAUSED_GOAL,
     stageNotNeeded,
-    steerNotDeliveredWords,
   } from "@bit/contracts";
   import { onDestroy, tick, untrack } from "svelte";
 
-  import {
-    IconAngleLeft,
-    IconAngleRight,
-    IconCheck,
-    IconClose,
-    IconLock,
-    IconPlay,
-    IconWarning,
-    IconPause,
-  } from "../icons";
+  import { IconAngleDown, IconPlay, IconWarning } from "../icons";
+  import AgentStrip from "./AgentStrip.svelte";
   import Button from "./Button.svelte";
   import ConfirmAction from "./ConfirmAction.svelte";
   import ChatShell from "./ChatShell.svelte";
   import CopyButton from "./CopyButton.svelte";
   import { readOnlyChat, readOnlyGroups } from "../readOnlyConversation";
-  import Markdown from "./Markdown.svelte";
   import { workersText } from "../goalFormat";
   import { closedInRound } from "../intentText";
-  import { turnModelNameIn } from "../modelNames";
-  import { carriedLine, notesCarried } from "../plannerChannels";
+  import { replyText } from "../chatShell";
+  import { plainRefs } from "../refText";
+  import RoundDetails, { hasRoundDetails } from "./RoundDetails.svelte";
+  import ViewMenu from "./ViewMenu.svelte";
   import {
     PlannerView,
+    challengerName,
     checkNote,
     defaultStage,
     plansRound,
     promotedChip,
     roundCheckLine,
-    roundPauseWords,
+    roundLead,
     shownStages,
     stageLabel,
-    stageMarker,
-    stageModel,
     stagePanels,
-    stageRefused,
-    stageWord,
     type StagePanel,
   } from "../plannerView.svelte";
   import type { App } from "../app.svelte";
@@ -88,10 +81,6 @@
   const number = new Intl.NumberFormat();
   /** How often a running round and its open stage are re-read. */
   const REFRESH_MS = 2500;
-  /** A round opens on the stage that planned it: the fourth, once a fallback did. */
-  const intoView = (step: HTMLElement) =>
-    step.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-
   let goal = $derived(app.openGoalView);
   let inFlight = $derived(app.openGoalRunningRound);
   let rounds = $derived(
@@ -110,9 +99,6 @@
     rounds.length > 0 &&
       selected === undefined &&
       (!more || app.planRoundsState === "ready"),
-  );
-  let at = $derived(
-    rounds.findIndex((round) => round.roundId === selected?.roundId),
   );
   /** A round that started after the open one and still runs: a button in the row. */
   let newerRunning = $derived(
@@ -141,8 +127,29 @@
   });
 
   let allStages = $derived(selected?.stages ?? []);
-  /** What the stepper draws: a stage for a refusal shows once there is one (fallback1). */
+  /** The agents drawn: one for a refusal shows once there is one (fallback1). */
   let stages = $derived(shownStages(allStages));
+  let lead = $derived(selected === undefined ? undefined : roundLead(selected));
+  /** The agent's reason as one line, its ids as short names; the width cuts it. */
+  let reason = $derived(
+    plainRefs(app, selected?.dispositionRationale ?? "", app.openGoalId)
+      .replace(/\s+/gu, " ")
+      .trim(),
+  );
+  /** The round whose details are open; another round starts with them closed. */
+  let detailsOf = $state("");
+  let detailsOpen = $derived(
+    selected !== undefined &&
+      detailsOf === selected.roundId &&
+      hasRoundDetails(selected),
+  );
+  let detailsButton: HTMLButtonElement | undefined = $state();
+  let detailsPanel: HTMLElement | undefined = $state();
+  /** Plan next: on a running goal, with no round running. */
+  let planOffered = $derived(
+    goal?.status === "running" &&
+      ((inFlight === undefined && !anyRunning) || app.planStarting),
+  );
   let checkLine = $derived(
     selected === undefined ? "" : roundCheckLine(selected),
   );
@@ -227,13 +234,7 @@
       case "promoted":
         return `Promoted · ${String(roundDrafts?.promoted.length ?? 0)}`;
       case "briefing":
-        // The butler is handed its inbox, not the goal's briefing (surface tree ST3b-1).
-        // An evaluator is handed the transcript it reads (round fallback1).
-        return stage?.kind === "butler"
-          ? "Inbox"
-          : stage?.kind === "evaluator"
-            ? "What it read"
-            : "Briefing";
+        return "What it was given";
     }
   };
 
@@ -256,20 +257,6 @@
       default:
         return undefined;
     }
-  };
-  const onStepKey = (event: KeyboardEvent): void => {
-    const to = tabTarget(
-      event.key,
-      stages.findIndex((each) => each.stage === stage?.stage),
-      stages.length,
-    );
-    const next = to === undefined ? undefined : stages[to];
-    if (next === undefined) return;
-    event.preventDefault();
-    view.pickStage(next);
-    void tick().then(() =>
-      document.getElementById(`stage-step-${String(next.stage)}`)?.focus(),
-    );
   };
   const onPanelKey = (event: KeyboardEvent): void => {
     const to = tabTarget(event.key, panels.indexOf(panel), panels.length);
@@ -318,24 +305,6 @@
       readingOlder = false;
     }
   };
-  let previousOff = $derived(
-    readingOlder || at < 0 || (at === rounds.length - 1 && !more),
-  );
-  let nextOff = $derived(at <= 0);
-  /** The round before the open one; the oldest one read reads older ones first. */
-  const previous = async (): Promise<void> => {
-    if (previousOff) return;
-    const from = app.openRoundId;
-    if (at === rounds.length - 1) await readOlder();
-    const older = rounds[at + 1];
-    if (app.openRoundId === from && at >= 0 && older !== undefined)
-      app.openRound(older.roundId);
-  };
-  const next = (): void => {
-    const newer = rounds[at - 1];
-    if (!nextOff && newer !== undefined) app.openRound(newer.roundId);
-  };
-
   /** Reads the rounds once more after a read that failed. */
   let retrying = $state(false);
   const retry = async (): Promise<void> => {
@@ -367,7 +336,7 @@
 
   /**
    * A control that goes away under the operator's focus — "Round 15 running" when it settles,
-   * Stop round when the round ends by itself, Plan next when the goal is paused — leaves it
+   * Stop round when the round ends by itself, Plan next when a round starts — leaves it
    * on the round's heading, never on the page.
    */
   $effect.pre(() => {
@@ -376,7 +345,8 @@
       butlerRunning,
       stage?.stage,
       inFlight?.roundId,
-      goal?.status,
+      planOffered,
+      detailsOpen,
       unknown,
       app.planRoundsDetail,
     ];
@@ -384,54 +354,16 @@
       const active = document.activeElement;
       if (active === null || section?.contains(active) !== true) return;
       if (active === section) return;
+      // Plan next goes when a round starts elsewhere: on to that round's button (4c).
+      const planned = active.closest(".plan-next") !== null;
       void tick().then(() => {
-        if (!active.isConnected && document.activeElement === document.body)
-          focusHeading();
+        if (active.isConnected || document.activeElement !== document.body)
+          return;
+        if (planned && runningPill !== undefined) runningPill.focus();
+        else focusHeading();
       });
     });
   });
-
-  /**
-   * Whether focus is on Plan next, or was until the button was disabled under it (slice 4a
-   * review 3, 4c): a round started elsewhere — another tab, the goal agent — reaches this tab
-   * on the live feed and disables the focused button, which drops focus to the page. A
-   * focus moving somewhere else clears it; one simply lost (no `relatedTarget`) does not.
-   */
-  let planFocused = false;
-  const onPlanFocusIn = (): void => {
-    planFocused = true;
-  };
-  const onPlanFocusOut = (event: FocusEvent): void => {
-    if (event.relatedTarget !== null) planFocused = false;
-  };
-  $effect(() => {
-    const running = inFlight?.roundId;
-    if (running === undefined || app.planStarting) return;
-    untrack(() => {
-      if (!planFocused) return;
-      const active = document.activeElement;
-      if (active !== null && active !== document.body) {
-        if (!row?.querySelector(".plan-next")?.contains(active)) return;
-        if (!(active instanceof HTMLButtonElement) || !active.disabled) return;
-      }
-      planFocused = false;
-      void tick().then(() => {
-        if (runningPill === undefined) focusHeading();
-        else runningPill.focus();
-      });
-    });
-  });
-
-  /**
-   * A round header's note link, by name (fix 1): "Note #2: <its text>", from the goal's
-   * channels; "Note #2" alone when they are not read.
-   */
-  const noteLinkName = (number: number): string => {
-    const text = app.plannerNote(number)?.view.text;
-    return text === undefined
-      ? `Note #${String(number)}`
-      : `Note #${String(number)}: ${text}`;
-  };
 
   /** Stop round, then focus on Plan next, or the round's heading (M1). */
   const stop = async (roundId: string): Promise<void> => {
@@ -443,10 +375,10 @@
   /**
    * The open stage's transcript as `ChatShell` draws it (bug-forge C2, A9 H3): the stage's
    * replay, read again every few seconds while it runs, cut into the chat's turns. No
-   * composer: the planner can't be prompted, which the tab's own foot says.
+   * composer: the planner can't be prompted.
    */
   /**
-   * What a stage with nothing to show says, under its lead (bug-forge C2 fix 1, L3): short,
+   * What a stage with nothing to show says (bug-forge C2 fix 1, L3): short,
    * and never the harness's "From Pi, which may delete it…" note, which C1 took out of the
    * chats. A running stage is read again every few seconds, so it says only that nothing
    * has come yet; a finished one that narrated nothing says so in one line. A session that
@@ -479,7 +411,7 @@
             : {
                 view: {
                   source: narration.source,
-                  // Said once, by the stage's own lead: no note over its words, and
+                  // No note over its words, and
                   // none over a running stage's (fix 1, L3).
                   note:
                     narration.source === "harness" ||
@@ -522,32 +454,41 @@
           ? "The stage asks a question"
           : `The stage asks ${String(count)} questions`,
     },
-    footer: () => ({
-      agent: stage === undefined ? "Planner" : stageLabel(stage, stages),
-      // A turn's own model, as the session reported it (fix 1, N4; Follow-ups T, B).
-      name: (model: string) =>
-        turnModelNameIn(
-          app.harnesses,
-          {
-            instanceId:
-              stage?.ran?.instanceId ?? stage?.requested.harness ?? null,
-          },
-          model,
-        ),
-    }),
+    // Not drawn: the agent and what it ran on are in its details (A25).
+    footer: () => ({ agent: "" }),
   });
 
   /**
    * Whether the stage's thread has nothing to draw (bug-forge C2 fix 2, N4): no turns, or
    * only a group with no rows and no message — what a harness that holds nothing yet
-   * answers with. Its one short line is said then, not an empty thread under the lead.
+   * answers with. Its one short line is said then, not an empty thread.
    */
   let stageNothing = $derived(
     stageChat.groups.every(
       (group) => group.rows.length === 0 && group.subject.message === null,
     ),
   );
+  const closeDetails = (): void => {
+    detailsOf = "";
+    detailsButton?.focus();
+  };
 </script>
+
+<svelte:window
+  onpointerdown={(event) => {
+    if (!detailsOpen || !(event.target instanceof Node)) return;
+    if (detailsPanel?.contains(event.target) === true) return;
+    if (detailsButton?.contains(event.target) === true) return;
+    detailsOf = "";
+  }}
+  onkeydown={(event) => {
+    // Not one that closed a menu or an agent's details over them.
+    if (event.key !== "Escape" || !detailsOpen || event.defaultPrevented)
+      return;
+    event.preventDefault();
+    closeDetails();
+  }}
+/>
 
 <section
   class="planner"
@@ -566,19 +507,20 @@
     >
       <div class="bones">
         <span style:width="190px"></span>
-        <span style:width="60px"></span>
+        <span style:width="320px"></span>
         <span style:width="230px" style:margin-left="auto"></span>
+      </div>
+      <div class="bones agents">
+        <span style:width="70px"></span>
+        <span style:width="100px"></span>
+        <span style:width="90px"></span>
       </div>
       <span class="bone" style:width="80%"></span>
       <span class="bone" style:width="60%"></span>
-      <div class="bones tall">
-        <span style:width="200px"></span>
-        <span style:width="200px"></span>
-      </div>
     </div>
   {:else}
-    <div class="toolbar" bind:this={row}>
-      <div class="round-controls">
+    {#if rounds.length > 0 || planOffered}
+      <div class="toolbar" bind:this={row}>
         {#if rounds.length > 0}
           <RoundPicker
             bind:this={picker}
@@ -592,42 +534,39 @@
               app.openRound(roundId);
             }}
           />
-          <div class="arrows">
-            <!-- Off, not disabled: a press that reaches the end keeps its focus. -->
-            <button
-              type="button"
-              class="arrow"
-              aria-label="Previous round"
-              title="Previous round"
-              aria-disabled={previousOff}
-              onclick={() => void previous()}
-              ><IconAngleLeft width="14" height="14" /></button
-            >
-            <button
-              type="button"
-              class="arrow"
-              aria-label="Next round"
-              title="Next round"
-              aria-disabled={nextOff}
-              onclick={next}><IconAngleRight width="14" height="14" /></button
-            >
-          </div>
         {/if}
-        {#if goal !== undefined && goal.status === "running"}
-          <span
-            class="plan-next"
-            role="none"
-            onfocusin={onPlanFocusIn}
-            onfocusout={onPlanFocusOut}
-          >
+        {#if selected !== undefined && lead !== undefined}
+          {@const roundId = selected.roundId}
+          <p class="round-standing" data-part="round-standing">
+            <span class="round-lead">{lead.lead}</span>
+            {lead.facts}
+            {reason}
+          </p>
+          {#if hasRoundDetails(selected)}
+            <button
+              type="button"
+              class="details-button"
+              bind:this={detailsButton}
+              aria-expanded={detailsOpen}
+              aria-controls={detailsOpen ? "round-details" : undefined}
+              onclick={() => {
+                detailsOf = detailsOpen ? "" : roundId;
+              }}
+              >Details<IconAngleDown
+                width="11"
+                height="11"
+                aria-hidden="true"
+              /></button
+            >
+          {/if}
+        {/if}
+        {#if planOffered}
+          <span class="plan-next">
             <Button
-              variant={inFlight === undefined ? "primary" : "outline"}
+              variant="primary"
               size="sm"
               loading={app.planStarting}
-              disabled={inFlight !== undefined}
-              title={inFlight === undefined
-                ? "Uses the planner chain in Settings"
-                : "A round is planning this goal; one planner works a goal at a time."}
+              title="Uses the planner chain in Settings"
               onclick={() => void planNext()}
             >
               <span class="with-icon"
@@ -639,14 +578,6 @@
               >
             </Button>
           </span>
-        {:else if goal !== undefined}
-          <span class="hint goal-line"
-            >{goalNeverStarted(goal)
-              ? "This goal has not started: it opens no rounds until you start it."
-              : goal.status === "paused"
-                ? "This goal is paused: it starts no new rounds until it is resumed."
-                : "This goal is finished, so no further rounds are opened on it."}</span
-          >
         {/if}
         {#if newerRunning !== undefined}
           {@const running = newerRunning}
@@ -661,186 +592,165 @@
             running
           </button>
         {/if}
-      </div>
-      {#if selected !== undefined}
-        <div class="round-view">
-          {#if stages.length > 0 && stage !== undefined}
-            <div
-              class="stage-tabs"
-              role="tablist"
-              aria-label="This stage"
-              tabindex="-1"
-              onkeydown={onPanelKey}
-            >
-              {#each panels as each (each)}
-                <button
-                  type="button"
-                  role="tab"
-                  id="stage-tab-{each}"
-                  aria-selected={panel === each}
-                  aria-controls="stage-panel"
-                  tabindex={panel === each ? 0 : -1}
-                  class={["tab", panel === each && "selected"]}
-                  onclick={() => {
-                    view.panel = each;
-                  }}>{panelLabel(each)}</button
-                >
-              {/each}
-            </div>
-          {/if}
-          {#if inFlight?.roundId === selected.roundId}
-            {@const roundId = selected.roundId}
-            <span class="stop-round">
-              {#if butlerRunning}
-                <Button
-                  variant="outline"
-                  size="sm"
-                  ariaLabel={`Stop the butler of round ${String(selected.number)}`}
-                  loading={app.butlerStopping === roundId}
-                  onclick={() => {
-                    app.butlerStopDetail = "";
-                    confirmButlerStop = roundId;
-                  }}
-                >
-                  <span class="with-icon"
-                    ><span class="stop-glyph" aria-hidden="true"></span>Stop
-                    butler</span
-                  >
-                </Button>
-              {/if}
+        {#if selected !== undefined && inFlight?.roundId === selected.roundId}
+          {@const roundId = selected.roundId}
+          <span class="stop-round">
+            {#if butlerRunning}
               <Button
                 variant="outline"
                 size="sm"
-                ariaLabel={`Stop round ${String(selected.number)}`}
-                loading={app.roundStopping === roundId}
-                onclick={() => void stop(roundId)}
+                ariaLabel={`Stop the butler of round ${String(selected.number)}`}
+                loading={app.butlerStopping === roundId}
+                onclick={() => {
+                  app.butlerStopDetail = "";
+                  confirmButlerStop = roundId;
+                }}
               >
                 <span class="with-icon"
-                  ><span class="stop-glyph" aria-hidden="true"></span>Stop round</span
+                  ><span class="stop-glyph" aria-hidden="true"></span>Stop
+                  butler</span
                 >
               </Button>
-            </span>
-          {/if}
-        </div>
-      {/if}
-    </div>
-
-    <!-- Why a round did not start: about starting one, not about the open round (R12). -->
-    {#if app.planDetail !== ""}
-      <div class="refusal" role="alert">
-        <IconWarning width="13" height="13" aria-hidden="true" />
-        <span>
-          {app.planDetail}
-          {#if app.planRefusalSize !== undefined && app.planRefusalCeiling !== undefined}
-            The briefing is {number.format(app.planRefusalSize)} characters, over
-            the
-            {number.format(app.planRefusalCeiling)}-character ceiling. No round
-            was opened: a planner is never given a shortened briefing.
-          {/if}
-        </span>
-      </div>
-    {/if}
-    {#if app.planLoopRefusal !== undefined}
-      <!-- A round Plan automatically could not start (goal port B1): said by name, retried on the next check. -->
-      <div class="refusal loop-refusal" role="status">
-        <IconWarning width="13" height="13" aria-hidden="true" />
-        <span>
-          Plan automatically could not start a round
-          <When at={app.planLoopRefusal.at} />: {app.planLoopRefusal.detail.replace(
-            /[.\s]+$/u,
-            "",
-          )}. It tries again on its next check.
-        </span>
-      </div>
-    {/if}
-
-    {#if app.planRoundsDetail !== ""}
-      <!-- With rounds on screen they stay: only the news could not be read. -->
-      <div class={rounds.length === 0 ? "empty" : "refusal"} role="alert">
-        {#if rounds.length > 0}
-          <IconWarning width="13" height="13" aria-hidden="true" />
+            {/if}
+            <Button
+              variant="outline"
+              size="sm"
+              ariaLabel={`Stop round ${String(selected.number)}`}
+              loading={app.roundStopping === roundId}
+              onclick={() => void stop(roundId)}
+            >
+              <span class="with-icon"
+                ><span class="stop-glyph" aria-hidden="true"></span>Stop round</span
+              >
+            </Button>
+          </span>
         {/if}
-        <p class="empty-title">Rounds could not be read</p>
-        <p class="empty-line">
-          {app.planRoundsDetail} A round may still be running.
-        </p>
-        <button
-          type="button"
-          class="try-again"
-          aria-disabled={retrying}
-          onclick={() => void retry()}
-          >{retrying ? "Reading…" : "Try again"}</button
-        >
+        {#if stage !== undefined}
+          <div
+            class="stage-tabs"
+            role="tablist"
+            aria-label="View"
+            tabindex="-1"
+            onkeydown={onPanelKey}
+          >
+            {#each panels as each (each)}
+              <button
+                type="button"
+                role="tab"
+                id="stage-tab-{each}"
+                aria-selected={panel === each}
+                aria-controls="stage-panel"
+                tabindex={panel === each ? 0 : -1}
+                class={["tab", panel === each && "selected"]}
+                onclick={() => {
+                  view.panel = each;
+                }}>{panelLabel(each)}</button
+              >
+            {/each}
+          </div>
+        {/if}
       </div>
-    {:else if rounds.length === 0}
-      {#if goal?.status === "running"}
-        <div class="empty">
-          <p class="empty-title">No rounds yet</p>
-          <p class="empty-line">
-            A round reads what is known so far and proposes intents. Plan next
-            starts the first one.
-          </p>
-        </div>
-      {/if}
-    {:else if unknown}
-      <div class="empty" role="status">
-        <p class="empty-title">This goal has no such round</p>
-        <p class="empty-line">
-          The address names <code>{app.openRoundId}</code>, which is not one of
-          this goal's rounds.
-        </p>
-        <button
-          type="button"
-          class="try-again"
-          onclick={() => {
-            const newest = rounds[0];
-            if (newest !== undefined) void openFromRow(newest.roundId);
-          }}>Open the newest round</button
-        >
-      </div>
-    {:else if selected === undefined}
-      <p class="hint pad" role="status">Reading older rounds…</p>
     {/if}
 
-    {#if selected !== undefined}
+    {#if selected !== undefined && stage !== undefined}
+      {#key selected.roundId}
+        <AgentStrip
+          {stages}
+          selected={stage}
+          harnesses={app.harnesses}
+          {live}
+          onpick={(each) => {
+            view.pickStage(each);
+          }}
+        >
+          <ViewMenu
+            views={panels.map((each) => ({
+              id: each,
+              label: panelLabel(each),
+            }))}
+            view={panel}
+            onpick={(each) => {
+              view.panel = each;
+            }}
+          />
+        </AgentStrip>
+      {/key}
+    {/if}
+
+    <div class="body">
+      {#if selected !== undefined && detailsOpen}
+        <!-- Over the transcript, which keeps its place and its scroll position. -->
+        <section
+          id="round-details"
+          class="round-details"
+          aria-label="Round details"
+          bind:this={detailsPanel}
+        >
+          <RoundDetails {app} round={selected} />
+        </section>
+      {/if}
+
+      <!--
+        What is not to be missed, each on its own line and never only in the details: an
+        action that failed first, then why a round did not start, then the open round's.
+      -->
       {#if app.roundStopDetail !== ""}
-        <p class="error pad" role="alert">{app.roundStopDetail}</p>
+        <div class="refusal failed" role="alert">
+          <IconWarning width="13" height="13" aria-hidden="true" />
+          <span>{app.roundStopDetail}</span>
+        </div>
       {/if}
       {#if app.butlerStopDetail !== ""}
-        <p class="error pad" role="alert">{app.butlerStopDetail}</p>
+        <div class="refusal failed" role="alert">
+          <IconWarning width="13" height="13" aria-hidden="true" />
+          <span>{app.butlerStopDetail}</span>
+        </div>
       {/if}
-      {#if selected.notes.length > 0}
-        <!-- The notes this round took when it started (H3's "notes: #3"), each to Overview. -->
-        <p class="round-notes pad">
-          notes:
-          {#each selected.notes as note, index (note.noteId)}{#if index > 0},{/if}
-            <button
-              type="button"
-              class="note-link"
-              aria-label={noteLinkName(note.number)}
-              title="{noteLinkName(note.number)} · on Overview"
-              onclick={() => app.showPlannerNote(note.number)}
-              >#{note.number}</button
-            >
-          {/each}
-        </p>
+      {#if app.planRoundsDetail !== "" && rounds.length > 0}
+        <!-- The rounds on screen stay: only the news could not be read. -->
+        <div class="refusal failed" role="alert">
+          <IconWarning width="13" height="13" aria-hidden="true" />
+          <span
+            ><strong>Rounds could not be read</strong>
+            {app.planRoundsDetail} A round may still be running.</span
+          >
+          {@render tryAgain()}
+        </div>
       {/if}
-      {#if notesCarried(selected.notes, selected.status !== "running").length > 0}
-        {@const carried = notesCarried(
-          selected.notes,
-          selected.status !== "running",
-        )}
-        <!--
-          A round that ended without resolving a note it took (stopped, failed, a skipped
-          main stage, a restart): the note was never lost, it went on to the next round.
-        -->
-        <p class="carried pad" role="note">{carriedLine(carried)}</p>
-      {/if}
-      {#if checkLine !== ""}
-        <!-- A planning agent was refused, or nobody could say (round fallback1). -->
-        <div class="refusal" role="note" data-part="round-check">
+      {#if app.planDetail !== ""}
+        <div class="refusal" role="alert">
           <IconWarning width="13" height="13" aria-hidden="true" />
           <span>
+            {app.planDetail}
+            {#if app.planRefusalSize !== undefined && app.planRefusalCeiling !== undefined}
+              The briefing is {number.format(app.planRefusalSize)} characters, over
+              the
+              {number.format(app.planRefusalCeiling)}-character ceiling. No
+              round was opened: a planner is never given a shortened briefing.
+            {/if}
+          </span>
+          {#if app.planRefusalSize === undefined}{@render openSettings()}{/if}
+        </div>
+      {/if}
+      {#if app.planLoopRefusal !== undefined}
+        <!-- A round Plan automatically could not start (goal port B1): said by name, retried on the next check. -->
+        <div class="refusal loop-refusal" role="status">
+          <IconWarning width="13" height="13" aria-hidden="true" />
+          <span>
+            Plan automatically could not start a round
+            <When at={app.planLoopRefusal.at} />: {app.planLoopRefusal.detail.replace(
+              /[.\s]+$/u,
+              "",
+            )}. It tries again on its next check.
+          </span>
+          {@render openSettings()}
+        </div>
+      {/if}
+      {#if selected !== undefined && checkLine !== ""}
+        <!-- A planning agent was refused, or nobody could say (round fallback1). -->
+        <div class="refusal" role="note">
+          <IconWarning width="13" height="13" aria-hidden="true" />
+          <span data-part="round-check">
             {checkLine}
             {#if selected.stopped !== null}
               {stageLabel(selected.stopped)}: “{selected.stopped.words}”
@@ -848,114 +758,56 @@
           </span>
         </div>
       {/if}
-      {#if roundPauseWords(selected) !== ""}
-        <!-- The round paused its goal (round savepause1): the reason follows. -->
-        <p class="paused pad" data-part="round-pause">
-          <IconPause width="12" height="12" aria-hidden="true" />
-          {roundPauseWords(
-            selected,
-          )}{#if selected.pauseConstraintId !== undefined}{" "}· constraint
-            <code>{selected.pauseConstraintId}</code>{/if}
-        </p>
-      {/if}
-      {#if selected.dispositionRationale !== null && selected.dispositionRationale !== ""}
-        <p class="rationale pad">{selected.dispositionRationale}</p>
-      {/if}
-      {#if selected.steers.length > 0}
-        <!--
-          Steers the goal agent queued for this round's main agent (fix 2), with what became
-          of each. One that was not delivered says why and stays with this round.
-        -->
-        <ul class="steers pad" aria-label="Steers queued for the main agent">
-          {#each selected.steers as steer (steer.messageId)}
-            <li class={["steer", steer.state]}>
-              <span class={["chip", steer.state === "not_delivered" && "lost"]}
-                >{steer.state === "queued"
-                  ? "Steer queued"
-                  : steer.state === "delivered"
-                    ? "Steer delivered"
-                    : "Steer not delivered"}</span
-              >
-              <span class="steer-text">
-                “{steer.directive}”
-                {#if steer.state === "queued"}
-                  <span class="hint"
-                    >Waiting for the main agent; it is delivered only if the
-                    round gets that far.</span
-                  >
-                {:else if steer.state === "delivered"}
-                  <span class="hint">The main agent took it.</span>
-                {:else if steer.reason !== null}
-                  <span class="hint"
-                    >Not delivered: {steerNotDeliveredWords(steer.reason)}. It
-                    was not moved to a later round; ask the goal agent to send
-                    it again if it still matters.</span
-                  >
-                {/if}
-              </span>
-            </li>
-          {/each}
-        </ul>
-      {/if}
 
-      {#if stages.length === 0}
+      {#if rounds.length === 0 && app.planRoundsDetail !== ""}
+        <div class="empty" role="alert">
+          <p class="empty-title">Rounds could not be read</p>
+          <p class="empty-line">
+            {app.planRoundsDetail} A round may still be running.
+          </p>
+          {@render tryAgain()}
+        </div>
+      {:else if rounds.length === 0}
+        <div class="empty">
+          <p class="empty-title">No rounds yet</p>
+          <p class="empty-line">
+            {#if goal === undefined || goal.status === "running"}
+              A round reads what is known so far and proposes intents. Plan next
+              starts the first one.
+            {:else if goalNeverStarted(goal)}
+              This goal has not started: it opens no rounds until you start it.
+            {:else if goal.status === "paused"}
+              This goal is paused: it starts no new rounds until it is resumed.
+            {:else}
+              This goal is finished, so no further rounds are opened on it.
+            {/if}
+          </p>
+        </div>
+      {:else if unknown}
+        <div class="empty" role="status">
+          <p class="empty-title">This goal has no such round</p>
+          <p class="empty-line">
+            The address names <code>{app.openRoundId}</code>, which is not one
+            of this goal's rounds.
+          </p>
+          <button
+            type="button"
+            class="try-again"
+            onclick={() => {
+              const newest = rounds[0];
+              if (newest !== undefined) void openFromRow(newest.roundId);
+            }}>Open the newest round</button
+          >
+        </div>
+      {:else if selected === undefined}
+        <p class="hint pad" role="status">Reading older rounds…</p>
+      {:else if stages.length === 0}
         <p class="hint pad">
           This round ran before the planner chain: its main agent was its only
           stage, and its prose is the harness's (the goal's older rounds keep
           only their conclusion and the intents they added).
         </p>
       {:else}
-        <div class="stages-head">
-          <div
-            class="stepper"
-            role="tablist"
-            aria-label="The round's stages"
-            tabindex="-1"
-            onkeydown={onStepKey}
-          >
-            {#each stages as each, at (each.stage)}
-              {@const line = `${stageModel(each, app.harnesses)} · ${stageWord(each, stages)}`}
-              {#if at > 0}
-                <span class="chev" aria-hidden="true"
-                  ><IconAngleRight width="10" height="10" /></span
-                >
-              {/if}
-              {@const chosen = each.stage === stage?.stage}
-              <button
-                type="button"
-                role="tab"
-                id="stage-step-{each.stage}"
-                class={["step", each.status, chosen && "chosen"]}
-                aria-selected={chosen}
-                aria-controls="stage-panel"
-                tabindex={chosen ? 0 : -1}
-                {@attach chosen ? intoView : undefined}
-                onclick={() => {
-                  view.pickStage(each);
-                }}
-              >
-                <span class="step-icon" aria-hidden="true">
-                  {#if stageRefused(each)}
-                    <span class="refused-icon"
-                      ><IconWarning width="11" height="11" /></span
-                    >
-                  {:else if each.status === "done"}
-                    <IconCheck width="11" height="11" />
-                  {:else if each.status === "interrupted"}
-                    <IconClose width="11" height="11" />
-                  {:else}
-                    <span class={["glyph", each.status]}></span>
-                  {/if}
-                </span>
-                <span class="step-text">
-                  <span class="step-name">{stageLabel(each, stages)}</span>
-                  <span class="step-definition">{each.definitionId}</span>
-                  <span class="step-model" title={line}>{line}</span>
-                </span>
-              </button>
-            {/each}
-          </div>
-        </div>
         {#if confirmButlerStop === selected.roundId}
           {@const roundId = selected.roundId}
           <ConfirmAction
@@ -990,8 +842,8 @@
               {@const note = checkNote(stage, live)}
               <!--
                 The stage's session in the chat's look (bug-forge C2, A9 H3): the same thread,
-                tool rows and thinking as the goal chat and the attempt page, read-only. The
-                marker says what the stage was given; a challenger's brief sits under it.
+                tool rows and thinking as the goal chat and the attempt page, read-only. What
+                the agent was given and its brief are in its details, in the row above.
               -->
               {#if stage.failure === STAGE_BUTLER_PAUSED_GOAL}
                 <p class="not-needed" role="status">
@@ -1038,17 +890,11 @@
               {#if view.narration?.key === stageKey && view.narration.state === "failed"}
                 <p class="error">{view.narration.detail}</p>
               {:else if stageNothing}
-                <!--
-                  Nothing to show yet, or nothing at all: the lead H3 draws over a running
-                  stage, then one short line (fix 1, L3) — not the shell's empty heading.
-                -->
-                <div class="stage-empty">
-                  {@render lead()}
-                  <!-- A butler with nothing to do has said so above: not twice. -->
-                  {#if !stageNotNeeded(stage)}
-                    <p class="hint" role="status">{stageEmpty}</p>
-                  {/if}
-                </div>
+                <!-- Nothing to show yet, or nothing at all: one short line (fix 1, L3), not
+                     the shell's empty heading. A butler with nothing to do has said so above. -->
+                {#if !stageNotNeeded(stage)}
+                  <p class="hint stage-empty" role="status">{stageEmpty}</p>
+                {/if}
               {:else}
                 <div class="stage-thread">
                   <ChatShell
@@ -1056,25 +902,22 @@
                     id="stage-transcript"
                     rootClass="stage-chat"
                   >
-                    {#snippet separator()}
-                      {@render lead()}
+                    <!-- No operator message heads it, and no seam: it is the whole session. -->
+                    {#snippet separator()}{/snippet}
+                    {#snippet footer(group)}
+                      {@const words = replyText(group)}
+                      {#if !group.subject.working && words !== ""}
+                        <div class="reply-foot">
+                          <CopyButton
+                            text={words}
+                            label="Copy the stage's reply"
+                          />
+                        </div>
+                      {/if}
                     {/snippet}
                   </ChatShell>
                 </div>
               {/if}
-              {#snippet lead()}
-                <div class="lead">
-                  <p class="marker">
-                    <span>{stageMarker(stage, stages)}</span>
-                  </p>
-                  {#if stage.kind === "challenger" && stage.brief !== ""}
-                    <p class="brief">
-                      <span class="brief-label">Its brief:</span>
-                      “{stage.brief}”
-                    </p>
-                  {/if}
-                </div>
-              {/snippet}
             {:else if panel === "drafts"}
               {#if roundDrafts === undefined}
                 <p class="hint" role="status">
@@ -1109,12 +952,15 @@
                           <dd data-draft-side-quest>{draft.sideQuestWhy}</dd>
                         {/if}
                         {#each draft.suggestions as suggestion (suggestion.suggestionId)}
-                          <dt>Challenger {suggestion.stage}</dt>
+                          <dt>{challengerName(suggestion.stage, stages)}</dt>
                           <dd>Suggests: {suggestion.text}</dd>
                         {/each}
                       </dl>
                       <p class="outcome">
-                        {became === undefined
+                        <span class="author"
+                          >{challengerName(draft.stage, stages)}</span
+                        >
+                        · {became === undefined
                           ? selected.status === "running"
                             ? "Waiting for the main agent."
                             : "Not promoted."
@@ -1161,7 +1007,7 @@
                       </div>
                       <dl class="facts">
                         {#if draft !== undefined}
-                          <dt>Challenger {draft.stage}</dt>
+                          <dt>{challengerName(draft.stage, stages)}</dt>
                           <dd>Drafted it: {draft.thesis}</dd>
                         {/if}
                         <dt>Main agent</dt>
@@ -1232,7 +1078,7 @@
                     >
                     <CopyButton
                       text={view.briefing.value.text}
-                      label="Copy this stage's briefing"
+                      label="Copy what it was given"
                     />
                   </div>
                   <pre class="briefing">{view.briefing.value.text}</pre>
@@ -1240,33 +1086,48 @@
               {:else if view.briefing?.key === stageKey && view.briefing.state === "failed"}
                 <p class="error">{view.briefing.detail}</p>
               {:else}
-                <p class="hint" role="status">Reading its briefing…</p>
+                <p class="hint" role="status">Reading what it was given…</p>
               {/if}
             {/if}
           </div>
         {/if}
       {/if}
-    {/if}
+    </div>
   {/if}
-  <p class="footer">
-    <IconLock width="11" height="11" aria-hidden="true" />
-    The planner can't be prompted. To give it an idea, send a note from Chat.
-  </p>
 </section>
+
+{#snippet tryAgain()}
+  <button
+    type="button"
+    class="try-again"
+    aria-disabled={retrying}
+    onclick={() => void retry()}>{retrying ? "Reading…" : "Try again"}</button
+  >
+{/snippet}
+{#snippet openSettings()}
+  <button
+    type="button"
+    class="open-settings"
+    onclick={() => {
+      app.showGoalTab("settings");
+    }}>Open Settings</button
+  >
+{/snippet}
 
 <style>
   /*
-   * The row, the round's lines and its stepper keep their place and the panel scrolls. The
-   * goal page gives this tab the whole of its body (Goal.svelte's `flush` panel).
+   * Two rows of 40 and 32 px, and the rest is the panel's, which scrolls. The goal page
+   * gives this tab the whole of its body (Goal.svelte's `flush` panel). What fits the rows
+   * depends on the tab's own width, with or without the rail beside it: hence a container.
    */
   .planner {
     display: flex;
     flex: 1;
     flex-direction: column;
-    gap: 10px;
     min-width: 0;
     min-height: 0;
     outline: none;
+    container: planner / inline-size;
   }
   .with-icon {
     display: inline-flex;
@@ -1299,10 +1160,10 @@
     font-size: 12px;
     color: var(--state-fg-danger);
   }
-  .step:focus-visible,
   .tab:focus-visible,
-  .arrow:focus-visible,
+  .details-button:focus-visible,
   .running-pill:focus-visible,
+  .open-settings:focus-visible,
   .try-again:focus-visible {
     outline: 2px solid var(--border-focus);
     outline-offset: 1px;
@@ -1332,7 +1193,7 @@
     gap: 8px;
   }
   .stop-round :global(.btn) {
-    min-height: 30px;
+    min-height: 28px;
     padding: 0 11px;
     border-color: var(--border-strong);
     border-radius: 22px;
@@ -1341,55 +1202,75 @@
   }
   .toolbar {
     display: flex;
+    flex: none;
     align-items: center;
-    flex-wrap: wrap;
     gap: 8px;
-    padding: 12px 20px 0;
+    height: 40px;
+    padding: 0 20px 0 12px;
+    box-sizing: border-box;
   }
-  .round-controls {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
-    min-width: 0;
-  }
-  .round-view {
-    display: flex;
-    flex: 1 0 auto;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 8px;
-  }
-  .arrows {
-    display: flex;
+  .toolbar > :global(.picker) {
     flex: none;
   }
-  .arrow {
+  .toolbar :global(.picker .trigger) {
+    white-space: nowrap;
+  }
+  /* The first to give way: its whole text is in the details. */
+  .round-standing {
+    flex: 0 1 auto;
+    min-width: 0;
+    margin-left: 4px;
+    overflow: hidden;
+    color: var(--text-muted);
+    font: 400 12px/18px var(--font-sans);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .round-lead {
+    color: var(--text-base);
+    font-weight: 500;
+  }
+  .details-button {
     display: flex;
+    flex: none;
     align-items: center;
-    justify-content: center;
-    width: 30px;
-    height: 30px;
-    padding: 0;
+    gap: 4px;
+    height: 28px;
+    padding: 0 7px;
     border: 0;
-    border-radius: 6px;
+    border-radius: 5px;
     background: transparent;
     color: var(--text-base);
+    font: 500 12px/16px var(--font-sans);
     cursor: pointer;
   }
-  .arrow:hover:not([aria-disabled="true"]) {
+  .details-button:hover {
     background: var(--overlay-hover);
   }
-  .arrow[aria-disabled="true"] {
-    opacity: 0.35;
-    cursor: default;
+  .details-button[aria-expanded="true"] > :global(svg) {
+    rotate: 180deg;
+  }
+  /* What follows Details is at the row's end. */
+  .round-standing ~ .plan-next,
+  .round-standing ~ .running-pill,
+  .round-standing ~ .stop-round,
+  .round-standing ~ .stage-tabs {
+    margin-left: auto;
+  }
+  .plan-next ~ .running-pill,
+  .plan-next ~ .stop-round,
+  .plan-next ~ .stage-tabs,
+  .running-pill ~ .stop-round,
+  .running-pill ~ .stage-tabs,
+  .stop-round ~ .stage-tabs {
+    margin-left: 0;
   }
   .plan-next {
     display: inline-flex;
     flex: none;
   }
   .plan-next :global(.btn) {
-    min-height: 30px;
+    min-height: 28px;
     white-space: nowrap;
   }
   .running-pill {
@@ -1397,7 +1278,7 @@
     flex: none;
     align-items: center;
     gap: 7px;
-    height: 30px;
+    height: 28px;
     padding: 0 11px;
     box-sizing: border-box;
     border: 1px solid var(--running-border);
@@ -1412,30 +1293,68 @@
   .try-again:hover {
     background: var(--overlay-hover);
   }
-  /* Why a round did not start, or the rounds could not be read, over the round (R12). */
+  /* Under the rows; the details float over it, and it does not move for them. */
+  .body {
+    position: relative;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
+  .round-details {
+    position: absolute;
+    inset: 0 0 auto;
+    z-index: 15;
+    max-height: 40%;
+    padding: 16px 20px 18px;
+    overflow: auto;
+    box-sizing: border-box;
+    border-bottom: 1px solid var(--border-base);
+    background: var(--bg-layer-01);
+    box-shadow: 0 16px 32px rgb(0 0 0 / 0.38);
+  }
+  /* What is not to be missed: full width, one under the other. */
   .refusal {
     display: flex;
-    flex-wrap: wrap;
+    flex: none;
     align-items: center;
-    gap: 4px 9px;
-    margin: 0 20px;
-    padding: 9px 12px;
-    border: 1px solid var(--state-border-warning);
-    border-radius: 7px;
+    gap: 9px;
+    padding: 7px 20px;
+    border-bottom: 1px solid var(--state-border-warning);
+    background: var(--state-bg-warning);
     color: var(--text-base);
     font: 400 12px/18px var(--font-sans);
+  }
+  .refusal.failed {
+    border-color: var(--state-border-danger);
+    background: var(--state-bg-danger);
   }
   .refusal > :global(svg) {
     flex: none;
     color: var(--state-fg-warning);
+  }
+  .refusal.failed > :global(svg) {
+    color: var(--state-fg-danger);
   }
   .refusal > span {
     flex: 1;
     min-width: 0;
     overflow-wrap: anywhere;
   }
-  .refusal .empty-title {
+  .refusal strong {
+    font-weight: 530;
+  }
+  .open-settings {
+    flex: none;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-base);
     font: 500 12px/18px var(--font-sans);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    cursor: pointer;
   }
   /* The whole tab has one thing to say (R6, R14). */
   .empty {
@@ -1459,10 +1378,6 @@
     font: 400 12px/18px var(--font-sans);
     overflow-wrap: anywhere;
   }
-  .refusal .empty-line {
-    flex: 1;
-    max-width: none;
-  }
   .try-again {
     flex: none;
     height: 30px;
@@ -1481,20 +1396,20 @@
     display: flex;
     flex: 1;
     flex-direction: column;
-    gap: 10px;
-    padding: 12px 20px;
+    gap: 8px;
+    padding: 5px 20px 5px 12px;
   }
   .bones {
     display: flex;
     gap: 10px;
   }
   .bones span {
-    height: 30px;
+    height: 28px;
     border-radius: 6px;
     background: var(--bg-layer-01);
   }
-  .bones.tall span {
-    height: 74px;
+  .bones.agents span {
+    height: 24px;
   }
   .bone {
     height: 12px;
@@ -1502,193 +1417,25 @@
     background: var(--bg-layer-01);
   }
   .pad {
-    padding: 0 20px;
-  }
-  .round-notes {
-    color: var(--text-muted);
-    font-size: 12px;
-  }
-  .note-link {
-    margin-left: 4px;
-    padding: 0;
-    border: 0;
-    background: none;
-    color: var(--text-base);
-    font: 600 12px/var(--lh-compact) var(--font-mono);
-    text-decoration: underline;
-    cursor: pointer;
-  }
-  .note-link:focus-visible {
-    border-radius: 2px;
-    outline: 2px solid var(--border-focus);
-    outline-offset: 1px;
-  }
-  .carried {
-    margin: 0;
-    font-size: 12px;
-    color: var(--text-muted);
-  }
-  .steers {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    margin: 0;
-    list-style: none;
-  }
-  .steer {
-    display: flex;
-    align-items: flex-start;
-    gap: 8px;
-    font-size: 12px;
-  }
-  .steer-text {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-  .chip.lost {
-    border-color: var(--state-border-danger, var(--border-base));
-    background: var(--state-bg-danger, transparent);
-    color: var(--state-fg-danger, var(--text-base));
-  }
-  .paused {
-    color: var(--text-base);
-    font: 600 12px/18px var(--font-sans);
-  }
-  .rationale {
-    font-size: 12px;
-    line-height: var(--lh-base);
-    color: var(--text-muted);
-    max-width: 1000px;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-  }
-  /* A9 H3's stepper: 200px stages with a chevron between, under a rule. */
-  .stages-head {
-    flex: none;
-    border-bottom: 1px solid var(--border-muted);
-  }
-  .stepper {
-    display: flex;
-    flex: none;
-    align-items: center;
-    gap: 6px;
-    padding: 0 20px 12px;
-    overflow-x: auto;
+    padding: 12px 20px;
   }
   .confirm-line {
     margin: 0;
   }
-  .chev {
-    display: inline-flex;
-    flex: none;
-    color: var(--text-faint);
-  }
-  /*
-   * A step gives way down to its minimum before the stepper scrolls: its pill line ellipses
-   * (the whole line is its title), so two stages fit at 1024 (goal port P3).
-   */
-  .step {
-    display: flex;
-    flex: 0 1 200px;
-    align-items: center;
-    gap: 10px;
-    min-width: 170px;
-    padding: 8px 12px;
-    box-sizing: border-box;
-    border: 1px solid var(--border-muted);
-    border-radius: 7px;
-    background: transparent;
-    color: var(--text-base);
-    text-align: left;
-    font: inherit;
-    cursor: pointer;
-  }
-  .step:hover {
-    background: var(--overlay-hover);
-  }
-  .step.chosen {
-    border-color: var(--border-strong);
-    background: var(--bg-layer-01);
-  }
-  .step.skipped {
-    border-style: dashed;
-  }
-  .step-text {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
-  }
-  .step-icon {
-    display: inline-flex;
-    flex: none;
-    align-items: center;
-    justify-content: center;
-    width: 12px;
-    height: 16px;
-    color: var(--text-muted);
-  }
-  .step.done .step-icon {
-    color: var(--state-fg-success);
-  }
-  .step .refused-icon {
-    display: inline-flex;
-    color: var(--state-fg-warning);
-  }
-  .step.interrupted .step-icon {
-    color: var(--state-fg-danger);
-  }
-  .glyph {
-    width: 8px;
-    height: 8px;
-    border: 1.5px solid currentColor;
-    border-radius: 50%;
-  }
-  .glyph.running {
-    border-color: var(--running-fg);
-    background: var(--running-fg);
-  }
-  .glyph.skipped {
-    border-style: dashed;
-    border-color: var(--state-fg-warning, var(--text-muted));
-  }
-  .glyph.not_run {
-    opacity: 0.5;
-  }
-  .step-name {
-    font: 500 13px/18px var(--font-sans);
-  }
-  .step-definition {
-    font: 400 11px/16px var(--font-mono);
-    color: var(--text-muted);
-  }
-  /* Wraps rather than cuts (goal port D1): at 1024 a step is 170px, and "Claude Code ›
-     Claude Haiku 4.5 (full access) · done" ended "Claude Code › Clau…". */
-  .step-model {
-    font: 400 11px/16px var(--font-mono);
-    color: var(--text-faint);
-    overflow-wrap: anywhere;
-  }
-  .step.running .step-model {
-    color: var(--running-fg);
-  }
   .stage-tabs {
-    display: inline-flex;
-    padding: 2px;
-    border: 1px solid var(--border-muted);
-    border-radius: 8px;
-    outline: none;
-  }
-  .stepper {
+    display: flex;
+    flex: none;
+    gap: 2px;
+    padding: 1px;
+    border: 1px solid var(--border-base);
+    border-radius: 7px;
     outline: none;
   }
   .tab {
-    padding: 4px 10px;
+    height: 24px;
+    padding: 0 10px;
     border: none;
-    border-radius: 6px;
+    border-radius: 5px;
     background: none;
     color: var(--text-muted);
     font: 530 12px/var(--lh-compact) var(--font-sans);
@@ -1706,13 +1453,22 @@
     gap: 8px;
     min-width: 0;
     min-height: 0;
-    padding: 4px 20px 16px;
+    padding: 16px 20px;
     overflow: auto;
   }
+  /* One column for every view, so that switching does not move the text. */
+  .panel > :global(*) {
+    width: 100%;
+    max-width: 800px;
+    margin-inline: auto;
+    box-sizing: border-box;
+  }
   /* A9 H3: the stage's thread fills the panel, its own scroller. */
-  .stage-thread {
+  .panel > .stage-thread {
     display: flex;
     flex: 1;
+    width: auto;
+    max-width: none;
     min-height: 0;
     margin: 0 -20px -16px;
   }
@@ -1720,50 +1476,8 @@
     flex: 1;
     min-height: 0;
   }
-  /* A stage with nothing to show: its lead and one line, in the thread's column. */
-  .stage-empty {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    width: 100%;
-    max-width: 800px;
-    margin: 0 auto;
-    padding: 16px 0;
-  }
-  /* The lead of the thread: the marker as a centred mono line between rules, then the brief. */
-  .lead {
-    /* The whole row of the chat's separator, or the rules beside the marker have no width. */
-    width: 100%;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    padding: 4px 0 8px;
-  }
-  .marker {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    margin: 0;
-    color: var(--text-faint);
-    font: 400 11px/16px var(--font-mono);
-    text-align: center;
-  }
-  .marker::before,
-  .marker::after {
-    content: "";
-    flex: 1;
-    height: 1px;
-    background: var(--border-muted);
-  }
-  .brief {
-    margin: 0;
-    padding-left: 12px;
-    border-left: 2px solid var(--border-strong);
-    color: var(--text-base);
-    font: 400 13px/20px var(--font-sans);
-  }
-  .brief-label {
-    font-weight: 500;
+  .reply-foot {
+    margin-top: 14px;
   }
   .check-note {
     display: flex;
@@ -1843,6 +1557,7 @@
   .outcome {
     font-size: 12px;
     color: var(--text-muted);
+    overflow-wrap: anywhere;
   }
   .promoted-head {
     display: flex;
@@ -1870,40 +1585,26 @@
   .chip.closed::before {
     content: "⊘ ";
   }
-  .footer {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin-top: auto;
-    padding: 10px 20px;
-    border-top: 1px solid var(--border-muted);
-    font-size: 12px;
-    color: var(--text-faint);
-  }
-  /* The round first, then what you view of it, on a line of its own (R7–R10). */
-  @media (max-width: 1100px) {
-    .round-view {
-      flex-basis: 100%;
-      justify-content: flex-start;
+  /* Beside the rail, and on a tablet: the view switch is a button in the agents' row, and the
+     round's heading its number alone. The round's status line gives way before its buttons. */
+  @container planner (max-width: 940px) {
+    .stage-tabs {
+      display: none;
     }
-    .stop-round {
-      margin-left: auto;
+    .toolbar :global(.picker .trigger .round-status) {
+      display: none;
     }
   }
   /* A tablet's rows are touched (R7). */
   @media (max-width: 900px) {
-    .arrow {
-      width: 44px;
+    .toolbar {
       height: 44px;
     }
-    .bones:not(.tall) span {
+    .bones span {
       height: 44px;
-    }
-    .tab {
-      min-height: 38px;
-      padding: 0 14px;
     }
     .running-pill,
+    .details-button,
     .try-again {
       height: 44px;
     }

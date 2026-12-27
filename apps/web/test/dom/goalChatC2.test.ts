@@ -1061,3 +1061,95 @@ describe("the goal chat's model pill", () => {
     );
   });
 });
+
+describe("what the goal agent saved, as a card (A26 S4)", () => {
+  const RULE = "When the login stops working, pause the goal.";
+  /** A reloaded chat: the harness's copy of the call and its answer, on either harness. */
+  const saving = (
+    toolName: "save_constraint" | "save_fact",
+    tool: string,
+    input: object,
+    output: object,
+    failed = false,
+  ) => [
+    replayItem(0, "turn.operator", RULE, { goalId: "goal_1" }),
+    replayItem(1, "tool.call", "", {
+      goalId: "goal_1",
+      tool,
+      toolName,
+      callId: "c1",
+      input: JSON.stringify(input),
+    }),
+    replayItem(2, "tool.result", "", {
+      goalId: "goal_1",
+      callId: "c1",
+      output: JSON.stringify(output),
+      outcome: failed ? "failed" : "ok",
+    }),
+    replayItem(3, "turn.reply", "Done.", { goalId: "goal_1" }),
+  ];
+  const card = () => document.querySelector(".receipt");
+
+  test("a constraint: its sentence, where it holds, and a link that opens it", async () => {
+    const { app } = await openChat({
+      replay: {
+        items: saving(
+          "save_constraint",
+          "mcp__bit-goal__save_constraint",
+          { kind: "policy", rule: RULE, operator_words: RULE },
+          { saved: true, constraint_id: "con_1", said: "…" },
+        ),
+      },
+    });
+    expect(card()?.getAttribute("aria-label")).toBe("Saved as a constraint");
+    expect(text(card())).toBe(
+      `Saved as a constraint Open in Constraints ${RULE} Holds on whole target · policy rule`,
+    );
+    expect(card()?.querySelectorAll("button")).toHaveLength(0);
+    expect(document.querySelector(".chat .run")).toBeNull();
+    const link = card()?.querySelector("a");
+    expect(link?.getAttribute("href")).toContain("con_1");
+    click(link as HTMLElement);
+    await settle();
+    expect(app.constraints.openId).toBe("con_1");
+  });
+
+  test("a fact on a node, from Pi: no rule type, and it opens on Facts", async () => {
+    const { app } = await openChat({
+      replay: {
+        items: saving(
+          "save_fact",
+          "bit_save_fact",
+          { fact: "Two logins.", node: "shop.test/admin", operator_words: "x" },
+          { saved: true, fact_id: "fac_1", said: "…" },
+        ),
+      },
+    });
+    expect(text(card())).toBe(
+      "Saved as a fact Open in Facts Two logins. Holds on shop.test/admin",
+    );
+    click(card()?.querySelector("a") as HTMLElement);
+    await settle();
+    expect(app.facts.openId).toBe("fac_1");
+  });
+
+  test("saved already and refused stay one line each (S10)", async () => {
+    await openChat({
+      replay: {
+        items: saving(
+          "save_constraint",
+          "mcp__bit-goal__save_constraint",
+          { kind: "policy", rule: RULE, operator_words: RULE },
+          { saved: false, constraint_id: "con_1", said: "Nothing to save" },
+        ),
+      },
+    });
+    expect(card()).toBeNull();
+    expect(text(document.querySelector(".chat .run summary"))).toContain(
+      "Ran 1 command",
+    );
+    expect(text(document.querySelector(".chat .run summary"))).not.toContain(
+      "unresolved",
+    );
+  });
+});

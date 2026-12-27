@@ -3117,6 +3117,9 @@ export class App {
     // Going to a section is going to its list: an open check session is left (A7 E9).
     this.triage.closeSession();
     this.reports.closeSession();
+    // Nor is one rule or fact open (round savepause1): `applyPlace` opens the one it names.
+    this.constraints.openId = "";
+    this.facts.openId = "";
     if (id === "goals") this.closeGoal();
     // Before any of the reads below, and before `applyPlace`'s attempt case calls
     // `loadTranscript` — which sets the id synchronously, so that one case gets its

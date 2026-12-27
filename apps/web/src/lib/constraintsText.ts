@@ -22,7 +22,7 @@ export const proposedBy = (
 ): string => {
   const proposer = constraint.proposer;
   if (constraint.fromChat !== undefined)
-    return "Saved by the goal agent, from your message";
+    return `You said in ${constraint.fromChat.goalTitle ?? constraint.fromChat.goalId}`;
   if (proposer === null) return "Written by you";
   if (proposer.model === null || proposer.model === "")
     return "Proposed by a worker";
@@ -140,7 +140,10 @@ const searchText = (
     constraint.kind,
     constraint.nodePath ?? WHOLE_TARGET_LABEL,
     proposedBy(constraint, harnesses),
-    constraint.fromChat?.words ?? "",
+    // Under the words this line had before A26 too, so either finds it.
+    constraint.fromChat === undefined
+      ? ""
+      : `saved by the goal agent, from your message ${constraint.fromChat.words}`,
     constraint.proposer?.goalTitle ?? "",
     constraint.proposer?.intentQuestion ?? "",
     ...constraint.evidence.map((each) => each.ref),

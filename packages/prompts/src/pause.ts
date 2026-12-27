@@ -81,7 +81,7 @@ export const BUTLER_PAUSE_GOAL_DESCRIPTION = [
 ].join("\n");
 
 export const PAUSE_REASON_PARAMETER =
-  "For the operator, who reads it in a list: what is wrong, and what they need to do before they resume the goal. Two or three sentences.";
+  "For the operator, who reads it in a list: first what they need to do before they resume the goal, then what is wrong and what shows it. Two or three sentences.";
 
 export const PAUSE_CONSTRAINT_PARAMETER =
   "The id of the approved constraint that says to pause, as your briefing or read_constraints prints it. Leave it out when no constraint asks for the pause.";

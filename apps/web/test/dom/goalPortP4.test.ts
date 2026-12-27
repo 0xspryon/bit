@@ -16,9 +16,9 @@ import {
 import ChatItem from "../../src/lib/components/ChatItem.svelte";
 
 import {
+  agentStatus,
   roundEndWord,
   roundProgress,
-  stageWord,
 } from "../../src/lib/plannerView.svelte";
 import { planRoundView } from "../fakeServer";
 import { mountInto, type Mounted } from "./dom";
@@ -57,7 +57,7 @@ describe("a round a server stop cut (goal port P4)", () => {
     const round = planRoundView({ status: "interrupted", stages: [cut] });
     expect(roundEndWord(round)).toBe("server stopped");
     expect(roundProgress(round).startsWith("Server stopped · ")).toBe(true);
-    expect(stageWord(cut)).toBe("cut by a server stop");
+    expect(agentStatus(cut).word).toBe("cut by a server stop");
   });
 
   test("Stop round still reads as stopped", () => {
@@ -65,7 +65,7 @@ describe("a round a server stop cut (goal port P4)", () => {
     const round = planRoundView({ status: "interrupted", stages: [cut] });
     expect(roundEndWord(round)).toBe("stopped");
     expect(roundProgress(round).startsWith("Stopped · ")).toBe(true);
-    expect(stageWord(cut)).toBe("stopped");
+    expect(agentStatus(cut).word).toBe("stopped");
   });
 });
 

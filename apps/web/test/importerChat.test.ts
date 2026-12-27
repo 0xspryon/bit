@@ -1555,7 +1555,7 @@ describe("a reloaded write and its record, when the replay or the feed is cut", 
       working: false,
     });
     expect(writes(groups)).toEqual([
-      "turn:1 a.com → - unresolved",
+      "turn:1 a.com → - null",
       "turn:2 b.com → b.com recorded",
       "turn:3 c.com → c.com recorded",
     ]);

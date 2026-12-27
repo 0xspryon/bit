@@ -174,6 +174,13 @@ export type Place =
       readonly kind: "section";
       readonly targetId: string;
       readonly section: PlainSection;
+      /**
+       * On Constraints, the one rule the address opens (round savepause1), in the query
+       * string: `…/constraints?constraint=<id>`. The page scrolls to it and marks it.
+       */
+      readonly constraint?: string | undefined;
+      /** On Facts, the one fact the address opens: `…/facts?fact=<id>`. */
+      readonly fact?: string | undefined;
     }
   | {
       readonly kind: "goal";
@@ -369,6 +376,10 @@ const ATTEMPT_PARAM = "attempt";
 const SESSION_PARAM = "session";
 /** The Planner tab's open round (round plannerdrop). */
 const ROUND_PARAM = "round";
+
+/** The one rule open on Constraints, and the one fact open on Facts (round savepause1). */
+const CONSTRAINT_PARAM = "constraint";
+const FACT_PARAM = "fact";
 /** The Surface graph's segment and its three parameters (SGP). */
 const SURFACE = "surface";
 const SURFACE_GOAL_PARAM = "goal";
@@ -567,8 +578,31 @@ export const placeOf = (app: App): Place => {
   // guess: better a link that lands one level out than a path that cannot be read back.
   return section === undefined
     ? { kind: "target", targetId }
-    : { kind: "section", targetId, section };
+    : section === "constraints" && app.constraints.openId !== ""
+      ? constraintPlace(targetId, app.constraints.openId)
+      : section === "facts" && app.facts.openId !== ""
+        ? factPlace(targetId, app.facts.openId)
+        : { kind: "section", targetId, section };
 };
+
+/** One rule on the Constraints page: the page opens on it, marked. */
+export const constraintPlace = (
+  targetId: string,
+  constraintId: string,
+): Place => ({
+  kind: "section",
+  targetId,
+  section: "constraints",
+  constraint: constraintId,
+});
+
+/** One fact on the Facts page: the page opens on it, marked. */
+export const factPlace = (targetId: string, factId: string): Place => ({
+  kind: "section",
+  targetId,
+  section: "facts",
+  fact: factId,
+});
 
 /** The open goal's Intents tab as it stands behind an intent's or an attempt's page. */
 export const intentListPlace = (app: App): Place => ({
@@ -623,8 +657,15 @@ export const pathOf = (place: Place): string => {
   switch (place.kind) {
     case "target":
       return target;
-    case "section":
-      return `${target}/${place.section}`;
+    case "section": {
+      const one =
+        place.section === "constraints" && (place.constraint ?? "") !== ""
+          ? `?${CONSTRAINT_PARAM}=${encodeURIComponent(place.constraint ?? "")}`
+          : place.section === "facts" && (place.fact ?? "") !== ""
+            ? `?${FACT_PARAM}=${encodeURIComponent(place.fact ?? "")}`
+            : "";
+      return `${target}/${place.section}${one}`;
+    }
     case "finding":
       return `${target}/findings/${segment(place.findingId)}${
         place.revision === undefined
@@ -919,9 +960,14 @@ export const parsePath = (path: string): Place => {
   const section = PLAIN_SECTIONS.find(
     (known) => known === (second === LEGACY_BLOCKERS ? "needs-you" : second),
   );
-  return section === undefined
-    ? { kind: "target", targetId }
-    : { kind: "section", targetId, section };
+  if (section === undefined) return { kind: "target", targetId };
+  const asked = new URLSearchParams(query);
+  const constraint = asked.get(CONSTRAINT_PARAM) ?? "";
+  const fact = asked.get(FACT_PARAM) ?? "";
+  if (section === "constraints" && constraint !== "")
+    return constraintPlace(targetId, constraint);
+  if (section === "facts" && fact !== "") return factPlace(targetId, fact);
+  return { kind: "section", targetId, section };
 };
 
 /** A page number from 2 the query asks for, or none: page 1 and nonsense are the first. */
@@ -1060,6 +1106,10 @@ export const applyPlace = (app: App, place: Place): Promise<void> => {
       return SETTLED;
     case "section":
       app.toSection(place.section);
+      // After it: going to the section by itself opens no one rule or fact.
+      if (place.section === "constraints")
+        app.constraints.openId = place.constraint ?? "";
+      if (place.section === "facts") app.facts.openId = place.fact ?? "";
       return SETTLED;
     case "finding":
       // Already on it, at that revision: nothing to do (a Back between two revisions is not).

@@ -181,34 +181,39 @@ describe("the Planner tab after fix 1", () => {
     expect(text(document.activeElement)).toContain("Round 2");
   });
 
-  test("the stepper is a tablist: arrows, Home and End move the stage and focus together (L7)", async () => {
+  test("the agents are a tablist: the arrows, Home and End move focus and the details, Enter selects, Esc closes (L7, A25)", async () => {
     await openPlanner(goalView({ goalId: "goal_1", status: "running" }));
-    const stepper = document.querySelector(
-      '[aria-label="The round\'s stages"]',
-    );
-    expect(stepper?.getAttribute("role")).toBe("tablist");
-    // The running stage is the one shown, and the only tab stop.
-    const stops = () =>
-      [...(stepper?.querySelectorAll('[role="tab"]') ?? [])]
+    const row = document.querySelector('[aria-label="Agents of this round"]');
+    expect(row?.getAttribute("role")).toBe("tablist");
+    const chosen = () =>
+      document.querySelector('.step[aria-selected="true"]')?.id;
+    const shown = () => text(document.querySelector("#agent-details .name"));
+    // The running agent is the one shown, and the only tab stop.
+    expect(
+      [...(row?.querySelectorAll('[role="tab"]') ?? [])]
         .map((each) => `${each.id}:${String(each.getAttribute("tabindex"))}`)
-        .join(",");
-    expect(stops()).toBe("stage-step-1:-1,stage-step-2:0,stage-step-3:-1");
+        .join(","),
+    ).toBe("stage-step-1:-1,stage-step-2:0,stage-step-3:-1");
     document.getElementById("stage-step-2")?.focus();
     press("ArrowRight");
     await settle();
     expect(document.activeElement?.id).toBe("stage-step-3");
-    expect(
-      document.getElementById("stage-step-3")?.getAttribute("aria-selected"),
-    ).toBe("true");
+    expect(shown()).toBe("Main agent");
+    expect(chosen()).toBe("stage-step-2");
     press("Home");
     await settle();
     expect(document.activeElement?.id).toBe("stage-step-1");
     press("ArrowLeft");
     await settle();
     expect(document.activeElement?.id).toBe("stage-step-3");
-    press("End");
+    press("Escape");
     await settle();
-    expect(stops()).toBe("stage-step-1:-1,stage-step-2:-1,stage-step-3:0");
+    expect(document.querySelector("#agent-details")).toBeNull();
+    expect(document.activeElement?.id).toBe("stage-step-3");
+    // Enter on a button is its click.
+    click(document.activeElement as Element);
+    await settle();
+    expect(chosen()).toBe("stage-step-3");
   });
 
   test("the stage tabs share the round's toolbar with Stop round, and take the arrows too (L7, L12)", async () => {
@@ -235,10 +240,13 @@ describe("the Planner tab after fix 1", () => {
 
   test("a stage that has not opened is given what the stages before it saved (L1)", async () => {
     await openPlanner(goalView({ goalId: "goal_1", status: "running" }));
-    click(document.getElementById("stage-step-3") ?? document.body);
+    document.getElementById("stage-step-3")?.focus();
     await settle();
-    expect(text(document.querySelector(".marker"))).toBe(
-      "Main agent · fresh session · input: the briefing + Challengers 1–2's drafts (2) and suggestions (1)",
+    expect(text(document.querySelector("#agent-details"))).toContain(
+      "Main agent waiting Its turn has not come. Definition main-agent",
+    );
+    expect(text(document.querySelector("#agent-details"))).toContain(
+      "Also given 2 drafts, 1 suggestion",
     );
   });
 });
@@ -470,7 +478,7 @@ describe("fix round 2 on the Planner tab", () => {
       stages: [stage({ stage: 1, kind: "main", definitionId: "main-agent" })],
     });
 
-  test("a round shows the steers queued for its main agent, and why one was not delivered (F1)", async () => {
+  test("a round's details show the messages queued for its main agent, and why one was not delivered (F1)", async () => {
     const fake = new FakeServer();
     const goal = goalView({ goalId: "goal_1", status: "running" });
     fake.onGoals = () => ok({ goals: [goal] });
@@ -514,14 +522,16 @@ describe("fix round 2 on the Planner tab", () => {
     mounted.push(mountInto(Target, { app }));
     await settle();
     await settle();
+    click(byText("Details"));
+    await settle();
     const steers = [
-      ...document.querySelectorAll(
-        '[aria-label="Steers queued for the main agent"] li',
-      ),
-    ].map((each) => text(each));
+      ...document.querySelectorAll('[aria-labelledby="round-messages"] li'),
+    ].map((each) =>
+      text(each).replace(text(each.querySelector(".when")), "AT"),
+    );
     expect(steers).toEqual([
-      "Steer not delivered “Look at the refund path first.” Not delivered: the round was stopped before its main agent ran. It was not moved to a later round; ask the goal agent to send it again if it still matters.",
-      "Steer delivered “And the coupon after that.” The main agent took it.",
+      "“Look at the refund path first.” AT Not delivered: the round was stopped before its main agent ran. It was not moved to a later round; ask the goal agent to send it again if it still matters.",
+      "“And the coupon after that.” AT The main agent took it.",
     ]);
   });
 

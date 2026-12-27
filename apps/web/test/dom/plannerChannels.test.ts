@@ -1,6 +1,6 @@
 /**
  * Goal-loop slice 4b in a DOM: Overview's Questions from the planner and Notes to the planner
- * (A9 H1, H1e), the Planner tab's round notes and footer (H3), the goal chat's note card and
+ * (A9 H1, H1e), the Planner tab's round notes (H3, A25), the goal chat's note card and
  * question dock (H2e), the goal switcher's question count, and Plan next keeping focus when a
  * round started elsewhere disables it (slice 4a review 3, 4c).
  *
@@ -557,16 +557,18 @@ describe("a note the butler did, and one the goal's end closed (ST3c, items 16 a
 });
 
 describe("the Planner tab's notes (H3)", () => {
-  test("the round names the notes it took, each linking to Overview, and says which went on; the footer points to notes", async () => {
+  test("the round's details have the notes it took, each linking to Overview, and what became of it", async () => {
     const { app } = await openGoal("planner");
+    expect(document.querySelector(".round-notes")).toBeNull();
+    click(button("Details"));
+    await settle();
     const notes = document.querySelector(".round-notes");
-    expect(text(notes)).toBe("notes: #2, #3");
-    expect(text(document.querySelector(".carried"))).toBe(
-      "Note #3 was not resolved in this round and went on to the next round, where it waits to be resolved.",
-    );
-    expect(text(document.querySelector(".footer"))).toBe(
-      "The planner can't be prompted. To give it an idea, send a note from Chat.",
-    );
+    expect(
+      [...(notes?.querySelectorAll("li") ?? [])].map((each) => text(each)),
+    ).toEqual([
+      "#2 “Try the admin page with the account in the body.” Resolved in this round.",
+      "#3 “Test whether the export route takes the account from the header.” Note #3 was not resolved in this round and went on to the next round, where it waits to be resolved.",
+    ]);
     // Each link is named by its note (fix 1), not just "#3".
     expect(
       [...(notes?.querySelectorAll("button") ?? [])].map((each) =>
@@ -1254,7 +1256,7 @@ describe("the goal's question count", () => {
   });
 });
 
-describe("Plan next under focus, disabled by a round started elsewhere (4c)", () => {
+describe("Plan next under focus, gone with a round started elsewhere (4c)", () => {
   test("focus moves to the running round's button, never the page, and the open round stays", async () => {
     const running = planRoundView({
       roundId: "rnd_9",
@@ -1268,7 +1270,7 @@ describe("Plan next under focus, disabled by a round started elsewhere (4c)", ()
     });
     button("Plan next").focus();
     expect(text(document.activeElement)).toContain("Plan next");
-    // Another tab opened round 3: the live feed brings it, and Plan next is disabled.
+    // Another tab opened round 3: the live feed brings it, and Plan next goes.
     fake.onGoalRounds = () => ok({ rounds: [running, ROUND] });
     fake.onRounds = () =>
       ok([runningRound({ roundId: "rnd_9", goalId: "goal_1" })]);

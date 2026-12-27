@@ -13,8 +13,9 @@
     MAX_CONSTRAINT_WHY_CHARS,
     SPECIFIC_REASON_REFUSAL,
     isSpecificReason,
+    type IntentView,
   } from "@bit/contracts";
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
 
   import type { App } from "../app.svelte";
   import type { Call } from "../client";
@@ -31,9 +32,14 @@
     waitingWords,
   } from "../needsYouText";
   import { applyPlace } from "../place";
+  import { namesAttempts } from "../refText";
   import Button from "./Button.svelte";
+  import ConstraintRule from "./ConstraintRule.svelte";
+  import LinkedText from "./LinkedText.svelte";
   import OpenAsPage from "./OpenAsPage.svelte";
+  import PlaceLink from "./PlaceLink.svelte";
   import QuestionRest from "./QuestionRest.svelte";
+  import When from "./When.svelte";
 
   let { app, row, now }: { app: App; row: NeedsYouRow; now: number } = $props();
 
@@ -100,6 +106,29 @@
   let link = $derived(needsYouLink(item, needsYou.targetId));
   let busy = $derived(needsYou.busy.has(item.key));
   let refusal = $derived(needsYou.refusals[item.key] ?? "");
+
+  /** The goal whose intents a pause's reason needs for its links; "" for none. */
+  let refsGoalId = $derived(
+    item.kind === "goal_paused" &&
+      row.settled === undefined &&
+      namesAttempts(item.pause.reason)
+      ? item.goalId
+      : "",
+  );
+  let goalIntents = $state.raw<readonly IntentView[] | undefined>();
+  // This page has no goal open. Until they are read, or when they cannot be, the ids stay.
+  $effect(() => {
+    if (refsGoalId === "") return;
+    let current = true;
+    void untrack(() =>
+      app.client.intents(app.serverUrl, needsYou.targetId, refsGoalId),
+    ).then((call) => {
+      if (current && call._tag === "Ok") goalIntents = call.value.intents;
+    });
+    return () => {
+      current = false;
+    };
+  });
 
   let element = $state<HTMLLIElement>();
   let said = $state<HTMLElement>();
@@ -527,6 +556,31 @@
       </h2>
       {#if (open || text.whole) && text.rest !== ""}
         <QuestionRest rest={text.rest} />
+      {/if}
+      {#if item.kind === "goal_paused"}
+        <!-- Never cut: what the operator has to do is in the reason (A26 S5). -->
+        <p class="line">
+          <PlaceLink {app} place={link.place}
+            >Round {item.pause.roundNumber}</PlaceLink
+          >
+          · <When at={item.pause.at} {now} />
+        </p>
+        <p class="line strong" data-part="reason">
+          <LinkedText
+            {app}
+            text={item.pause.reason}
+            goalId={item.goalId}
+            intents={goalIntents}
+          />
+        </p>
+        {#if item.pause.constraint !== null}
+          <p class="line" data-part="constraint">
+            Constraint <ConstraintRule
+              {app}
+              constraint={item.pause.constraint}
+            />
+          </p>
+        {/if}
       {/if}
       {#each text.lines as line, index (index)}
         <p

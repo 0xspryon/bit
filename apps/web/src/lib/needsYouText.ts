@@ -193,16 +193,9 @@ const linesOf = (item: NeedsYouItem): readonly NeedsYouLine[] => {
         },
       ];
     }
-    case "goal_paused": {
-      const { reason, constraint } = item.pause;
-      return [
-        // What the operator has to do is in it: never cut.
-        { label: "Why", text: reason, whole: true },
-        ...(constraint === null
-          ? []
-          : [{ label: "Your constraint", text: constraint.rule }]),
-      ];
-    }
+    case "goal_paused":
+      // Its round, reason and constraint hold links: the item draws them itself.
+      return [];
     case "agent_question":
       return [
         {
@@ -257,7 +250,7 @@ const subjectOf = (item: NeedsYouItem): string => {
     case "round_stopped":
       return `Round ${String(item.roundNumber)}: ${roundStopHeadline(item.stopped).toLowerCase()}`;
     case "goal_paused":
-      return `The ${PAUSING_AGENT_WORDS[item.pause.agent]} of round ${String(item.pause.roundNumber)} paused the goal`;
+      return `The ${PAUSING_AGENT_WORDS[item.pause.agent]} paused the goal`;
     default:
       return item.intent.question;
   }
@@ -353,14 +346,15 @@ export const needsYouLink = (
         },
       };
     case "goal_paused":
-      // Who paused it and Resume stand on the goal's Overview.
+      // The reason and Resume are here already: the link is to the round that paused it.
       return {
-        label: "Open the goal",
+        label: `Open round ${String(item.pause.roundNumber)} in the Planner tab`,
         place: {
           kind: "goal",
           targetId,
           goalId: item.goalId,
-          tab: "overview",
+          tab: "planner",
+          round: item.pause.roundId,
         },
       };
     case "critical_action":

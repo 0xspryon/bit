@@ -342,8 +342,8 @@ const WRITE_TOOLS: Record<string, string | undefined> = {
    *
    * There is no `plan.round.disposition` event: the disposition is written onto the round
    * row and appears in the record when the round settles, carrying it in the payload. So a
-   * recorded disposition stays **pending** until the round ends, which is accurate — until
-   * then the only evidence it took is the tool's own result.
+   * recorded disposition has only its tool's own answer until the round ends, and is drawn
+   * with that answer ({@link unrecorded}).
    */
   record_round_disposition: "plan.round.settled",
   /** A pause is an end of the round too, and is recorded where the others are. */
@@ -381,6 +381,13 @@ const WRITE_TOOLS: Record<string, string | undefined> = {
   answer_planner_question: "plan.question.answered",
   ask_operator: "plan.question.asked",
   resolve_planner_note: "plan.note.resolved",
+  /**
+   * What the goal agent saves on the operator's word (round savepause1). Paired, the record
+   * is not a second row under {@link savedRecordOf}'s card. A call that found its text saved
+   * already wrote no record and takes none ({@link wroteNothing}).
+   */
+  save_fact: "fact.written",
+  save_constraint: "constraint.written",
   /**
    * The agent ending its own goal, one `goal.ended`. **Retired** (2026-11-07: ending a goal
    * is the operator's), and kept so a replay of a conversation from before still collapses
@@ -435,12 +442,15 @@ const WRITE_TOOLS: Record<string, string | undefined> = {
  * - `refused` — the harness reported the call failed. The write did not happen, and this is
  *   a resolved answer rather than an open question: `create_exploration_intent`'s refusals are instructive
  *   and the tool's own output is where they are.
- * - `pending` — the round is still running and neither a record nor a failure has arrived.
+ * - `pending` — the round is still running and neither a record nor an answer has arrived.
  *   The ordinary state of a write for the second it is in flight.
- * - `unresolved` — the round has settled and this call produced neither a record nor a
- *   stated failure. **The one state that must stay visible.** Narration is lossy and a
- *   record is not: so this is either a write whose record this tab dropped, or a call that
- *   really did nothing, and the chat is not allowed to guess which.
+ * - `unresolved` — the round has settled and this call has neither a record nor an answer.
+ *   **The one state that must stay visible.** Narration is lossy and a record is not: so
+ *   this is either a write whose answer and record this tab dropped, or a call that really
+ *   did nothing, and the chat is not allowed to guess which.
+ *
+ * A write the tool **answered** without a failure, whose record is not on the page, is in
+ * none of these: `null`, a call drawn with its answer ({@link unrecorded}).
  */
 export type WriteState = "recorded" | "refused" | "pending" | "unresolved";
 
@@ -1040,6 +1050,8 @@ export type ThreadEntry =
        * "withdrawn". Absent on every other row.
        */
       readonly critical?: string | undefined;
+      /** What this call saved on the operator's word, drawn as a card ({@link savedRecordOf}). */
+      readonly saved?: SavedRecord | undefined;
     }
   | {
       readonly _tag: "tools";
@@ -1057,6 +1069,7 @@ export type ThreadEntry =
  */
 const isToolRow = (row: ChatRow): boolean =>
   criticalRequestOf(row) === undefined &&
+  savedRecordOf(row) === undefined &&
   // A worker's report calls are rows of their own (findings loop F6b-2, A12 W7): the
   // receipt and each verdict are what the operator reads the stream for.
   !(row.item.kind === "tool.call" && REPORT_TOOLS.has(toolRowName(row))) &&
@@ -1128,6 +1141,77 @@ export const criticalDecisions = (
     );
   }
   return found;
+};
+
+/** The goal agent's two saves on the operator's word, and the field each sends its text in. */
+const SAVE_TOOLS: Record<
+  string,
+  | {
+      readonly kind: SavedRecord["kind"];
+      readonly text: string;
+      readonly id: string;
+    }
+  | undefined
+> = {
+  save_fact: { kind: "fact", text: "fact", id: "fact_id" },
+  save_constraint: { kind: "constraint", text: "rule", id: "constraint_id" },
+};
+
+/** A fact or a constraint the goal agent saved, as its card in the chat shows it (A26 S4). */
+export interface SavedRecord {
+  readonly kind: "fact" | "constraint";
+  readonly id: string;
+  /** The saved sentence. */
+  readonly text: string;
+  /** The node it holds on, or `null` for the whole target. */
+  readonly node: string | null;
+  /** A constraint's own kind: `policy` or `behavioural`. Absent on a fact. */
+  readonly rule?: string | undefined;
+}
+
+/**
+ * What a `save_fact` or `save_constraint` answered, or `undefined` for any other answer.
+ *
+ * Read off the answer's first two fields rather than parsed whole: `save_constraint` lists
+ * the other constraints that hold there after them, which on a target with many runs past
+ * the server's cap and arrives cut.
+ */
+const saveAnswer = (
+  result: Pick<LiveItem, "output">,
+): { readonly saved: boolean; readonly id: string } | undefined => {
+  const found =
+    /^\s*\{\s*"saved"\s*:\s*(true|false)\s*,\s*"(?:fact|constraint)_id"\s*:\s*"([^"\\]+)"/u.exec(
+      result.output ?? "",
+    );
+  return found?.[2] === undefined
+    ? undefined
+    : { saved: found[1] === "true", id: found[2] };
+};
+
+/**
+ * What a row's call saved on the operator's word, or `undefined`: another tool's call, one
+ * still in flight or refused, one that found its text saved already, or one whose arguments
+ * arrived cut. Those are ordinary tool rows. From the call and its answer alone, so it reads
+ * the same live and after a reload, on both harnesses.
+ */
+export const savedRecordOf = (row: ChatRow): SavedRecord | undefined => {
+  const call = row.proposedBy ?? row.item;
+  if (call.kind !== "tool.call" || row.result === null) return undefined;
+  const tool = SAVE_TOOLS[toolRowName(row)];
+  if (tool === undefined || row.result.outcome === "failed") return undefined;
+  const answer = saveAnswer(row.result);
+  const text = stringField(call.input, tool.text)?.trim();
+  if (answer?.saved !== true || text === undefined || text === "")
+    return undefined;
+  return {
+    kind: tool.kind,
+    id: answer.id,
+    text,
+    node: stringField(call.input, "node") ?? null,
+    ...(tool.kind === "constraint"
+      ? { rule: stringField(call.input, "kind") }
+      : {}),
+  };
 };
 
 /** The name a tool row's line gives it: the call's reduced name, as its signature does. */
@@ -1248,6 +1332,11 @@ export const threadEntries = (
       continue;
     }
     close();
+    const saved = savedRecordOf(row);
+    if (saved !== undefined) {
+      entries.push({ _tag: "row", key: row.key, row, saved });
+      continue;
+    }
     const request = criticalRequestOf(row);
     entries.push(
       request === undefined
@@ -1569,7 +1658,9 @@ const writeKindFor = (
 };
 
 const wroteNothing = (result: LiveItem): boolean =>
-  result.outcome === "failed" || replayed(result);
+  result.outcome === "failed" ||
+  replayed(result) ||
+  saveAnswer(result)?.saved === false;
 
 /**
  * Whether a result is an exact retry answered from its receipt (`replayed: true`).
@@ -1591,16 +1682,26 @@ const replayed = (result: LiveItem): boolean => {
   }
 };
 
-/** Which write state a call with no record is in. */
+/**
+ * Which write state a call with no record is in, or `null` when its tool answered it.
+ *
+ * The answer settles it: bit's tools answer a write only once it is committed, and refuse
+ * it otherwise. Not every transcript has the records beside it — a planner stage's is the
+ * harness's replay alone, where every finished write read "unresolved" for want of a record
+ * that was never going to be there (round savepause1). Only a call with no answer, or one
+ * whose answer says neither `ok` nor `failed`, is an open question.
+ */
 const unrecorded = (
   result: LiveItem | null,
   roundRunning: boolean,
-): WriteState =>
+): WriteState | null =>
   result?.outcome === "failed"
     ? "refused"
-    : roundRunning
-      ? "pending"
-      : "unresolved";
+    : result?.outcome === "ok"
+      ? null
+      : roundRunning
+        ? "pending"
+        : "unresolved";
 
 /**
  * One round's live rows, with results folded into their calls and writes collapsed into

@@ -1,6 +1,6 @@
 /**
- * Goal-loop slice 4a in a DOM: the Planner tab's rounds, stage stepper and panels (A9 H3,
- * H3b), the overview's record of a goal the planner finished (H1c2), and Target settings ›
+ * Goal-loop slice 4a in a DOM: the Planner tab's rounds, its row of agents and views (A9 H3,
+ * H3b, A25), the overview's record of a goal the planner finished (H1c2), and Target settings ›
  * Agents' filter, New agent definition and Archive (A10 T2, T8, T9).
  *
  * Every assertion compares strings — text, attributes, call arguments — never a node.
@@ -49,6 +49,19 @@ const button = (label: string, root: ParentNode = document): HTMLElement => {
   ].find((each) => text(each).startsWith(label));
   if (found === undefined) throw new Error(`no button "${label}"`);
   return found;
+};
+
+/** An agent's details, as reaching its entry with the keyboard opens them. */
+const details = async (stage: number): Promise<string> => {
+  document.getElementById(`stage-step-${String(stage)}`)?.focus();
+  await settle();
+  return [
+    ...document.querySelectorAll(
+      "#agent-details p, #agent-details dt, #agent-details dd",
+    ),
+  ]
+    .map((each) => text(each))
+    .join(" ");
 };
 
 const AT = 1_700_000_000_000;
@@ -312,8 +325,8 @@ describe("a stage's transcript in the chat's look (bug-forge C2, A9 H3)", () => 
   });
 });
 
-describe("a stage's turn footer names its model by its label (bug-forge C2 fix 1, N4)", () => {
-  test("the model the session reported, dated, reads as the catalogue's label", async () => {
+describe("under a stage's last message (A25)", () => {
+  test("its words can be copied; the agent and its model are not said there again", async () => {
     const { fake } = await openPlanner();
     fake.onStageNarration = (_b, _t, _g, roundId) =>
       ok(
@@ -331,18 +344,21 @@ describe("a stage's turn footer names its model by its label (bug-forge C2 fix 1
     for (let index = 0; index < 3; index += 1) await settle();
     click(button("Main agent"));
     for (let index = 0; index < 4; index += 1) await settle();
-    const foot = text(
-      document.querySelector("#stage-panel .foot-text") ?? undefined,
-    );
-    expect(foot).toContain("Claude Opus 5");
-    expect(foot).not.toContain("20260101");
+    const panel = document.querySelector("#stage-panel") ?? undefined;
+    expect(text(panel)).toContain("Promoted one draft.");
+    expect(text(panel)).not.toContain("Claude Opus 5");
+    expect(text(panel)).not.toContain("20260101");
+    expect(text(panel)).not.toContain("earlier in this session");
+    expect(
+      panel?.querySelector('[aria-label="Copy the stage\'s reply"]') === null,
+    ).toBe(false);
   });
 });
 
 /**
- * A running stage with nothing replayed yet (bug-forge C2 fix 1, L3): H3's marker and the
- * challenger's brief over one short line, never the shell's empty heading or the harness's
- * "From Pi, which may delete it…" note.
+ * A running stage with nothing replayed yet (bug-forge C2 fix 1, L3): one short line, never
+ * the shell's empty heading or the harness's "From Pi, which may delete it…" note. Its brief
+ * is in its details, in the row above (A25).
  */
 describe("a running stage with nothing yet (bug-forge C2 fix 1, L3)", () => {
   const RUNNING: PlanRoundView = planRoundView({
@@ -382,7 +398,7 @@ describe("a running stage with nothing yet (bug-forge C2 fix 1, L3)", () => {
       note: "From Pi, which may delete it. This round narrated nothing that can be shown: everything it holds is the prompt we sent and 0 empty messages.",
     });
 
-  test("its lead and brief, then only that nothing has come yet", async () => {
+  test("only that nothing has come yet; its brief is in its details", async () => {
     const { fake, app } = await openPlanner();
     fake.onGoalRounds = () => ok({ rounds: [RUNNING, CHAINED, QUIET] });
     fake.onStageNarration = (_b, _t, _g, roundId) => ok(empty(roundId));
@@ -391,11 +407,8 @@ describe("a running stage with nothing yet (bug-forge C2 fix 1, L3)", () => {
     click(button("Challenger 2"));
     for (let index = 0; index < 4; index += 1) await settle();
     const panel = text(document.querySelector("#stage-panel") ?? undefined);
-    expect(
-      text(document.querySelector("#stage-panel .marker") ?? undefined),
-    ).toContain("Challenger 2");
-    expect(panel).toContain("Its brief: “Try the account boundary.”");
-    expect(panel).toContain("Nothing yet.");
+    expect(panel).toBe("Nothing yet.");
+    expect(await details(2)).toContain("Try the account boundary.");
     expect(panel).not.toContain("which may delete it");
     expect(panel).not.toContain("The stage's transcript");
   });
@@ -417,7 +430,6 @@ describe("a running stage with nothing yet (bug-forge C2 fix 1, L3)", () => {
     click(button("Challenger 2"));
     for (let index = 0; index < 4; index += 1) await settle();
     const panel = text(document.querySelector("#stage-panel") ?? undefined);
-    expect(panel).toContain("Its brief: “Try the account boundary.”");
     expect(panel).toContain("Nothing yet.");
     expect(panel).not.toContain("holds nothing for this session yet");
   });
@@ -428,7 +440,6 @@ describe("a running stage with nothing yet (bug-forge C2 fix 1, L3)", () => {
     click(button("Challenger 1"));
     for (let index = 0; index < 4; index += 1) await settle();
     const panel = text(document.querySelector("#stage-panel") ?? undefined);
-    expect(panel).toContain("Its brief: “Narrow each draft.”");
     expect(panel).toContain("This stage narrated nothing that can be shown.");
     expect(panel).not.toContain("which may delete it");
   });
@@ -561,33 +572,45 @@ describe("the Planner tab (A9 H3, H3b)", () => {
     expect(button("Plan next").getAttribute("title")).toBe(
       "Uses the planner chain in Settings",
     );
-    expect(text()).toContain("The planner can't be prompted.");
+    // The bar at the bottom is gone (A25): the Chat tab says it by being there.
+    expect(text()).not.toContain("can't be prompted");
   });
 
-  test("the stepper shows each stage; a skipped stage says why; a stage's marker says what it was given", async () => {
+  test("the row has a mark and a name per agent, and a word for one that failed; the rest is in its details", async () => {
     await openPlanner();
-    const steps = [...document.querySelectorAll(".stepper .step")].map((each) =>
-      text(each),
-    );
-    expect(steps).toEqual([
-      // What each ran on (else asked for), in the app's words: instance, model label,
-      // level label (goal port P3). A Pi challenger is confined as a Claude Code one is, so it
-      // carries no mark (Follow-ups H); the main agent runs with full access on either.
-      "Challenger 1 challenger Pi › GPT-5.6 Luna › Default · done",
-      "Challenger 2 challenger-boundary Pi › GPT-5.6 Luna › Default · skipped after a failure",
-      "Main agent main-agent Claude Code › Claude Opus 5 › High (full access) · done",
+    const steps = [...document.querySelectorAll(".stepper .step")];
+    expect(steps.map((each) => text(each))).toEqual([
+      "Challenger 1",
+      "Challenger 2 failed",
+      "Main agent",
+    ]);
+    expect(steps.map((each) => each.getAttribute("aria-label"))).toEqual([
+      "Challenger 1, done",
+      "Challenger 2, failed",
+      "Main agent, done",
     ]);
     // The main agent is selected by default (the last stage, none running).
-    expect(text(document.querySelector(".marker") ?? document)).toBe(
-      "Main agent · fresh session · input: the briefing + Challengers 1–2's drafts (1)",
+    expect(steps.at(-1)?.getAttribute("aria-selected")).toBe("true");
+    // What each ran on, in the app's words (goal port P3): the instance, the model's label,
+    // the level's label. A Pi challenger is confined as a Claude Code one is (Follow-ups H).
+    expect(await details(1)).toBe(
+      "Challenger 1 done Done in 0s · 1 draft Narrow each draft. Definition challenger Harness Pi Model GPT-5.6 Luna Thinking Default Access Confined",
     );
+    expect(await details(2)).toBe(
+      "Challenger 2 failed Skipped because it failed: its session would not open: the model refused. Narrow each draft. Definition challenger-boundary Harness Pi Model GPT-5.6 Luna Thinking Default Access Confined Also given 1 draft",
+    );
+    expect(await details(3)).toBe(
+      "Main agent done Done in 0s Definition main-agent Harness Claude Code Model Claude Opus 5 Thinking High Access Full access Also given 1 draft",
+    );
+    // A peek: the selected agent is still the main agent.
+    expect(steps.at(-1)?.getAttribute("aria-selected")).toBe("true");
     click(button("Challenger 2"));
     await settle();
+    expect(document.getElementById("agent-details")).toBeNull();
     expect(text()).toContain(
       "Skipped: its session would not open: the model refused. The chain carried on.",
     );
     expect(text()).not.toContain("..");
-    expect(text()).toContain("Its brief: “Narrow each draft.”");
   });
 
   test("a challenger's Drafts, and the main agent's Promoted view with approval, workers and a closed draft", async () => {
@@ -599,6 +622,8 @@ describe("the Planner tab (A9 H3, H3b)", () => {
     await settle();
     const drafts = text(document.querySelector("#stage-panel") ?? document);
     expect(drafts).toContain("Two carts redeem SAVE10 twice.");
+    // Each draft names its author with the definition (A25 S8).
+    expect(drafts).toContain("Challenger 1 · challenger · Promoted");
     expect(drafts).toContain("Promoted · needs your approval");
     expect(drafts).toContain("Closed by planner · cites attempts att_6, att_7");
 
@@ -609,6 +634,9 @@ describe("the Planner tab (A9 H3, H3b)", () => {
     const promoted = text(document.querySelector("#stage-panel") ?? document);
     expect(promoted).toContain("Does a second cart reuse SAVE10?");
     expect(promoted).toContain("Promoted · needs your approval");
+    expect(promoted).toContain(
+      "Challenger 1 · challenger Drafted it: Two carts redeem SAVE10 twice.",
+    );
     expect(promoted).toContain("Kept it, narrowed to checkout.");
     expect(promoted).toContain("Needs your approval: it changes an order.");
     expect(promoted).toContain(
@@ -619,10 +647,13 @@ describe("the Planner tab (A9 H3, H3b)", () => {
     );
   });
 
-  test("Briefing shows the stage's stored message read-only, with its size", async () => {
+  test("What it was given shows the stage's stored message read-only, with its size", async () => {
     const { fake } = await openPlanner();
     click(
-      button("Briefing", document.querySelector(".stage-tabs") ?? document),
+      button(
+        "What it was given",
+        document.querySelector(".stage-tabs") ?? document,
+      ),
     );
     await settle();
     await settle();
@@ -672,7 +703,7 @@ describe("a goal the planner finished (A9 H1c2)", () => {
 /**
  * The butler in the stage list (surface tree ST3b-1): stage 0, before the chain. It is named
  * by itself, never counted as one of the chain's stages, and a butler with an empty inbox
- * reads "skipped · nothing to do" — not one of the round's skipped stages, since nothing
+ * reads "skipped", with nothing to do — not one of the round's skipped stages, since nothing
  * failed.
  */
 describe("a round's butler in the Planner tab (surface tree ST3b-1)", () => {
@@ -785,42 +816,39 @@ describe("a round's butler in the Planner tab (surface tree ST3b-1)", () => {
     ]);
   });
 
-  test("the stepper leads with the Butler; its panels are Transcript and Inbox, and its marker says it was given its inbox", async () => {
+  test("the row leads with the Butler; its views are Transcript and What it was given, and its details say it was given its inbox", async () => {
     await openWith([RAN]);
-    expect(steps()).toEqual([
-      // On Claude Code the butler runs with its tools pre-approved, not with full access:
-      // its row carries no mark.
-      "Butler butler Claude Code › Claude Opus 5 › Default · done",
-      // A Pi challenger is confined (Follow-ups H); a Pi main agent still has full access.
-      "Challenger 1 challenger Pi › GPT-5.6 Luna › Default · done",
-      "Main agent main-agent Pi › GPT-5.6 Luna › Default (full access) · done",
-    ]);
-    // The chain's markers do not count the butler as an earlier stage.
-    expect(text(document.querySelector(".marker") ?? document)).toBe(
-      "Main agent · fresh session · input: the briefing + Challenger 1's drafts (1)",
+    expect(steps()).toEqual(["Butler", "Challenger 1", "Main agent"]);
+    // On Claude Code the butler runs with its tools pre-approved, not with full access.
+    expect(await details(0)).toBe(
+      "Butler done Done in 0s Definition butler Harness Claude Code Model Claude Opus 5 Thinking Default Access Confined Also given its inbox: the workers running now and your unresolved notes",
     );
-    expect(panelTabs()).toEqual(["Transcript", "Promoted · 2", "Briefing"]);
+    // A Pi challenger is confined (Follow-ups H); a Pi main agent still has full access. The
+    // first to plan has nobody's drafts, and the butler is not counted as one that has.
+    expect(await details(1)).not.toContain("Also given");
+    expect(await details(2)).toContain("Access Full access Also given 1 draft");
+    expect(panelTabs()).toEqual([
+      "Transcript",
+      "Promoted · 2",
+      "What it was given",
+    ]);
     // On the main agent's Promoted panel, picking the butler falls back to its transcript.
     click(button("Promoted"));
     await settle();
     click(button("Butler"));
     for (let index = 0; index < 3; index += 1) await settle();
-    expect(panelTabs()).toEqual(["Transcript", "Inbox"]);
+    expect(panelTabs()).toEqual(["Transcript", "What it was given"]);
     expect(
       document.querySelector(".stage-tabs .tab.selected")?.textContent?.trim(),
     ).toBe("Transcript");
-    expect(text(document.querySelector(".marker") ?? document)).toBe(
-      "Butler · fresh session · input: its inbox — the workers running now and your unresolved notes",
-    );
-    expect(text()).not.toContain("Its brief:");
-    click(button("Inbox"));
+    click(button("What it was given"));
     for (let index = 0; index < 3; index += 1) await settle();
     expect(text(document.querySelector("#stage-panel") ?? document)).toContain(
       "Exactly what this stage was sent, stored when it ran",
     );
   });
 
-  test("a butler with an empty inbox reads skipped · nothing to do, and says why in plain words — no warning, no failure", async () => {
+  test("a butler with an empty inbox reads skipped, and says why in plain words — no warning, no failure", async () => {
     const { fake } = await openWith([QUIET_BUTLER]);
     fake.onStageNarration = (_b, _t, _g, roundId) =>
       ok(
@@ -833,9 +861,9 @@ describe("a round's butler in the Planner tab (surface tree ST3b-1)", () => {
       );
     fake.onStageBriefing = (_b, _t, _g, roundId, number) =>
       ok({ roundId, stage: number, text: "", chars: 0 });
-    expect(steps()[0]).toBe(
-      "Butler butler Claude Code › Claude Opus 5 › Default · skipped · nothing to do",
-    );
+    expect(steps()[0]).toBe("Butler");
+    expect(await details(0)).toStartWith("Butler skipped Nothing to do.");
+    expect(await details(0)).not.toContain("Also given");
     click(button("Butler"));
     for (let index = 0; index < 4; index += 1) await settle();
     const panel = () =>
@@ -845,15 +873,10 @@ describe("a round's butler in the Planner tab (surface tree ST3b-1)", () => {
     );
     expect(document.querySelector("#stage-panel .skipped")).toBeNull();
     expect(panel()).not.toContain("Skipped:");
-    expect(text(document.querySelector(".marker") ?? document)).toBe(
-      "Butler · no session: nothing to do",
-    );
     // Said once: the server's own sentence for the missing transcript is not repeated.
     expect(panel()).not.toContain("had nothing to do this round");
-    expect(
-      document.querySelector("#stage-panel .stage-empty .hint"),
-    ).toBeNull();
-    click(button("Inbox"));
+    expect(document.querySelector("#stage-panel .hint")).toBeNull();
+    click(button("What it was given"));
     for (let index = 0; index < 3; index += 1) await settle();
     expect(panel()).toContain(
       "Nothing was sent: the butler had nothing to do, so no session was started.",
@@ -862,9 +885,10 @@ describe("a round's butler in the Planner tab (surface tree ST3b-1)", () => {
 
   test("a butler that failed says why, and that the round carried on with what it left for the next one", async () => {
     await openWith([FAILED]);
-    expect(steps()[0]).toBe(
-      "Butler butler Claude Code › Claude Opus 5 › Default · skipped after a failure",
-    );
+    expect(steps()[0]).toBe("Butler failed");
+    expect(
+      text(document.querySelector("[data-part='round-standing']") ?? undefined),
+    ).toContain("Butler failed.");
     click(button("Butler"));
     for (let index = 0; index < 3; index += 1) await settle();
     expect(
@@ -972,7 +996,10 @@ describe("a round's butler in the Planner tab (surface tree ST3b-1)", () => {
     expect(fake.calls.some((each) => each.method === "stopRound")).toBe(false);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(control()).toBeNull();
-    expect(steps()[0]).toContain("· stopped");
+    expect(
+      document.getElementById("stage-step-0")?.getAttribute("aria-label"),
+    ).toBe("Butler, stopped");
+    expect(await details(0)).toContain("Stopped with Stop butler.");
     click(button("Butler"));
     for (let index = 0; index < 3; index += 1) await settle();
     expect(text(document.querySelector("#stage-panel") ?? document)).toContain(

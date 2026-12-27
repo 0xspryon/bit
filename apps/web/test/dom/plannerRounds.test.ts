@@ -1,7 +1,6 @@
 /**
  * The Planner tab's rounds in a dropdown (A23, round plannerdrop): the menu and its keys, the
- * open round that is held and is in the address, Previous and Next, "Round 15 running", and
- * the tab's empty, loading and not-read states.
+ * open round that is held and is in the address, "Round 15 running", and the tab's empty, loading and not-read states.
  *
  * Every assertion compares strings — text, attributes, call arguments — never a node.
  */
@@ -65,7 +64,6 @@ const menu = () => document.querySelector('[role="menu"]');
 const pill = () => document.querySelector(".running-pill");
 const focusedRound = () =>
   document.activeElement?.getAttribute("data-round-id") ?? "";
-const off = (label: string) => byLabel(label).getAttribute("aria-disabled");
 
 const round = (
   number: number,
@@ -231,44 +229,6 @@ describe("the round menu", () => {
   });
 });
 
-describe("Previous and Next", () => {
-  test("they step one round; each is off at its end and keeps the focus there", async () => {
-    await open([round(2), round(1)]);
-    expect([off("Previous round"), off("Next round")]).toEqual([
-      "false",
-      "true",
-    ]);
-    byLabel("Previous round").focus();
-    click(byLabel("Previous round"));
-    await settled();
-    expect(heading()).toContain("Round 1");
-    expect([off("Previous round"), off("Next round")]).toEqual([
-      "true",
-      "false",
-    ]);
-    expect(document.activeElement?.getAttribute("aria-label")).toBe(
-      "Previous round",
-    );
-    click(byLabel("Previous round"));
-    await settled();
-    expect(heading()).toContain("Round 1");
-    click(byLabel("Next round"));
-    await settled();
-    expect(heading()).toContain("Round 2");
-  });
-
-  test("Previous on the oldest round read reads older ones and steps to the next", async () => {
-    const world = await open(span(52, 1), { path: `${PLANNER}?round=rnd_3` });
-    expect(heading()).toContain("Round 3");
-    expect(world.limits).toEqual([50]);
-    click(byLabel("Previous round"));
-    await settled();
-    expect(world.limits).toEqual([50, 100]);
-    expect(heading()).toContain("Round 2");
-    expect(off("Previous round")).toBe("false");
-  });
-});
-
 describe("the open round is held, and in the address", () => {
   test("the newest round is opened and named in the address; a new round and one that settles move nothing", async () => {
     const world = await open([round(14), round(13)]);
@@ -349,7 +309,9 @@ describe("the open round is held, and in the address", () => {
     click(document.getElementById("stage-tab-drafts") as HTMLElement);
     await settled();
     expect(chosen()).not.toEqual(start);
-    click(byLabel("Previous round"));
+    click(trigger());
+    await settled();
+    click(document.querySelector('[data-round-id="rnd_1"]') as Element);
     await settled();
     expect(chosen()).toEqual(start);
   });
@@ -500,25 +462,6 @@ describe("the open round is held, and in the address", () => {
     await settled();
     expect(app.openRoundId).toBe("rnd_2");
   });
-
-  test("Previous opens nothing when another round was opened while older ones were read", async () => {
-    const world = await open(span(60, 1), { path: `${PLANNER}?round=rnd_11` });
-    const read = world.fake.goalRounds;
-    let answer: (() => void) | undefined;
-    world.fake.goalRounds = (...args) =>
-      new Promise((resolve) => {
-        answer = () => {
-          void read(...args).then(resolve);
-        };
-      });
-    click(byLabel("Previous round"));
-    await settled();
-    world.app.openRound("rnd_40");
-    await settled();
-    answer?.();
-    await settled();
-    expect(heading()).toContain("Round 40");
-  });
 });
 
 describe("focus never falls to the page", () => {
@@ -592,7 +535,7 @@ describe("why no round started, and nothing to show", () => {
     click(byText("Plan next"));
     await settled();
     expect(text(document.querySelector(".refusal"))).toBe(
-      "The main agent's harness is not ready.",
+      "The main agent's harness is not ready. Open Settings",
     );
     expect(text(document.activeElement)).toBe("Plan next");
     await reread(world);
@@ -610,10 +553,11 @@ describe("why no round started, and nothing to show", () => {
     expect(document.querySelector(".picker")).toBeNull();
     mounted.pop()?.destroy();
     await open([], { goal: { status: "paused" } });
-    expect(document.querySelector(".empty")).toBeNull();
-    expect(text(document.querySelector(".goal-line"))).toBe(
-      "This goal is paused: it starts no new rounds until it is resumed.",
+    expect(text(document.querySelector(".empty"))).toBe(
+      "No rounds yet This goal is paused: it starts no new rounds until it is resumed.",
     );
+    // No row at all: there is nothing to pick and nothing to press.
+    expect(document.querySelector(".toolbar")).toBeNull();
   });
 
   test("rounds that could not be read are not an empty goal; Try again reads them", async () => {

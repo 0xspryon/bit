@@ -32,7 +32,7 @@ last thing you do.
 
 ---
 
-reason: For the operator, who reads it in a list: what is wrong, and what they need to do before they resume the goal. Two or three sentences.
+reason: For the operator, who reads it in a list: first what they need to do before they resume the goal, then what is wrong and what shows it. Two or three sentences.
 
 ---
 

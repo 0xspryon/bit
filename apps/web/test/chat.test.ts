@@ -1451,6 +1451,34 @@ describe("U4: consecutive tool calls fold into one line", () => {
     expect(inFlight.summary.pending).toBe(true);
   });
 
+  test("a write its tool answered is not unresolved for want of a record: a stage's replay carries none", () => {
+    const rows = rowsFor(
+      [
+        call("c1", "create_exploration_intent"),
+        result("c1", false),
+        call("c2", "record_round_disposition"),
+        result("c2", false),
+        call("c3", "pause_goal"),
+        result("c3", false),
+        // No answer at all, and one that says neither ok nor failed: still open questions.
+        call("c4", "create_exploration_intent"),
+        call("c5", "create_exploration_intent"),
+        { ...result("c5", false), outcome: null },
+      ],
+      false,
+    );
+    expect(rows.map((row) => row.write)).toEqual([
+      null,
+      null,
+      null,
+      "unresolved",
+      "unresolved",
+    ]);
+    const [run] = threadEntries(rows);
+    if (run?._tag !== "tools") throw new Error("not a run");
+    expect(toolRunAttention(run.summary)).toEqual(["2 unresolved"]);
+  });
+
   test("a run of question calls says how many were asked, on every harness's tool (Pi's too)", () => {
     for (const tool of ["AskUserQuestion", "ask_user_question"]) {
       const [run] = threadEntries(
@@ -1601,5 +1629,118 @@ describe("a provider's retry (harness instances, slice 1)", () => {
   });
   test("says nothing with no retry pending", () => {
     expect(retryNote(undefined)).toBe("");
+  });
+});
+
+/* ── What the goal agent saved, as a card (A26 S4) ──────────────────────────── */
+
+describe("a fact or a constraint saved on the operator's word", () => {
+  const RULE = "When the login stops working, pause the goal.";
+  const answered = (callId: string, output: string, failed = false) => ({
+    ...result(callId, failed),
+    output,
+  });
+  const constraint = (
+    callId: string,
+    over: Record<string, string> = {},
+  ): LiveItem =>
+    call(
+      callId,
+      "save_constraint",
+      JSON.stringify({
+        kind: "policy",
+        rule: RULE,
+        operator_words: RULE,
+        ...over,
+      }),
+    );
+  const saved = (id: string, was = true) =>
+    JSON.stringify({
+      saved: was,
+      constraint_id: id,
+      said: "…",
+      others_there: [],
+      workers_told: 0,
+    });
+  const cards = (items: readonly LiveItem[]) =>
+    threadEntries(rowsFor(items, false)).map((entry) =>
+      entry._tag === "tools"
+        ? toolRunCount(entry.summary.count)
+        : (entry.saved ?? entry.row.item.kind),
+    );
+
+  test("the card breaks out of the run of calls around it", () => {
+    expect(
+      cards([
+        call("c1", "read_task"),
+        result("c1", false),
+        constraint("c2", { node: "shop.test/admin" }),
+        answered("c2", saved("con_1")),
+        call(
+          "c3",
+          "save_fact",
+          JSON.stringify({ fact: " Two test logins. ", operator_words: "x" }),
+        ),
+        answered("c3", '{"saved":true,"fact_id":"fac_1","said":"…"}'),
+        call("c4", "read_task"),
+        result("c4", false),
+      ]),
+    ).toEqual([
+      "Ran 1 command",
+      {
+        kind: "constraint",
+        id: "con_1",
+        text: RULE,
+        node: "shop.test/admin",
+        rule: "policy",
+      },
+      { kind: "fact", id: "fac_1", text: "Two test logins.", node: null },
+      "Ran 1 command",
+    ]);
+  });
+
+  test("saved already, refused, in flight, or arguments cut: an ordinary row", () => {
+    expect(
+      cards([constraint("c1"), answered("c1", saved("con_1", false))]),
+    ).toEqual(["Ran 1 command"]);
+    expect(
+      cards([constraint("c1"), answered("c1", "no such node", true)]),
+    ).toEqual(["Ran 1 command"]);
+    expect(cards([constraint("c1")])).toEqual(["Ran 1 command"]);
+    expect(
+      cards([
+        call("c1", "save_constraint", '{"kind":"policy","rule":"When t'),
+        answered("c1", saved("con_1")),
+      ]),
+    ).toEqual(["Ran 1 command"]);
+  });
+
+  test("an answer cut in its list of other constraints still names what was saved", () => {
+    const cut = `{"saved":true,"constraint_id":"con_9","said":"…","others_there":["con_1`;
+    expect(cards([constraint("c1"), answered("c1", cut)])).toMatchObject([
+      { id: "con_9" },
+    ]);
+  });
+
+  test("its record is not a second row, and one saved already takes no record", () => {
+    const written = record({
+      id: "record:evt-con",
+      kind: "constraint.written",
+      headline: "Constraint written",
+    });
+    const rows = rowsFor(
+      [
+        constraint("c1"),
+        answered("c1", saved("con_1", false)),
+        constraint("c2"),
+        answered("c2", saved("con_2")),
+        written,
+      ],
+      true,
+    );
+    expect(rows.map((row) => [row.item.id === written.id, row.write])).toEqual([
+      [false, null],
+      [true, "recorded"],
+    ]);
   });
 });

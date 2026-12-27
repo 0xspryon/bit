@@ -18,7 +18,12 @@
    * it was approved.
    *
    * Credentials are ordinary facts here: nothing is masked.
+   *
+   * A fact has an address of its own (A26): the page scrolls to it and marks it, or says it
+   * is no longer there.
    */
+  import { tick } from "svelte";
+
   import {
     FACT_PROPAGATION_COPY,
     MAX_FACT_CHARS,
@@ -63,6 +68,38 @@
 
   let query = $state("");
   const groupsShown = $derived(matchingGroups(groups, query));
+
+  /* ── The one fact an address opens (A26, S11) ─────────────────────────── */
+  let page = $state<HTMLElement>();
+  const openHere = $derived(
+    groups.some((group) =>
+      group.facts.some((each) => each.id === facts.openId),
+    ),
+  );
+  /** The fact the last landing was on, and the one a finished read did not have. */
+  let landedId = "";
+  let goneId = $state("");
+  const gone = $derived(
+    facts.openId !== "" && goneId === facts.openId && !openHere,
+  );
+  $effect(() => {
+    const id = facts.openId;
+    if (id === "") landedId = "";
+    if (id === "" || view === undefined) return;
+    if (!openHere) {
+      // Only once this visit's read is in: the last visit's page may not have it yet.
+      if (!facts.reading && facts.detail === "") goneId = id;
+      return;
+    }
+    if (landedId === id) return;
+    landedId = id;
+    query = "";
+    void tick().then(() =>
+      page
+        ?.querySelector(`[data-fact="${CSS.escape(id)}"]`)
+        ?.scrollIntoView?.({ block: "center" }),
+    );
+  });
 
   /** "What belongs here": the empty state shows it; later it opens from the subtitle. */
   let guideOpen = $state(false);
@@ -448,7 +485,7 @@
   </section>
 {/snippet}
 
-<div class={["page", app.drawerHidden && "centered"]}>
+<div bind:this={page} class={["page", app.drawerHidden && "centered"]}>
   <div class="inner">
     <header class="head">
       <div class="titles">
@@ -499,6 +536,12 @@
     </header>
 
     {#if moving === undefined}{@render refusal()}{/if}
+
+    {#if view !== undefined && gone}
+      <p class="quiet gone" role="status" data-part="gone">
+        This fact is no longer there.
+      </p>
+    {/if}
 
     {#if view === undefined}
       {#if facts.readState === "failed"}
@@ -559,8 +602,10 @@
                 class={[
                   "fact",
                   editingId === fact.id && "editing",
+                  facts.openId === fact.id && "marked",
                   fact.contradicted !== null && "contradicted",
                 ]}
+                data-fact={fact.id}
               >
                 {#if editingId === fact.id}
                   <label class="field-label" for="fact-edit">Edit fact</label>
@@ -815,7 +860,12 @@
   .none {
     margin: 24px 2px;
   }
-  .caps,
+  .caps {
+    color: var(--text-faint);
+    font: 600 10px/14px var(--font-sans);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
   .card {
     border: 1px solid var(--border-base);
     border-radius: var(--radius-lg);
@@ -1001,6 +1051,15 @@
   .fact + .fact {
     border-top: 1px solid var(--border-muted);
   }
+  /* The one an address opened (A26, S11). */
+  .fact.marked {
+    border-radius: var(--radius-lg);
+    outline: 2px solid var(--border-focus);
+    outline-offset: -2px;
+  }
+  .gone {
+    margin: 0 0 16px;
+  }
   .fact.editing {
     background: var(--bg-layer-02);
   }
@@ -1051,7 +1110,7 @@
   .said {
     margin: 2px 0 0;
     color: var(--text-muted);
-    font: 400 12px/18px var(--font-sans);
+    white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
   .foot .by {
