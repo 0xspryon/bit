@@ -56,8 +56,13 @@ was down, or leaves the operator unable to see what was decided for them.
 
 - Goal settings get **Fallback main agent**, a harness, model and thinking level. It is optional, and required for YOLO.
 - **It must run on another harness instance and another model provider than the main agent.** Two Claude Code instances on
-  Anthropic share one filter, so a different instance alone is not enough. The provider is the one bit already stores
-  for each session.
+  Anthropic share one filter, so a different instance alone is not enough. bit compares two things it already has:
+  - **The provider name.** Pi states it in the model's name (`zai/glm-5.4`). For a Claude Code instance it is the
+    `provider` label in the instance file, which the operator writes and which reads `anthropic` when left out.
+  - **The real model behind the choice**, which Claude Code's own list states (`opus` is `glm-5.3` on z.ai). Two Claude
+    models count as the same provider whatever the labels say, so a wrong label or a reseller does not pass.
+- When the names are equal but the real models are not both Claude, the refusal says that a `provider` label may be missing
+  from the instance file. bit does not open an instance's `settings.json` to find out: it can hold keys.
 - **When it runs:** the main agent's answer was stopped by a safety filter. _(My call:)_ also when its harness is down or
   its quota is spent, since the round is lost in the same way.
 - **How:** at the first stop bit ends the main agent's stage and its credential. A disposition it still tries to record
