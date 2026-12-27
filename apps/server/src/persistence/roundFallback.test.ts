@@ -694,14 +694,18 @@ describe("who may write what", () => {
         });
         yield* start(store, "r1", MAIN);
         let n = 0;
-        const resolve = (as: RoundCaller, reason: string) =>
+        const resolve = (
+          as: RoundCaller,
+          reason: string,
+          adopted?: readonly string[],
+        ) =>
           Effect.result(
             store.resolveNote(as, {
               operationId: `op-${String((n += 1))}`,
               noteId,
-              outcome: "declined",
+              outcome: adopted === undefined ? "declined" : "adopted",
               reason,
-              intentIds: [],
+              intentIds: adopted ?? [],
             }),
           ).pipe(
             Effect.map((each) =>
@@ -712,18 +716,23 @@ describe("who may write what", () => {
         const mainAgain = yield* resolve(caller("r1"), "Never mind.");
         yield* handOver(store, "r1");
         const bare = yield* resolve(caller("r1", true), " ");
+        const bareAdopted = yield* resolve(caller("r1", true), "", ["int_1"]);
         const again = yield* resolve(
           caller("r1", true),
           "The form is not on a page of this goal.",
         );
         const third = yield* resolve(caller("r1", true), "Once more.");
         const note = (yield* store.plannerNotes("g"))[0];
-        return { main, mainAgain, bare, again, third, note };
+        return { main, mainAgain, bare, bareAdopted, again, third, note };
       }),
     );
     expect([read.main, read.again]).toEqual(["done", "done"]);
     expect(read.mainAgain).toContain("a note is resolved once");
     expect(read.bare).toContain("needs a reason the operator can read");
+    // Adopting needs none the first time, but does over the main agent's answer.
+    expect(read.bareAdopted).toContain(
+      "Changing that needs a reason the operator can read",
+    );
     expect(read.third).toContain("a note is resolved once");
     expect(JSON.stringify(read.note)).toContain(
       "The form is not on a page of this goal.",

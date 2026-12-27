@@ -172,6 +172,10 @@ describe("the main agent was refused", () => {
             "One part is not for me.",
           ])
             expect(task.text + agent.system).toContain(words);
+          // Its briefing is of now, not of before the main agent ran: that intent is in it.
+          const briefing = task.text.indexOf("# Planner briefing");
+          expect(briefing).toBeGreaterThan(-1);
+          expect(task.text.slice(briefing)).toContain(LOGIN);
           const page = await agent.call("read_main_transcript");
           expect(page.text).toContain("I can't help with that part.");
           expect((await intent(agent, COUPON)).failed).toBe(false);

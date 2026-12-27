@@ -108,6 +108,11 @@ describe("the family of a real model's name", () => {
     ["GPT-6-Luna", "gpt"],
     ["glm-5.3-flash", "glm"],
     ["glm5", "glm"],
+    // OpenAI's other first words: one maker, one filter.
+    ["openai/o4-mini", "gpt"],
+    ["chatgpt-4o-latest", "gpt"],
+    ["codex-mini-latest", "gpt"],
+    ["olmo-3", "olmo"],
     ["5.3", undefined],
     ["", undefined],
   ];
@@ -217,6 +222,52 @@ describe("saving a fallback main agent", () => {
     expect(said(pill("pi"), pill("claude-code", "sonnet"))).toStartWith(
       "refused: The real model behind the fallback main agent's 'sonnet' cannot be told",
     );
+  });
+
+  test("while a harness is down or has not said its models, the choice is kept with a warning; two that are known to be one family are still refused", () => {
+    const { instances } = catalogue;
+    const save = (
+      state: { readonly ready?: boolean; readonly catalogueKnown?: boolean },
+      fallback: ModelPill,
+    ) => {
+      const { problems, warnings } = goalSettingsCheck(
+        settings(pill("claude-code", "opus"), fallback),
+        {
+          ...catalogue,
+          instances: instances.map((each) =>
+            each.instanceId === "claude-code"
+              ? { ...each, ...state, models: [] }
+              : each,
+          ),
+        },
+      );
+      return {
+        problems: problems.map((each) => each.path),
+        warned: warnings
+          .filter((each) => each.path === "fallbackMain")
+          .map((each) => each.message),
+      };
+    };
+    for (const state of [{ ready: false }, { catalogueKnown: false }]) {
+      const { problems, warned } = save(state, pill("pi"));
+      expect(problems).toEqual([]);
+      expect(warned).toEqual([
+        "claude-code does not say now which model it runs, so bit cannot check that the fallback main agent is of another family than the main agent. The choice is kept, and checked when a round opens.",
+      ]);
+    }
+    // Ready, and it lists nothing of the kind: nothing will be known later either.
+    expect(save({}, pill("pi")).problems).toContain("fallbackMain");
+    // Down, but its models are known from before: one family is one family.
+    const known = goalSettingsCheck(
+      settings(NONE, pill("pi", "anthropic/claude-haiku-5.5")),
+      {
+        ...catalogue,
+        instances: instances.map((each) =>
+          each.instanceId === "claude-code" ? { ...each, ready: false } : each,
+        ),
+      },
+    );
+    expect(known.problems.map((each) => each.path)).toEqual(["fallbackMain"]);
   });
 
   test("a later change of the main agent is checked the same way", () => {

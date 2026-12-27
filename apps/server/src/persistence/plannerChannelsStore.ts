@@ -1270,17 +1270,6 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
   });
 
   /**
-   * A round resolves one note it took (`resolve_planner_note`): `adopted` naming intents of
-   * this goal, or `declined` with a reason. Idempotent on the operation id.
-   *
-   * `by` is who calls: the round's butler, or its main agent. **In a round whose butler did
-   * not finish the main agent resolves no note** (surface tree ST3b-2, O1): it has no steer
-   * and no stop, and told in words to leave a note it could not carry out, a model still
-   * declined one — which ended the note, so the next round's butler never saw it. Refused
-   * here, the note stays `waiting` whatever the main agent decides. A note that only asks
-   * for a direction waits that one round too.
-   */
-  /**
    * How the main agent of the writer's round resolved a note, or `undefined`: not it did,
    * but the butler, or the fallback already decided it again.
    */
@@ -1303,6 +1292,17 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
       },
     );
 
+  /**
+   * A round resolves one note it took (`resolve_planner_note`): `adopted` naming intents of
+   * this goal, or `declined` with a reason. Idempotent on the operation id.
+   *
+   * `by` is who calls: the round's butler, or its main agent. **In a round whose butler did
+   * not finish the main agent resolves no note** (surface tree ST3b-2, O1): it has no steer
+   * and no stop, and told in words to leave a note it could not carry out, a model still
+   * declined one — which ended the note, so the next round's butler never saw it. Refused
+   * here, the note stays `waiting` whatever the main agent decides. A note that only asks
+   * for a direction waits that one round too.
+   */
   const resolveNote = (
     writer: ChannelRoundWriter,
     input: {

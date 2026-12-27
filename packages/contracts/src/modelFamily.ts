@@ -5,7 +5,7 @@
  * A provider's safety filter goes with the model family, so a second main agent helps only
  * when it runs a model of another family. The family is the first word of the **real**
  * model's name: `claude-opus-5-5` is `claude`, `glm-5.3` is `glm`. bit keeps no list of
- * models or families; the names are the harness's ({@link realModelOf}), and a choice whose
+ * models or families, but for OpenAI's, which go by several first words and one filter; the names are the harness's ({@link realModelOf}), and a choice whose
  * real model cannot be told has no family, which is not the same as another family.
  *
  * Browser-safe.
@@ -47,7 +47,9 @@ export const modelFamilyOf = (realName: string): string | undefined => {
     .toLowerCase()
     // A provider written with dots: `us.anthropic.claude-opus-5-5`.
     .replace(/^(?:[a-z]+\.)+(?=[a-z])/u, "");
-  return /^[a-z]+/u.exec(name)?.[0];
+  return /^(?:o\d|chatgpt|codex)/u.test(name)
+    ? "gpt"
+    : /^[a-z]+/u.exec(name)?.[0];
 };
 
 /** One agent's model as the check compares it. */

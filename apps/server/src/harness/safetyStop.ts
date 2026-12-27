@@ -76,6 +76,10 @@ const CLAUDE_CODE_STOP_WORDS = "a safety classifier stopped the answer";
  * and each is read from the frame that marks it. A `result` that counts more than were read
  * (`safety_stops`) says there was one this build does not know the frame of.
  *
+ * **A sub-agent's stop is not the session's.** It reads as a failed call to its caller, who
+ * goes on. The CLI adds it to the same count, mostly with no frame of its own, so the count
+ * says nothing once a sub-agent ran: the main agent's own stops have their frames.
+ *
  * The first stop's category comes on the raw stream alone, which bit asks for only in a
  * chat; its words here are the CLI's own notice.
  */
@@ -83,6 +87,8 @@ export class ClaudeCodeStops {
   private notice: string | undefined;
   private seen = 0;
   private seenThisTurn = 0;
+  /** A sub-agent ran: the result's count holds its stops too, and does not say whose. */
+  private delegated = false;
 
   read(frame: unknown): string | undefined {
     const message = (frame ?? {}) as Readonly<Record<string, unknown>>;
@@ -96,7 +102,9 @@ export class ClaudeCodeStops {
             : undefined;
           return undefined;
         }
-        return message.subtype === "model_refusal_fallback"
+        if (message.subtype === "task_started") this.delegated = true;
+        return message.subtype === "model_refusal_fallback" &&
+          message.scope !== "local"
           ? this.stop(
               refusalWords({
                 explanation: message.api_refusal_explanation,
@@ -119,7 +127,7 @@ export class ClaudeCodeStops {
         const counted =
           typeof message.safety_stops === "number" ? message.safety_stops : 0;
         const missed =
-          counted > this.seen ||
+          (counted > this.seen && !this.delegated) ||
           (message.stop_reason === "refusal" && this.seenThisTurn === 0);
         const words = missed
           ? this.stop(this.notice ?? CLAUDE_CODE_STOP_WORDS)

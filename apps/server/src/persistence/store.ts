@@ -13480,34 +13480,6 @@ const makeStore = Effect.fnUntraced(function* () {
   );
 
   /**
-   * Records the round's terminal status.
-   *
-   * Guarded to `status = 'running'`, exactly as {@link settleAttempt} is and for the same
-   * reason: a round settling itself must not overwrite what a recovery sweep already
-   * decided about it. `changed: false` says this call wrote nothing, and `effective` says
-   * what the row holds instead.
-   *
-   * The disposition is **not** touched here. A round that recorded one keeps it, and a
-   * round that recorded none settles with `disposition` still null — which is the honest
-   * record of a round that was interrupted or could not say what it concluded. Writing a
-   * disposition at settlement would be the host inventing the planner's answer. It is
-   * carried into the event as a fact about the row, so a reader of the log alone can tell
-   * a round that concluded something from one that did not.
-   *
-   * **`plan.round.settled` is appended only when the status actually moved**, which is
-   * {@link settleAttempt}'s rule and the property that makes the log trustworthy: an event
-   * with no domain change behind it would say something happened twice.
-   *
-   * `settledBy` is a parameter rather than a constant because this one function has two
-   * callers that mean different things — the supervisor that watched the round, and the
-   * startup sweep that found the row a dead process left. `settleAttempt` hard-codes
-   * `"supervisor"` and the sweep writes its own event through `recordRecovery`; a round has
-   * no `recordRecovery`, no `round_recoveries` table and no refinement path, so the one
-   * place the distinction can live is here. Required rather than defaulted: a default would
-   * make a sweep that forgot to say so file itself as a supervisor. It is tagged, so a
-   * sweep also cannot forget to record *what the harness said*; see {@link RoundSettler}.
-   */
-  /**
    * The last round before this one that counted (goal-loop slice 6c): one that found nothing
    * new while work was in flight, and one that was refused or could not be checked (round
    * fallback1), are passed over, neither counting nor resetting.
@@ -13675,6 +13647,34 @@ const makeStore = Effect.fnUntraced(function* () {
       return yield* ended.failure;
     });
 
+  /**
+   * Records the round's terminal status.
+   *
+   * Guarded to `status = 'running'`, exactly as {@link settleAttempt} is and for the same
+   * reason: a round settling itself must not overwrite what a recovery sweep already
+   * decided about it. `changed: false` says this call wrote nothing, and `effective` says
+   * what the row holds instead.
+   *
+   * The disposition is **not** touched here. A round that recorded one keeps it, and a
+   * round that recorded none settles with `disposition` still null — which is the honest
+   * record of a round that was interrupted or could not say what it concluded. Writing a
+   * disposition at settlement would be the host inventing the planner's answer. It is
+   * carried into the event as a fact about the row, so a reader of the log alone can tell
+   * a round that concluded something from one that did not.
+   *
+   * **`plan.round.settled` is appended only when the status actually moved**, which is
+   * {@link settleAttempt}'s rule and the property that makes the log trustworthy: an event
+   * with no domain change behind it would say something happened twice.
+   *
+   * `settledBy` is a parameter rather than a constant because this one function has two
+   * callers that mean different things — the supervisor that watched the round, and the
+   * startup sweep that found the row a dead process left. `settleAttempt` hard-codes
+   * `"supervisor"` and the sweep writes its own event through `recordRecovery`; a round has
+   * no `recordRecovery`, no `round_recoveries` table and no refinement path, so the one
+   * place the distinction can live is here. Required rather than defaulted: a default would
+   * make a sweep that forgot to say so file itself as a supervisor. It is tagged, so a
+   * sweep also cannot forget to record *what the harness said*; see {@link RoundSettler}.
+   */
   const settleRound = Effect.fn("ObservationStore.settleRound")(function* (
     roundId: string,
     requested: RoundTerminalStatus,

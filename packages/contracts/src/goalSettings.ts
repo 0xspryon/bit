@@ -630,7 +630,8 @@ const pillProblems = (
  * The fallback main agent's pill, and that its model is of another family than the main
  * agent's (round fallback1). A save that leaves both choices as they were stored is warned
  * and not refused, as for every other pill: what the harness says today must not hold back
- * an unrelated change, and the round finds the same problem when it opens.
+ * an unrelated change, and the round finds the same problem when it opens. So is one whose
+ * harness is down or has not said which models it runs: that is when a fallback is wanted.
  */
 const fallbackProblems = (
   given: ModelPill,
@@ -647,16 +648,36 @@ const fallbackProblems = (
     before,
   );
   if (own.some((each) => each.warning !== true)) return own;
+  const instanceOf = (pill: ModelPill) =>
+    pill.harness === null
+      ? defaultPillInstance(instances)
+      : instances.find((each) => each.instanceId === pill.harness);
   const choiceOf = (pill: ModelPill) => {
-    const instance =
-      pill.harness === null
-        ? defaultPillInstance(instances)
-        : instances.find((each) => each.instanceId === pill.harness);
+    const instance = instanceOf(pill);
     const model = pill.model ?? instance?.defaultModel ?? "";
     return { model, real: realModelOf(instance?.models ?? [], model) };
   };
   const problem = fallbackFamilyProblem(choiceOf(mainGiven), choiceOf(given));
   if (problem === undefined) return own;
+  const askLater =
+    problem.reason === "unknown_model"
+      ? [given, mainGiven]
+          .map(instanceOf)
+          .find(
+            (each) =>
+              each !== undefined &&
+              (each.ready === false || each.catalogueKnown === false),
+          )
+      : undefined;
+  if (askLater !== undefined)
+    return [
+      ...own,
+      {
+        path: "fallbackMain",
+        message: `${askLater.displayName ?? askLater.instanceId} does not say now which model it runs, so bit cannot check that the fallback main agent is of another family than the main agent. The choice is kept, and checked when a round opens.`,
+        warning: true,
+      },
+    ];
   const mainBefore = previous?.plannerChain.at(-1)?.pill;
   const unchanged =
     before !== undefined &&

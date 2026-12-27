@@ -300,6 +300,7 @@ export const stageWord = (
     return judgedBy(stage, stages)?.check?.answer === "refused"
       ? "found a refusal"
       : "done · nothing refused";
+  if (stoppedUnchecked(stage)) return "stopped by a safety filter";
   if (stage.check?.answer === "refused")
     switch (stage.check.by) {
       case "filter":
@@ -316,9 +317,20 @@ export const stageWord = (
     : stageStatusWord(stage.status);
 };
 
+/**
+ * A planning agent a safety filter stopped in a round without a fallback main agent: nobody
+ * looks at its run there, so its row has the stop and no check. One the operator or a server
+ * stop cut keeps its own word.
+ */
+const stoppedUnchecked = (stage: RoundStageView): boolean =>
+  plansRound(stage) &&
+  stage.check === null &&
+  stage.safetyStops.length > 0 &&
+  (stage.status === "done" || stage.status === "skipped");
+
 /** Whether a stage is over and its agent did not do its work, whatever its status says. */
 export const stageRefused = (stage: RoundStageView): boolean =>
-  stage.check?.answer === "refused";
+  stage.check?.answer === "refused" || stoppedUnchecked(stage);
 
 /** What was found of a planning agent's run, for the top of its transcript. */
 export interface CheckNote {
@@ -345,6 +357,12 @@ export const checkNote = (
   live: boolean,
 ): CheckNote | undefined => {
   const { check, recordedEnd } = stage;
+  if (stoppedUnchecked(stage))
+    return {
+      line: `Refused: ${refusalWords("filter")}: ${(stage.safetyStops.at(-1)?.words ?? "").trim().replace(/[.\s]+$/u, "")}.`,
+      quote: "",
+      end: "",
+    };
   if (check === null)
     return recordedEnd === null || live
       ? undefined
@@ -372,7 +390,10 @@ export const checkNote = (
 /** What a round says over its stages when a planning agent was refused or not checked. */
 export const roundCheckLine = (round: PlanRoundView): string => {
   if (round.stopped !== null)
-    return `${roundStopHeadline(round.stopped)}. No agent planned this round to its end; it does not count toward Not met. What was created before stays.`;
+    // Without a fallback the end an agent recorded after the stop is the round's.
+    return round.disposition === null
+      ? `${roundStopHeadline(round.stopped)}. No agent planned this round to its end; it does not count toward Not met. What was created before stays.`
+      : `${roundStopHeadline(round.stopped)}. The ${stageLabel(round.stopped).toLowerCase()} went on after it and recorded the end below, so something may be missing. The round does not count toward Not met.`;
   const main = round.stages.find((stage) => stage.kind === "main");
   const fallback = round.stages.find((stage) => stage.kind === "fallback");
   if (main === undefined || fallback === undefined) return "";
@@ -534,7 +555,7 @@ export const roundProgress = (round: PlanRoundView): string => {
         : `${String(round.intentsAdded)} promoted so far`
     }`;
   }
-  if (round.stopped !== null)
+  if (round.stopped !== null && round.disposition === null)
     return `Planned by nobody · ${String(round.intentsAdded)} promoted`;
   // Found nothing new while work was still in flight (slice 6c decision 2): it neither
   // counted nor reset the streak.

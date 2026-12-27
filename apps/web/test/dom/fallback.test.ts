@@ -392,16 +392,17 @@ describe("the Planner tab", () => {
         quote: null,
       },
       stages: [
+        // As the server stores it: nobody looks at a run where there is no fallback.
         stage(1, "main", {
           safetyStops: [{ at: 1, words: "This content was flagged." }],
-          check: refusal({
-            by: "filter",
-            words: "This content was flagged.",
-            quote: null,
-          }),
+          check: null,
         }),
       ],
     });
+    expect(await openStage("Main agent")).toContain(
+      "Refused: a safety filter stopped it: This content was flagged.",
+    );
+    expect(said()).toContain("No agent planned this round to its end");
     expect(steps()).toEqual(["Main agent: stopped by a safety filter"]);
     expect(marked()).toEqual(["Main agent"]);
     expect(document.querySelector(".round-icon .refused") === null).toBe(false);
@@ -416,6 +417,55 @@ describe("the Planner tab", () => {
     expect(text(document.querySelector(".rounds"))).toContain(
       "Planned by nobody · 1 promoted",
     );
+  });
+
+  test("stopped once with no fallback, and the main agent went on: the round's end is shown, and nobody says that no agent planned it", async () => {
+    await openRound({
+      disposition: "actionable",
+      dispositionRationale: "Coupons are open.",
+      intentsAdded: 2,
+      stopped: {
+        stage: 1,
+        kind: "main",
+        by: "filter",
+        words: "This content was flagged.",
+        quote: null,
+      },
+      stages: [
+        stage(1, "main", {
+          safetyStops: [{ at: 1, words: "This content was flagged." }],
+          check: null,
+        }),
+      ],
+    });
+    expect(steps()).toEqual(["Main agent: stopped by a safety filter"]);
+    expect(said()).toContain(
+      "Stopped by a safety filter. The main agent went on after it and recorded the end below, so something may be missing.",
+    );
+    expect(text()).toContain("Coupons are open.");
+    expect(text()).not.toContain("No agent planned this round");
+    click(document.querySelector(".picker .trigger") as Element);
+    await settle();
+    expect(text(document.querySelector(".rounds"))).not.toContain(
+      "Planned by nobody",
+    );
+  });
+
+  test("a stage the operator stopped after a filter's stop keeps its own word", async () => {
+    await openRound({
+      status: "interrupted",
+      disposition: null,
+      dispositionRationale: null,
+      stages: [
+        stage(1, "main", {
+          status: "interrupted",
+          safetyStops: [{ at: 1, words: "This content was flagged." }],
+          check: null,
+        }),
+      ],
+    });
+    expect(steps()[0]).not.toContain("safety filter");
+    expect(marked()).toEqual([]);
   });
 
   test("both refused, a fallback that could not take over, one nobody could check, and a round cut before the look", async () => {

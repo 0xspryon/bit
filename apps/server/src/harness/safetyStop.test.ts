@@ -105,6 +105,48 @@ describe("Claude Code, live", () => {
   });
 });
 
+// The real CLI (2.1.356), a sub-agent refused by a local endpoint: these are the frames that
+// matter of what it sent (`bit_evidence/fallback1-review1/subagent-*.txt`).
+describe("Claude Code, a sub-agent's stop", () => {
+  const started = {
+    type: "system",
+    subtype: "task_started",
+    task_type: "local_agent",
+    tool_use_id: "toolu_1",
+  };
+  const success = {
+    type: "result",
+    subtype: "success",
+    stop_reason: "end_turn",
+    safety_stops: 1,
+  };
+
+  test("the result counts it and no frame says whose it was: not the main agent's, in this turn or a later one", () => {
+    expect(
+      liveStops([started, success, { ...success, safety_stops: 3 }]),
+    ).toEqual([]);
+  });
+
+  test("a sub-agent that fell back to another model is not the main agent's stop; the same without that scope is", () => {
+    const fellBack = {
+      type: "system",
+      subtype: "model_refusal_fallback",
+      content: "Switched to another model.",
+    };
+    expect(liveStops([{ ...fellBack, scope: "local" }])).toEqual([]);
+    expect(liveStops([fellBack])).toEqual(["Switched to another model."]);
+  });
+
+  test("the main agent's own stop is still seen in a session that used one", () => {
+    expect(
+      liveStops([started, success, ...recorded("immediate", "live")]),
+    ).toEqual([NOTICE]);
+    expect(
+      liveStops([started, { ...success, stop_reason: "refusal" }]),
+    ).toHaveLength(1);
+  });
+});
+
 describe("Claude Code, stored", () => {
   const stored = (which: Recorded["case"]) =>
     recorded(which, "stored").map((entry) =>
