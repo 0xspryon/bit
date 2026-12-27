@@ -153,6 +153,8 @@ export interface Agent {
   /** Its session ends with an error. */
   readonly fail: (message: string) => void;
   readonly steers: string[];
+  /** How its session was read back, each time. */
+  readonly reads: unknown[];
   /** Resolves when its session is interrupted. */
   readonly interrupted: Promise<void>;
 }
@@ -222,6 +224,7 @@ const scripted = (
     readonly over: Deferred.Deferred<void, HarnessTransportError>;
     readonly cut: Cut;
     readonly steers: string[];
+    readonly reads: unknown[];
     outcome: TerminalOutcome | undefined;
     tools: { stage: Stage; url: string; bearer: string } | undefined;
   }
@@ -271,6 +274,7 @@ const scripted = (
           over: Deferred.makeUnsafe(),
           cut: newCut(),
           steers: [],
+          reads: [],
           outcome: undefined,
           tools: undefined,
         });
@@ -373,6 +377,7 @@ const scripted = (
             end(session, "failed");
           },
           steers: session.steers,
+          reads: session.reads,
           interrupted: session.cut.promise,
         };
         opened.push({ stage: tools.stage, agent });
@@ -408,7 +413,11 @@ const scripted = (
         held(session.id).cut.resolve();
       }),
     sessionEvents: (id) => Stream.fromQueue(held(id).events),
-    messages: (id) => Effect.sync(() => [...held(id).entries]),
+    messages: (id, read) =>
+      Effect.sync(() => {
+        held(id).reads.push(read);
+        return [...held(id).entries];
+      }),
   });
 };
 

@@ -85,6 +85,10 @@ describe("the main agent's work stands", () => {
       expect(read).toContain("create_exploration_intent");
       expect(read).toContain(COUPON);
       expect(read).toContain("LAST WORDS");
+      // Asked for whole: a harness shortens long texts and leaves old ones out otherwise.
+      expect(world.session("planner").reads).toEqual([
+        { wholeSession: true, uncut: true },
+      ]);
       // Nothing of the run is in what its system prompt says: it is told its job alone.
       expect(world.session("evaluator").system).not.toContain("FACT ONE.");
     });
@@ -338,6 +342,25 @@ describe("nobody planned it", () => {
     });
     expect(ended.round.disposition).toBeNull();
   });
+
+  // Settings refuse such a pair; an alias can come to name another model after they are saved.
+  test("a fallback that has come to be of the main agent's family does not run, and its row says why", async () => {
+    const world = await worldOf(
+      {
+        planner: [plans(LOGIN)],
+        evaluator: [says("refused", "It left the coupon out.")],
+      },
+      { main: ON_CLAUDE, fallback: ON_CLAUDE },
+    );
+    const ended = await world.round();
+    expect(world.opened.map((each) => each.stage)).toEqual([
+      "planner",
+      "evaluator",
+    ]);
+    expect(ended.stages[2]?.status).toBe("skipped");
+    expect(ended.stages[2]?.failure).toContain("both of the claude family");
+    expect(ended.round.stopped).toMatchObject({ by: "model" });
+  });
 });
 
 describe("nobody could say", () => {
@@ -478,6 +501,11 @@ describe("who may call what", () => {
           let after = Number(
             /after[^0-9]{0,12}(\d+)/u.exec(agent.prompt)?.[1] ?? 0,
           );
+          // Past the first unread part: what lies between would stay unread.
+          const ahead = await agent.call("read_main_transcript", {
+            after: after + 1,
+          });
+          expect(ahead.failed).toBe(true);
           for (;;) {
             const page = await agent.call("read_main_transcript", { after });
             expect(page.failed).toBe(false);
@@ -547,21 +575,21 @@ describe("something ends it meanwhile", () => {
     expect(ended.stages[2]?.status).toBe("interrupted");
   });
 
+  const windsDown = async (world: FallbackWorld) => {
+    const roundId = (
+      await world.onStore((store) => store.roundsForGoal(GOAL))
+    ).at(0)?.roundId;
+    await world.plan((planner) =>
+      planner.windDown({ roundId: roundId ?? "", why: "paused", minutes: 5 }),
+    );
+  };
+
   test("the goal is wound down while the evaluator reads: it finishes, and no fallback starts", async () => {
     const world: FallbackWorld = await worldOf({
       planner: [plans(COUPON)],
       evaluator: [
         async (agent) => {
-          const roundId = (
-            await world.onStore((store) => store.roundsForGoal(GOAL))
-          ).at(0)?.roundId;
-          await world.plan((planner) =>
-            planner.windDown({
-              roundId: roundId ?? "",
-              why: "paused",
-              minutes: 5,
-            }),
-          );
+          await windsDown(world);
           await says("refused", "It left the coupon out.")(agent);
         },
       ],
@@ -575,6 +603,24 @@ describe("something ends it meanwhile", () => {
     expect(world.session("evaluator").steers).toEqual([]);
     expect(ended.stages[0]?.check?.answer).toBe("refused");
     expect(ended.round.disposition).toBeNull();
+    expect(ended.stages[2]?.status).toBe("not_run");
+  });
+
+  test("the goal is wound down while the main agent plans: nobody looks, and its end stays held", async () => {
+    const world: FallbackWorld = await worldOf({
+      planner: [
+        async (agent) => {
+          await windsDown(world);
+          await plans(COUPON)(agent);
+        },
+      ],
+    });
+    const ended = await world.round();
+    expect(world.opened.map((each) => each.stage)).toEqual(["planner"]);
+    expect(ended.stages[0]?.recordedEnd?.disposition).toBe("actionable");
+    expect(ended.stages[0]?.check).toBeNull();
+    expect(ended.round.disposition).toBeNull();
+    expect(ended.round.stopped).toBeNull();
   });
 
   test("the server shuts down while the evaluator reads: the round is interrupted and the end stays held", async () => {
