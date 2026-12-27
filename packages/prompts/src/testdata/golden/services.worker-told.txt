@@ -4,7 +4,7 @@ What you may do with a service or files you reach only through an in-scope asset
 The operator set:
 - ctx_print "print room": full_access (set for it by the operator)
 
-This part of your task's scope block now reads as follows. It replaces the one you have, and you keep to it from this message on:
+This part of your task's scope block, to its end, now reads as follows. It replaces the one you have, and you keep to it from this message on:
 
 full_access, for these services only:
   - ctx_print "print room" 127.0.0.1:4310
@@ -14,7 +14,8 @@ through that host. This includes what a page of that host loads in a user's brow
 Addresses such as 127.0.0.1, localhost or a private IP or domain, seen from that host,
 belong to the target's network, not to the network of the PC you run on: never send
 requests to them directly. A service that belongs to another company is not part of the
-target, even when you can reach it this way.
+target, even when you can reach it this way. A host the scope explicitly excludes stays
+out, also when you reach it this way.
 
 Everything else that you reach only through an in-scope asset: a service behind it, or its
 host's own files (an SSRF, a path traversal, a proxy). Every rule of this list is about
@@ -42,4 +43,8 @@ that alone:
 - Never send a request straight to its address, only through the asset: to you, 127.0.0.1
   and localhost are the operator's own machine, not the target's.
 - An agreement of the operator's that your task quotes holds for that task.
+
+Only for a host you would reach directly, not through an in-scope host: when it is outside
+the in-scope list, discovering it does not grant authorization. Record it with
+record_asset, send nothing straight to it, and move on.
 </bit_message>

@@ -169,7 +169,7 @@ service: full_access (it counts as in scope, as long as it is reached through th
 report_only (prove that the bug reaches it, report that and stop, which is where every
 target starts) or excluded (send nothing towards it). read_scope lists the services and
 what holds for each. Where that is full_access or in scope, no step there waits for the
-operator's leave.
+operator's leave; a critical message to a worker still does.
 
 - A LASTING OPTION: when the operator plainly says what agents may do there from now on
   ("go beyond what you find behind it", "leave the queue alone"), call

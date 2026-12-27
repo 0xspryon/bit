@@ -10,7 +10,8 @@ through that host. This includes what a page of that host loads in a user's brow
 Addresses such as 127.0.0.1, localhost or a private IP or domain, seen from that host,
 belong to the target's network, not to the network of the PC you run on: never send
 requests to them directly. A service that belongs to another company is not part of the
-target, even when you can reach it this way.
+target, even when you can reach it this way. A host the scope explicitly excludes stays
+out, also when you reach it this way.
 
 Everything else that is reached only through an in-scope asset: a service behind it, or
 its host's own files (an SSRF, a path traversal, a proxy). Every rule of this list is

@@ -15,6 +15,7 @@ import {
 
 import {
   FULL_ACCESS_TEXT,
+  reachedThroughPart,
   reachedThroughRules,
   renderScopeBlock,
   SCOPE_BLOCK_MARKER,
@@ -153,7 +154,7 @@ describe("the scope block for each option", () => {
         ).toBe(await golden(`${name}.${audience}`));
       });
 
-  test("full access for everything is the operator's text and nothing else on the subject, also with services that are in scope or have it themselves", () => {
+  test("full access for everything is the operator's text, that an excluded host stays out, and nothing else on the subject, also with services that are in scope or have it themselves", () => {
     for (const audience of AUDIENCES)
       for (const its of [
         [],
@@ -166,7 +167,7 @@ describe("the scope block for each option", () => {
         expect(
           flat(reachedThroughRules(audience, services("full_access", its))),
         ).toBe(
-          "What you reach through an in-scope host counts as in scope, as long as you reach it through that host. This includes what a page of that host loads in a user's browser. Addresses such as 127.0.0.1, localhost or a private IP or domain, seen from that host, belong to the target's network, not to the network of the PC you run on: never send requests to them directly. A service that belongs to another company is not part of the target, even when you can reach it this way.",
+          "What you reach through an in-scope host counts as in scope, as long as you reach it through that host. This includes what a page of that host loads in a user's browser. Addresses such as 127.0.0.1, localhost or a private IP or domain, seen from that host, belong to the target's network, not to the network of the PC you run on: never send requests to them directly. A service that belongs to another company is not part of the target, even when you can reach it this way. A host the scope explicitly excludes stays out, also when you reach it this way.",
         );
       }
   });
@@ -346,8 +347,26 @@ describe("what an open session is told", () => {
     ).toBe("excluded, send nothing there (by the target's scope)");
   });
 
+  test("what a running worker is told ends as its block does now, so the end follows the option there and back", () => {
+    for (const audience of AUDIENCES)
+      for (const option of [
+        "full_access",
+        "report_only",
+        "excluded",
+      ] as const) {
+        const its = services(option);
+        const part = reachedThroughPart(audience, its);
+        expect(
+          renderScopeBlock({ scope: SCOPE, audience, services: its }),
+        ).toEndWith(`\n\n${part}`);
+        expect(part.includes("do not derive intents for it")).toBe(
+          audience === "worker" && option !== "full_access",
+        );
+      }
+  });
+
   test("a running worker gets what was set and the whole part as it reads now, in a tag of bit's own", async () => {
-    const rules = reachedThroughRules("worker", MIXED);
+    const rules = reachedThroughPart("worker", MIXED);
     const sent = workerPermissionsChangedMessage(lines.slice(1, 2), rules);
     expect(sent).toBe(await golden("worker-told"));
     const split = splitBitMessage(sent);
@@ -380,7 +399,7 @@ describe("what an open session is told", () => {
         { role: "worker", attemptId: "att-1", permissionRules },
         "after-compaction",
       );
-    const rules = reachedThroughRules("worker", MIXED);
+    const rules = reachedThroughPart("worker", MIXED);
     const told = blocks(rules);
     expect(told).toHaveLength(blocks(undefined).length + 1);
     expect(told.at(-1)).toContain(rules);

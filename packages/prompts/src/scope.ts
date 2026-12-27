@@ -229,8 +229,17 @@ export const NOTHING_SET: ServicesForPrompt = {
 export const FULL_ACCESS_TEXT =
   "What you reach through an in-scope host counts as in scope, as long as you reach it through that host. This includes what a page of that host loads in a user's browser. Addresses such as 127.0.0.1, localhost or a private IP or domain, seen from that host, belong to the target's network, not to the network of the PC you run on: never send requests to them directly. A service that belongs to another company is not part of the target, even when you can reach it this way.";
 
+/**
+ * bit's one sentence after the operator's text (review 1, M1): a page of an in-scope host that
+ * loads an excluded one would otherwise read as opening it, until it was recorded.
+ */
+const EXCLUDED_STAYS_OUT =
+  "A host the scope explicitly excludes stays out, also when you reach it this way.";
+
+const FULL_ACCESS = `${FULL_ACCESS_TEXT} ${EXCLUDED_STAYS_OUT}`;
+
 /** The same where it holds for the services listed above it and not for the rest. */
-const FULL_ACCESS_THERE = FULL_ACCESS_TEXT.replace(
+const FULL_ACCESS_THERE = FULL_ACCESS.replace(
   "What you reach through",
   "What you reach there through",
 );
@@ -333,9 +342,9 @@ export const reachedThroughRules = (
   ]);
   if (isOpen(target))
     return others.length === 0
-      ? wrapped(FULL_ACCESS_TEXT)
+      ? wrapped(FULL_ACCESS)
       : [
-          wrapped(FULL_ACCESS_TEXT),
+          wrapped(FULL_ACCESS),
           "",
           wrapped(
             "Less is allowed for the services listed here, and for what is reached through them. Every rule of this list is about them alone:",
@@ -464,6 +473,47 @@ const limitsOf = (
   );
 
 /**
+ * The end of the block: what holds for a host outside the list that an agent would reach
+ * itself. Where something is open it reads, for an agent in a hurry, as the opposite of the
+ * part above, so there whom it is about comes first (round access1).
+ */
+const scopeEnd = (
+  audience: ScopeAudience,
+  services: ServicesForPrompt,
+): string => {
+  const anyOpen =
+    isOpen(services.target) ||
+    services.services.some((each) => isOpen(each.permission.holds));
+  if (anyOpen)
+    return wrapped(
+      audience === "worker"
+        ? "Only for a host you would reach directly, not through an in-scope host: when it is outside the in-scope list, discovering it does not grant authorization. Record it with record_asset, send nothing straight to it, and move on."
+        : "Only for a host an agent would reach directly, not through an in-scope host: when it is outside the in-scope list, discovering it does not grant authorization. Do not plan requests straight to it.",
+    );
+  return [
+    "Discovering a host outside the in-scope list does not grant authorization.",
+    "This is about a host an agent can reach itself.",
+    audience === "worker"
+      ? "Record it with record_asset and move on; do not derive intents for it."
+      : // The planner has no `record_asset` — it is a worker tool, because a discovery's
+        // provenance needs an attempt — so it is told what not to do and nothing it
+        // cannot do. An instruction naming a tool the model has no access to is a turn
+        // spent discovering that.
+        "Do not derive intents for it.",
+  ].join("\n");
+};
+
+/**
+ * What a running agent's block says of reached services now, with the block's end: the end
+ * changes with the option too, and the one it started with would contradict the new rules.
+ */
+export const reachedThroughPart = (
+  audience: ScopeAudience,
+  services: ServicesForPrompt,
+): string =>
+  `${reachedThroughRules(audience, services)}\n\n${scopeEnd(audience, services)}`;
+
+/**
  * The block, or `undefined` when there is nothing in scope.
  *
  * `undefined` rather than an empty string, so a caller has to decide what to do about the
@@ -508,33 +558,6 @@ export const renderScopeBlock = (input: {
     lines.push(...renderList("Explicitly OUT of scope", outOfScope));
   }
   lines.push("", reachedThroughRules(input.audience, services), "");
-  const anyOpen =
-    isOpen(services.target) ||
-    services.services.some((each) => isOpen(each.permission.holds));
-  if (anyOpen) {
-    // What follows for a host reached itself reads, for an agent in a hurry, as the opposite
-    // of the part above: so whom it is about comes first (round access1).
-    lines.push(
-      wrapped(
-        input.audience === "worker"
-          ? "Only for a host you would reach directly, not through an in-scope host: when it is outside the in-scope list, discovering it does not grant authorization. Record it with record_asset, send nothing straight to it, and move on."
-          : "Only for a host an agent would reach directly, not through an in-scope host: when it is outside the in-scope list, discovering it does not grant authorization. Do not plan requests straight to it.",
-      ),
-    );
-    return lines.join("\n");
-  }
-  lines.push(
-    "Discovering a host outside the in-scope list does not grant authorization.",
-    "This is about a host an agent can reach itself.",
-  );
-  lines.push(
-    input.audience === "worker"
-      ? "Record it with record_asset and move on; do not derive intents for it."
-      : // The planner has no `record_asset` — it is a worker tool, because a discovery's
-        // provenance needs an attempt — so it is told what not to do and nothing it
-        // cannot do. An instruction naming a tool the model has no access to is a turn
-        // spent discovering that.
-        "Do not derive intents for it.",
-  );
+  lines.push(scopeEnd(input.audience, services));
   return lines.join("\n");
 };

@@ -79,7 +79,7 @@ export const workerPermissionsChangedMessage = (
     framing: [
       WORKER_OPENING,
       ["The operator set:", ...lines].join("\n"),
-      "This part of your task's scope block now reads as follows. It replaces the one you have, and you keep to it from this message on:",
+      "This part of your task's scope block, to its end, now reads as follows. It replaces the one you have, and you keep to it from this message on:",
       rules,
     ].join("\n\n"),
   });
