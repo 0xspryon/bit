@@ -86,7 +86,7 @@ was down, or leaves the operator unable to see what was decided for them.
 - **How:** a stage of its own after the main agent, with its own session and credential. The main agent's credential ends
   first. Its intents start as usual, but the end it recorded is held until it was found not refused or the fallback is
   done, so a goal is never ended or put to waiting on a refused agent's word.
-- **When there is none, or both are stopped:** the round ends as **stopped**, with who stopped it and why. It never counts
+- **When there is none, or both were refused** (the evaluator reads the fallback's run too): the round ends as **stopped**, with who stopped it and why. It never counts
   towards "End as not met", and it shows under Needs you. In YOLO, two stopped rounds in a row pause the goal.
 - Butler and challengers that are stopped are skipped, as today.
 - **How a stop looks.** Claude Code: `stop_reason: refusal` with a category. Pi (1.11.0, replayed 2026-12-27): the answer
