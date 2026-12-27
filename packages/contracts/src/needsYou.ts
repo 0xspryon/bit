@@ -18,6 +18,7 @@ import { ConstraintView } from "./constraints";
 import { GoalView } from "./goal";
 import { CriticalActionView } from "./goalAgent";
 import { IntentView } from "./intent";
+import { RoundStop } from "./plan";
 import { PlannerQuestionView } from "./plannerChannels";
 
 const EpochMillis = Schema.Finite;
@@ -70,6 +71,20 @@ export const NeedsYouCriticalItem = Schema.Struct({
 });
 export type NeedsYouCriticalItem = typeof NeedsYouCriticalItem.Type;
 
+/** A round no agent planned to its end, because a safety filter stopped it (round fallback1). */
+export const NeedsYouRoundItem = Schema.Struct({
+  ...common,
+  kind: Schema.Literal("round_stopped"),
+  goalId: Schema.String,
+  roundId: Schema.String,
+  /** Its place among the goal's rounds, from 1. */
+  roundNumber: Schema.Int,
+  stopped: RoundStop,
+  /** Whether the goal names a fallback main agent, so the page can point at the setting. */
+  hasFallback: Schema.Boolean,
+});
+export type NeedsYouRoundItem = typeof NeedsYouRoundItem.Type;
+
 /**
  * A question an agent asked with its own question tool, which holds its session until it is
  * answered in its chat. The goal agent's is in one of a goal's chats, the importer's in the
@@ -102,6 +117,7 @@ export const NeedsYouItem = Schema.Union([
   NeedsYouIntentItem,
   NeedsYouPlannerItem,
   NeedsYouCriticalItem,
+  NeedsYouRoundItem,
   NeedsYouAgentItem,
   NeedsYouConstraintItem,
 ]);

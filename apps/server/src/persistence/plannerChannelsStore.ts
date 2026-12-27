@@ -347,7 +347,9 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
       sql`SELECT r.target_id AS target_id, r.goal_id AS goal_id, r.status AS status,
                  r.write_fence AS write_fence,
                  (SELECT stage FROM round_stages
-                    WHERE round_stages.round_id = r.id AND kind = 'main') AS main_stage,
+                    WHERE round_stages.round_id = r.id
+                      AND (kind = 'main' OR (kind = 'fallback' AND started_at IS NOT NULL))
+                    ORDER BY stage DESC LIMIT 1) AS main_stage,
                  ${sql.literal(ROUND_NUMBER("r"))} AS number
             FROM planner_rounds AS r WHERE r.id = ${roundId}`,
   });

@@ -218,6 +218,23 @@ export const needsYouViewOf = Effect.fnUntraced(function* (
         });
         break;
       }
+      case "round_stopped": {
+        // Newest first, so the round's number counts from the end.
+        const rounds = yield* store.roundsForGoal(entry.goalId);
+        const at = rounds.findIndex((each) => each.roundId === entry.subjectId);
+        const round = rounds[at];
+        if (round === undefined || round.stopped === null) break;
+        items.push({
+          ...common,
+          kind: entry.kind,
+          goalId: entry.goalId,
+          roundId: round.roundId,
+          roundNumber: rounds.length - at,
+          stopped: round.stopped,
+          hasFallback: round.chain?.fallbackMain !== undefined,
+        });
+        break;
+      }
       default: {
         const intent = intents.get(entry.intentId ?? "");
         if (intent !== undefined)

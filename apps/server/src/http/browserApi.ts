@@ -138,6 +138,7 @@ import {
   SPECIFIC_REASON_REFUSAL,
   isSpecificReason,
   type ErrorReportingConfig,
+  stageWords,
 } from "@bit/contracts";
 import {
   Context,
@@ -1450,7 +1451,24 @@ const planRoundView = (
     suggestions: 0,
     given: { drafts: stage.givenDrafts, suggestions: stage.givenSuggestions },
     messageChars: stage.messageChars,
+    safetyStops: stage.safetyStops,
   })),
+  fallback:
+    round.chain?.fallbackMain === undefined
+      ? null
+      : {
+          judgement: round.fallbackJudgement,
+          words: round.fallbackWords,
+          heldEnd:
+            round.heldEnd === null
+              ? null
+              : {
+                  disposition: round.heldEnd.disposition,
+                  rationale: round.heldEnd.rationale,
+                },
+          notChecked: round.notChecked,
+        },
+  stopped: round.stopped,
   closed: extra.closed,
   nothingNew: round.nothingNew,
   nothingNewStreak: round.nothingNewStreak,
@@ -6552,11 +6570,9 @@ const fleetHandlers = HttpApiBuilder.group(
               ? undefined
               : {
                   label:
-                    stage.kind === "main"
-                      ? "The main agent"
-                      : stage.kind === "butler"
-                        ? "The butler"
-                        : `Challenger ${String(stage.stage)}`,
+                    stage.kind === "challenger"
+                      ? `Challenger ${String(stage.stage)}`
+                      : `The ${stageWords(stage)}`,
                   status: stage.status,
                   failure: stage.failure,
                 },

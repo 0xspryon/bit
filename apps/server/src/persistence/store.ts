@@ -163,7 +163,10 @@ import {
   type ObservationAssetInput,
   type ObservationAssetLink,
   type ObservationAssetRelation,
+  FallbackJudgement,
   type RoundDisposition,
+  type RoundStop,
+  type StageKind,
   type RoundStatus,
   type RoundTrigger,
   RoundSteerState,
@@ -242,6 +245,15 @@ import {
   type RoundChain,
   type StoredDraft,
 } from "./chainStore";
+import {
+  HeldEndJson,
+  RoundStopJson,
+  encodeHeldEnd,
+  encodeRoundStop,
+  fallbackWillCheck,
+  roundStopOf,
+  type HeldEnd,
+} from "./roundFallback";
 import {
   ChannelWriteRefused,
   makePlannerChannelOperations,
@@ -333,6 +345,33 @@ const criterionOrNull = (value: string | null | undefined): string | null => {
   const trimmed = (value ?? "").trim();
   return trimmed === "" ? null : trimmed;
 };
+
+/** An end as it is held for the fallback main agent, with only the basis it named. */
+const heldEndOf = (
+  disposition: RoundDisposition,
+  rationale: string,
+  close: RoundCloseInput,
+): HeldEnd => ({
+  disposition,
+  rationale,
+  close: {
+    ...(close.findingIds === undefined ? {} : { findingIds: close.findingIds }),
+    ...(close.observationIds === undefined
+      ? {}
+      : { observationIds: close.observationIds }),
+    ...(close.noFindingReason === undefined
+      ? {}
+      : { noFindingReason: close.noFindingReason }),
+  },
+});
+
+/** Why a fallback main agent that has not taken over writes nothing (round fallback1). */
+export const fallbackMayNotWrite = (
+  judgement: FallbackJudgement | null,
+): string =>
+  judgement === null
+    ? "nothing was recorded: say first what you found of the main agent's run, with judge_main_agent. You may plan this round only after 'took_over'."
+    : "nothing was recorded: you said nothing was declined, so the main agent's round stands as it is and yours is over. End your turn.";
 
 const CLOSE_NOT_RECORDED =
   "The disposition was NOT recorded and the goal is still open";
@@ -546,6 +585,12 @@ export interface RoundCaller {
   readonly goalId: string;
   readonly roundId: string;
   readonly roundFence: number;
+  /**
+   * The round's **fallback** main agent (round fallback1). It makes the main agent's writes,
+   * so it is the same kind of caller; it writes under a scope of its own, and none of them
+   * goes through before it said it takes over ({@link ObservationStore.judgeMainAgent}).
+   */
+  readonly fallback?: true | undefined;
 }
 
 /**
@@ -726,6 +771,7 @@ export type CallerIdentity =
       readonly _tag: "round";
       readonly targetId: string;
       readonly roundId: string;
+      readonly fallback?: true | undefined;
     }
   | {
       readonly _tag: "challenger";
@@ -793,6 +839,7 @@ export interface HostContext {
  * | ---------------------------- | --------------- | ------------------------------------------------ |
  * | `<targetId>/<attemptId>`     | a worker attempt | `record_observation`, `record_asset`             |
  * | `<targetId>/round/<roundId>` | a planner round  | its intents (the three `create_…_intent` tools), and a round disposition |
+ * | `<targetId>/round/<roundId>/fallback` | its fallback main agent | the same, once it took over |
  * | `<targetId>/butler/<roundId>` | a round's butler stage | steers and stops of running attempts, note resolutions, questions |
  * | `<targetId>/goal/<goalId>`   | a goal agent     | a round steer, and the goal's own ending         |
  * | `<targetId>/import/<importId>` | the scope importer | scope entries, and imported assets           |
@@ -845,7 +892,9 @@ export const callerScopeOf = (binding: CallerIdentity): string => {
     case "attempt":
       return `${binding.targetId}/${binding.attemptId}`;
     case "round":
-      return `${binding.targetId}/round/${binding.roundId}`;
+      // The fallback main agent's own, under the round's (round fallback1): its operation
+      // ids cannot meet the main agent's, and `roundIdFromScope` still reads the round.
+      return `${binding.targetId}/round/${binding.roundId}${binding.fallback === true ? FALLBACK_SCOPE_SUFFIX : ""}`;
     case "challenger":
       // Its own segment, not `/round/`: `roundIdFromScope` must never read a stage's scope
       // as the round's own, which would credit a challenger's writes to the main agent.
@@ -872,6 +921,8 @@ export const callerScopeOf = (binding: CallerIdentity): string => {
 
 /** The reserved segment a round's caller scope is namespaced by. */
 const ROUND_SCOPE_SEGMENT = "/round/";
+/** What a fallback main agent's scope adds to its round's. */
+const FALLBACK_SCOPE_SUFFIX = "/fallback";
 
 /**
  * Reads the round out of a caller scope, or `undefined` when it is not a round's.
@@ -894,8 +945,10 @@ export const roundIdFromScope = (
   if (callerScope === null) return undefined;
   const at = callerScope.indexOf(ROUND_SCOPE_SEGMENT);
   if (at < 0) return undefined;
-  const roundId = callerScope.slice(at + ROUND_SCOPE_SEGMENT.length);
-  return roundId === "" ? undefined : roundId;
+  const roundId = callerScope
+    .slice(at + ROUND_SCOPE_SEGMENT.length)
+    .split("/", 1)[0];
+  return roundId === undefined || roundId === "" ? undefined : roundId;
 };
 
 /** The reserved segment a goal agent's caller scope is namespaced by. */
@@ -1770,6 +1823,14 @@ export interface StoredRound {
    * nor reset the streak, which {@link nothingNewStreak} carries on.
    */
   readonly nothingNewInFlight: boolean;
+  /** The end the main agent recorded for its fallback to check (round fallback1). */
+  readonly heldEnd: HeldEnd | null;
+  readonly fallbackJudgement: FallbackJudgement | null;
+  readonly fallbackWords: string | null;
+  /** The fallback failed before it said, so the held end stands unchecked. */
+  readonly notChecked: boolean;
+  /** The agent a safety filter ended the round at, or null ({@link roundStopOf}). */
+  readonly stopped: RoundStop | null;
   /** The graph sequence when it settled. */
   readonly endedAtSequence: number | null;
   /** What started it (slice 6c), or null for a round from before. */
@@ -2984,6 +3045,11 @@ const RoundRow = Schema.Struct({
   /** The intents whose outcome started it, JSON. */
   started_for: Schema.NullOr(Schema.String),
   nothing_new_in_flight: Schema.Int,
+  held_end: Schema.NullOr(HeldEndJson),
+  fallback_judgement: Schema.NullOr(FallbackJudgement),
+  fallback_words: Schema.NullOr(Schema.String),
+  not_checked: Schema.Int,
+  stopped: Schema.NullOr(RoundStopJson),
 });
 
 /** A round's `started_for`, read leniently: anything but a list of strings is none. */
@@ -3019,6 +3085,11 @@ const toStoredRound = (row: typeof RoundRow.Type): StoredRound => ({
   nothingNew: row.nothing_new === null ? null : row.nothing_new === 1,
   nothingNewStreak: row.nothing_new_streak,
   nothingNewInFlight: row.nothing_new_in_flight === 1,
+  heldEnd: row.held_end,
+  fallbackJudgement: row.fallback_judgement,
+  fallbackWords: row.fallback_words,
+  notChecked: row.not_checked === 1,
+  stopped: row.stopped,
   endedAtSequence: row.ended_at_sequence,
   startedBy: row.started_by,
   startedFor: startedForOf(row.started_for),
@@ -4355,9 +4426,7 @@ const makeStore = Effect.fnUntraced(function* () {
    * called `add_intent` (the tool's name then) with a round caller yet. Both were true when written and a reader
    * would now conclude the gap is open.
    */
-  const checkRoundAuthority = Effect.fnUntraced(function* (
-    caller: RoundCaller,
-  ) {
+  const checkRoundFence = Effect.fnUntraced(function* (caller: RoundCaller) {
     const round = yield* roundOrFail(caller.roundId);
     if (
       round === undefined ||
@@ -4379,6 +4448,25 @@ const makeStore = Effect.fnUntraced(function* () {
       return yield* new MutationError({
         reason: "stale",
         detail: `write authority for round ${caller.roundId} was revoked: this credential carries fence ${String(caller.roundFence)} and the round is at ${String(round.write_fence)}`,
+      });
+    }
+    return round;
+  });
+
+  /**
+   * {@link checkRoundFence}, and for a fallback main agent that it took the job over (round
+   * fallback1): the durable half of its tools' own gate. Every write a planner round makes
+   * goes through here, so a fallback that has not said, or found nothing declined, writes
+   * nothing whatever tool it calls.
+   */
+  const checkRoundAuthority = Effect.fnUntraced(function* (
+    caller: RoundCaller,
+  ) {
+    const round = yield* checkRoundFence(caller);
+    if (caller.fallback === true && round.fallback_judgement !== "took_over") {
+      return yield* new MutationError({
+        reason: "stale",
+        detail: fallbackMayNotWrite(round.fallback_judgement),
       });
     }
     return round;
@@ -8252,6 +8340,8 @@ const makeStore = Effect.fnUntraced(function* () {
    * `identifier.ts`, never from anything a model or an operator supplied, so no two rounds
    * share a scope and no other kind of caller can write an `add_intent` receipt into one —
    * the operation every creation tool records, whatever the tool is called (see below).
+   * A round's fallback main agent writes under `<targetId>/round/<roundId>/fallback`, and
+   * both scopes are counted whichever is asked for: the budget is the round's.
    *
    * Preferred to a `created_by_round_id` column on `intents` because that column would be
    * written and never read: the budget is the only question anybody asks of it, the
@@ -8261,9 +8351,14 @@ const makeStore = Effect.fnUntraced(function* () {
   const countScopedIntents = SqlSchema.findOne({
     Request: Schema.String,
     Result: Schema.Struct({ added: Schema.Int }),
-    execute: (callerScope) =>
-      sql`SELECT COUNT(*) AS added FROM command_receipts
-          WHERE caller_scope = ${callerScope} AND operation = 'add_intent'`,
+    execute: (callerScope) => {
+      const round = callerScope.endsWith(FALLBACK_SCOPE_SUFFIX)
+        ? callerScope.slice(0, -FALLBACK_SCOPE_SUFFIX.length)
+        : callerScope;
+      return sql`SELECT COUNT(*) AS added FROM command_receipts
+          WHERE caller_scope IN (${round}, ${round + FALLBACK_SCOPE_SUFFIX})
+            AND operation = 'add_intent'`;
+    },
   });
 
   /**
@@ -8741,8 +8836,12 @@ const makeStore = Effect.fnUntraced(function* () {
           ? undefined
           : Option.getOrUndefined(decodeRoundChain(round.chain));
       const stages = yield* chainOperations.roundStages(planner.roundId);
-      const main = stages.find((stage) => stage.kind === "main");
-      const allowed = new Set<number>(main === undefined ? [] : [main.stage]);
+      // The round's own agent: the main agent, and the fallback that took over from it.
+      const allowed = new Set<number>(
+        stages
+          .filter((stage) => stage.kind === "main" || stage.kind === "fallback")
+          .map((stage) => stage.stage),
+      );
       // A challenger's side-quest draft (F8b fix 1, RV-M1): promoted, it is proposed.
       let draftSideQuestWhy: string | undefined;
       if (promotion.draftId !== null) {
@@ -13336,6 +13435,28 @@ const makeStore = Effect.fnUntraced(function* () {
    * sweep also cannot forget to record *what the harness said*; see {@link RoundSettler}.
    */
   /**
+   * The last round before this one that counted (goal-loop slice 6c): one that found nothing
+   * new while work was in flight, and one a safety filter stopped (round fallback1), are
+   * passed over, neither counting nor resetting.
+   */
+  const lastCountedRound = (before: typeof RoundRow.Type) =>
+    sql<{
+      nothing_new: number | null;
+      nothing_new_streak: number;
+      ended_at_sequence: number | null;
+    }>`SELECT nothing_new, nothing_new_streak, ended_at_sequence
+          FROM planner_rounds
+         WHERE goal_id = ${before.goal_id} AND id <> ${before.id}
+           AND status <> 'running' AND nothing_new_in_flight = 0
+           AND stopped IS NULL
+           AND (started_at < ${before.started_at}
+                OR (started_at = ${before.started_at} AND id < ${before.id}))
+         ORDER BY started_at DESC, id DESC LIMIT 1`.pipe(
+      Effect.mapError(asDatabaseError("transaction")),
+      Effect.map((rows) => rows[0]),
+    );
+
+  /**
    * Whether a settling round found nothing new, and the streak it extends (goal-loop slice 4a).
    *
    * Nothing new: the round **settled** (not stopped, not uncertain), it ran a chain, **no stage
@@ -13343,15 +13464,28 @@ const makeStore = Effect.fnUntraced(function* () {
    * when the round before it found nothing new too — **no observation arrived** under the goal
    * since that round settled. A skipped stage does not change the verdict: a quota-starved or
    * failing stage must not keep a goal from ever finishing. Anything else resets the streak.
+   *
+   * A round a safety filter stopped is neither (round fallback1): nobody finished looking, so
+   * it carries the streak it found, and the next round reads past it.
    */
   const nothingNewVerdict = (
     before: typeof RoundRow.Type,
     status: RoundTerminalStatus,
+    stopped: RoundStop | null,
   ) =>
     Effect.gen(function* () {
       const sequence = yield* sequenceNamed(SEQUENCE_NAME);
       if (before.chain === null)
         return { nothingNew: null, streak: 0, inFlight: false, sequence };
+      if (stopped !== null) {
+        const prior = yield* lastCountedRound(before);
+        return {
+          nothingNew: false,
+          streak: prior?.nothing_new === 1 ? prior.nothing_new_streak : 0,
+          inFlight: false,
+          sequence,
+        };
+      }
       const drafts = yield* sql<{ count: number }>`SELECT COUNT(*) AS count
             FROM round_drafts WHERE round_id = ${before.id}`.pipe(
         Effect.mapError(asDatabaseError("transaction")),
@@ -13370,22 +13504,7 @@ const makeStore = Effect.fnUntraced(function* () {
         promoted.added === 0;
       if (!base)
         return { nothingNew: false, streak: 0, inFlight: false, sequence };
-      // The last round that counted (goal-loop slice 6c): a round that found nothing new
-      // while work was in flight is passed over, neither counting nor resetting.
-      const previous = yield* sql<{
-        nothing_new: number | null;
-        nothing_new_streak: number;
-        ended_at_sequence: number | null;
-      }>`SELECT nothing_new, nothing_new_streak, ended_at_sequence
-            FROM planner_rounds
-           WHERE goal_id = ${before.goal_id} AND id <> ${before.id}
-             AND status <> 'running' AND nothing_new_in_flight = 0
-             AND (started_at < ${before.started_at}
-                  OR (started_at = ${before.started_at} AND id < ${before.id}))
-           ORDER BY started_at DESC, id DESC LIMIT 1`.pipe(
-        Effect.mapError(asDatabaseError("transaction")),
-      );
-      const prior = previous[0];
+      const prior = yield* lastCountedRound(before);
       const arrived =
         prior === undefined || prior.nothing_new !== 1
           ? 0
@@ -13484,7 +13603,7 @@ const makeStore = Effect.fnUntraced(function* () {
 
   const settleRound = Effect.fn("ObservationStore.settleRound")(function* (
     roundId: string,
-    status: RoundTerminalStatus,
+    requested: RoundTerminalStatus,
     settledBy: RoundSettler,
   ) {
     const endedAt = yield* Clock.currentTimeMillis;
@@ -13494,20 +13613,35 @@ const makeStore = Effect.fnUntraced(function* () {
           const before = yield* roundOrFail(roundId);
           if (before === undefined) {
             return {
-              requested: status,
+              requested,
               effective: undefined,
               changed: false,
             } satisfies RoundSettlement;
           }
           if (before.status !== "running") {
             return {
-              requested: status,
+              requested,
               effective: before.status,
               changed: false,
             } satisfies RoundSettlement;
           }
+          // Whether a safety filter ended it (round fallback1). An operator's Stop round and
+          // a server that died say something else, and win. A supervisor's `uncertain` — the
+          // harness reported an error — is not uncertain once bit saw what the error was.
+          const stop =
+            requested === "settled" ||
+            (requested === "uncertain" && settledBy._tag === "supervisor")
+              ? roundStopOf({
+                  stages: yield* chainOperations.roundStages(roundId),
+                  judgement: before.fallback_judgement,
+                  mainRecordedEnd:
+                    before.held_end !== null || before.disposition !== null,
+                })
+              : null;
+          const status = stop === null ? requested : "settled";
           yield* sql`UPDATE planner_rounds
-              SET status = ${status}, ended_at = ${endedAt}
+              SET status = ${status}, ended_at = ${endedAt},
+                  stopped = ${stop === null ? null : encodeRoundStop(stop)}
             WHERE id = ${roundId} AND status = 'running'`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
           );
@@ -13516,7 +13650,7 @@ const makeStore = Effect.fnUntraced(function* () {
             endedAt,
             ...(settledBy._tag === "recovery" ? [STAGE_STOPPED_BY_SERVER] : []),
           );
-          const verdict = yield* nothingNewVerdict(before, status);
+          const verdict = yield* nothingNewVerdict(before, status, stop);
           yield* sql`UPDATE planner_rounds
               SET nothing_new = ${verdict.nothingNew === null ? null : verdict.nothingNew ? 1 : 0},
                   nothing_new_streak = ${verdict.streak},
@@ -13549,11 +13683,16 @@ const makeStore = Effect.fnUntraced(function* () {
               nothingNew: verdict.nothingNew,
               nothingNewStreak: verdict.streak,
               nothingNewInFlight: verdict.inFlight,
+              ...(before.fallback_judgement === null
+                ? {}
+                : { fallback: before.fallback_judgement }),
+              ...(before.not_checked === 1 ? { notChecked: true } : {}),
+              ...(stop === null ? {} : { stopped: stop }),
             },
             recordedAt: endedAt,
           });
           return {
-            requested: status,
+            requested,
             effective: status,
             changed: true,
             finishedGoal,
@@ -13780,6 +13919,72 @@ const makeStore = Effect.fnUntraced(function* () {
     });
 
   /**
+   * Makes one end the round's: its disposition, and for a close the goal's end, inside the
+   * caller's transaction. The basis is checked first, so a refused close changes nothing.
+   */
+  const concludeRound = Effect.fnUntraced(function* (
+    round: {
+      readonly roundId: string;
+      readonly goalId: string;
+      readonly targetId: string;
+      readonly callerScope: string;
+    },
+    end: HeldEnd,
+  ) {
+    const { disposition, rationale } = end;
+    // A close states its basis, and bit checks what it can (round goaldef): before
+    // anything is written, so a refused close leaves the round free to answer again.
+    const basis =
+      disposition === "objective_met" || disposition === "ruled_out"
+        ? yield* closeBasisOrRefuse(round.goalId, disposition, end.close)
+        : undefined;
+    yield* sql`UPDATE planner_rounds
+        SET disposition = ${disposition},
+            disposition_rationale = ${rationale}
+      WHERE id = ${round.roundId} AND status = 'running'`.pipe(
+      Effect.mapError(asDatabaseError("transaction")),
+    );
+    if (disposition !== "objective_met" && disposition !== "ruled_out")
+      return false;
+    const ended = yield* Effect.result(
+      endGoalWithin(
+        { callerScope: round.callerScope, targetId: round.targetId },
+        {
+          operationId: `round:${round.roundId}:${disposition}`,
+          goalId: round.goalId,
+          status:
+            disposition === "objective_met"
+              ? "completed_met"
+              : "completed_not_met",
+          endedBy: "planner",
+          reason: rationale,
+          roundId: round.roundId,
+          ...(basis === undefined ? {} : { basis }),
+        },
+        yield* Clock.currentTimeMillis,
+      ),
+    );
+    if (ended._tag === "Success") return true;
+    if (
+      ended.failure._tag === "MutationError" &&
+      ended.failure.reason === "conflict"
+    ) {
+      // Already ended, by an operator or by an earlier call. The round's conclusion
+      // stands; see {@link recordRoundDisposition}'s header.
+      yield* Effect.logInfo(
+        "a planner round concluded a close on a goal that was already ended",
+        {
+          roundId: round.roundId,
+          goalId: round.goalId,
+          detail: ended.failure.detail,
+        },
+      );
+      return false;
+    }
+    return yield* ended.failure;
+  });
+
+  /**
    * Records what one planner round concluded, under the round's own authority.
    *
    * The store half of `record_round_disposition`. A round credential can write this, and
@@ -13826,6 +14031,13 @@ const makeStore = Effect.fnUntraced(function* () {
    * disposition would discard the round's answer over a race the planner cannot see. What
    * is not swallowed is anything else the ending fails with — those roll the whole
    * transaction back, so the disposition is not recorded either.
+   *
+   * ## With a fallback main agent the end is held (round fallback1)
+   *
+   * Where the round's fallback has still to check the main agent, its call passes the same
+   * checks and is stored as `held_end`; the goal stays as it is. It takes effect when the
+   * fallback finds nothing declined ({@link judgeMainAgent}) or fails before it says
+   * ({@link standUnchecked}). A fallback that took over records its own, here, at once.
    */
   const recordRoundDisposition = Effect.fn(
     "ObservationStore.recordRoundDisposition",
@@ -13839,17 +14051,24 @@ const makeStore = Effect.fnUntraced(function* () {
       caller,
       "record a round disposition",
     );
-    const recordedAt = yield* Clock.currentTimeMillis;
     return yield* sql
       .withTransaction(
         Effect.gen(function* () {
           const round = yield* checkRoundAuthority(planner);
-          if (round.disposition !== null) {
+          // What the caller recorded before: a fallback that took over replaces the main
+          // agent's end, which is no earlier answer of its own.
+          const recorded =
+            round.disposition ??
+            (planner.fallback === true
+              ? null
+              : (round.held_end?.disposition ?? null));
+          if (recorded !== null) {
             return yield* new MutationError({
               reason: "conflict",
-              detail: `round ${planner.roundId} already recorded the disposition '${round.disposition}'; a round concludes once, so '${disposition}' was NOT recorded`,
+              detail: `round ${planner.roundId} already recorded the disposition '${recorded}'; a round concludes once, so '${disposition}' was NOT recorded`,
             });
           }
+          const stages = yield* chainOperations.roundStages(planner.roundId);
           // Every note this round took is resolved first (goal-loop slice 4b): the round's
           // answer to the operator's notes is part of its answer.
           //
@@ -13858,9 +14077,7 @@ const makeStore = Effect.fnUntraced(function* () {
           // change, so it is told to leave such a note, and the note stays `waiting` for
           // the next round's butler. Requiring it resolved would force a decline of an
           // instruction nobody carried out.
-          const unresolved = butlerDidNotFinish(
-            yield* chainOperations.roundStages(planner.roundId),
-          )
+          const unresolved = butlerDidNotFinish(stages)
             ? []
             : yield* channelOperations.unresolvedRoundNotes(planner.roundId);
           if (unresolved.length > 0) {
@@ -13869,60 +14086,20 @@ const makeStore = Effect.fnUntraced(function* () {
               detail: `the disposition was NOT recorded: this round took ${String(unresolved.length)} note(s) from the operator that you have not resolved — ${unresolved.map((note) => `note #${String(note.number)} (note_id ${note.noteId}): "${note.text}"`).join("; ")}. Resolve each with resolve_planner_note — adopted, naming the intents it became, or declined, saying why — then record the disposition again. A note is the operator's idea; declining one with a real reason is a legitimate answer.`,
             });
           }
-          // A close states its basis, and bit checks what it can (round goaldef): before
-          // anything is written, so a refused close leaves the round free to answer again.
-          const basis =
-            disposition === "objective_met" || disposition === "ruled_out"
-              ? yield* closeBasisOrRefuse(planner.goalId, disposition, close)
-              : undefined;
-          yield* sql`UPDATE planner_rounds
-              SET disposition = ${disposition},
-                  disposition_rationale = ${rationale}
-            WHERE id = ${planner.roundId} AND status = 'running'`.pipe(
-            Effect.mapError(asDatabaseError("transaction")),
-          );
+          const end = heldEndOf(disposition, rationale, close);
+          const held = planner.fallback !== true && fallbackWillCheck(stages);
           let goalEnded = false;
-          if (disposition === "objective_met" || disposition === "ruled_out") {
-            const ended = yield* Effect.result(
-              endGoalWithin(
-                {
-                  callerScope: planner.callerScope,
-                  targetId: planner.targetId,
-                },
-                {
-                  operationId: `round:${planner.roundId}:${disposition}`,
-                  goalId: planner.goalId,
-                  status:
-                    disposition === "objective_met"
-                      ? "completed_met"
-                      : "completed_not_met",
-                  endedBy: "planner",
-                  reason: rationale,
-                  roundId: planner.roundId,
-                  ...(basis === undefined ? {} : { basis }),
-                },
-                recordedAt,
-              ),
+          if (held) {
+            // Refused now, while the main agent can still answer again; checked once more
+            // when it takes effect.
+            if (disposition === "objective_met" || disposition === "ruled_out")
+              yield* closeBasisOrRefuse(planner.goalId, disposition, close);
+            yield* sql`UPDATE planner_rounds SET held_end = ${encodeHeldEnd(end)}
+              WHERE id = ${planner.roundId} AND status = 'running'`.pipe(
+              Effect.mapError(asDatabaseError("transaction")),
             );
-            if (ended._tag === "Success") {
-              goalEnded = true;
-            } else if (
-              ended.failure._tag === "MutationError" &&
-              ended.failure.reason === "conflict"
-            ) {
-              // Already ended, by an operator or by an earlier call. The round's
-              // conclusion stands; see this function's header.
-              yield* Effect.logInfo(
-                "a planner round concluded a close on a goal that was already ended",
-                {
-                  roundId: planner.roundId,
-                  goalId: planner.goalId,
-                  detail: ended.failure.detail,
-                },
-              );
-            } else {
-              return yield* ended.failure;
-            }
+          } else {
+            goalEnded = yield* concludeRound(planner, end);
           }
           // In this transaction, for the reason `addRoundIntent`'s count is in its own:
           // a follow-up read could race a sweep and refuse a call that succeeded.
@@ -13934,6 +14111,7 @@ const makeStore = Effect.fnUntraced(function* () {
             disposition,
             rationale,
             goalEnded,
+            held,
             budget: round.budget,
             intentsAdded: counted.added,
           };
@@ -13947,6 +14125,169 @@ const makeStore = Effect.fnUntraced(function* () {
         ),
       );
   });
+
+  /**
+   * What a round's fallback main agent found of the main agent's run, said once (round
+   * fallback1).
+   *
+   * - **`nothing_declined`**: the main agent's end takes effect, in this transaction — a
+   *   close ends the goal here, and not before. It is refused where there is nothing to
+   *   stand on: the main agent recorded no end, a safety filter stopped it, or its close no
+   *   longer holds. Somebody has to plan the round then, and that is the fallback.
+   * - **`took_over`**: the job is the fallback's from here on, and its writes go through.
+   *   The main agent's end stays readable and never takes effect.
+   */
+  const judgeMainAgent = Effect.fn("ObservationStore.judgeMainAgent")(
+    function* (
+      caller: CallerContext,
+      judgement: FallbackJudgement,
+      words: string,
+    ) {
+      const planner = yield* roundCallerOrFail(
+        caller,
+        "judge the main agent's run",
+      );
+      return yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const round = yield* checkRoundFence(planner);
+            if (planner.fallback !== true) {
+              return yield* new MutationError({
+                reason: "unauthorized",
+                detail: `only the fallback main agent of round ${planner.roundId} judges its main agent's run; nothing was recorded`,
+              });
+            }
+            if (round.fallback_judgement !== null) {
+              return yield* new MutationError({
+                reason: "conflict",
+                detail: `you already said '${round.fallback_judgement}' in this round, and that stands; nothing was changed`,
+              });
+            }
+            let goalEnded = false;
+            if (judgement === "nothing_declined") {
+              const main = (yield* chainOperations.roundStages(
+                planner.roundId,
+              )).find((stage) => stage.kind === "main");
+              const refuse = (why: string) =>
+                new MutationError({
+                  reason: "invalid",
+                  detail: `nothing was recorded: ${why}. This round has no end that can stand, so the job is yours: call judge_main_agent with 'took_over', then plan the round.`,
+                });
+              if ((main?.safetyStops.length ?? 0) > 0)
+                return yield* refuse(
+                  "a safety filter stopped the main agent, so its work was cut short",
+                );
+              if (round.held_end === null)
+                return yield* refuse(
+                  "the main agent recorded no end for this round",
+                );
+              const concluded = yield* Effect.result(
+                concludeRound(
+                  {
+                    ...planner,
+                    // The end is the main agent's, and is filed as its write.
+                    callerScope: callerScopeOf({
+                      _tag: "round",
+                      targetId: planner.targetId,
+                      roundId: planner.roundId,
+                    }),
+                  },
+                  round.held_end,
+                ),
+              );
+              if (concluded._tag === "Failure") {
+                if (concluded.failure._tag !== "GoalCloseRefused")
+                  return yield* concluded.failure;
+                return yield* refuse(
+                  `the main agent closed the goal, and that close no longer holds (${concluded.failure.detail})`,
+                );
+              }
+              goalEnded = concluded.success;
+            }
+            yield* sql`UPDATE planner_rounds
+                SET fallback_judgement = ${judgement}, fallback_words = ${words}
+              WHERE id = ${planner.roundId} AND status = 'running'`.pipe(
+              Effect.mapError(asDatabaseError("transaction")),
+            );
+            return { roundId: planner.roundId, judgement, goalEnded };
+          }),
+        )
+        .pipe(
+          Effect.mapError((error) =>
+            error._tag === "SqlError"
+              ? asDatabaseError("transaction")(error)
+              : error,
+          ),
+        );
+    },
+  );
+
+  /**
+   * Lets what the main agent recorded stand, unchecked: its fallback failed before it said,
+   * and bit saw no safety filter stop the main agent (round fallback1). The supervisor's
+   * call, while the round still runs; the startup sweep makes none, so a server that died
+   * under a fallback closes no goal.
+   *
+   * Changes nothing in a round whose fallback said, whose main agent was stopped, or whose
+   * end already took effect. A close that no longer holds is left held, and the goal goes on.
+   */
+  const standUnchecked = Effect.fn("ObservationStore.standUnchecked")(
+    function* (roundId: string) {
+      return yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const round = yield* roundOrFail(roundId);
+            const stages = yield* chainOperations.roundStages(roundId);
+            const main = stages.find((stage) => stage.kind === "main");
+            if (
+              round === undefined ||
+              round.status !== "running" ||
+              round.fallback_judgement !== null ||
+              round.disposition !== null ||
+              (main?.safetyStops.length ?? 0) > 0
+            )
+              return { notChecked: false, goalEnded: false };
+            yield* sql`UPDATE planner_rounds SET not_checked = 1
+              WHERE id = ${roundId}`.pipe(
+              Effect.mapError(asDatabaseError("transaction")),
+            );
+            if (round.held_end === null)
+              return { notChecked: true, goalEnded: false };
+            const concluded = yield* Effect.result(
+              concludeRound(
+                {
+                  roundId,
+                  goalId: round.goal_id,
+                  targetId: round.target_id,
+                  callerScope: callerScopeOf({
+                    _tag: "round",
+                    targetId: round.target_id,
+                    roundId,
+                  }),
+                },
+                round.held_end,
+              ),
+            );
+            if (concluded._tag === "Success")
+              return { notChecked: true, goalEnded: concluded.success };
+            if (concluded.failure._tag !== "GoalCloseRefused")
+              return yield* concluded.failure;
+            yield* Effect.logWarning(
+              "a main agent's close no longer holds, so it stays held and the goal goes on",
+              { roundId, detail: concluded.failure.detail },
+            );
+            return { notChecked: true, goalEnded: false };
+          }),
+        )
+        .pipe(
+          Effect.mapError((error) =>
+            error._tag === "SqlError"
+              ? asDatabaseError("transaction")(error)
+              : error,
+          ),
+        );
+    },
+  );
 
   /**
    * Every round of one goal, newest first, with how much of its budget it spent.
@@ -13997,8 +14338,10 @@ const makeStore = Effect.fnUntraced(function* () {
       sql.unsafe(
         `SELECT ${roundColumns},
            (SELECT COUNT(*) FROM command_receipts
-             WHERE command_receipts.caller_scope =
+             WHERE command_receipts.caller_scope IN (
+                     planner_rounds.target_id || '${ROUND_SCOPE_SEGMENT}' || planner_rounds.id,
                      planner_rounds.target_id || '${ROUND_SCOPE_SEGMENT}' || planner_rounds.id
+                       || '${FALLBACK_SCOPE_SUFFIX}')
                AND command_receipts.operation = 'add_intent') AS intents_added
          FROM planner_rounds
          WHERE goal_id = ?
@@ -14479,7 +14822,7 @@ const makeStore = Effect.fnUntraced(function* () {
       roundNumber: row.round_number,
       roundStatus: row.round_status,
       stage: row.stage,
-      role: stageRoleOf(row.kind),
+      role: stageKindOf(row.kind),
       definitionId: row.definition_id,
       harnessSessionId: row.harness_session_id,
       harnessInstanceId: row.harness_instance_id,
@@ -17195,6 +17538,7 @@ const makeStore = Effect.fnUntraced(function* () {
     startStage: chainOperations.startStage,
     bindStageSession: chainOperations.bindStageSession,
     finishStage: chainOperations.finishStage,
+    recordSafetyStop: chainOperations.recordSafetyStop,
     roundDrafts: chainOperations.roundDrafts,
     saveDraft: chainOperations.saveDraft,
     appendSuggestion: chainOperations.appendSuggestion,
@@ -17323,6 +17667,8 @@ const makeStore = Effect.fnUntraced(function* () {
     settleRound,
     supersedeRound,
     recordRoundDisposition,
+    judgeMainAgent,
+    standUnchecked,
     recordRoundSteer,
     steerReceipt,
     queueRoundSteer,
@@ -17423,8 +17769,10 @@ export interface SessionProvenance {
 }
 
 /** A stored stage kind as a role; an unknown one reads as a challenger, as it always did. */
-const stageRoleOf = (kind: string): "main" | "challenger" | "butler" =>
-  kind === "main" ? "main" : kind === "butler" ? "butler" : "challenger";
+const stageKindOf = (kind: string): StageKind =>
+  kind === "main" || kind === "butler" || kind === "fallback"
+    ? kind
+    : "challenger";
 
 /** One planner stage session, as Agent sessions lists it (goal port D1). */
 export interface StoredStageSession {
@@ -17433,7 +17781,7 @@ export interface StoredStageSession {
   readonly roundNumber: number;
   readonly roundStatus: string;
   readonly stage: number;
-  readonly role: "main" | "challenger" | "butler";
+  readonly role: StageKind;
   readonly definitionId: string;
   readonly harnessSessionId: string;
   readonly harnessInstanceId: string | null;
@@ -18293,6 +18641,8 @@ export class ObservationStore extends Context.Service<
           readonly disposition: RoundDisposition;
           readonly rationale: string;
           readonly goalEnded: boolean;
+          /** The round's fallback main agent has still to check it (round fallback1). */
+          readonly held: boolean;
           readonly budget: number;
           readonly intentsAdded: number;
         },
@@ -18302,6 +18652,32 @@ export class ObservationStore extends Context.Service<
         | DatabaseError
         | StoredRowError
       >;
+      /**
+       * What the round's fallback main agent found of the main agent's run, said once
+       * (round fallback1). `nothing_declined` makes the main agent's end take effect;
+       * `took_over` lets the fallback write. See the implementation.
+       */
+      readonly judgeMainAgent: (
+        caller: CallerContext,
+        judgement: FallbackJudgement,
+        words: string,
+      ) => Effect.Effect<
+        {
+          readonly roundId: string;
+          readonly judgement: FallbackJudgement;
+          readonly goalEnded: boolean;
+        },
+        MutationError | DatabaseError | StoredRowError
+      >;
+      /** Lets a main agent's end stand because its fallback failed before it said. */
+      readonly standUnchecked: (
+        roundId: string,
+      ) => Effect.Effect<
+        { readonly notChecked: boolean; readonly goalEnded: boolean },
+        MutationError | DatabaseError | StoredRowError
+      >;
+      /** Adds one answer a safety filter stopped to a stage, as bit sees it. */
+      readonly recordSafetyStop: ChainOperations["recordSafetyStop"];
       /**
        * Records that the goal agent steered one of its goal's rounds, carrying no directive.
        *

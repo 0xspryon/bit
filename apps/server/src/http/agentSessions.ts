@@ -47,7 +47,12 @@ import {
   type ImporterSessionEndReason,
 } from "@bit/contracts";
 
-import { triageClaimName, type PromptRole } from "@bit/contracts";
+import {
+  stageRole,
+  stageWords,
+  triageClaimName,
+  type PromptRole,
+} from "@bit/contracts";
 
 import { ranWithFullAccess, runsWithFullAccess } from "@bit/prompts";
 import type { NarrationSubject } from "../run/narration";
@@ -610,7 +615,7 @@ export const unionAgentSessions = (
 
   /*
    * Each round's stage sessions (slice 6c §7, goal port D1): a round's main agent, each
-   * challenger and its butler (surface tree ST3b-1) run in fresh sessions of their own, so each is a row — its round and role as
+   * challenger, its butler (surface tree ST3b-1) and its fallback main agent run in fresh sessions of their own, so each is a row — its round and role as
    * its name, its goal as the place it lives, and its "full access" mark from what it ran
    * with (`ROLE_PERMISSIONS` at its start: on either harness the main agent is marked, and
    * its challengers and butler are not since Follow-ups H).
@@ -620,7 +625,7 @@ export const unionAgentSessions = (
     const doing = live
       ? newest([activity({ _tag: "round", roundId: stage.roundId })])
       : null;
-    const role = stage.role;
+    const role = stageRole(stage.role);
     return {
       definition: definitionLabel(stage.definitionId),
       kind: "planner",
@@ -634,7 +639,7 @@ export const unionAgentSessions = (
       // The session is the round's stage, and it lives under its goal: the name says which
       // round and role (shown whole: the web never cuts a stage's name, the crumb's goal gives
       // way first — goal port G1, D1 review L2), the crumb names the goal.
-      subject: `Round ${String(stage.roundNumber)} · ${stage.role === "main" ? "main agent" : stage.role === "butler" ? "butler" : `challenger ${String(stage.stage)}`}`,
+      subject: `Round ${String(stage.roundNumber)} · ${stageWords({ stage: stage.stage, kind: stage.role })}`,
       subjectId: stage.goalId,
       roundId: stage.roundId,
       round: stage.roundNumber,

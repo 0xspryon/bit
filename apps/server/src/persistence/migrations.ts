@@ -4158,6 +4158,72 @@ const readOnlyOptionGoes = statements(
 );
 
 /**
+ * `0067`: **the fallback main agent** (round fallback1).
+ *
+ * A round whose goal names one has a stage after the main agent, kind `fallback`, which
+ * checks that agent's run. `round_stages.kind` has a CHECK, which SQLite cannot alter, so
+ * the table is rebuilt as `0041` rebuilt it: every column, every row, and one column more,
+ * `safety_stops` — the stage's answers a safety filter stopped, `[{at, words}]`, written as
+ * bit sees each. Nothing references the table and it has no index or trigger.
+ *
+ * On the round:
+ * - `held_end` — the end the main agent recorded while its fallback had still to check it,
+ *   as JSON with the close's basis. It stays: `disposition` takes it over, or not.
+ * - `fallback_judgement` and `fallback_words` — what the fallback said, once.
+ * - `not_checked` — the fallback failed before it said, so the held end stands unchecked.
+ * - `stopped` — `{stage, kind, words}` of a round a safety filter ended.
+ *
+ * A round from before reads as one with no fallback and no stop.
+ */
+const fallbackMainAgent = statements(
+  `CREATE TABLE round_stages_with_fallback (
+     round_id TEXT NOT NULL REFERENCES planner_rounds(id),
+     stage INTEGER NOT NULL CHECK (stage >= 0),
+     kind TEXT NOT NULL CHECK (kind IN ('butler', 'challenger', 'main', 'fallback')),
+     definition_id TEXT NOT NULL CHECK (length(definition_id) > 0),
+     brief TEXT NOT NULL,
+     pill_harness TEXT,
+     pill_model TEXT,
+     pill_thinking TEXT,
+     status TEXT NOT NULL DEFAULT 'waiting'
+       CHECK (status IN ('waiting', 'running', 'done', 'skipped', 'interrupted', 'not_run')),
+     failure TEXT,
+     harness_session_id TEXT,
+     harness_instance_id TEXT,
+     provider_id TEXT,
+     model_id TEXT,
+     thinking TEXT,
+     message TEXT,
+     given_drafts INTEGER NOT NULL DEFAULT 0,
+     given_suggestions INTEGER NOT NULL DEFAULT 0,
+     started_at INTEGER,
+     ended_at INTEGER,
+     permissions TEXT
+       CHECK (permissions IS NULL OR permissions IN ('full', 'preapproved', 'reads')),
+     safety_stops TEXT NOT NULL DEFAULT '[]',
+     PRIMARY KEY (round_id, stage)
+   )`,
+  `INSERT INTO round_stages_with_fallback (round_id, stage, kind, definition_id, brief,
+       pill_harness, pill_model, pill_thinking, status, failure, harness_session_id,
+       harness_instance_id, provider_id, model_id, thinking, message, given_drafts,
+       given_suggestions, started_at, ended_at, permissions)
+   SELECT round_id, stage, kind, definition_id, brief, pill_harness, pill_model,
+          pill_thinking, status, failure, harness_session_id, harness_instance_id,
+          provider_id, model_id, thinking, message, given_drafts, given_suggestions,
+          started_at, ended_at, permissions
+     FROM round_stages`,
+  `DROP TABLE round_stages`,
+  `ALTER TABLE round_stages_with_fallback RENAME TO round_stages`,
+  `ALTER TABLE planner_rounds ADD COLUMN held_end TEXT`,
+  `ALTER TABLE planner_rounds ADD COLUMN fallback_judgement TEXT
+     CHECK (fallback_judgement IS NULL OR fallback_judgement IN ('nothing_declined', 'took_over'))`,
+  `ALTER TABLE planner_rounds ADD COLUMN fallback_words TEXT`,
+  `ALTER TABLE planner_rounds ADD COLUMN not_checked INTEGER NOT NULL DEFAULT 0
+     CHECK (not_checked IN (0, 1))`,
+  `ALTER TABLE planner_rounds ADD COLUMN stopped TEXT`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -4242,6 +4308,7 @@ export const MIGRATIONS: Record<
   "0064_execution_contexts": executionContexts,
   "0065_context_permissions": contextPermissions,
   "0066_read_only_option_goes": readOnlyOptionGoes,
+  "0067_fallback_main_agent": fallbackMainAgent,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

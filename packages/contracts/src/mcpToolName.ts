@@ -64,13 +64,14 @@ export const bitMcpServerName = (callerId: string): string =>
  */
 export const WORKER_MCP_SERVER = `${BIT_MCP_SERVER_PREFIX}worker`;
 
-/** The agents a planner round runs, one session each: the stage's kind. */
-export type PlannerStageRole = "main" | "challenger" | "butler";
+/** The agents a planner round runs, one session each: the stage's kind (`StageKind`). */
+export type PlannerStageRole = "main" | "challenger" | "butler" | "fallback";
 
 const PLANNER_STAGE_SERVERS: Record<PlannerStageRole, string> = {
   main: `${BIT_MCP_SERVER_PREFIX}planner`,
   challenger: `${BIT_MCP_SERVER_PREFIX}challenger`,
   butler: `${BIT_MCP_SERVER_PREFIX}butler`,
+  fallback: `${BIT_MCP_SERVER_PREFIX}fallback`,
 };
 
 /**

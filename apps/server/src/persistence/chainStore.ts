@@ -29,11 +29,14 @@ import {
   WorkerChoice,
   butlerPillFor,
   type GoalSettings,
+  type SafetyStop,
+  type StageKind,
   type StageStatus,
 } from "@bit/contracts";
 import { Clock, Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 
+import { SafetyStopsJson, encodeSafetyStops } from "./roundFallback";
 import { DatabaseError, asDatabaseError } from "./sql";
 
 /* ── The settings a round runs under ─────────────────────────────────────── */
@@ -56,6 +59,11 @@ export const RoundChain = Schema.Struct({
    * the butler existed, which has no butler stage.
    */
   butler: Schema.optionalKey(WorkerChoice),
+  /**
+   * What the round's fallback main agent runs on (round fallback1), as the goal names it.
+   * It runs the main agent's definition, so a pill is all it needs. Absent: none.
+   */
+  fallbackMain: Schema.optionalKey(ModelPill),
 });
 export type RoundChain = typeof RoundChain.Type;
 
@@ -69,6 +77,9 @@ export const roundChainOf = (settings: GoalSettings): RoundChain => ({
     definitionId: settings.butler.definitionId,
     pill: butlerPillFor(settings),
   },
+  ...(settings.fallbackMain === null
+    ? {}
+    : { fallbackMain: settings.fallbackMain }),
 });
 
 /** The butler's stage number: before the chain, whose stages count from 1. */
@@ -129,7 +140,7 @@ export class ChainWriteRefused extends Schema.TaggedError<ChainWriteRefused>()(
 export interface StoredStage {
   readonly roundId: string;
   readonly stage: number;
-  readonly kind: "butler" | "challenger" | "main";
+  readonly kind: StageKind;
   readonly definitionId: string;
   readonly brief: string;
   readonly requested: ModelPill;
@@ -147,6 +158,8 @@ export interface StoredStage {
   readonly givenSuggestions: number;
   readonly startedAt: number | null;
   readonly endedAt: number | null;
+  /** Its answers a safety filter stopped, oldest first (migration 0067). */
+  readonly safetyStops: readonly SafetyStop[];
 }
 
 export interface StoredSuggestion {
@@ -179,7 +192,12 @@ export interface StoredDraft {
 const StageRow = Schema.Struct({
   round_id: Schema.String,
   stage: Schema.Int,
-  kind: Schema.Literals(["butler", "challenger", "main"]),
+  kind: Schema.Literals([
+    "butler",
+    "challenger",
+    "main",
+    "fallback",
+  ] as const satisfies readonly StageKind[]),
   definition_id: Schema.String,
   brief: Schema.String,
   pill_harness: Schema.NullOr(Schema.String),
@@ -204,6 +222,7 @@ const StageRow = Schema.Struct({
   given_suggestions: Schema.Int,
   started_at: Schema.NullOr(Schema.Finite),
   ended_at: Schema.NullOr(Schema.Finite),
+  safety_stops: SafetyStopsJson,
 });
 
 const stageOf = (row: typeof StageRow.Type): StoredStage => ({
@@ -236,6 +255,7 @@ const stageOf = (row: typeof StageRow.Type): StoredStage => ({
   givenSuggestions: row.given_suggestions,
   startedAt: row.started_at,
   endedAt: row.ended_at,
+  safetyStops: row.safety_stops,
 });
 
 const DraftRow = Schema.Struct({
@@ -351,7 +371,7 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
       sql`SELECT round_id, stage, kind, definition_id, brief, pill_harness, pill_model,
                  pill_thinking, status, failure, harness_session_id, harness_instance_id,
                  provider_id, model_id, thinking, length(message) AS message_chars,
-                 given_drafts, given_suggestions, started_at, ended_at
+                 given_drafts, given_suggestions, started_at, ended_at, safety_stops
             FROM round_stages WHERE round_id = ${roundId} ORDER BY stage`,
   });
 
@@ -367,7 +387,7 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
       sql`SELECT round_id, stage, kind, definition_id, brief, pill_harness, pill_model,
                  pill_thinking, status, failure, harness_session_id, harness_instance_id,
                  provider_id, model_id, thinking, length(message) AS message_chars,
-                 given_drafts, given_suggestions, started_at, ended_at
+                 given_drafts, given_suggestions, started_at, ended_at, safety_stops
             FROM round_stages WHERE round_id IN ${sql.in(roundIds)}
             ORDER BY round_id, stage`,
   });
@@ -463,7 +483,8 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
 
   /**
    * Writes a round's stages from its chain, all `waiting`: the butler's first, as stage
-   * {@link BUTLER_STAGE}, when the chain has one, then the chain's own from 1. Called
+   * {@link BUTLER_STAGE}, when the chain has one, then the chain's own from 1, then the
+   * fallback main agent when the goal names one. Called
    * inside `openRound`'s transaction, so a round row never exists without its stages.
    */
   const insertStages = Effect.fnUntraced(function* (
@@ -480,6 +501,18 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
         Effect.mapError(dbFailure("transaction")),
       );
     yield* insertChainStages(roundId, chain);
+    // The fallback main agent, on the main agent's definition (round fallback1): the last
+    // stage, so every stage before it keeps its number.
+    const main = chain.plannerChain.at(-1);
+    if (chain.fallbackMain !== undefined && main !== undefined)
+      yield* sql`INSERT INTO round_stages (round_id, stage, kind, definition_id, brief,
+                   pill_harness, pill_model, pill_thinking, status)
+                 VALUES (${roundId}, ${chain.plannerChain.length + 1}, 'fallback',
+                         ${main.definitionId}, '', ${chain.fallbackMain.harness},
+                         ${chain.fallbackMain.model}, ${chain.fallbackMain.thinking},
+                         'waiting')`.pipe(
+        Effect.mapError(dbFailure("transaction")),
+      );
   });
 
   /**
@@ -618,6 +651,23 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
           WHERE round_id = ${roundId} AND stage = ${stage}
             AND status IN ('waiting', 'running')`);
     });
+
+  /**
+   * Adds one answer a safety filter stopped to its stage (round fallback1), as bit sees it:
+   * at once, so a server that dies the instant after has it.
+   */
+  const recordSafetyStop = (roundId: string, stage: number, stop: SafetyStop) =>
+    transaction(
+      Effect.gen(function* () {
+        const found = (yield* selectStages(roundId)).find(
+          (row) => row.stage === stage,
+        );
+        if (found === undefined) return;
+        yield* sql`UPDATE round_stages
+            SET safety_stops = ${encodeSafetyStops([...found.safety_stops, stop])}
+          WHERE round_id = ${roundId} AND stage = ${stage}`;
+      }).pipe(Effect.mapError(dbFailure("transaction"))),
+    );
 
   /* ── Drafts and suggestions ─────────────────────────────────────────────── */
 
@@ -984,6 +1034,7 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
     startStage,
     bindStageSession,
     finishStage,
+    recordSafetyStop,
     roundDrafts,
     roundDraftsFor,
     saveDraft,

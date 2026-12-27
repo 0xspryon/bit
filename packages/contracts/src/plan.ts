@@ -279,10 +279,39 @@ export type StageStatus = typeof StageStatus.Type;
 
 /**
  * `butler` is the round's housekeeping stage (surface tree ST3b-1): stage `0`, before the
- * challengers. A round opened before it existed has no such stage.
+ * challengers. A round opened before it existed has no such stage. `fallback` is the
+ * fallback main agent (round fallback1): the stage after the main agent, in a round whose
+ * goal names one, which checks that agent's run and takes the job over where it was
+ * declined or stopped.
  */
-export const StageKind = Schema.Literals(["butler", "challenger", "main"]);
+export const StageKind = Schema.Literals([
+  "butler",
+  "challenger",
+  "main",
+  "fallback",
+]);
 export type StageKind = typeof StageKind.Type;
+
+/** The agent role a stage runs as: a fallback main agent is a main agent. */
+export const stageRole = (kind: StageKind): "butler" | "challenger" | "main" =>
+  kind === "fallback" ? "main" : kind;
+
+/** A stage as a line names it: "main agent", "challenger 2", "fallback main agent". */
+export const stageWords = (stage: {
+  readonly stage: number;
+  readonly kind: StageKind;
+}): string => {
+  switch (stage.kind) {
+    case "butler":
+      return "butler";
+    case "main":
+      return "main agent";
+    case "fallback":
+      return "fallback main agent";
+    case "challenger":
+      return `challenger ${String(stage.stage)}`;
+  }
+};
 
 /** What a stage asked to run on: its chain row's pill, as stored when the round began. */
 export const StagePill = Schema.Struct({
@@ -376,10 +405,63 @@ export const roundStoppedByServer = (round: {
   round.status === "interrupted" &&
   round.stages.some((stage) => stage.failure === STAGE_STOPPED_BY_SERVER);
 
+/**
+ * One answer of an agent that a safety filter stopped (round fallback1): when bit saw it,
+ * and why in the provider's words. A session can go on after one, so a stage that ended
+ * `done` may hold some.
+ */
+export const SafetyStop = Schema.Struct({
+  at: EpochMillis,
+  words: Schema.String,
+});
+export type SafetyStop = typeof SafetyStop.Type;
+
+/** What the fallback main agent found of the main agent's run (round fallback1). */
+export const FallbackJudgement = Schema.Literals([
+  "nothing_declined",
+  "took_over",
+]);
+export type FallbackJudgement = typeof FallbackJudgement.Type;
+
+/** What a round's fallback main agent did, for a round that has such a stage. */
+export const RoundFallbackView = Schema.Struct({
+  /** Null while it has not said, and for good when its stage ended without saying. */
+  judgement: Schema.NullOr(FallbackJudgement),
+  /** Why nothing was declined, or what was: the fallback's own words. */
+  words: Schema.NullOr(Schema.String),
+  /**
+   * The end the main agent recorded, which waited for the fallback. It became the round's
+   * own disposition when nothing was declined; else it stays readable here.
+   */
+  heldEnd: Schema.NullOr(
+    Schema.Struct({
+      disposition: RoundDisposition,
+      rationale: Schema.String,
+    }),
+  ),
+  /** The fallback failed before it said, so what the main agent recorded stands unchecked. */
+  notChecked: Schema.Boolean,
+});
+export type RoundFallbackView = typeof RoundFallbackView.Type;
+
+/** The agent a safety filter stopped a round at, and why in the provider's words. */
+export const RoundStop = Schema.Struct({
+  stage: Schema.Int,
+  kind: StageKind,
+  words: Schema.String,
+});
+export type RoundStop = typeof RoundStop.Type;
+
+/**
+ * A round a safety filter ended, on every page. Never "stopped" alone, which is what an
+ * operator's Stop round reads.
+ */
+export const STOPPED_BY_SAFETY_FILTER = "Stopped by a safety filter";
+
 export const RoundStageView = Schema.Struct({
   /**
-   * In chain order: the butler is `0` (surface tree ST3b-1), the challengers from `1`, and
-   * the main agent always last.
+   * In chain order: the butler is `0` (surface tree ST3b-1), the challengers from `1`, then
+   * the main agent, and last its fallback when the goal names one (round fallback1).
    */
   stage: Schema.Int,
   kind: StageKind,
@@ -400,6 +482,8 @@ export const RoundStageView = Schema.Struct({
   given: Schema.Struct({ drafts: Schema.Int, suggestions: Schema.Int }),
   /** The length of the message it was sent, once it was sent. */
   messageChars: Schema.NullOr(Schema.Int),
+  /** The answers of this stage a safety filter stopped, oldest first. */
+  safetyStops: Schema.Array(SafetyStop),
 });
 export type RoundStageView = typeof RoundStageView.Type;
 
@@ -516,6 +600,14 @@ export const PlanRoundView = Schema.Struct({
    * the streak: {@link nothingNewStreak} carries the streak it found.
    */
   nothingNewInFlight: Schema.Boolean,
+  /** What its fallback main agent did; null for a round without one (round fallback1). */
+  fallback: Schema.NullOr(RoundFallbackView),
+  /**
+   * A safety filter stopped the last agent that held the round's job: the main agent with no
+   * fallback to take over, or both. Such a round is over, `settled`, and neither counts
+   * toward "End as not met after" nor resets the streak. Null for every other round.
+   */
+  stopped: Schema.NullOr(RoundStop),
   /** What started it (slice 6c); `null` for a round from before rounds recorded it. */
   startedBy: Schema.NullOr(RoundTrigger),
   /** The intents whose outcome started it, for `intent_completed`; empty otherwise. */
