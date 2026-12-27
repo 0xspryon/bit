@@ -2514,14 +2514,14 @@ describe("the goal agent reads what was reached through a host (contexts2)", () 
       }),
     );
     optionsTold.length = 0;
-    const one = await setOption({ service: context, option: "read_only" });
+    const one = await setOption({ service: context, option: "full_access" });
     expect(one.isError ? one.text : "set").toBe("set");
     expect(one.data["changed"]).toBe(true);
-    expect(one.data["holds"]).toBe("read_only (set for it by the operator)");
+    expect(one.data["holds"]).toBe("full_access (set for it by the operator)");
     expect(String(one.data["said"])).toContain("every goal of this target");
     expect(one.data["workers_told"]).toBe(optionsTold[0]?.attemptIds.length);
     // The same again writes nothing and tells nobody.
-    const again = await setOption({ service: context, option: "read_only" });
+    const again = await setOption({ service: context, option: "full_access" });
     expect([again.data["changed"], again.data["workers_told"]]).toEqual([
       false,
       0,
@@ -2534,11 +2534,11 @@ describe("the goal agent reads what was reached through a host (contexts2)", () 
     const scope = await callGoal("read_scope");
     expect(scope.data["services_target"]).toBe("excluded");
     expect(JSON.stringify(scope.data["services"])).toContain(
-      "read_only (set for it by the operator)",
+      "full_access (set for it by the operator)",
     );
     const under = await callGoal("read_surface", { path: REACHED_HOST });
     expect(JSON.stringify(under.data["reached_through"])).toContain(
-      "agents may: read_only (set for it by the operator)",
+      "agents may: full_access (set for it by the operator)",
     );
     const follows = await setOption({
       service: context,
@@ -2551,7 +2551,7 @@ describe("the goal agent reads what was reached through a host (contexts2)", () 
     expect(optionRows()).toEqual([
       {
         context_id: context,
-        decision: "read_only",
+        decision: "full_access",
         goal_session_id: GOAL,
         operator_words: words,
       },
@@ -2574,7 +2574,7 @@ describe("the goal agent reads what was reached through a host (contexts2)", () 
     const before = optionRows().length;
     const unknown = await setOption({
       service: "ctx_nope",
-      option: "read_only",
+      option: "full_access",
     });
     expect([unknown.isError, unknown.data["reason"]]).toEqual([
       true,
@@ -2584,8 +2584,9 @@ describe("the goal agent reads what was reached through a host (contexts2)", () 
       "'ctx_nope' is no service of this target",
     );
     expect((await setOption({ option: "follow_target" })).isError).toBe(true);
+    expect((await setOption({ option: "read_only" })).isError).toBe(true);
     expect(
-      (await setOption({ option: "read_only", operator_words: "" })).isError,
+      (await setOption({ option: "full_access", operator_words: "" })).isError,
     ).toBe(true);
     expect(optionRows().length).toBe(before);
   });

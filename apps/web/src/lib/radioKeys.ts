@@ -2,7 +2,7 @@
  * The keys of a group of radio buttons that act at once (round contexts4): the arrows, Home
  * and End move the focus and nothing else; Space or Enter picks, as a press does.
  *
- * Not the browser's own radios, whose arrows pick as they pass: from Read only down to
+ * Not the browser's own radios, whose arrows pick as they pass: from Full access down to
  * Excluded they would set Report only on the way, and running workers are told of each.
  */
 const STEPS: Readonly<Record<string, 1 | -1>> = {

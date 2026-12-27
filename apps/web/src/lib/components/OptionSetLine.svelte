@@ -3,7 +3,7 @@
    * One time an option was set (round contexts4): what to, by whom and when, with the
    * operator's words where the goal agent set it, and a link to the chat they were said in.
    */
-  import { SERVICE_OPTION_LABELS, type OptionSetView } from "@bit/contracts";
+  import { RECORDED_OPTION_LABELS, type OptionSetView } from "@bit/contracts";
 
   import { agoText } from "../observationsText";
   import { pathOf, type Place } from "../place";
@@ -41,7 +41,7 @@
       ><b
         >{set.option === null
           ? "Follows the target"
-          : SERVICE_OPTION_LABELS[set.option]}</b
+          : RECORDED_OPTION_LABELS[set.option]}</b
       >
       ·
       {#if chat === undefined}you{:else}the goal agent, from

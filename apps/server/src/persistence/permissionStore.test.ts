@@ -33,8 +33,8 @@ import { sqliteLayer } from "./sql";
 import { ObservationStore, type AttemptCaller } from "./store";
 
 const HELD: readonly HeldPermission[] = ["in_scope", ...SERVICE_OPTIONS];
-/** Most allowed first. */
-const rank = (holds: HeldPermission) => HELD.indexOf(holds);
+/** Most allowed first; in scope and full access are the same. */
+const rank = (holds: HeldPermission) => Math.max(1, HELD.indexOf(holds));
 
 describe("what holds for a service, and why", () => {
   test("over every combination: the scope's exclusion wins, no service is allowed more than the one in front, and otherwise its own option, the scope, the target", () => {
@@ -100,10 +100,10 @@ describe("what holds for a service, and why", () => {
       );
     const chain = [
       service("a", null, "report_only"),
-      service("b", "a", "read_only"),
+      service("b", "a", "full_access"),
       service("c", "b", null),
       service("d", "c", "excluded"),
-      service("e", "d", "read_only"),
+      service("e", "d", "full_access"),
     ];
     const expected = {
       a: "report_only own",
@@ -112,15 +112,15 @@ describe("what holds for a service, and why", () => {
       d: "excluded own",
       e: "excluded front",
     };
-    expect(held(chain, "read_only")).toEqual(expected);
-    expect(held([...chain].reverse(), "read_only")).toEqual(expected);
+    expect(held(chain, "full_access")).toEqual(expected);
+    expect(held([...chain].reverse(), "full_access")).toEqual(expected);
     // Excluded by the scope in front excludes what is behind it; in scope there does not
     // carry over.
     expect(
       held(
         [
-          service("out", null, "read_only", "pay.acme.test:80"),
-          service("behind", "out", "read_only"),
+          service("out", null, "full_access", "pay.acme.test:80"),
+          service("behind", "out", "full_access"),
           service("in", null, null, "www.acme.test:80"),
           service("follows", "in", null),
           service("less", null, "excluded", "www.acme.test:81"),
@@ -182,6 +182,24 @@ describe("what holds for a service, and why", () => {
       undefined,
       undefined,
     ]);
+  });
+
+  test("in scope and full access are equal in a chain: neither limits the other", () => {
+    const behind = (front: HeldPermission, own: ServiceOption | null) =>
+      servicePermissionOf({
+        own,
+        scope: own === null ? "in" : undefined,
+        front,
+        target: "excluded",
+      });
+    expect(behind("in_scope", "full_access")).toEqual({
+      holds: "full_access",
+      because: "own",
+    });
+    expect(behind("full_access", null)).toEqual({
+      holds: "in_scope",
+      because: "scope_in",
+    });
   });
 
   test("an option is beyond only what allows less", () => {
@@ -408,7 +426,7 @@ describe("the options a target holds", () => {
       Effect.gen(function* () {
         const start = yield* kit.store.targetPermissions(TARGET);
         yield* kit.set(kit.print, "excluded");
-        yield* kit.set(kit.print, "read_only", AGENT);
+        yield* kit.set(kit.print, "full_access", AGENT);
         yield* kit.set(null, "excluded");
         const now = yield* kit.store.targetPermissions(TARGET);
         const held = yield* kit.held;
@@ -436,14 +454,14 @@ describe("the options a target holds", () => {
     });
     expect(read.held).toEqual([
       "excluded",
-      "print room: read_only own",
+      "print room: full_access own",
       "archive: excluded target",
       "queue: excluded target",
     ]);
     expect(
       read.now.services[0]?.history.map(({ option, setBy }) => [option, setBy]),
     ).toEqual([
-      ["read_only", AGENT],
+      ["full_access", AGENT],
       ["excluded", OPERATOR],
     ]);
     expect(read.now.targetLastSet).toMatchObject({
@@ -460,10 +478,46 @@ describe("the options a target holds", () => {
     ]);
     expect(JSON.parse(read.events[1]?.payload ?? "")).toMatchObject({
       service: "print room",
-      option: "read_only",
+      option: "full_access",
       setBy: AGENT,
     });
     expect(read.other).toBe(0);
+  });
+
+  test("a read_only from before stays in the history; were one the newest, it would hold as report_only", async () => {
+    const read = await withKit((kit) =>
+      Effect.gen(function* () {
+        const old = (contextId: string | null, at: number) =>
+          kit.sql`INSERT INTO context_permissions (target_id, context_id, decision,
+                set_by, set_at)
+              VALUES (${TARGET}, ${contextId}, 'read_only', 'operator', ${at})`;
+        yield* old(kit.print, 1);
+        yield* old(kit.queue, 2);
+        yield* old(null, 3);
+        const newest = yield* kit.held;
+        yield* kit.set(null, "full_access");
+        yield* kit.set(kit.print, "excluded");
+        const { services } = yield* kit.store.targetPermissions(TARGET);
+        return {
+          newest,
+          now: yield* kit.held,
+          history: services[0]?.history.map((each) => each.option),
+        };
+      }),
+    );
+    expect(read.newest).toEqual([
+      "report_only",
+      "print room: report_only own",
+      "archive: report_only target",
+      "queue: report_only own",
+    ]);
+    expect(read.now).toEqual([
+      "full_access",
+      "print room: excluded own",
+      "archive: excluded front",
+      "queue: report_only own",
+    ]);
+    expect(read.history).toEqual(["excluded", "read_only"]);
   });
 
   test("setting what is set already writes nothing and tells nobody", async () => {
@@ -501,7 +555,7 @@ describe("the options a target holds", () => {
         yield* add("out", "127.0.0.1");
         yield* add("in", "queue.acme.test");
         const inScope = yield* kit.held;
-        yield* kit.set(kit.queue, "read_only");
+        yield* kit.set(kit.queue, "full_access");
         const own = yield* kit.held;
         yield* kit.store.setHostScopeLabel(operator, {
           host: "queue.acme.test",
@@ -523,28 +577,28 @@ describe("the options a target holds", () => {
       "archive: report_only target",
       "queue: in_scope scope_in",
     ]);
-    expect(read.own[3]).toBe("queue: read_only own");
+    expect(read.own[3]).toBe("queue: full_access own");
     expect(read.out[3]).toBe("queue: excluded scope_out");
     expect(read.refused).toEqual(
       Array(2).fill(
         "Not set: “queue” is excluded by the target's scope, and that is changed there.",
       ),
     );
-    expect(read.again[3]).toBe("queue: read_only own");
+    expect(read.again[3]).toBe("queue: full_access own");
   });
 
   test("a service is never allowed more than the one in front: refused when it is set, and a choice made before is kept and holds again", async () => {
     const read = await withKit((kit) =>
       Effect.gen(function* () {
-        const beyond = yield* refusal(kit.set(kit.archive, "read_only"));
-        yield* kit.set(null, "read_only");
-        yield* kit.set(kit.archive, "read_only");
+        const beyond = yield* refusal(kit.set(kit.archive, "full_access"));
+        yield* kit.set(null, "full_access");
+        yield* kit.set(kit.archive, "full_access");
         yield* kit.set(null, "report_only");
         const limited = yield* kit.held;
         yield* kit.set(kit.print, "excluded");
         const excluded = yield* kit.held;
         const less = yield* refusal(kit.set(kit.archive, "report_only"));
-        yield* kit.set(kit.print, "read_only");
+        yield* kit.set(kit.print, "full_access");
         return { beyond, limited, excluded, less, again: yield* kit.held };
       }),
     );
@@ -554,7 +608,7 @@ describe("the options a target holds", () => {
     expect(read.limited[2]).toBe("archive: report_only front");
     expect(read.excluded[2]).toBe("archive: excluded front");
     expect(read.less).toContain("“print room”, which is Excluded.");
-    expect(read.again[2]).toBe("archive: read_only own");
+    expect(read.again[2]).toBe("archive: full_access own");
   });
 
   test("another target's service is unknown, as one that never was, and the target itself can't follow anything; nothing is written", async () => {
@@ -562,8 +616,8 @@ describe("the options a target holds", () => {
       Effect.gen(function* () {
         return {
           refused: [
-            yield* refusal(kit.set(kit.elsewhere, "read_only")),
-            yield* refusal(kit.set("ctx_nope", "read_only", AGENT)),
+            yield* refusal(kit.set(kit.elsewhere, "full_access")),
+            yield* refusal(kit.set("ctx_nope", "full_access", AGENT)),
             yield* refusal(kit.set(null, null)),
           ].map((each) => each.replace(kit.elsewhere, "ctx_nope")),
           rows: (yield* kit.sql`SELECT * FROM context_permissions`).length,
@@ -599,7 +653,7 @@ describe("who a set option reaches", () => {
         const chained = told(yield* kit.set(kit.archive, "excluded"));
         // It had what the target gives; giving it the same as its own changes nothing.
         const same = told(yield* kit.set(kit.print, "report_only"));
-        const target = told(yield* kit.set(null, "read_only"));
+        const target = told(yield* kit.set(null, "full_access"));
         yield* kit.sql`UPDATE attempts SET status = 'completed'
           WHERE id = 'attempt-2'`;
         const ended = told(yield* kit.set(null, "excluded"));
@@ -621,7 +675,7 @@ describe("who a set option reaches", () => {
       Effect.gen(function* () {
         const { revision } = yield* kit.set(kit.queue, "excluded");
         const quiet = yield* kit.store.permissionsSetSince(TARGET, revision);
-        yield* kit.set(kit.print, "read_only");
+        yield* kit.set(kit.print, "full_access");
         yield* kit.set(kit.print, "excluded");
         const since = yield* kit.store.permissionsSetSince(TARGET, revision);
         const reaches = (attemptId: string) =>
@@ -630,7 +684,7 @@ describe("who a set option reaches", () => {
           yield* reaches("attempt-1"),
           yield* reaches("attempt-2"),
         ];
-        yield* kit.set(null, "read_only");
+        yield* kit.set(null, "full_access");
         return {
           quiet: [quiet.target, quiet.services.length],
           since: [since.target, since.services.map((each) => each.name)],
@@ -658,7 +712,7 @@ describe("who a set option reaches", () => {
         const own = yield* kit.set(kit.queue, "excluded", AGENT);
         const afterOwn = yield* told;
         yield* kit.set(null, "excluded");
-        const last = yield* kit.set(kit.queue, "read_only", AGENT);
+        const last = yield* kit.set(kit.queue, "full_access", AGENT);
         const owed = yield* told;
         yield* kit.store.recordGoalSessionPermissionsTold(
           "gas-1",

@@ -15,13 +15,14 @@
  */
 import {
   DEFAULT_SERVICE_OPTION,
+  RecordedOption,
   SERVICE_OPTION_LABELS,
-  ServiceOption,
   isBeyond,
   servicePermissionsOf,
   type ExecutionContextKind,
   type OptionSetView,
   type OptionSetter,
+  type ServiceOption,
   type ServicePermission,
   type ServiceScope,
 } from "@bit/contracts";
@@ -103,13 +104,17 @@ type AppendEvent = (input: {
 const PermissionRow = Schema.Struct({
   id: Schema.Int,
   context_id: Schema.NullOr(Schema.String),
-  decision: Schema.NullOr(ServiceOption),
+  decision: Schema.NullOr(RecordedOption),
   set_by: Schema.Literals(["operator", "goal_agent"]),
   goal_id: Schema.NullOr(Schema.String),
   goal_session_id: Schema.NullOr(Schema.String),
   operator_words: Schema.NullOr(Schema.String),
   set_at: Schema.Finite,
 });
+
+/** The option a row holds; `0066` left no newest row that says `read_only`. */
+const heldBy = (option: RecordedOption): ServiceOption =>
+  option === "read_only" ? "report_only" : option;
 
 const setViewOf = (row: typeof PermissionRow.Type): OptionSetView => ({
   option: row.decision,
@@ -165,7 +170,7 @@ export const makePermissionOperations = Effect.fnUntraced(function* (deps: {
     const rows = yield* selectPermissions(targetId);
     const contexts = yield* deps.targetContexts(targetId);
     const targetLast = rows.find((row) => row.context_id === null);
-    const target = targetLast?.decision ?? DEFAULT_SERVICE_OPTION;
+    const target = heldBy(targetLast?.decision ?? DEFAULT_SERVICE_OPTION);
     const byId = new Map(contexts.map((each) => [each.contextId, each]));
     const hostOf = (context: StoredContext): string | null => {
       let at = context.vantage;
@@ -180,6 +185,7 @@ export const makePermissionOperations = Effect.fnUntraced(function* (deps: {
       const history = rows
         .filter((row) => row.context_id === context.contextId)
         .map(setViewOf);
+      const own = history[0]?.option ?? null;
       return {
         contextId: context.contextId,
         kind: context.kind,
@@ -188,7 +194,7 @@ export const makePermissionOperations = Effect.fnUntraced(function* (deps: {
         hostNodeId: hostOf(context),
         frontId:
           "contextId" in context.vantage ? context.vantage.contextId : null,
-        own: history[0]?.option ?? null,
+        own: own === null ? null : heldBy(own),
         history,
       };
     });

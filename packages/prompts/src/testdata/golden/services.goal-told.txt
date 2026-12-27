@@ -3,7 +3,7 @@ What agents may do with a service or files they reach only through an in-scope h
 
 The operator set, for the whole target and all its goals:
 - the whole target: excluded, send nothing there
-- ctx_print "print room": read_only (set for it by the operator)
+- ctx_print "print room": full_access (set for it by the operator)
 
 read_scope lists every service with what holds for it now.
 </bit_message>

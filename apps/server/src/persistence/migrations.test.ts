@@ -1546,6 +1546,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [63, "intent_order"],
       [64, "execution_contexts"],
       [65, "context_permissions"],
+      [66, "read_only_option_goes"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -6855,6 +6856,124 @@ describe("0065: what agents may do with a reached service (round contexts4)", ()
     expect(after.written).toEqual(Array(3).fill("Success"));
     expect(after.refused).toEqual(Array(7).fill("Failure"));
     expect(after.rows).toHaveLength(3);
+    expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
+    expect(after.keys).toEqual([]);
+  });
+});
+
+describe("0066: read_only goes (round access1)", () => {
+  test("on a 0065 database each target and service it still holds for gets a report_only row by whoever set it and as of then; every other row stays, and nothing else changes", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 66,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    const rows = (sql: SqlClient.SqlClient) =>
+      sql`SELECT * FROM context_permissions ORDER BY id`;
+    const old = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g', 't', 'Running', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at)
+          VALUES ('i', 'g', 't', 'Is it single use?', 2)`;
+        yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id,
+            provider_id, model_id, status, started_at)
+          VALUES ('a', 'i', 't', 'w', 'p', 'm', 'running', 3)`;
+        yield* sql`INSERT INTO observations (id, sequence, record_format, target_id,
+            intent_id, attempt_id, harness_session_id, worker_id, tested_claim, outcome,
+            interpretation, limitations, untested_dimensions, recorded_at, setup, cases)
+          VALUES ('o', 1, 'case_based', 't', 'i', 'a', 's', 'w', 'It holds.', 'positive',
+            'So.', '[]', '[]', 4, 'None.', '[]')`;
+        yield* sql`INSERT INTO surface_nodes (id, target_id, parent_id, level, key,
+            protocol, created_at)
+          VALUES ('n', 't', NULL, 'host', 'h:80', NULL, 4)`;
+        for (const id of ["holds", "follows", "moved", "never"])
+          yield* sql`INSERT INTO execution_contexts (id, target_id, kind, vantage_node_id,
+              name, address, created_by_observation_id, created_at)
+            VALUES (${id}, 't', 'internal_service', 'n', ${id}, NULL, 'o', 5)`;
+        yield* sql`INSERT INTO goal_sessions (id, goal_id, target_id, harness_session_id,
+            opened_at, last_active_at, facts_revision, permissions_told)
+          VALUES ('gs', 'g', 't', 'ses', 5, 5, 2, 8)`;
+        const set = (
+          target: string,
+          context: string | null,
+          decision: string | null,
+          at: number,
+          words: string | null = null,
+        ) =>
+          sql`INSERT INTO context_permissions (target_id, context_id, decision, set_by,
+                goal_id, goal_session_id, operator_words, set_at)
+              VALUES (${target}, ${context}, ${decision},
+                ${words === null ? "operator" : "goal_agent"},
+                ${words === null ? null : "g"}, ${words === null ? null : "gs"},
+                ${words}, ${at})`;
+        yield* set("t", null, "excluded", 10);
+        yield* set("t", null, "read_only", 11);
+        yield* set("t", "holds", "read_only", 12, "Read it.");
+        yield* set("t", "follows", "read_only", 13);
+        yield* set("t", "follows", null, 14);
+        yield* set("t", "moved", "read_only", 15);
+        yield* set("t", "moved", "excluded", 16);
+        // Another target, whose newest is no read_only.
+        yield* set("u", null, "read_only", 17);
+        yield* set("u", null, "report_only", 18);
+        return {
+          rows: yield* rows(sql),
+          sessions: yield* sql`SELECT * FROM goal_sessions`,
+        };
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    // Run again, it finds nothing to do.
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        return {
+          rows: yield* rows(sql),
+          sessions: yield* sql`SELECT * FROM goal_sessions`,
+          update: yield* Effect.map(
+            Effect.result(
+              sql`UPDATE context_permissions SET decision = 'excluded'`,
+            ),
+            (result) => result._tag,
+          ),
+          integrity: yield* sql`PRAGMA integrity_check`,
+          keys: yield* sql.unsafe("PRAGMA foreign_key_check"),
+        };
+      }),
+    );
+    expect<unknown>(after.rows.slice(0, old.rows.length)).toEqual(old.rows);
+    expect<unknown>(after.rows.slice(old.rows.length)).toEqual([
+      {
+        id: 10,
+        target_id: "t",
+        context_id: null,
+        decision: "report_only",
+        set_by: "operator",
+        goal_id: null,
+        goal_session_id: null,
+        operator_words: null,
+        set_at: 11,
+      },
+      {
+        id: 11,
+        target_id: "t",
+        context_id: "holds",
+        decision: "report_only",
+        set_by: "goal_agent",
+        goal_id: "g",
+        goal_session_id: "gs",
+        operator_words: "Read it.",
+        set_at: 12,
+      },
+    ]);
+    // Told up to 8, it owes the session the new ones, by today's rule.
+    expect(after.sessions).toEqual(old.sessions);
+    expect(after.update).toBe("Failure");
     expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
     expect(after.keys).toEqual([]);
   });

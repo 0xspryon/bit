@@ -1,0 +1,14 @@
+[Authorized testing scope — highest priority]
+In scope: acme.test and every subdomain
+Explicitly OUT of scope: pay.acme.test and every subdomain
+
+What you reach through an in-scope host counts as in scope, as long as you reach it
+through that host. This includes what a page of that host loads in a user's browser.
+Addresses such as 127.0.0.1, localhost or a private IP or domain, seen from that host,
+belong to the target's network, not to the network of the PC you run on: never send
+requests to them directly. A service that belongs to another company is not part of the
+target, even when you can reach it this way.
+
+Only for a host an agent would reach directly, not through an in-scope host: when it is
+outside the in-scope list, discovering it does not grant authorization. Do not plan
+requests straight to it.
