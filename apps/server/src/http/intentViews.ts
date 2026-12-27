@@ -51,6 +51,7 @@ import {
   type AttemptRow,
   definitionOfWorker,
   type ObservationStore,
+  roundIdFromScope,
   type StoredIntent,
 } from "../persistence/store";
 import {
@@ -64,6 +65,7 @@ import {
   attemptRunStatus,
   effectiveChain,
   isDismissedResult,
+  countedOutcome,
   positiveVerdictVoided,
   storedMarkerResults,
   withIntentSuggestion,
@@ -121,6 +123,9 @@ export const intentReportViews = (
       ...(sentBack && told === null && wake !== undefined
         ? { verdictOwed: true as const }
         : {}),
+      ...(report.uncheckedAt === null
+        ? {}
+        : { uncheckedAt: report.uncheckedAt }),
       reportId: report.reportId,
       attemptId: report.attemptId,
       state: report.state,
@@ -292,6 +297,9 @@ export const historyLine = (
 ): IntentHistoryEntry | undefined => {
   const at = event.recordedAt;
   const operator = event.callerScope?.endsWith("/operator") ?? false;
+  /** Decided for the operator by an agent of a round (round yolo1), not by them. */
+  const forYou = roundIdFromScope(event.callerScope) !== undefined;
+  const who = forYou ? ("planner" as const) : ("you" as const);
   const payload = event.payload;
   switch (event.kind) {
     case "intent.added": {
@@ -303,13 +311,19 @@ export const historyLine = (
       };
     }
     case "intent.approved":
-      return { at, who: "you", text: "Approved it." };
+      return {
+        at,
+        who,
+        text: forYou ? "Approved it for you (YOLO mode)." : "Approved it.",
+      };
+    case "intent.resume_queued":
+      return { at, who: "planner", text: "Resumed it for you (YOLO mode)." };
     case "intent.rejected":
       return {
         at,
-        who: "you",
+        who,
         // Closed while still proposed, it was declined (F8b): the one word for a proposal.
-        text: `${field(payload, "from") === "proposed" ? "Declined" : "Rejected"} it: ${text(field(payload, "reason")) ?? "no reason recorded"}`,
+        text: `${field(payload, "from") === "proposed" ? "Declined" : "Rejected"} it${forYou ? " for you (YOLO mode)" : ""}: ${text(field(payload, "reason")) ?? "no reason recorded"}`,
       };
     case "intent.abandoned":
       return {
@@ -318,7 +332,13 @@ export const historyLine = (
         text: `Abandoned it${text(field(payload, "reason")) === null ? "" : `: ${String(field(payload, "reason"))}`} (before outcomes existed).`,
       };
     case "intent.reopened":
-      return { at, who: "you", text: "Reopened it." };
+      return {
+        at,
+        who,
+        text: forYou
+          ? "Reopened it: decided otherwise than the main agent before it (YOLO mode)."
+          : "Reopened it.",
+      };
     case "intent.reopened_without_outcome":
       return {
         at,
@@ -1145,11 +1165,13 @@ const intentViewOf = (
        * left — the rule the chain's end holds (`chainRunOutcomes`) — so the attempt is not
        * shown Positive; nor is one whose recorded positive was dismissed afterwards.
        */
-      const outcomes = own.map((observation) => observation.outcome);
+      const outcomes = own.map(countedOutcome);
       const voided = positiveVerdictVoided({
         endVerdict: row.end_verdict,
         outcomes,
-        dismissed: claims.some((each) => each.status === "dismissed"),
+        dismissed: claims.some(
+          (each) => each.status === "dismissed" || each.uncheckedAt !== null,
+        ),
         resultDismissed: claims.some(isDismissedResult),
         // A fact check or a verification is Positive by its end's result alone (F1).
         kind: intent.kind,
@@ -1468,7 +1490,7 @@ const intentViewOf = (
       status: intent.status,
       attempts: attempts.map(attemptEndFacts),
       positives: observations
-        .filter((observation) => observation.outcome === "positive")
+        .filter((observation) => countedOutcome(observation) === "positive")
         .map((observation) => ({
           observationId: observation.observationId,
           attemptId: observation.provenance.attemptId,

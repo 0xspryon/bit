@@ -180,6 +180,8 @@ import { GoalBriefingCeiling, GoalPlanning } from "./mcp/goalTools";
 import { PlannerHarnesses } from "./mcp/plannerTools";
 import { GoalChatIdle, GoalConversations } from "./plan/goalConversation";
 import { GoalCriticalActions } from "./plan/criticalActions";
+import { YoloMode } from "./plan/yoloMode";
+import { YoloRequests } from "./plan/yoloRequests";
 import { PlanSupervisor } from "./plan/planSupervisor";
 import { RoundOpener } from "./plan/roundOpener";
 import { McpCallCounter } from "./mcp/server";
@@ -1152,7 +1154,18 @@ const agentGraph = (
         Layer.provide(targetStores),
         Layer.provide(fleet),
       )
-).pipe(Layer.provideMerge(agent));
+).pipe(
+  // YOLO mode (round yolo1) above the agent graph: the one instance the goal's switch, the
+  // goal agent's question and the goal loop go through, over this graph's triage and
+  // reports. A server without a harness has it too: it turns nothing on, and turns off.
+  Layer.provideMerge(
+    YoloRequests.layer.pipe(
+      Layer.provideMerge(YoloMode.layer),
+      Layer.provide(targetStores),
+    ),
+  ),
+  Layer.provideMerge(agent),
+);
 
 /**
  * The listener, with the browser API's routes on it and the services it shares with the
@@ -1256,6 +1269,10 @@ const endpoint = Layer.unwrap(
       // The goals' wind-down (slice 6d): Pause and End poke the one driver, and the goal's
       // view reads its status.
       | GoalWindDowns
+      // YOLO mode and the goal agent's question about it (round yolo1): the switch and the
+      // dock's answer reach the instances whose tries and pending rows they settle.
+      | YoloMode
+      | YoloRequests
     >(),
     (shared) =>
       ControlPlaneEndpoint.layer({
@@ -1307,6 +1324,7 @@ const endpoint = Layer.unwrap(
             // share one.
             messageWorker: Context.get(shared, GoalCriticalActions).messageNow,
             requestCritical: Context.get(shared, GoalCriticalActions).request,
+            requestYolo: Context.get(shared, YoloRequests).request,
             // `edit_goal`'s confirmation (round goaldef): whether the operator has spoken
             // to the session since a change was proposed, from this graph's conversations.
             operatorInputs: Context.get(shared, GoalConversations)
@@ -1485,6 +1503,7 @@ const reconcile = Effect.gen(function* () {
   const registry = yield* FleetStore;
   const stores = yield* TargetStores;
   const critical = yield* GoalCriticalActions;
+  const yoloRequests = yield* YoloRequests;
   const rows = yield* registry.targets();
   // And never a round this process is driving, whatever its start time.
   const driving = new Set(
@@ -1529,6 +1548,14 @@ const reconcile = Effect.gen(function* () {
       row.targetId,
       PROCESS_STARTED_AT,
     );
+    // The goal agents' open questions about YOLO mode, the same way (round yolo1).
+    for (const requestId of yield* yoloRequests.sweep(
+      row.targetId,
+      PROCESS_STARTED_AT,
+    ))
+      console.log(
+        `  ${row.targetId}: ${requestId}  question about YOLO mode pending->withdrawn`,
+      );
     for (const actionId of settledCritical.withdrawn)
       console.log(
         `  ${row.targetId}: ${actionId}  critical action pending->withdrawn`,

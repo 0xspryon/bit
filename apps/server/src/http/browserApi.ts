@@ -51,6 +51,7 @@ import {
   GoalMessageDraft,
   NewGoalSessionDraft,
   PlannerQuestionRefused,
+  YoloRefused,
   type GoalPlannerChannelsView,
   GoalRefused,
   GoalSettingsConflict,
@@ -262,6 +263,10 @@ import { GoalCriticalActions } from "../plan/criticalActions";
 import { GoalWindDowns } from "../plan/goalWindDown";
 import { goalAgentStopAction } from "../plan/criticalQuestion";
 import { isCriticalActionId } from "../plan/criticalQuestion";
+import { YoloMode } from "../plan/yoloMode";
+import { isYoloRequestId } from "../plan/yoloQuestion";
+import { YoloRequests } from "../plan/yoloRequests";
+import { decisionView } from "./yoloViews";
 import { PlanSupervisor, whatChangedOf } from "../plan/planSupervisor";
 import { LoopSignals, announce } from "../run/steering";
 import { roundNarration } from "../plan/roundNarration";
@@ -1052,6 +1057,7 @@ export const goalViewOf = (
   ...(goal.pausedByPlanner === null
     ? {}
     : { pausedByPlanner: goal.pausedByPlanner }),
+  ...(goal.yolo === null ? {} : { yolo: goal.yolo }),
 });
 
 /** A target's goal defaults as the defaults page reads them; built-in while none are saved. */
@@ -1136,16 +1142,6 @@ const keepSettingsRefusals = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       error instanceof GoalSettingsConflict ||
       error instanceof GoalNotFound ||
       error instanceof GoalSettingsInvalid
-        ? Effect.fail(error)
-        : Effect.die(error),
-    ),
-  );
-
-/** {@link keepSettingsRefusals} for a route that copies rather than checks: Reset. */
-const keepConflictOrMissing = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  effect.pipe(
-    Effect.catch((error) =>
-      error instanceof GoalSettingsConflict || error instanceof GoalNotFound
         ? Effect.fail(error)
         : Effect.die(error),
     ),
@@ -2144,6 +2140,38 @@ const fleetHandlers = HttpApiBuilder.group(
           status?.deadlineAt ?? goal.windDown.startedAt + windDowns.windowMs,
       });
     };
+    /** YOLO mode's one way in and out (round yolo1); a process without it turns nothing on. */
+    const yoloMode = Option.getOrUndefined(
+      yield* Effect.serviceOption(YoloMode),
+    );
+    const yoloRequests = Option.getOrUndefined(
+      yield* Effect.serviceOption(YoloRequests),
+    );
+    const noYolo = new YoloRefused({
+      reason: "unavailable",
+      detail: "This server runs no agents, so YOLO mode was not changed.",
+    });
+    /**
+     * A goal as its own page reads it: in YOLO mode, with why its fallback main agent cannot
+     * stand in now, when it cannot. Read as it is asked: nothing is turned off over it.
+     */
+    const goalViewNow = (goal: StoredGoal) =>
+      Effect.gen(function* () {
+        const view = goalView(goal);
+        if (view.yolo === undefined || yoloMode === undefined) return view;
+        const settings = yield* withTargetStore(
+          stores,
+          goal.targetId,
+          (store) => store.goalSettings(goal.goalId),
+        ).pipe(Effect.option);
+        if (Option.isNone(settings)) return view;
+        const problem = yield* yoloMode.fallbackProblem(
+          settings.value.settings,
+        );
+        return problem === undefined
+          ? view
+          : { ...view, yolo: { ...view.yolo, fallbackProblem: problem } };
+      });
     /**
      * Answer's briefs already sent, by target, goal and question (goal port P4 review, low):
      * the goal-agent session each opened (`undefined` while the send is in flight) and how
@@ -4260,7 +4288,7 @@ const fleetHandlers = HttpApiBuilder.group(
           targetId: row.targetId,
           goalId: created.goalId,
         });
-        return goalView(created);
+        return yield* goalViewNow(created);
       }),
 
       /** One goal. A goal another target holds is not found here. */
@@ -4276,7 +4304,7 @@ const fleetHandlers = HttpApiBuilder.group(
             detail: `no goal '${params.goalId}' is recorded in this target`,
           });
         }
-        return goalView(goal);
+        return yield* goalViewNow(goal);
       }),
 
       /** Target settings › Agents: the folder and the set last loaded (goal port slice F). */
@@ -5094,6 +5122,7 @@ const fleetHandlers = HttpApiBuilder.group(
               yield* checkSettings(params.goalId, settings, catalogue, {
                 goalAgent: false,
                 previous: stored.settings,
+                inYolo: (yield* store.yoloOf(params.goalId)) !== undefined,
               });
               const goal = yield* store.saveGoalSettings(
                 params.goalId,
@@ -5130,13 +5159,34 @@ const fleetHandlers = HttpApiBuilder.group(
        * would strand the operator with no way back to the defaults. Whatever is wrong with
        * the copy shows on the goal's Settings tab as marked fields, and the next save there
        * is checked.
+       *
+       * But for one thing: a goal in YOLO mode keeps a fallback main agent of another family
+       * (round yolo1), so defaults that would take it away are refused.
        */
       resetGoalSettings: Effect.fn(function* ({ params, payload }) {
         const row = yield* openableTarget(fleet, params.targetId);
-        const read = yield* keepConflictOrMissing(
+        const read = yield* keepSettingsRefusals(
           withTargetStore(stores, row.targetId, (store) =>
             Effect.gen(function* () {
               yield* settingsGoal(store, row.targetId, params.goalId);
+              if ((yield* store.yoloOf(params.goalId)) !== undefined) {
+                const copied =
+                  (yield* store.goalDefaults(row.targetId))?.settings ??
+                  builtInGoalSettings();
+                const problems = goalSettingsProblems(
+                  copied,
+                  yield* settingsCatalogue(row.targetId, copied),
+                  { goalAgent: false, inYolo: true },
+                ).filter((problem) => problem.path === "fallbackMain");
+                if (problems.length > 0)
+                  return yield* new GoalSettingsInvalid({
+                    record: params.goalId,
+                    problems,
+                    detail: problems
+                      .map((problem) => problem.message)
+                      .join(" "),
+                  });
+              }
               const goal = yield* store.resetGoalSettings(
                 row.targetId,
                 params.goalId,
@@ -5235,7 +5285,7 @@ const fleetHandlers = HttpApiBuilder.group(
             detail: `no goal '${params.goalId}' is recorded in this target`,
           });
         }
-        return goalView(goal);
+        return yield* goalViewNow(goal);
       }),
 
       /**
@@ -5309,7 +5359,33 @@ const fleetHandlers = HttpApiBuilder.group(
           targetId: row.targetId,
           goalId: params.goalId,
         });
-        return goalView(ended);
+        return yield* goalViewNow(ended);
+      }),
+
+      /** YOLO mode's switch (round yolo1): see the contract. */
+      setGoalYolo: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        yield* ownedGoal(stores, row.targetId, params.goalId);
+        if (yoloMode === undefined) return yield* noYolo;
+        const place = { targetId: row.targetId, goalId: params.goalId };
+        if (payload.on) yield* yoloMode.turnOn(place, { by: "switch" });
+        else yield* yoloMode.turnOff(place);
+        return yield* goalViewNow(
+          yield* ownedGoal(stores, row.targetId, params.goalId),
+        );
+      }),
+
+      goalDecisions: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const goal = yield* ownedGoal(stores, row.targetId, params.goalId);
+        const made = yield* withTargetStore(stores, row.targetId, (store) =>
+          store.decisionsOf(params.goalId),
+        ).pipe(Effect.orDie);
+        return {
+          decisions: made.map((each) =>
+            decisionView(each, goalIsOpen(goal.status)),
+          ),
+        };
       }),
 
       /**
@@ -5368,7 +5444,7 @@ const fleetHandlers = HttpApiBuilder.group(
             targetId: row.targetId,
             goalId: params.goalId,
           });
-        return goalView(goal);
+        return yield* goalViewNow(goal);
       }),
 
       /**
@@ -6107,6 +6183,10 @@ const fleetHandlers = HttpApiBuilder.group(
           params.goalSessionId,
           began,
         );
+        yield* yoloRequests?.withdrawForSession(
+          row.targetId,
+          params.goalSessionId,
+        ) ?? Effect.void;
         return { ...ended, withdrawnCritical: withdrawn };
       }),
 
@@ -6173,6 +6253,15 @@ const fleetHandlers = HttpApiBuilder.group(
       answerGoalQuestion: Effect.fn(function* ({ params, payload, query }) {
         const row = yield* openableTarget(fleet, params.targetId);
         yield* ownedGoal(stores, row.targetId, params.goalId);
+        if (isYoloRequestId(params.questionId) && yoloRequests !== undefined) {
+          return yield* yoloRequests.answer({
+            targetId: row.targetId,
+            goalId: params.goalId,
+            goalSessionId: query.session,
+            requestId: params.questionId,
+            answers: payload.answers,
+          });
+        }
         if (isCriticalActionId(params.questionId)) {
           return yield* critical.answer({
             targetId: row.targetId,
@@ -6195,6 +6284,14 @@ const fleetHandlers = HttpApiBuilder.group(
       dismissGoalQuestion: Effect.fn(function* ({ params, query }) {
         const row = yield* openableTarget(fleet, params.targetId);
         yield* ownedGoal(stores, row.targetId, params.goalId);
+        if (isYoloRequestId(params.questionId) && yoloRequests !== undefined) {
+          return yield* yoloRequests.dismiss({
+            targetId: row.targetId,
+            goalId: params.goalId,
+            goalSessionId: query.session,
+            requestId: params.questionId,
+          });
+        }
         if (isCriticalActionId(params.questionId)) {
           return yield* critical.dismiss({
             targetId: row.targetId,
@@ -6238,6 +6335,7 @@ const fleetHandlers = HttpApiBuilder.group(
           Effect.all({
             questions: store.plannerQuestions(params.goalId),
             template: briefText(store, row.targetId, "answer-question"),
+            decided: store.decisionsOf(params.goalId),
           }),
         ).pipe(Effect.orDie);
         const question = read.questions.find(
@@ -6250,7 +6348,12 @@ const fleetHandlers = HttpApiBuilder.group(
             detail: `goal ${params.goalId} has no planner question ${params.questionId}`,
           });
         }
-        if (question.state !== "open") {
+        // One an agent settled for the operator is still theirs to answer (round yolo1).
+        const agents = read.decided.some(
+          (made) =>
+            made.subjectId === params.questionId && made.overruledAt === null,
+        );
+        if (question.state !== "open" && !agents) {
           return yield* new PlannerQuestionRefused({
             questionId: params.questionId,
             reason: "not_open",

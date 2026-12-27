@@ -120,6 +120,7 @@ const KIND_LABELS: Record<string, string | undefined> = {
   "triage.voided": "Result check voided",
   "triage.pending": "Triage pending",
   "triage.retriage": "Re-triage",
+  "triage.unchecked": "Left unchecked",
   "record.other": "Event",
   "turn.reply": "Reply",
   /**

@@ -16,7 +16,7 @@
  */
 import {
   INCONCLUSIVE_REASON_LABELS,
-  PAUSING_AGENT_WORDS,
+  GOAL_PAUSER_WORDS,
   TRIAGE_CAUSE_LABELS,
   type EventAbout,
   type EventCause,
@@ -88,9 +88,9 @@ const reasonLabel = (value: string | undefined): string | undefined =>
     ? undefined
     : (INCONCLUSIVE_REASON_LABELS[value as InconclusiveReason] ?? value);
 
-/** The agent of a round that paused a goal, in words; the recorded word for any other. */
+/** Who paused a goal, in words: a round's agent, or bit; the recorded word for any other. */
 const pauserWords = (agent: string): string =>
-  (PAUSING_AGENT_WORDS as Readonly<Record<string, string>>)[agent] ?? agent;
+  (GOAL_PAUSER_WORDS as Readonly<Record<string, string>>)[agent] ?? agent;
 
 /**
  * The kind's few detail chips (design review 2, "Kind → details"): only fields the kind
@@ -145,10 +145,17 @@ export const chipsOf = (
         ? []
         : words(
             `${from} → ${to}`,
-            agent !== undefined && `by the ${pauserWords(agent)}`,
+            agent !== undefined && `by ${pauserWords(agent)}`,
             text(payload, "reason"),
           );
     }
+    case "goal.yolo_on":
+      return words(
+        text(payload, "by") === "chat" ? "in the goal chat" : "with the switch",
+      );
+    case "observation.triage.unchecked":
+    case "report.unchecked":
+      return words(text(payload, "reason"));
     case "goal.ended":
       return words(
         outcomeWords(text(payload, "status")),
