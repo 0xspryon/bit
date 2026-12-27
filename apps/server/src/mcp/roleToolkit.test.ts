@@ -8,7 +8,7 @@
  */
 import { describe, expect, test } from "bun:test";
 
-import { RETIRED_ROLE_TOOLS, ROLE_TOOLS } from "@bit/prompts";
+import { ENDPOINT_TOOLS, RETIRED_ROLE_TOOLS, ROLE_TOOLS } from "@bit/prompts";
 import { Effect, Layer } from "effect";
 
 import { IMPORTER_AGENT } from "../agent/registry";
@@ -170,6 +170,22 @@ describe("steering and stopping a worker are the butler's alone (surface tree ST
     ).toEqual(["goal"]);
   });
 
+  test("a fact and a constraint are saved on the operator's word by the goal agent alone, on both harnesses: no worker, planner stage or fallback has either tool (round savepause1)", () => {
+    // One endpoint per role, the same for Claude Code and Pi: the list is the grant.
+    for (const tool of ["save_fact", "save_constraint"]) {
+      expect(
+        Object.entries(ENDPOINT_TOOLS)
+          .filter(([, tools]) => (tools as readonly string[]).includes(tool))
+          .map(([role]) => role),
+      ).toEqual(["goal"]);
+      expect(
+        endpoints
+          .filter(({ toolkit }) => tool in toolkit.tools)
+          .map(({ role }) => role),
+      ).toEqual(["goal"]);
+    }
+  });
+
   test("each retired tool's sentence is for a tool its role no longer lists, and says whose duty it is now or what replaces it", () => {
     for (const [role, tools] of Object.entries(RETIRED_ROLE_TOOLS)) {
       for (const [tool, sentence] of Object.entries(tools ?? {})) {
@@ -181,6 +197,12 @@ describe("steering and stopping a worker are the butler's alone (surface tree ST
         expect(sentence).toContain(tool);
         if (tool === "register_fact") {
           // What replaces it (surface tree ST3b-2), in every role's sentence.
+          if (role === "goal") {
+            // Its own two, on the operator's word (round savepause1).
+            expect(sentence).toContain("save_fact");
+            expect(sentence).toContain("save_constraint");
+            continue;
+          }
           expect(sentence).toContain("record_observation");
           expect(sentence).toContain("propose_constraint");
         }

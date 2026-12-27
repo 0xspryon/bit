@@ -4263,6 +4263,21 @@ const mainEvaluatorRole = statements(
 );
 
 /**
+ * `0069`: **facts and constraints saved from a goal chat** (round savepause1). One the goal
+ * agent saved on the operator's word is the operator's (`created_by` as if they had written
+ * it), with the goal session it was said in, `goal_id`, and their own words. Null on every
+ * row from before, and on what the operator writes on the page.
+ */
+const savedFromChat = statements(
+  `ALTER TABLE facts ADD COLUMN goal_session_id TEXT REFERENCES goal_sessions(id)`,
+  `ALTER TABLE facts ADD COLUMN operator_words TEXT
+     CHECK ((operator_words IS NULL) = (goal_session_id IS NULL))`,
+  `ALTER TABLE constraints ADD COLUMN goal_session_id TEXT REFERENCES goal_sessions(id)`,
+  `ALTER TABLE constraints ADD COLUMN operator_words TEXT
+     CHECK ((operator_words IS NULL) = (goal_session_id IS NULL))`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -4349,6 +4364,7 @@ export const MIGRATIONS: Record<
   "0066_read_only_option_goes": readOnlyOptionGoes,
   "0067_fallback_main_agent": fallbackMainAgent,
   "0068_main_evaluator_role": mainEvaluatorRole,
+  "0069_saved_from_chat": savedFromChat,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

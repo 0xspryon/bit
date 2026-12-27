@@ -8,7 +8,8 @@
    * shown beside the approved rule it repeats. Given to no agent until approved. **Approved**:
    * what agents are given, grouped by node in tree order, the whole target first.
    *
-   * The operator writes a rule here too (approved on save), edits one in place, moves it to
+   * The operator writes a rule here too, or says one in a goal chat, where the goal agent
+   * saves it for them (round savepause1) and it shows their words (approved on save), edits one in place, moves it to
    * another node, retires it (the next planning round is told the intents it blocked can be
    * explored again) or deletes it (nobody is told). Every write answers with the whole view.
    * Which running workers are told is the server's work, after the write: nothing here
@@ -26,6 +27,7 @@
   } from "@bit/contracts";
   import Banner from "../components/Banner.svelte";
   import Button from "../components/Button.svelte";
+  import FromChat from "../components/FromChat.svelte";
   import MenuButton from "../components/MenuButton.svelte";
   import Modal from "../components/Modal.svelte";
   import NodeField from "../components/NodeField.svelte";
@@ -352,7 +354,15 @@
 <!-- An approved rule's line: who wrote it, where, from what, who approved it, when. -->
 {#snippet provenance(constraint: ConstraintView)}
   <p class="by" data-part="provenance">
-    <span>{proposedBy(constraint, app.harnesses)}</span>
+    {#if constraint.fromChat === undefined}
+      <span>{proposedBy(constraint, app.harnesses)}</span>
+    {:else}
+      <FromChat
+        from={constraint.fromChat}
+        targetId={app.viewTargetId}
+        onplace={(place) => void applyPlace(app, place)}
+      />
+    {/if}
     {@render goalAndIntent(constraint, true)}
     {@render attemptLink(constraint)}
     {#if constraint.evidence.length > 0}
@@ -383,6 +393,9 @@
       >
     {/if}
   </p>
+  {#if constraint.fromChat !== undefined}
+    <p class="said" data-part="said">“{constraint.fromChat.words}”</p>
+  {/if}
 {/snippet}
 
 {#snippet blockedList(constraint: ConstraintView, withGoal: boolean)}
@@ -500,6 +513,10 @@
         Workers propose constraints as they learn them. A goal's butler approves
         a behavioural rule that its evidence shows; every policy rule, and any
         rule the butler is not sure of, waits here for you.
+      </li>
+      <li>
+        Tell a goal chat a rule that holds from now on, and the goal agent saves
+        it for you, approved as one you write here.
       </li>
       <li>
         A worker whose only way on breaks a constraint ends its attempt as
@@ -1477,6 +1494,13 @@
     margin: 6px 0 0;
     color: var(--text-faint);
     font: 400 11px/16px var(--font-sans);
+  }
+  /* The operator's words a goal chat saved it from. */
+  .said {
+    margin: 2px 0 0;
+    color: var(--text-muted);
+    font: 400 12px/18px var(--font-sans);
+    overflow-wrap: anywhere;
   }
   .by a,
   .proposed a,

@@ -20,9 +20,16 @@ export const agentName = (agent: FactAgentView): string => {
   }
 };
 
-/** "Saved by Worker 2" for an agent's fact, "Written by you" for the operator's. */
+/**
+ * "Saved by Worker 2" for an agent's fact, "Written by you" for the operator's, and the goal
+ * agent for one it saved from their message.
+ */
 export const savedBy = (fact: FactView): string =>
-  fact.agent === null ? "Written by you" : `Saved by ${agentName(fact.agent)}`;
+  fact.fromChat !== undefined
+    ? "Saved by the goal agent, from your message"
+    : fact.agent === null
+      ? "Written by you"
+      : `Saved by ${agentName(fact.agent)}`;
 
 /** How an approved agent fact was approved: as written, or with the operator's wording. */
 export const approvalWords = (fact: FactView): string =>
@@ -48,7 +55,8 @@ export const matchingFacts = (
       fact.body,
       fact.why ?? "",
       fact.source?.observationId ?? "",
-      fact.agent === null ? "written by you" : agentName(fact.agent),
+      savedBy(fact),
+      fact.fromChat?.words ?? "",
       fact.agent?.goalTitle ?? "",
       fact.agent?.intentQuestion ?? "",
       fact.nodePath ?? "",

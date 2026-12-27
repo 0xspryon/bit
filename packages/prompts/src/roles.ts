@@ -66,9 +66,11 @@
  *   per review run, revoked when the run ends. Confined to reading on both harnesses, as the
  *   triager is; on Pi its one file tool reads nothing outside its folder.
  *
- * No role saves a fact (surface tree ST3b-2): `register_fact` is gone from the four roles
- * that had it, and only the operator writes one. A session that still names it is answered
- * with {@link RETIRED_ROLE_TOOLS}' sentence.
+ * **No agent saves a fact of its own** (surface tree ST3b-2: `register_fact` is gone from the
+ * four roles that had it, and a session that still names it is answered with
+ * {@link RETIRED_ROLE_TOOLS}' sentence). A fact is the operator's word: they write it on the
+ * Facts page, or say it in a goal chat, where the goal agent, and no other role, saves it for
+ * them (`save_fact`, round savepause1). `save_constraint` is the same for a rule.
  *
  * Those four and the butler read the target's surface tree (surface tree ST2): what their
  * goal recorded on one node (`read_node_observations`) and on its ancestors
@@ -80,8 +82,8 @@
  * Constraints (surface tree ST3b-2): a worker proposes one (`propose_constraint`), its
  * goal's butler judges it (`judge_constraint`: approve, to the operator, or a duplicate),
  * and every role but the importer and the triager reads the approved ones by node
- * (`read_constraints`). Nobody but a worker and the operator writes one. The operator's
- * facts are read the same way (`read_facts`, surface tree ST4); only the operator writes one.
+ * (`read_constraints`). Nobody else writes one but the operator, on its page or through the
+ * goal agent. The operator's facts are read the same way (`read_facts`, surface tree ST4).
  *
  * Findings (findings loop F6a) are the target's: the goal agent, the main agent and a
  * challenger list them (`list_findings`), and they and a worker read one (`read_finding`).
@@ -106,6 +108,10 @@ export const ROLE_TOOLS = {
     // The goal's definition (round goaldef): saved after the operator's yes.
     "edit_goal",
     "set_service_permission",
+    // What every agent should know or follow from now on (round savepause1): on the
+    // operator's word, and this role's alone.
+    "save_fact",
+    "save_constraint",
     "message_worker",
     "request_worker_stop",
     "get_goal_briefing",
@@ -247,7 +253,7 @@ export const ENDPOINT_TOOLS = {
  * worker: it has neither replacement itself, so it is told whose they are.
  */
 const REGISTER_FACT_GONE = (then: string): string =>
-  `register_fact is gone: no agent saves a fact any more, and only the operator writes one. Nothing was saved. What an agent finds out about the target is an observation a worker records with record_observation, and a rule every later worker must follow is a constraint a worker proposes with propose_constraint. ${then}`;
+  `register_fact is gone: no agent saves a fact of its own any more; a fact is the operator's word. Nothing was saved. What an agent finds out about the target is an observation a worker records with record_observation, and a rule every later worker must follow is a constraint a worker proposes with propose_constraint. ${then}`;
 
 /**
  * Tools a role once had and has no more, with what a call of one is answered (surface tree
@@ -274,13 +280,12 @@ export const RETIRED_ROLE_TOOLS: Readonly<
     ),
   },
   goal: {
-    register_fact: REGISTER_FACT_GONE(
-      "You have neither tool: tell the operator, who writes facts and constraints in the app.",
-    ),
+    register_fact:
+      "register_fact is gone, and nothing was saved. When the operator's own message plainly says something is true of this target from now on, save it with save_fact; a rule agents must follow, with save_constraint. Never save what you or another agent found out: that is an observation a worker records.",
   },
   worker: {
     register_fact:
-      "register_fact is gone: no agent saves a fact any more, and only the operator writes one. Nothing was saved. What you found out about the target is an observation: record it with record_observation. A rule every later worker on this target must follow is a constraint: propose it with propose_constraint(kind, node, rule, why, evidence).",
+      "register_fact is gone: no agent saves a fact of its own any more; a fact is the operator's word. Nothing was saved. What you found out about the target is an observation: record it with record_observation. A rule every later worker on this target must follow is a constraint: propose it with propose_constraint(kind, node, rule, why, evidence).",
   },
 };
 
@@ -508,7 +513,7 @@ export const ROLES: readonly RoleSpec[] = [
     id: "goal",
     label: "Goal agent",
     writes:
-      "Steers and notes for the planner, the answers you confirm to its questions, edits to the goal's definition you confirm, and messages to running workers (a critical one only once you approve); it asks you to stop a worker and creates no intent",
+      "Steers and notes for the planner, the answers you confirm to its questions, edits to the goal's definition you confirm, the facts and constraints you tell it, and messages to running workers (a critical one only once you approve); it asks you to stop a worker and creates no intent",
     tools: ROLE_TOOLS.goal,
   },
   {

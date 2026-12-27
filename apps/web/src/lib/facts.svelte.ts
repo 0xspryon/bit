@@ -1,7 +1,7 @@
 /**
  * A target's facts (A11, findings loop F2): the approved set as the server last said, by
- * node (surface tree ST4), and the operator's writes on it. Only the operator writes one
- * (surface tree ST3b-2).
+ * node (surface tree ST4), and the operator's writes on it. What the goal agent saves on
+ * their word (round savepause1) arrives as any change of the set does.
  *
  * Server-fed, one target at a time; a late answer for a target the operator has left is
  * dropped. Every write answers with the whole page, so nothing here is merged by hand.

@@ -22,9 +22,11 @@
  * **The contradicted mark** (ST4): a fact a check disagreed with carries the check's attempt
  * and reason on the line after it (`contradictedLine`), until the operator decides.
  *
- * Only the operator writes a fact (surface tree ST3b-2: `register_fact` is gone), so the
- * block points at no tool that writes one: what an agent learns about the target is an
- * observation, and a rule every later worker must follow is a constraint a worker proposes.
+ * A fact is the operator's word (surface tree ST3b-2: `register_fact` is gone), so the block
+ * points at no tool that writes one: what an agent learns about the target is an observation,
+ * and a rule every later worker must follow is a constraint a worker proposes. The goal
+ * agent, which saves one the operator said in its chat (`save_fact`, round savepause1), is
+ * told so in its own text.
  *
  * Browser-safe.
  */

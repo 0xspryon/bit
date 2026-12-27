@@ -12,12 +12,17 @@ import {
 
 import { modelNameIn } from "./modelNames";
 
-/** "Written by you" for the operator's rule, "Proposed by worker Haiku" for a worker's. */
+/**
+ * "Written by you" for the operator's rule, "Proposed by worker Haiku" for a worker's, and
+ * the goal agent for one it saved from the operator's message.
+ */
 export const proposedBy = (
   constraint: ConstraintView,
   harnesses: readonly HarnessInstanceView[],
 ): string => {
   const proposer = constraint.proposer;
+  if (constraint.fromChat !== undefined)
+    return "Saved by the goal agent, from your message";
   if (proposer === null) return "Written by you";
   if (proposer.model === null || proposer.model === "")
     return "Proposed by a worker";
@@ -135,6 +140,7 @@ const searchText = (
     constraint.kind,
     constraint.nodePath ?? WHOLE_TARGET_LABEL,
     proposedBy(constraint, harnesses),
+    constraint.fromChat?.words ?? "",
     constraint.proposer?.goalTitle ?? "",
     constraint.proposer?.intentQuestion ?? "",
     ...constraint.evidence.map((each) => each.ref),

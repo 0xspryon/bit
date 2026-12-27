@@ -3,7 +3,8 @@
  * `factStore.ts`, every transition, which of them move the revision, the set of an old
  * revision rebuilt, and the revision an attempt and its observations are stamped with.
  *
- * Only the operator writes a fact (surface tree ST3b-2). What an agent saved before that is
+ * No agent saves a fact of its own (surface tree ST3b-2); what the goal agent saves on the
+ * operator's word is `savedFromChat.test.ts`. What an agent saved before that is
  * seeded here as rows, the only way such a fact can still exist.
  */
 import { afterEach, describe, expect, test } from "bun:test";

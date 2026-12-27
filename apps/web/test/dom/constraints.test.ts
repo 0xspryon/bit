@@ -15,6 +15,7 @@ import {
 
 import { App, GOALS_REFRESH_MS } from "../../src/lib/app.svelte";
 import Sidebar from "../../src/lib/components/Sidebar.svelte";
+import { matchingConstraints } from "../../src/lib/constraintsText";
 import Constraints from "../../src/lib/screens/Constraints.svelte";
 import { FakeCountdown } from "../fakeCountdown";
 import {
@@ -938,5 +939,34 @@ describe("an approved rule's menu", () => {
       "Constraint whole is not approved, so there is nothing to retire.",
     );
     expect(all('[data-part="node"]')).toHaveLength(2);
+  });
+});
+
+describe("a constraint said in a goal chat (round savepause1)", () => {
+  test("it says who saved it and from what, links the chat, and shows the operator's words; one written here shows none", async () => {
+    const fromChat = {
+      goalId: "goal_1",
+      goalTitle: "Rate limits",
+      goalSessionId: "gs_1",
+      words: "pause it if the login dies",
+    };
+    const said = rule("login", { fromChat });
+    await show(
+      pageOf({
+        revision: 2,
+        approved: [{ nodePath: null, constraints: [said, rule("own")] }],
+      }),
+    );
+    const lines = all('[data-part="provenance"]');
+    expect(lines[0]).toStartWith("Saved by the goal agent, from your message");
+    expect(lines[1]).toStartWith("Written by you");
+    expect(all('[data-part="said"]')).toEqual(["“pause it if the login dies”"]);
+    const link = document.querySelector('[data-part="provenance"] a');
+    expect(link?.getAttribute("href")).toContain("gs_1");
+    expect(
+      matchingConstraints([said, rule("own")], "login dies", []).map(
+        (each) => each.id,
+      ),
+    ).toEqual(["login"]);
   });
 });

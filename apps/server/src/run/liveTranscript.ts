@@ -336,6 +336,20 @@ const FACT_SAVER_WORDS: Readonly<Record<string, string>> = {
   goal: "The goal agent",
 };
 
+/**
+ * Who wrote a fact or a constraint, as its line starts, and the operator's words it was
+ * saved from when the goal agent wrote it for them (round savepause1).
+ */
+const writtenBy = (event: RecordedEvent) => {
+  const words = text(event.payload, "words");
+  return words === ""
+    ? { writer: "The operator wrote", heard: "" }
+    : {
+        writer: "The goal agent saved, on the operator's word,",
+        heard: ` Their words: “${words}”`,
+      };
+};
+
 export const projectEvent = (event: RecordedEvent): LiveItem => {
   const base = {
     _tag: "item" as const,
@@ -1001,6 +1015,7 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
         const path = text(event.payload, key);
         return path === "" ? "the whole target" : path;
       };
+      const { writer, heard } = writtenBy(event);
       const words: Record<typeof event.kind, readonly [string, string]> = {
         "fact.moved": [
           "Fact moved",
@@ -1014,7 +1029,10 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
           "Fact contradicted",
           `Attempt ${text(event.payload, "attemptId")}, checking it, disagreed with a fact: ${fact} Its reason: ${text(event.payload, "reason")}`,
         ],
-        "fact.written": ["Fact written", `The operator wrote a fact: ${fact}`],
+        "fact.written": [
+          "Fact written",
+          `${writer} a fact${heard === "" ? "" : ` on ${where("nodePath")}`}: ${fact}${heard}`,
+        ],
         "fact.edited": [
           "Fact edited",
           `The operator edited a fact. It now reads: ${fact}`,
@@ -1085,6 +1103,7 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
       const on = path === "" ? "the whole target" : path;
       const decision = text(event.payload, "decision");
       const remark = text(event.payload, "remark");
+      const { writer, heard } = writtenBy(event);
       const words: Record<typeof event.kind, readonly [string, string]> = {
         "constraint.proposed": [
           "Constraint proposed",
@@ -1100,7 +1119,7 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
         ],
         "constraint.written": [
           "Constraint written",
-          `The operator wrote a constraint on ${on}: ${rule}`,
+          `${writer} a constraint on ${on}: ${rule}${heard}`,
         ],
         "constraint.approved": [
           "Constraint approved",

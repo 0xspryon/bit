@@ -9,7 +9,8 @@
  * `pending → approved`, `pending → operator_review → approved | rejected`, and
  * `approved → retired`. A worker's proposal is `pending` and only its goal's butler reads
  * it; one the butler sends on is `operator_review` and only the operator reads it; one the
- * operator writes is `approved` at once. Deleting removes the row.
+ * operator writes is `approved` at once, and so is one the goal agent saves for them from
+ * what they said in its chat (round savepause1: `goal_session_id`, `operator_words`). Deleting removes the row.
  *
  * ## Where one reaches
  *
@@ -64,6 +65,12 @@ import {
   selectRunningAttemptRows,
   sitsBelow,
 } from "./reach";
+import {
+  type ChatSave,
+  alreadySaid,
+  fromChatOf,
+  saveScope,
+} from "./savedFromChat";
 import { DatabaseError, asDatabaseError } from "./sql";
 import type { SurfaceOperations } from "./surfaceStore";
 
@@ -139,6 +146,11 @@ export interface ConstraintChange {
   readonly constraint: GivenConstraint;
   /** The attempts running where it reached or reaches. */
   readonly notices: readonly ConstraintNotice[];
+}
+
+/** What {@link ConstraintChange} is for a save: `written` false when it was said already. */
+export interface ConstraintSaved extends ConstraintChange {
+  readonly written: boolean;
 }
 
 /** What a worker's system prompt is built from. */
@@ -251,6 +263,9 @@ const ConstraintRow = Schema.Struct({
   created_at: Schema.Finite,
   decided_at: Schema.NullOr(Schema.Finite),
   edited_at: Schema.NullOr(Schema.Finite),
+  goal_session_id: Schema.NullOr(Schema.String),
+  operator_words: Schema.NullOr(Schema.String),
+  goal_title: Schema.NullOr(Schema.String),
 });
 type ConstraintRow = typeof ConstraintRow.Type;
 
@@ -316,7 +331,9 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
     Result: ConstraintRow,
     execute: ({ targetId, status }) =>
       sql`SELECT id, node_id, kind, rule, why, status, goal_id, intent_id, attempt_id,
-                 remark, sent_by, duplicate_of, decided_by, created_at, decided_at, edited_at
+                 remark, sent_by, duplicate_of, decided_by, created_at, decided_at, edited_at,
+                 goal_session_id, operator_words,
+                 (SELECT title FROM goals WHERE goals.id = constraints.goal_id) AS goal_title
             FROM constraints
            WHERE target_id = ${targetId} AND status = ${status}
            ORDER BY created_at, rowid`,
@@ -327,7 +344,9 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
     Result: ConstraintRow,
     execute: ({ targetId, id }) =>
       sql`SELECT id, node_id, kind, rule, why, status, goal_id, intent_id, attempt_id,
-                 remark, sent_by, duplicate_of, decided_by, created_at, decided_at, edited_at
+                 remark, sent_by, duplicate_of, decided_by, created_at, decided_at, edited_at,
+                 goal_session_id, operator_words,
+                 (SELECT title FROM goals WHERE goals.id = constraints.goal_id) AS goal_title
             FROM constraints WHERE id = ${id} AND target_id = ${targetId}`,
   });
 
@@ -804,6 +823,7 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
                       harness: proposer.harness_instance_id,
                       model: proposer.model_id,
                     },
+              ...fromChatOf(row),
               evidence: evidence.get(row.id) ?? [],
               remark: row.remark,
               sentBy: row.sent_by,
@@ -992,12 +1012,13 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
     constraintId: string,
     payload: Record<string, unknown>,
     at: number,
+    from?: ChatSave,
   ) =>
     inTx(
       deps.appendEvent({
         kind,
         targetId,
-        callerScope: `${targetId}/operator`,
+        callerScope: saveScope(targetId, from),
         intentId: null,
         attemptId: null,
         operation,
@@ -1380,7 +1401,11 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
     },
   );
 
-  /** The operator writes a constraint: approved on save. */
+  /**
+   * The operator writes a constraint: approved on save. `from`: the goal agent saves it on
+   * their word, and one an approved rule says there already, word for word, is not written
+   * again — whatever its kind, which only a new rule could change.
+   */
   const writeConstraint = Effect.fn("ConstraintStore.writeConstraint")(
     function* (
       targetId: string,
@@ -1390,18 +1415,42 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
         readonly rule: string;
         readonly why: string | null;
       },
+      from?: ChatSave,
     ) {
       const id = prefixed("con");
       return yield* transaction(
         Effect.gen(function* () {
           const nodeId = yield* nodeOf(targetId, id, draft.nodePath);
+          if (from !== undefined) {
+            const reach = yield* loadReach(targetId);
+            const rows = yield* inTx(
+              selectByStatus({ targetId, status: "approved" }),
+            );
+            const said = alreadySaid(
+              reach,
+              rows.map((row) => ({ ...row, text: row.rule })),
+              draft.rule,
+              nodeId,
+            );
+            if (said !== undefined)
+              return {
+                id: said.id,
+                revision: yield* constraintsRevision(targetId),
+                constraint: givenOf(reach, said),
+                notices: [],
+                written: false,
+              } satisfies ConstraintSaved;
+          }
           const now = yield* Clock.currentTimeMillis;
           yield* inTx(sql`INSERT INTO constraints (
                 id, target_id, node_id, kind, rule, why, status, created_by,
-                decided_by, created_at, decided_at
+                decided_by, created_at, decided_at, goal_id, goal_session_id,
+                operator_words
               ) VALUES (
                 ${id}, ${targetId}, ${nodeId}, ${draft.kind}, ${draft.rule},
-                ${draft.why}, 'approved', 'operator', 'operator', ${now}, ${now}
+                ${draft.why}, 'approved', 'operator', 'operator', ${now}, ${now},
+                ${from?.goalId ?? null}, ${from?.goalSessionId ?? null},
+                ${from?.words ?? null}
               )`);
           const revision = yield* bumpRevision(targetId);
           const reach = yield* loadReach(targetId);
@@ -1423,15 +1472,22 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
             "constraint.written",
             "write_constraint",
             id,
-            { ...constraint, why: draft.why, revision },
+            {
+              ...constraint,
+              why: draft.why,
+              revision,
+              ...(from === undefined ? {} : { words: from.words }),
+            },
             now,
+            from,
           );
           return {
             id,
             revision,
             constraint,
             notices,
-          } satisfies ConstraintChange;
+            written: true,
+          } satisfies ConstraintSaved;
         }),
       );
     },
