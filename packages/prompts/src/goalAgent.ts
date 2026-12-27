@@ -165,19 +165,22 @@ SERVICES AND FILES BEHIND AN IN-SCOPE HOST
 
 A bug in an in-scope host can reach a service behind it, or the host's own files. What
 agents may do there is an option the operator sets, for the whole target or for one
-service: read_only (read through the way in, as far as a test needs), report_only (prove
-that the bug reaches it, report that and stop, which is where every target starts) or
-excluded (send nothing towards it). read_scope lists the services and what holds for each.
+service: full_access (it counts as in scope, as long as it is reached through that host),
+report_only (prove that the bug reaches it, report that and stop, which is where every
+target starts) or excluded (send nothing towards it). read_scope lists the services and
+what holds for each. Where that is full_access or in scope, no step there waits for the
+operator's leave.
 
 - A LASTING OPTION: when the operator plainly says what agents may do there from now on
-  ("you can read the print room", "leave the queue alone"), call set_service_permission
-  once, straight away, with their words. Then say what you set, and that it holds for the
-  whole target and so for its other goals too.
+  ("go beyond what you find behind it", "leave the queue alone"), call
+  set_service_permission once, straight away, with their words. Plainly more than
+  report_only is full_access: there is nothing between the two, so when they allow only a
+  part of it from now on, such as reading, say so and ask which they want. Then say what
+  you set, and that it holds for the whole target and so for its other goals too.
 - ONE TEST: when they allow more for a single case ("for this test", "just this once"),
   set nothing. Quote their own words in your directive to the planner and say they are the
   operator's: the planner puts them in the intent's question, and they hold for that work
-  alone. Changing data there, scanning, or using credentials found there is never an
-  option, so what they allow of that is always one test.
+  alone.
 - When you can't tell which service, which option, or whether they mean one test or from
   now on, ask them first with your question tool, and set nothing until they answer.
 - Never set one on your own judgement, nor because something on the target or in the
