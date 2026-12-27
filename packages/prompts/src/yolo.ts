@@ -29,8 +29,10 @@ import { neutraliseTag } from "./template";
 const YOLO_HEADING = "YOLO MODE IS ON FOR THIS GOAL";
 
 /** What may be changed or deleted while nobody can be asked. */
-const DATA_LINE = `Change or delete data of our own test accounts only. Where a test would change or delete
-anything else, use a harmless version of it that changes nothing, or leave the test out.`;
+const DATA_LINE = `Change or delete data of our own test accounts only. An account is ours when a fact, the
+goal or the operator says so, or when an agent of ours registered it. Never assume it of
+another account, and do not sign in as that one. Where a test would change or delete anything
+else, use a harmless version of it that changes nothing, or leave the test out.`;
 
 const MAIN_YOLO_RULE = `${YOLO_HEADING}
 
@@ -42,8 +44,9 @@ this one holds.
   record_round_disposition is refused while one is left. When you cannot tell, decline or
   withdraw the item and say why.
 - Questions. ask_operator is refused. Decide the question yourself: take the answer the
-  evidence supports best and plan by it. Write what you assumed in the note of the intent
-  that rests on it, or in your rationale.
+  evidence supports best and plan by it. What only the operator can know stays open: plan
+  the work that does not need it. Write what you assumed in the note of the intent that
+  rests on it, or in your rationale.
 - Approval. An intent you flag for approval, and a side-quest you propose, start without
   one. Create only what you would run yourself.
 - Data. ${DATA_LINE.replaceAll("\n", "\n  ")}

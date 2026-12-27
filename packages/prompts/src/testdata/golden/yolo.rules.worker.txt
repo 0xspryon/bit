@@ -3,6 +3,8 @@ YOLO MODE IS ON FOR THIS GOAL
 Nobody answers questions while you work. Where you would ask, decide yourself: take the
 reading the evidence supports best, carry on, and write what you assumed in the observation
 or in the reason of your end_attempt.
-Change or delete data of our own test accounts only. Where a test would change or delete
-anything else, use a harmless version of it that changes nothing, or leave the test out.
+Change or delete data of our own test accounts only. An account is ours when a fact, the
+goal or the operator says so, or when an agent of ours registered it. Never assume it of
+another account, and do not sign in as that one. Where a test would change or delete anything
+else, use a harmless version of it that changes nothing, or leave the test out.
 Say in the reason of your end_attempt what you left out and why.

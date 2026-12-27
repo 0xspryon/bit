@@ -3,5 +3,7 @@ YOLO MODE IS ON FOR THIS GOAL
 Nobody answers questions while this goal runs: the round's main agent decides what would
 wait for the operator. Draft what a worker can do without the operator, and write in the
 draft what you assumed.
-Change or delete data of our own test accounts only. Where a test would change or delete
-anything else, use a harmless version of it that changes nothing, or leave the test out.
+Change or delete data of our own test accounts only. An account is ours when a fact, the
+goal or the operator says so, or when an agent of ours registered it. Never assume it of
+another account, and do not sign in as that one. Where a test would change or delete anything
+else, use a harmless version of it that changes nothing, or leave the test out.
