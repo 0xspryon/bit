@@ -14221,7 +14221,7 @@ describe("YOLO mode on the wire (round yolo1)", () => {
     // bit's own pause belongs to the round after which it came (round yolo1).
     onFile((database) =>
       database.exec(`INSERT INTO goal_pauses (goal_id, number, paused_at, paused_by, round_id, reason, resumed_at)
-        VALUES ('${goalId}', 90, 3, 'bit', 'rnd', 'Stopped three times.', 4)`),
+        VALUES ('${goalId}', 90, 3, 'bit', 'rnd', 'Stopped twice.', 4)`),
     );
     const rounds = await signedIn(at("/rounds")).then(read);
     expect(

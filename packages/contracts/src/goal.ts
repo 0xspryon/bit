@@ -311,7 +311,7 @@ export const PAUSING_AGENT_WORDS: Readonly<Record<PausingAgent, string>> = {
 };
 
 /**
- * Who paused a goal other than its operator: an agent of a round, or bit itself, after three
+ * Who paused a goal other than its operator: an agent of a round, or bit itself, after two
  * rounds in a row were stopped while the goal was in YOLO mode (round yolo1).
  */
 export const GoalPauser = Schema.Literals([...PausingAgent.literals, "bit"]);

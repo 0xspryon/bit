@@ -377,10 +377,10 @@ const decidingAgentOf = (planner: RoundCaller): "main" | "fallback" =>
   planner.fallback === true ? "fallback" : "main";
 
 /** How many stopped rounds in a row pause a goal in YOLO mode (round yolo1). */
-export const STOPS_BEFORE_PAUSE = 3;
+export const STOPS_BEFORE_PAUSE = 2;
 
 /** What the operator reads of such a pause: what happened, and what they can do. */
-const threeStopsWords = (stop: RoundStop): string =>
+const stopsWords = (stop: RoundStop): string =>
   `The last ${String(STOPS_BEFORE_PAUSE)} planner rounds were stopped, the latest because ${stop.by === "filter" ? "a safety filter stopped its agent" : "its agent refused the work"} (“${clippedWords(stop.words, 300)}”). No round got further, so another would end the same way. Reword the goal, or give it another main agent or fallback in its settings, then resume it.`;
 
 const clippedWords = (text: string, most: number): string => {
@@ -13973,7 +13973,7 @@ const makeStore = Effect.fnUntraced(function* () {
   /**
    * Pauses a goal in YOLO mode whose last {@link STOPS_BEFORE_PAUSE} rounds were each stopped,
    * by a safety filter or by the agents' own refusal, this one the last (round yolo1). Nobody
-   * is there to look, and a fourth round would meet the same. A round the operator stopped,
+   * is there to look, and another round would meet the same. A round the operator stopped,
    * or one that failed, says nothing either way and is passed over; a Resume, and YOLO going
    * on, start the count anew.
    */
@@ -14015,7 +14015,7 @@ const makeStore = Effect.fnUntraced(function* () {
       {
         _tag: "bit",
         roundId: round.id,
-        reason: threeStopsWords(stop),
+        reason: stopsWords(stop),
       },
       now,
     ).pipe(Effect.catchTag("MutationError", Effect.die))).changed;

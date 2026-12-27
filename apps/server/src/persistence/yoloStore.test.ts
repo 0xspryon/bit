@@ -1,7 +1,7 @@
 /**
  * YOLO mode's store (round yolo1), against a real SQLite file: the switch, what waits and whose
  * it is, each decision through the operator's own move, what overrules one, the end of a round
- * that has items left, what the fallback may decide anew, what could not be checked, three
+ * that has items left, what the fallback may decide anew, what could not be checked, two
  * stopped rounds in a row, and the goal agent's question.
  */
 import { afterEach, describe, expect, test } from "bun:test";
@@ -1197,7 +1197,7 @@ describe("what could not be checked", () => {
   });
 });
 
-describe("three rounds in a row stopped", () => {
+describe("two rounds in a row stopped", () => {
   const stopped = (store: Store, roundId: string) =>
     Effect.gen(function* () {
       yield* open(store, roundId);
@@ -1219,7 +1219,7 @@ describe("three rounds in a row stopped", () => {
       yield* later;
     });
 
-  test("in YOLO mode bit pauses the goal at the third, as itself and with the reason; after a Resume it counts anew", async () => {
+  test("in YOLO mode bit pauses the goal at the second, as itself and with the reason; after a Resume it counts anew", async () => {
     const read = await withStore((store, sql) =>
       Effect.gen(function* () {
         yield* goal(store, sql);
@@ -1227,21 +1227,16 @@ describe("three rounds in a row stopped", () => {
         const before = [
           yield* stopped(store, "r1"),
           yield* stopped(store, "r2"),
-          yield* stopped(store, "r3"),
         ];
         yield* turnOn(store);
-        const first = [
-          yield* stopped(store, "r4"),
-          yield* stopped(store, "r5"),
-        ];
-        yield* quiet(store, "r6");
+        const first = [yield* stopped(store, "r3")];
+        yield* quiet(store, "r4");
         const after = [
-          yield* stopped(store, "r7"),
-          yield* stopped(store, "r8"),
-          yield* stopped(store, "r9"),
+          yield* stopped(store, "r5"),
+          yield* stopped(store, "r6"),
         ];
         const paused = yield* store.loadGoal("g");
-        const round = yield* store.loadRound("r9");
+        const round = yield* store.loadRound("r6");
         yield* store.setGoalPaused(YOU, "g", false);
         yield* later;
         return {
@@ -1251,25 +1246,25 @@ describe("three rounds in a row stopped", () => {
           paused,
           round,
           needs: paused?.needsYou.map((each) => each.kind),
-          resumed: [yield* stopped(store, "r10"), yield* stopped(store, "r11")],
+          resumed: [yield* stopped(store, "r7")],
         };
       }),
     );
-    expect(STOPS_BEFORE_PAUSE).toBe(3);
-    expect(read.before).toEqual([false, false, false]);
-    expect(read.first).toEqual([false, false]);
-    expect(read.after).toEqual([false, false, true]);
+    expect(STOPS_BEFORE_PAUSE).toBe(2);
+    expect(read.before).toEqual([false, false]);
+    expect(read.first).toEqual([false]);
+    expect(read.after).toEqual([false, true]);
     expect(read.paused).toMatchObject({
       status: "paused",
-      pausedByPlanner: { agent: "bit", roundId: "r9", constraint: null },
+      pausedByPlanner: { agent: "bit", roundId: "r6", constraint: null },
     });
     expect(read.paused?.pausedByPlanner?.reason).toContain(
-      "The last 3 planner rounds were stopped",
+      "The last 2 planner rounds were stopped",
     );
     expect(read.needs).toEqual(["goal_paused"]);
     // Still in YOLO mode: the pause is the goal's.
     expect(read.paused?.yolo).not.toBeNull();
-    expect(read.resumed).toEqual([false, false]);
+    expect(read.resumed).toEqual([false]);
   });
 });
 

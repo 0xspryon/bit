@@ -19,8 +19,8 @@ import { SqlClient } from "effect/sql";
 import { DatabaseError, asDatabaseError } from "./sql";
 
 /**
- * Who pauses a goal: the operator, an agent of one of its rounds, or bit, when three rounds in
- * a row were stopped in YOLO mode (round yolo1). `roundId` is then the last of the three.
+ * Who pauses a goal: the operator, an agent of one of its rounds, or bit, when two rounds in
+ * a row were stopped in YOLO mode (round yolo1). `roundId` is then the last of the two.
  */
 export type PausedBy =
   | { readonly _tag: "operator" }

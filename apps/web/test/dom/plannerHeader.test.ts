@@ -186,7 +186,7 @@ describe("how a round stands, in a line (A25 S20)", () => {
         "Planned by nobody.",
       ],
       [
-        "stopped, and the third in a row in YOLO mode",
+        "stopped, and the second in a row in YOLO mode",
         {
           disposition: null,
           dispositionRationale: null,

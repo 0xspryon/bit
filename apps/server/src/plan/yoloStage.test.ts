@@ -2,7 +2,7 @@
  * Whole planner rounds of a goal in YOLO mode (round yolo1), over MCP: the models are scripted
  * ({@link fallbackWorld}); the supervisor, the tools and the file are real. What each agent is
  * told and offered, the round's list from the briefing to the end, YOLO off and turned off,
- * a main agent that decided and is then found refused, and three stopped rounds.
+ * a main agent that decided and is then found refused, and two stopped rounds.
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
@@ -676,33 +676,29 @@ describe("a main agent that decided and is then found refused", () => {
   });
 });
 
-describe("three rounds in a row stopped", () => {
+describe("two rounds in a row stopped", () => {
   const cut: Play = async (agent) => {
     await agent.call("read_task");
     agent.stopped("Output blocked by a content filter.", true);
     agent.fail("Output blocked by a content filter.");
   };
 
-  test("by the filter, main and fallback alike: bit pauses the goal at the third, says why, and no round opens", async () => {
+  test("by the filter, main and fallback alike: bit pauses the goal at the second, says why, and no round opens", async () => {
     const world = await worldOf({
-      planner: [cut, cut, cut],
-      fallback: [cut, cut, cut],
+      planner: [cut, cut],
+      fallback: [cut, cut],
     });
     await turnOn(world);
     const first = await world.round();
     const second = await world.round();
-    const third = await world.round();
-    expect([first, second].map((each) => each.goal?.status)).toEqual([
-      "running",
-      "running",
-    ]);
-    expect(third.round.stopped?.kind).toBe("fallback");
-    expect(third.goal).toMatchObject({
+    expect(first.goal?.status).toBe("running");
+    expect(second.round.stopped?.kind).toBe("fallback");
+    expect(second.goal).toMatchObject({
       status: "paused",
       pausedByPlanner: { agent: "bit", constraint: null },
     });
-    expect(third.goal?.pausedByPlanner?.reason).toContain(
-      "The last 3 planner rounds were stopped, the latest because a safety filter stopped its agent",
+    expect(second.goal?.pausedByPlanner?.reason).toContain(
+      "The last 2 planner rounds were stopped, the latest because a safety filter stopped its agent",
     );
     expect(world.signals).toContainEqual(
       expect.objectContaining({ _tag: "goalChanged", goalId: GOAL }),
