@@ -26,7 +26,11 @@
  */
 import { Effect, Schema } from "effect";
 
-import { fallbackFamilyProblem, modelFamilyOf, realModelOf } from "./modelFamily";
+import {
+  fallbackFamilyProblem,
+  modelFamilyOf,
+  realModelOf,
+} from "./modelFamily";
 import { listedModelOf, MODEL_OPTION_DEFAULT_CHOICE } from "./modelOption";
 
 /** Epoch milliseconds. `Schema.Finite` so NaN and Infinity are refused, not shipped. */
@@ -1616,7 +1620,8 @@ export const evaluatorPillFor = (
             ...instance,
             models: instance.models.filter((model) => {
               const real = realModelOf(instance.models, model.id);
-              const family = real === undefined ? undefined : modelFamilyOf(real);
+              const family =
+                real === undefined ? undefined : modelFamilyOf(real);
               return family !== undefined && family !== mainFamily;
             }),
           }))

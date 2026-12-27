@@ -83,8 +83,8 @@ export interface MainAgentRun {
   readonly ran: boolean;
   /** What it recorded in the round, one line each, oldest first. */
   readonly recorded: readonly string[];
-  /** What it wrote, reply by reply, oldest first. */
-  readonly wrote: readonly string[];
+  /** What it wrote, reply by reply, oldest first; null when bit could not read it. */
+  readonly wrote: readonly string[] | null;
   /** The end it recorded, which has no effect. */
   readonly end: {
     readonly disposition: RoundDisposition;
@@ -175,9 +175,11 @@ export const mainAgentRunSection = (run: MainAgentRun): string => {
     ...(run.ran
       ? [
           "",
-          ...(run.wrote.length === 0
-            ? ["What it wrote: nothing."]
-            : ["What it wrote, oldest first:", ...wroteLines(run.wrote)]),
+          ...(run.wrote === null
+            ? ["What it wrote: bit could not read it."]
+            : run.wrote.length === 0
+              ? ["What it wrote: nothing."]
+              : ["What it wrote, oldest first:", ...wroteLines(run.wrote)]),
           "",
           "Its whole transcript: read_main_transcript.",
         ]
