@@ -9,6 +9,7 @@ import { rmSync } from "node:fs";
 import { STAGE_BUTLER_PAUSED_GOAL } from "@bit/contracts";
 import { PAUSE_HELD_NOTE, PAUSE_RECORDED_NOTE } from "@bit/prompts";
 
+import { goalAgentTask } from "../agent/taskContent";
 import {
   GOAL,
   HOST,
@@ -90,8 +91,21 @@ describe("the main agent pauses the goal", () => {
     );
     const { id } = await rule(world);
     plays.push(pauses(answers, id), reads(tasks), reads(tasks));
+    const goalTask = () =>
+      world.onStore((store) =>
+        goalAgentTask(store, { goalId: GOAL, targetName: "shop" }),
+      );
+    const before = await goalTask();
 
     const ended = await world.round();
+    // The goal's chats learn of it as of every change of their goal: a new revision of
+    // their task, which says who paused it and why.
+    const after = await goalTask();
+    expect(after.fingerprint).not.toBe(before.fingerprint);
+    expect(JSON.stringify(after.task)).toContain(
+      "The main agent of planner round 1 paused this goal, saying",
+    );
+    expect(JSON.stringify(before.task)).not.toContain("paused this goal");
     expect(answers[0]?.data).toMatchObject({ note: PAUSE_RECORDED_NOTE });
     expect(ended.round).toMatchObject({
       status: "settled",

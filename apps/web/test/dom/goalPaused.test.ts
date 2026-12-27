@@ -28,7 +28,7 @@ import {
 import { GOAL_PAUSED } from "../needsYouFixtures";
 import { click, mountInto, settle, type Mounted } from "./dom";
 
-let mounted: Mounted[] = [];
+const mounted: Mounted[] = [];
 const closeAll = (): void => {
   for (const each of mounted.splice(0)) each.destroy();
 };
