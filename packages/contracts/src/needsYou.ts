@@ -15,7 +15,7 @@
 import { Schema } from "effect";
 
 import { ConstraintView } from "./constraints";
-import { GoalView } from "./goal";
+import { GoalPauseView, GoalView } from "./goal";
 import { CriticalActionView } from "./goalAgent";
 import { IntentView } from "./intent";
 import { RoundStop } from "./plan";
@@ -85,6 +85,15 @@ export const NeedsYouRoundItem = Schema.Struct({
 });
 export type NeedsYouRoundItem = typeof NeedsYouRoundItem.Type;
 
+/** A goal an agent that plans it paused (round savepause1), until it is resumed or over. */
+export const NeedsYouPauseItem = Schema.Struct({
+  ...common,
+  kind: Schema.Literal("goal_paused"),
+  goalId: Schema.String,
+  pause: GoalPauseView,
+});
+export type NeedsYouPauseItem = typeof NeedsYouPauseItem.Type;
+
 /**
  * A question an agent asked with its own question tool, which holds its session until it is
  * answered in its chat. The goal agent's is in one of a goal's chats, the importer's in the
@@ -118,6 +127,7 @@ export const NeedsYouItem = Schema.Union([
   NeedsYouPlannerItem,
   NeedsYouCriticalItem,
   NeedsYouRoundItem,
+  NeedsYouPauseItem,
   NeedsYouAgentItem,
   NeedsYouConstraintItem,
 ]);

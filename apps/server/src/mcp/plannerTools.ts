@@ -68,7 +68,7 @@ import {
   FollowUpStatus,
   IntentStatus,
   PLANNER_QUESTIONS_PER_ROUND,
-  RoundDisposition,
+  PlannedDisposition,
   dimensionsOf,
   type Observation,
   type OpenQuestion,
@@ -125,6 +125,13 @@ import {
   pageArgs,
   unknownCursorRefusal,
 } from "./paging";
+import {
+  PAUSE_CONSTRAINT_PARAMETER,
+  PAUSE_GOAL_DESCRIPTION,
+  PAUSE_HELD_NOTE,
+  PAUSE_REASON_PARAMETER,
+  PAUSE_RECORDED_NOTE,
+} from "@bit/prompts";
 import { LoopSignals, announce } from "../run/steering";
 import { HarnessResolver } from "../harness/resolver";
 import { openQuestionsOf, raisedDimensionLines } from "../briefing/briefing";
@@ -255,6 +262,8 @@ export class PlannerToolRefused extends Schema.TaggedError<PlannerToolRefused>()
       "open_work",
       /** A ruled-out close while a positive of the goal is not settled (goaldef). */
       "unsettled_positive",
+      /** `pause_goal` named no approved constraint of this target (round savepause1). */
+      "unknown_constraint",
     ]),
     detail: Schema.String,
     /**
@@ -1060,13 +1069,15 @@ export const RECORD_DISPOSITION_DESCRIPTION = [
   "than by a machine. Say what you concluded and from what; for objective_met and",
   "ruled_out it becomes the goal's own end reason.",
   "",
+  "To pause the goal, call pause_goal in place of this tool.",
+  "",
   "A round concludes once. A second call is refused as a conflict naming what was",
   "already recorded. This tool still works when your intent budget is spent — that",
   "is exactly when you should be calling it.",
 ].join("\n");
 
 export const RecordDispositionArgs = Schema.Struct({
-  disposition: RoundDisposition.annotate({
+  disposition: PlannedDisposition.annotate({
     description: "What this round concluded. See the tool description.",
   }),
   rationale: Schema.NonEmptyString.annotate({
@@ -1090,7 +1101,7 @@ export const RecordDispositionArgs = Schema.Struct({
 export const RecordDispositionOutcome = Schema.Struct({
   round_id: Schema.String,
   goal_id: Schema.String,
-  disposition: RoundDisposition,
+  disposition: PlannedDisposition,
   /**
    * Whether this call ended the goal.
    *
@@ -1117,6 +1128,52 @@ export const RecordRoundDisposition = Tool.make("record_round_disposition", {
   failure: PlannerToolRefused,
   failureMode: "return",
 }).addDependency(McpInvocation);
+
+/* ── pause_goal (round savepause1) ───────────────────────────────────────────── */
+
+export const PauseGoalArgs = Schema.Struct({
+  reason: Schema.NonEmptyString.annotate({
+    description: PAUSE_REASON_PARAMETER,
+  }),
+  constraint_id: optionalNone(Schema.String, {
+    description: PAUSE_CONSTRAINT_PARAMETER,
+  }),
+});
+
+export const PauseGoalOutcome = Schema.Struct({
+  round_id: Schema.String,
+  goal_id: Schema.String,
+  /** When the goal pauses, and that the agent's work is done. */
+  note: Schema.String,
+});
+
+export const PauseGoal = Tool.make("pause_goal", {
+  description: PAUSE_GOAL_DESCRIPTION,
+  parameters: PauseGoalArgs,
+  success: PauseGoalOutcome,
+  failure: PlannerToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
+/** `pause_goal`'s one body, for a round's main agent, its fallback and its butler. */
+export const pauseGoalFor = (
+  stores: TargetStores["Service"],
+  caller: RoundCaller | ButlerCaller,
+  input: typeof PauseGoalArgs.Type,
+) =>
+  Effect.map(
+    onCallersStore(stores, caller.targetId, (store) =>
+      store.recordRoundPause(caller, {
+        reason: input.reason,
+        constraintId: input.constraint_id ?? null,
+      }),
+    ),
+    ({ roundId, held }) => ({
+      round_id: roundId,
+      goal_id: caller.goalId,
+      note: held ? PAUSE_HELD_NOTE : PAUSE_RECORDED_NOTE,
+    }),
+  );
 
 /* ── The reads ───────────────────────────────────────────────────────────────── */
 
@@ -2254,6 +2311,7 @@ export const PLANNER_TOOLS = {
   withdraw_intent: WithdrawIntent,
   read_drafts: ReadDrafts,
   record_round_disposition: RecordRoundDisposition,
+  pause_goal: PauseGoal,
   resolve_planner_note: ResolvePlannerNote,
   ask_operator: AskOperator,
   list_intents: PlannerListIntents,
@@ -2346,6 +2404,7 @@ export const readDraftsOf = (
   });
 
 type RoundCaller = Extract<McpInvocation["Service"], { _tag: "round" }>;
+type ButlerCaller = Extract<McpInvocation["Service"], { _tag: "butler" }>;
 
 const roundCaller = Effect.fnUntraced(function* () {
   const caller = yield* McpInvocation;
@@ -2404,6 +2463,13 @@ const asRefusal = (error: {
           ? error.reason
           : "close_basis",
         error.detail ?? error.message ?? "that close was refused",
+      );
+    case "GoalPauseRefused":
+      return refused(
+        error.reason === "unknown_constraint"
+          ? "unknown_constraint"
+          : "invalid",
+        error.detail ?? error.message ?? "that pause was refused",
       );
     case "IntentKindRefused":
       return refused(
@@ -3111,6 +3177,7 @@ export const PLANNER_WRITES = [
   "set_intent_order",
   "withdraw_intent",
   "record_round_disposition",
+  "pause_goal",
   "resolve_planner_note",
   "ask_operator",
   "update_finding",
@@ -3653,6 +3720,10 @@ export const makePlannerHandlers = Effect.gen(function* () {
           };
         },
       ),
+
+      pause_goal: Effect.fn("pause_goal")(function* (input) {
+        return yield* pauseGoalFor(stores, yield* roundCaller(), input);
+      }),
 
       resolve_planner_note: Effect.fn("resolve_planner_note")(
         function* (input) {

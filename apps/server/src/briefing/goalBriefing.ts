@@ -99,8 +99,10 @@ import {
   SIDE_QUEST_RULE,
   SIDE_QUESTS_INTRO,
   neutraliseTag,
+  pausesAndStopsLines,
   sideQuestLine,
   sideQuestsLeftOutLine,
+  type WhatChanged,
 } from "@bit/prompts";
 import { briefText } from "../agent/promptTexts";
 import { contextLines, readContexts } from "./contexts";
@@ -311,6 +313,8 @@ interface WorkerEnd {
   readonly attemptId: string;
   readonly verdict: string | null;
   readonly inconclusiveReason?: InconclusiveReason;
+  /** The constraint an end `constraint_prohibited` named. */
+  readonly constraintId?: string;
   readonly reason: string;
 }
 
@@ -540,6 +544,9 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
       ...(row.end_inconclusive_reason === null
         ? {}
         : { inconclusiveReason: row.end_inconclusive_reason }),
+      ...(row.end_constraint_id === null
+        ? {}
+        : { constraintId: row.end_constraint_id }),
       reason: row.end_reason ?? "",
     });
     ended.set(row.intent_id, list);
@@ -2128,7 +2135,7 @@ const renderCompleted = (briefing: GoalBriefing): readonly string[] => {
       // one line each. The reason is the worker's words, tag-neutralised and on one line.
       ...(intent.workerEnds ?? []).map(
         (end) =>
-          `   ${end.attemptId} ended by its worker: ${withInconclusiveReason(end.verdict ?? "no verdict", end.inconclusiveReason)} — ${oneLineClaim(end.reason, 300)}`,
+          `   ${end.attemptId} ended by its worker: ${withInconclusiveReason(end.verdict ?? "no verdict", end.inconclusiveReason)}${end.constraintId === undefined ? "" : `, ${end.constraintId}`} — ${oneLineClaim(end.reason, 300)}`,
       ),
     );
   });
@@ -2291,7 +2298,11 @@ const renderRunningLines = (briefing: GoalBriefing): readonly string[] => {
  * Small by construction — no observation, no intent list, no tree — so it is not measured
  * against the briefing's ceiling: the record is one read away, and the butler has the reads.
  */
-export const renderButlerInbox = (briefing: GoalBriefing): string => {
+export const renderButlerInbox = (
+  briefing: GoalBriefing,
+  /** The pauses the operator ended, and the attempts a constraint ended. */
+  changed: Pick<WhatChanged, "pauses" | "constraintStops"> = {},
+): string => {
   const running = renderRunningNow(briefing);
   const notes = briefing.operatorNotes ?? [];
   return [
@@ -2310,6 +2321,7 @@ export const renderButlerInbox = (briefing: GoalBriefing): string => {
     ...(running.length === 0
       ? [``, `## Running now (0)`, ``, `No worker of this goal is running.`]
       : running),
+    ...pausesAndStopsLines(changed, "## "),
     ``,
     `## Notes from the operator (${String(notes.length)})`,
     ``,

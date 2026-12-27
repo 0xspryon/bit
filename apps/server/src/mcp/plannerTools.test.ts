@@ -731,6 +731,8 @@ describe("the tool surface matches the authority", () => {
       "list_intents",
       "list_observations",
       "list_open_questions",
+      // An end of the round that pauses the goal (round savepause1).
+      "pause_goal",
       // A side-quest for the operator (findings loop F8b): the main agent's alone.
       "propose_intent",
       // What is recorded on a node of the surface tree, and above it (surface tree ST2).
@@ -3286,6 +3288,7 @@ describe("the butler's grant is its tool list (surface tree ST3b-1)", () => {
       "judge_constraint",
       "list_attempts",
       "merge_path_segments",
+      "pause_goal",
       "read_ancestor_observations",
       "read_attempt",
       "read_constraints",
@@ -4939,10 +4942,10 @@ describe("register_fact is gone: not listed, and a stale call names what replace
     );
     for (const role of ["main", "challenger", "goal"] as const) {
       const sentence = RETIRED_ROLE_TOOLS[role]?.["register_fact"] ?? "";
-      expect([role, sentence.includes("You have neither tool")]).toEqual([
-        role,
-        true,
-      ]);
+      // The goal agent saves the operator's own words instead (round savepause1).
+      const told =
+        role === "goal" ? "save it with save_fact" : "You have neither tool";
+      expect([role, sentence.includes(told)]).toEqual([role, true]);
       // And neither is on that role's list, so the sentence is true.
       for (const tool of ["record_observation", "propose_constraint"])
         expect([

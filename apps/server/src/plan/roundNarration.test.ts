@@ -72,6 +72,7 @@ const round = (over: Partial<StoredRound> = {}): StoredRound => ({
   disposition: "actionable",
   dispositionRationale: "Two dimensions had no work out.",
   startedAt: AT,
+  pauseConstraintId: null,
   endedAt: AT + 1_000,
   chain: null,
   nothingNew: null,

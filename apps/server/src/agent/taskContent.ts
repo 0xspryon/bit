@@ -23,6 +23,7 @@
  */
 import {
   butlerTaskBody,
+  goalPausedWords,
   goalTaskBody,
   intentShortLine,
   plannerTaskBody,
@@ -228,6 +229,24 @@ export const goalAgentTask = (
     const goal = yield* store.loadGoal(input.goalId);
     const intents = yield* store.intentsForGoal(input.goalId);
     const nodes = yield* store.intentNodesForGoal(input.goalId);
+    // Who paused it and why (round savepause1): its status alone is in the fingerprint, and
+    // a pause always changes that.
+    const pause = goal?.pausedByPlanner ?? null;
+    const paused =
+      (yield* store.openPause(input.goalId)) === undefined
+        ? {}
+        : {
+            paused: goalPausedWords(
+              pause === null
+                ? "operator"
+                : {
+                    agent: pause.agent,
+                    round: pause.roundNumber,
+                    reason: pause.reason,
+                    constraint: pause.constraint,
+                  },
+            ),
+          };
     const lines = rankIntents(intents).map((intent) =>
       intentShortLine({
         id: intent.intentId,
@@ -240,7 +259,7 @@ export const goalAgentTask = (
     const body = (count: number) =>
       goalTaskBody({
         targetName: input.targetName,
-        goal: goalView(goal, input.goalId),
+        goal: { ...goalView(goal, input.goalId), ...paused },
         intents: lines.slice(0, count),
         notListed: lines.length - count,
       });

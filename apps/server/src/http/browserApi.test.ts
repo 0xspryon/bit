@@ -5340,6 +5340,7 @@ describe("what a goal refusal is allowed to claim", () => {
     negativeCriterion: null,
     endBasis: null,
     windDown: null,
+    pausedByPlanner: null,
     intentCount: 0,
     attemptCount: 0,
     observationCount: 0,

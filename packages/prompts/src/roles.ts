@@ -28,14 +28,15 @@
  * - `main` — the planner round's main agent, last in the chain: reads every stage's drafts,
  *   promotes intents, closes drafts that attempts already answer, resolves the operator's
  *   notes, may ask the operator a question (slice 4b), and records the round's
- *   disposition. It reads a worker attempt (`read_attempt`) and **no longer steers or stops
+ *   disposition, or pauses the goal in its place (`pause_goal`, round savepause1). It reads a worker attempt (`read_attempt`) and **no longer steers or stops
  *   one** (surface tree ST3b-1: one owner per duty, and that owner is the butler).
  *   Endpoint `planner/mcp`, credential `round`.
  * - `butler` — the planner round's housekeeping stage, before the challengers (surface tree
  *   ST3b-1): steers a running worker attempt of its own goal that is drifting
  *   (`steer_attempt`, once per attempt per round) and stops a stray one (`stop_attempt`,
  *   once per attempt per round), resolves the operator's housekeeping notes and leaves the
- *   notes that are directions to the main agent. It creates no intent, saves no draft,
+ *   notes that are directions to the main agent. It pauses the goal when nothing in it can go
+ *   on without the operator (`pause_goal`). It creates no intent, saves no draft,
  *   records no disposition and **asks the operator nothing** (fix round 1: `ask_operator` is
  *   the main agent's alone until a butler has its own count and is shown its answers). It
  *   runs only when a worker of its goal runs or a note waits. Endpoint `butler/mcp`, credential `butler`, one per
@@ -146,6 +147,8 @@ export const ROLE_TOOLS = {
     "set_intent_order",
     "withdraw_intent",
     "record_round_disposition",
+    // The end that pauses the goal (round savepause1).
+    "pause_goal",
     "resolve_planner_note",
     "ask_operator",
     "read_drafts",
@@ -221,6 +224,7 @@ export const ROLE_TOOLS = {
     "resolve_planner_note",
     "merge_path_segments",
     "judge_constraint",
+    "pause_goal",
     "read_constraints",
     "read_facts",
     "read_observation",

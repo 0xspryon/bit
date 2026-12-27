@@ -78,6 +78,7 @@ import {
   TriageCause,
   CONNECTION_WITHDRAWN_HEADLINE,
   PERMISSION_SET_HEADLINE,
+  PAUSING_AGENT_WORDS,
   RECORDED_OPTION_LABELS,
   SURFACE_MERGED_HEADLINE,
   SURFACE_SPLIT_HEADLINE,
@@ -189,6 +190,21 @@ const field = (payload: unknown, name: string): unknown =>
 const text = (payload: unknown, name: string): string => {
   const value = field(payload, name);
   return typeof value === "string" ? value : "";
+};
+
+/** Who paused a goal: the operator, or the round's agent the record names. */
+const goalPausedBy = (payload: unknown): string => {
+  const by = text(payload, "by");
+  const agent = (PAUSING_AGENT_WORDS as Readonly<Record<string, string>>)[by];
+  return agent === undefined
+    ? "The goal was paused"
+    : `The goal was paused by its ${agent}`;
+};
+
+/** An agent's own reason for its pause, after the sentence; empty for the operator's. */
+const pauseReason = (payload: unknown): string => {
+  const reason = text(payload, "reason");
+  return reason === "" ? "" : ` Its reason: ${reason}`;
 };
 
 /** A set option as the pages write it; undefined for one that is no option. */
@@ -669,7 +685,9 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
         body:
           disposition === ""
             ? `${sentence} It recorded no disposition.`
-            : `${sentence} It concluded ${disposition}.${notChecked === true ? " Whether its main agent was refused anything could not be checked." : ""}`,
+            : disposition === "goal_paused"
+              ? `${sentence} It recorded a pause of the goal.${notChecked === true ? " Whether its main agent was refused anything could not be checked." : ""}`
+              : `${sentence} It concluded ${disposition}.${notChecked === true ? " Whether its main agent was refused anything could not be checked." : ""}`,
         outcome: status === "" ? null : status,
       };
     }
@@ -970,7 +988,7 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
               : "Goal resumed",
         body:
           event.kind === "goal.paused"
-            ? "The goal was paused: no new planner rounds or attempts start until it is resumed, and what runs is asked to wrap up."
+            ? `${goalPausedBy(event.payload)}: no new planner rounds or attempts start until it is resumed, and what runs is asked to wrap up.${pauseReason(event.payload)}`
             : (event.payload as { first?: unknown } | null)?.first === true
               ? "The goal was started: planner rounds and attempts may start."
               : "The goal was resumed: planner rounds and attempts may start again.",

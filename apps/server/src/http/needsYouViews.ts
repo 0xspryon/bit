@@ -235,6 +235,20 @@ export const needsYouViewOf = Effect.fnUntraced(function* (
         });
         break;
       }
+      case "goal_paused": {
+        const pause = goals.find(
+          (each) => each.goalId === entry.goalId,
+        )?.pausedByPlanner;
+        // Resumed between the two reads: nothing waits any more.
+        if (pause != null)
+          items.push({
+            ...common,
+            kind: entry.kind,
+            goalId: entry.goalId,
+            pause,
+          });
+        break;
+      }
       default: {
         const intent = intents.get(entry.intentId ?? "");
         if (intent !== undefined)

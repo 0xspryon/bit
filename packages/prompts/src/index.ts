@@ -32,6 +32,7 @@ export * from "./fallback";
 export * from "./mainEvaluator";
 export * from "./sideQuest";
 export * from "./channels";
+export * from "./pause";
 export * from "./sessionState";
 export * from "./worker";
 export * from "./sessionTie";

@@ -379,6 +379,7 @@ describe("a fresh database", () => {
       "findings",
       "goal_critical_actions",
       "goal_defaults",
+      "goal_pauses",
       "goal_reads",
       "goal_sessions",
       "goals",
@@ -1557,6 +1558,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [67, "fallback_main_agent"],
       [68, "main_evaluator_role"],
       [69, "saved_from_chat"],
+      [70, "goal_pauses"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -7061,6 +7063,9 @@ describe("0067: the fallback main agent (round fallback1)", () => {
         ...(row as object),
         not_checked: 0,
         stopped: null,
+        // 0070's, applied after it.
+        pause_agent: null,
+        pause_constraint_id: null,
       })),
     );
     expect([after.evaluator, after.fallback, after.other]).toEqual([
@@ -7204,6 +7209,95 @@ describe("0069: facts and constraints saved from a goal chat (round savepause1)"
       "Failure",
     ]);
     expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
+    expect(after.keys).toEqual([]);
+  });
+});
+
+describe("0070: who paused a goal, and why (round savepause1)", () => {
+  test("on a 0069 database every round is kept with no pause of its own, a paused goal that had started becomes the operator's pause since then, and one that never started or runs has none; one pause a goal is open", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 70,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    const old = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, status, created_at, started_at,
+            status_changed_at)
+          VALUES ('g-paused', 't', 'Paused', 'paused', 1, 2, 7),
+            ('g-new', 't', 'Never started', 'paused', 1, NULL, NULL),
+            ('g-running', 't', 'Running', 'running', 1, 2, 2)`;
+        yield* sql`INSERT INTO planner_rounds (id, goal_id, target_id, status, write_fence,
+            started_at_sequence, budget, started_at, ended_at, disposition,
+            disposition_rationale)
+          VALUES ('r', 'g-running', 't', 'settled', 1, 0, 5, 3, 4, 'waiting', 'Later.')`;
+        return yield* sql`SELECT * FROM planner_rounds`;
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const rounds = yield* sql`SELECT * FROM planner_rounds`;
+        const pauses =
+          yield* sql`SELECT goal_id, number, paused_at, paused_by, round_id, agent,
+              reason, resumed_at FROM goal_pauses`;
+        const add = (
+          number: number,
+          by: string,
+          agent: string | null,
+          reason: string | null,
+        ) =>
+          Effect.map(
+            Effect.result(sql`INSERT INTO goal_pauses (goal_id, number, paused_at,
+                paused_by, round_id, agent, reason)
+              VALUES ('g-running', ${number}, 9, ${by},
+                ${by === "planner" ? "r" : null}, ${agent}, ${reason})`),
+            (result) => result._tag,
+          );
+        return {
+          rounds,
+          pauses,
+          wordless: yield* add(1, "planner", "main", null),
+          nobody: yield* add(1, "planner", null, "R."),
+          operators: yield* add(1, "operator", null, "R."),
+          whole: yield* add(1, "planner", "main", "R."),
+          second: yield* add(2, "operator", null, null),
+          integrity: yield* sql`PRAGMA integrity_check`,
+          keys: yield* sql.unsafe("PRAGMA foreign_key_check"),
+        };
+      }),
+    );
+    expect<unknown>(after.rounds).toEqual(
+      old.map((row) => ({
+        ...(row as object),
+        pause_agent: null,
+        pause_constraint_id: null,
+      })),
+    );
+    expect<unknown>(after.pauses).toEqual([
+      {
+        goal_id: "g-paused",
+        number: 1,
+        paused_at: 7,
+        paused_by: "operator",
+        round_id: null,
+        agent: null,
+        reason: null,
+        resumed_at: null,
+      },
+    ]);
+    expect([
+      after.wordless,
+      after.nobody,
+      after.operators,
+      after.whole,
+      after.second,
+    ]).toEqual(["Failure", "Failure", "Failure", "Success", "Failure"]);
+    expect<unknown>(after.integrity).toEqual([{ integrity_check: "ok" }]);
     expect(after.keys).toEqual([]);
   });
 });

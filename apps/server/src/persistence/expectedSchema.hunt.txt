@@ -64,6 +64,8 @@ CREATE UNIQUE INDEX findings_by_source_report ON findings (source_report_id) WHE
 CREATE INDEX goal_critical_actions_attempt_idx ON goal_critical_actions(attempt_id, requested_at)
 ## index goal_critical_actions_goal_idx (on goal_critical_actions)
 CREATE INDEX goal_critical_actions_goal_idx ON goal_critical_actions(goal_id, state)
+## index goal_pauses_open (on goal_pauses)
+CREATE UNIQUE INDEX goal_pauses_open ON goal_pauses (goal_id) WHERE resumed_at IS NULL
 ## index goal_reads_by_source (on goal_reads)
 CREATE INDEX goal_reads_by_source ON goal_reads (source_goal_id)
 ## index goal_sessions_goal_idx (on goal_sessions)
@@ -228,6 +230,8 @@ CREATE TABLE findings ( id TEXT PRIMARY KEY, number INTEGER NOT NULL UNIQUE CHEC
 CREATE TABLE goal_critical_actions ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, goal_session_id TEXT NOT NULL REFERENCES goal_sessions(id), kind TEXT NOT NULL CHECK (kind IN ('message', 'stop')), attempt_id TEXT NOT NULL REFERENCES attempts(id), intent_id TEXT NOT NULL REFERENCES intents(id), caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0), operation_id TEXT NOT NULL CHECK (length(operation_id) > 0), message TEXT, why TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'approved', 'read_only', 'denied', 'dismissed', 'withdrawn')), outcome TEXT, requested_at INTEGER NOT NULL, settled_at INTEGER, claim TEXT CHECK (claim IS NULL OR claim IN ('approving', 'stopping')), claimed_at INTEGER, agent_told_at INTEGER, CHECK ((kind = 'message') = (message IS NOT NULL)), CHECK ((state = 'pending') = (settled_at IS NULL)), UNIQUE (caller_scope, operation_id) )
 ## table goal_defaults (on goal_defaults)
 CREATE TABLE goal_defaults ( target_id TEXT PRIMARY KEY, settings TEXT NOT NULL, version INTEGER NOT NULL CHECK (version >= 1), updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL CHECK (length(updated_by) > 0) )
+## table goal_pauses (on goal_pauses)
+CREATE TABLE goal_pauses ( goal_id TEXT NOT NULL REFERENCES goals(id), number INTEGER NOT NULL CHECK (number >= 1), paused_at INTEGER NOT NULL, paused_by TEXT NOT NULL CHECK (paused_by IN ('operator', 'planner')), round_id TEXT REFERENCES planner_rounds(id), agent TEXT CHECK (agent IS NULL OR agent IN ('butler', 'main', 'fallback')), reason TEXT, constraint_id TEXT, constraint_rule TEXT, resumed_at INTEGER, PRIMARY KEY (goal_id, number), CHECK ((paused_by = 'planner') = (round_id IS NOT NULL)), CHECK ((paused_by = 'planner') = (agent IS NOT NULL)), CHECK ((paused_by = 'planner') = (reason IS NOT NULL)), CHECK ((constraint_id IS NULL) = (constraint_rule IS NULL)) )
 ## table goal_reads (on goal_reads)
 CREATE TABLE goal_reads ( reader_goal_id TEXT NOT NULL REFERENCES goals(id), source_goal_id TEXT NOT NULL REFERENCES goals(id), created_at INTEGER NOT NULL, PRIMARY KEY (reader_goal_id, source_goal_id), CHECK (reader_goal_id <> source_goal_id) )
 ## table goal_sessions (on goal_sessions)
@@ -275,7 +279,7 @@ CREATE TABLE planner_question_answers ( id TEXT PRIMARY KEY, question_id TEXT NO
 ## table planner_questions (on planner_questions)
 CREATE TABLE planner_questions ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, number INTEGER NOT NULL CHECK (number >= 1), round_id TEXT NOT NULL REFERENCES planner_rounds(id), stage INTEGER NOT NULL CHECK (stage >= 1), caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0), operation_id TEXT NOT NULL CHECK (length(operation_id) > 0), question TEXT NOT NULL CHECK (length(question) > 0), suggested_answers TEXT NOT NULL DEFAULT '[]', why TEXT NOT NULL, intent_ids TEXT NOT NULL DEFAULT '[]', state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'answered', 'withdrawn')), asked_at INTEGER NOT NULL, UNIQUE (goal_id, number) )
 ## table planner_rounds (on planner_rounds)
-CREATE TABLE planner_rounds ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, status TEXT NOT NULL, write_fence INTEGER NOT NULL DEFAULT 0, harness_session_id TEXT, harness_instance_id TEXT, provider_id TEXT, model_id TEXT, started_at_sequence INTEGER NOT NULL, budget INTEGER NOT NULL, disposition TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, disposition_rationale TEXT , chain TEXT, nothing_new INTEGER CHECK (nothing_new IN (0, 1)), nothing_new_streak INTEGER NOT NULL DEFAULT 0, ended_at_sequence INTEGER, started_by TEXT CHECK (started_by IS NULL OR started_by IN ('plan_next', 'goal_agent', 'heartbeat', 'intent_completed')), started_for TEXT, nothing_new_in_flight INTEGER NOT NULL DEFAULT 0 CHECK (nothing_new_in_flight IN (0, 1)), briefed_at_sequence INTEGER, briefed_at INTEGER, wind_down_at INTEGER, wind_down_why TEXT CHECK (wind_down_why IS NULL OR wind_down_why IN ('paused', 'ended', 'completed')), wind_down_message TEXT, force_stopped_at INTEGER, not_checked INTEGER NOT NULL DEFAULT 0 CHECK (not_checked IN (0, 1)), stopped TEXT)
+CREATE TABLE planner_rounds ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, status TEXT NOT NULL, write_fence INTEGER NOT NULL DEFAULT 0, harness_session_id TEXT, harness_instance_id TEXT, provider_id TEXT, model_id TEXT, started_at_sequence INTEGER NOT NULL, budget INTEGER NOT NULL, disposition TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, disposition_rationale TEXT , chain TEXT, nothing_new INTEGER CHECK (nothing_new IN (0, 1)), nothing_new_streak INTEGER NOT NULL DEFAULT 0, ended_at_sequence INTEGER, started_by TEXT CHECK (started_by IS NULL OR started_by IN ('plan_next', 'goal_agent', 'heartbeat', 'intent_completed')), started_for TEXT, nothing_new_in_flight INTEGER NOT NULL DEFAULT 0 CHECK (nothing_new_in_flight IN (0, 1)), briefed_at_sequence INTEGER, briefed_at INTEGER, wind_down_at INTEGER, wind_down_why TEXT CHECK (wind_down_why IS NULL OR wind_down_why IN ('paused', 'ended', 'completed')), wind_down_message TEXT, force_stopped_at INTEGER, not_checked INTEGER NOT NULL DEFAULT 0 CHECK (not_checked IN (0, 1)), stopped TEXT, pause_agent TEXT CHECK (pause_agent IS NULL OR pause_agent IN ('butler', 'main', 'fallback')), pause_constraint_id TEXT)
 ## table relationship_evidence (on relationship_evidence)
 CREATE TABLE relationship_evidence ( relationship_id TEXT NOT NULL REFERENCES context_relationships(id), observation_id TEXT NOT NULL REFERENCES observations(id), position INTEGER NOT NULL, shows TEXT NOT NULL, resource TEXT CHECK (resource IS NULL OR length(resource) > 0), address TEXT CHECK (address IS NULL OR length(address) > 0), asset_id TEXT REFERENCES assets(id), withdrawn_at INTEGER, withdrawn_reason TEXT, PRIMARY KEY (observation_id, position), CHECK ((withdrawn_at IS NULL) = (withdrawn_reason IS NULL)) )
 ## table report_runs (on report_runs)
@@ -715,6 +719,17 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   updated_at INTEGER notnull=1 default=- pk=0
   updated_by TEXT notnull=1 default=- pk=0
   version INTEGER notnull=1 default=- pk=0
+## columns goal_pauses
+  agent TEXT notnull=0 default=- pk=0
+  constraint_id TEXT notnull=0 default=- pk=0
+  constraint_rule TEXT notnull=0 default=- pk=0
+  goal_id TEXT notnull=1 default=- pk=1
+  number INTEGER notnull=1 default=- pk=2
+  paused_at INTEGER notnull=1 default=- pk=0
+  paused_by TEXT notnull=1 default=- pk=0
+  reason TEXT notnull=0 default=- pk=0
+  resumed_at INTEGER notnull=0 default=- pk=0
+  round_id TEXT notnull=0 default=- pk=0
 ## columns goal_reads
   created_at INTEGER notnull=1 default=- pk=0
   reader_goal_id TEXT notnull=1 default=- pk=1
@@ -990,6 +1005,8 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   nothing_new INTEGER notnull=0 default=- pk=0
   nothing_new_in_flight INTEGER notnull=1 default=0 pk=0
   nothing_new_streak INTEGER notnull=1 default=0 pk=0
+  pause_agent TEXT notnull=0 default=- pk=0
+  pause_constraint_id TEXT notnull=0 default=- pk=0
   provider_id TEXT notnull=0 default=- pk=0
   started_at INTEGER notnull=1 default=- pk=0
   started_at_sequence INTEGER notnull=1 default=- pk=0
@@ -1385,6 +1402,11 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   fk intent_id -> intents.id update=NO ACTION delete=NO ACTION match=NONE
 ## structure goal_defaults
   index sqlite_autoindex_goal_defaults_1 unique=1 origin=pk partial=0 cols=target_id/asc/BINARY/key|rowid/asc/BINARY/incl
+## structure goal_pauses
+  index goal_pauses_open unique=1 origin=c partial=1 cols=goal_id/asc/BINARY/key|rowid/asc/BINARY/incl
+  index sqlite_autoindex_goal_pauses_1 unique=1 origin=pk partial=0 cols=goal_id/asc/BINARY/key|number/asc/BINARY/key|rowid/asc/BINARY/incl
+  fk goal_id -> goals.id update=NO ACTION delete=NO ACTION match=NONE
+  fk round_id -> planner_rounds.id update=NO ACTION delete=NO ACTION match=NONE
 ## structure goal_reads
   index goal_reads_by_source unique=0 origin=c partial=0 cols=source_goal_id/asc/BINARY/key|rowid/asc/BINARY/incl
   index sqlite_autoindex_goal_reads_1 unique=1 origin=pk partial=0 cols=reader_goal_id/asc/BINARY/key|source_goal_id/asc/BINARY/key|rowid/asc/BINARY/incl

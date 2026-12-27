@@ -59,7 +59,7 @@ export const RoundStatus = Schema.Literals([
 export type RoundStatus = typeof RoundStatus.Type;
 
 /**
- * What a round concluded, in the planner's own five answers.
+ * What a round concluded: the main agent's five answers, and the pause.
  *
  * - `actionable` — it added intents worth running.
  * - `waiting` — nothing to add until work already out comes back.
@@ -72,13 +72,23 @@ export type RoundStatus = typeof RoundStatus.Type;
  * - `ruled_out` — the objective's answer is a confident no (round goaldef). It **ends the
  *   goal** `completed_not_met`, shown "Not met · ruled out", on the goal's own negative
  *   observations it cites.
+ * - `goal_paused` — it **pauses the goal** once the round is over (round savepause1), with
+ *   the reason as its rationale. Recorded with `pause_goal`, by the main agent, its fallback
+ *   or the butler, in place of one of the five; `record_round_disposition` does not take it.
  */
-export const RoundDisposition = Schema.Literals([
+const PLANNED_DISPOSITIONS = [
   "actionable",
   "waiting",
   "no_useful_next_action",
   "objective_met",
   "ruled_out",
+] as const;
+/** The five `record_round_disposition` takes. */
+export const PlannedDisposition = Schema.Literals(PLANNED_DISPOSITIONS);
+export type PlannedDisposition = typeof PlannedDisposition.Type;
+export const RoundDisposition = Schema.Literals([
+  ...PLANNED_DISPOSITIONS,
+  "goal_paused",
 ]);
 export type RoundDisposition = typeof RoundDisposition.Type;
 
@@ -369,6 +379,9 @@ export const STAGE_FALLBACK_NOT_NEEDED =
   "nothing to do: the main agent was not refused";
 export const STAGE_NOTHING_TO_EVALUATE =
   "nothing to do: there was no finished run to read";
+/** The same for every stage after a butler that paused the goal (round savepause1). */
+export const STAGE_BUTLER_PAUSED_GOAL =
+  "nothing to do: the butler paused the goal";
 
 /** Whether a stage was skipped because it had nothing to do, not because it failed. */
 export const stageNotNeeded = (stage: {
@@ -378,7 +391,8 @@ export const stageNotNeeded = (stage: {
   stage.status === "skipped" &&
   (stage.failure === STAGE_NOT_NEEDED ||
     stage.failure === STAGE_FALLBACK_NOT_NEEDED ||
-    stage.failure === STAGE_NOTHING_TO_EVALUATE);
+    stage.failure === STAGE_NOTHING_TO_EVALUATE ||
+    stage.failure === STAGE_BUTLER_PAUSED_GOAL);
 
 /**
  * Whether a round's butler ended without finishing (surface tree ST3b-1, fix round 1): its
@@ -470,6 +484,8 @@ export type StageCheck = typeof StageCheck.Type;
 export const RecordedEnd = Schema.Struct({
   disposition: RoundDisposition,
   rationale: Schema.String,
+  /** The constraint a pause named. Absent for every other end, and when it named none. */
+  constraintId: Schema.optionalKey(Schema.String),
 });
 export type RecordedEnd = typeof RecordedEnd.Type;
 
@@ -628,6 +644,8 @@ export const PlanRoundView = Schema.Struct({
   disposition: Schema.NullOr(RoundDisposition),
   /** Why, in the planner's own words. Null when no disposition was recorded. */
   dispositionRationale: Schema.NullOr(Schema.String),
+  /** The constraint its pause named (round savepause1). Absent otherwise. */
+  pauseConstraintId: Schema.optionalKey(Schema.String),
   /** How many intents this round may add in total. */
   budget: Schema.Int,
   /** How many it has added. Never more than {@link budget}. */

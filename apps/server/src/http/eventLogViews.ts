@@ -16,6 +16,7 @@
  */
 import {
   INCONCLUSIVE_REASON_LABELS,
+  PAUSING_AGENT_WORDS,
   TRIAGE_CAUSE_LABELS,
   type EventAbout,
   type EventCause,
@@ -87,6 +88,10 @@ const reasonLabel = (value: string | undefined): string | undefined =>
     ? undefined
     : (INCONCLUSIVE_REASON_LABELS[value as InconclusiveReason] ?? value);
 
+/** The agent of a round that paused a goal, in words; the recorded word for any other. */
+const pauserWords = (agent: string): string =>
+  (PAUSING_AGENT_WORDS as Readonly<Record<string, string>>)[agent] ?? agent;
+
 /**
  * The kind's few detail chips (design review 2, "Kind → details"): only fields the kind
  * records. `definitionOf` names an attempt's worker definition, for a message's "to …".
@@ -134,9 +139,15 @@ export const chipsOf = (
     case "goal.resumed": {
       const from = text(payload, "from");
       const to = text(payload, "to");
+      // Who paused it when an agent did, and its reason (round savepause1).
+      const agent = text(payload, "by");
       return from === undefined || to === undefined
         ? []
-        : words(`${from} → ${to}`);
+        : words(
+            `${from} → ${to}`,
+            agent !== undefined && `by the ${pauserWords(agent)}`,
+            text(payload, "reason"),
+          );
     }
     case "goal.ended":
       return words(
@@ -155,7 +166,10 @@ export const chipsOf = (
       return budget === undefined ? [] : words(`budget ${String(budget)}`);
     }
     case "plan.round.settled":
-      return words(text(payload, "status"), text(payload, "disposition"));
+      return words(
+        text(payload, "status"),
+        outcomeWords(text(payload, "disposition")),
+      );
     case "plan.question.asked":
       return words("to you");
     case "plan.round.steered":

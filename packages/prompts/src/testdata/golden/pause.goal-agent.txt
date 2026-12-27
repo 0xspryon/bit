@@ -1,0 +1,2 @@
+The main agent of planner round 4 paused this goal, saying "The shop's test login answers 401 since 09:10. Put a working login in the facts, then resume." It named constraint con_1: "When the login stops working, pause the goal." No round and no worker starts until the operator resumes it on the goal's page.
+The operator paused this goal. No round and no worker starts until the operator resumes it on the goal's page.

@@ -12,7 +12,7 @@ import { join } from "node:path";
 import {
   builtInGoalSettings,
   builtInMainEvaluator,
-  type RoundDisposition,
+  type PlannedDisposition,
   type StageCheck,
   type StageKind,
 } from "@bit/contracts";
@@ -169,7 +169,7 @@ const handOver = (store: Store, roundId: string) =>
 const conclude = (
   store: Store,
   as: RoundCaller,
-  disposition: RoundDisposition,
+  disposition: PlannedDisposition,
 ) =>
   store.recordRoundDisposition(
     as,

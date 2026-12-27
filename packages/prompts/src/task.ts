@@ -72,6 +72,8 @@ export interface TaskGoal {
   readonly id: string;
   readonly objective: string | null;
   readonly status: string | null;
+  /** Who paused it and why, while it is paused: a goal agent's task only. */
+  readonly paused?: string;
 }
 
 /** An intent as a task lists it. */

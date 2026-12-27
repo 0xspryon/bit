@@ -115,6 +115,23 @@ describe("the detail chips", () => {
     expect(
       chipsOf("goal.resumed", { from: "paused", to: "running" }, none),
     ).toEqual(["paused → running"]);
+    // Paused by an agent of a round (round savepause1).
+    expect(
+      chipsOf(
+        "goal.paused",
+        {
+          from: "running",
+          to: "paused",
+          by: "fallback",
+          reason: "The lab expired.",
+        },
+        none,
+      ),
+    ).toEqual([
+      "running → paused",
+      "by the fallback main agent",
+      "The lab expired.",
+    ]);
     expect(chipsOf("plan.question.asked", {}, none)).toEqual(["to you"]);
     // Who merged what into what (round graphids).
     const merged = {

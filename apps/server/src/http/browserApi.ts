@@ -1049,6 +1049,9 @@ export const goalViewOf = (
   attention: goal.attention,
   updatedAt: goal.updatedAt,
   windDown,
+  ...(goal.pausedByPlanner === null
+    ? {}
+    : { pausedByPlanner: goal.pausedByPlanner }),
 });
 
 /** A target's goal defaults as the defaults page reads them; built-in while none are saved. */
@@ -1459,6 +1462,9 @@ const planRoundView = (
         : {
             disposition: stage.recordedEnd.disposition,
             rationale: stage.recordedEnd.rationale,
+            ...(stage.recordedEnd.constraintId === undefined
+              ? {}
+              : { constraintId: stage.recordedEnd.constraintId }),
           },
   })),
   notChecked: round.notChecked,
@@ -1476,6 +1482,9 @@ const planRoundView = (
   status: round.status,
   disposition: round.disposition,
   dispositionRationale: round.dispositionRationale,
+  ...(round.pauseConstraintId === null
+    ? {}
+    : { pauseConstraintId: round.pauseConstraintId }),
   budget: round.budget,
   intentsAdded: round.intentsAdded,
   harnessSessionId: round.harnessSessionId,

@@ -163,6 +163,9 @@ import {
   type ObservationAssetInput,
   type ObservationAssetLink,
   type ObservationAssetRelation,
+  GoalPauseView,
+  PausingAgent,
+  type PlannedDisposition,
   type RoundDisposition,
   type StageCheck,
   type RoundStop,
@@ -277,6 +280,12 @@ import {
   type GoalSessionOperations,
 } from "./goalSessionStore";
 import {
+  makeGoalPauseOperations,
+  type GoalPauseOperations,
+  type GoalPauseRefused,
+  type PausedBy,
+} from "./goalPauses";
+import {
   WindDownEnd,
   makeWindDownOperations,
   type WindDownOperations,
@@ -345,6 +354,14 @@ const criterionOrNull = (value: string | null | undefined): string | null => {
   const trimmed = (value ?? "").trim();
   return trimmed === "" ? null : trimmed;
 };
+
+/** Which agent of its round a caller is, as a pause names it. */
+const agentOf = (caller: RoundCaller | ButlerCaller): PausingAgent =>
+  caller._tag === "butler"
+    ? "butler"
+    : caller.fallback === true
+      ? "fallback"
+      : "main";
 
 /** An end as it is held until its agent was looked at, with only the basis it named. */
 const heldEndOf = (
@@ -1455,6 +1472,8 @@ export interface StoredGoal {
   readonly endedRoundNumber: number;
   /** That round's nothing-new streak, when there is one. */
   readonly endedRoundStreak: number | null;
+  /** The pause it is in, when an agent that plans it made it (round savepause1). */
+  readonly pausedByPlanner: GoalPauseView | null;
   /**
    * The goal's wind-down while it is in progress (slice 6d), or null: when it started — its
    * clock — why, and the round it does not ask (the one that recorded Met).
@@ -1645,7 +1664,12 @@ export interface AttemptSettlement {
  * decoders below `satisfies` these types, so a value this store could write that the
  * contract does not declare is a compile error.
  */
-export type { RoundDisposition, RoundStatus } from "@bit/contracts";
+export type {
+  PausingAgent,
+  PlannedDisposition,
+  RoundDisposition,
+  RoundStatus,
+} from "@bit/contracts";
 
 /** The statuses a round can be settled into. */
 export type RoundTerminalStatus = Exclude<RoundStatus, "running">;
@@ -1891,6 +1915,8 @@ export interface StoredRound {
    * reads null here whatever its disposition says, which that migration records.
    */
   readonly dispositionRationale: string | null;
+  /** The constraint its pause named (round savepause1); null for any other end. */
+  readonly pauseConstraintId: string | null;
   readonly startedAt: number;
   readonly endedAt: number | null;
   /** The settings it ran under, or `null` for a round from before the chain. */
@@ -1939,7 +1965,11 @@ export interface StoredRound {
  * say, which is the same objection that makes `settledBy` itself required.
  */
 export type RoundSettler =
-  | { readonly _tag: "supervisor" }
+  | {
+      readonly _tag: "supervisor";
+      /** The operator stopped it (Stop round): a pause it had recorded takes no effect. */
+      readonly stoppedByOperator?: boolean | undefined;
+    }
   | {
       readonly _tag: "recovery";
       /** The harness abstraction's answer, verbatim, as `RecoveryWrite.observed` is. */
@@ -1961,6 +1991,8 @@ export interface RoundSettlement {
    * by the disposition itself. Absent when the goal goes on.
    */
   readonly finishedGoal?: "completed_not_met" | undefined;
+  /** It paused the goal: an agent of the round had recorded that (round savepause1). */
+  readonly pausedGoal?: boolean | undefined;
 }
 
 /** What a reconciler asks the store to record about one attempt. */
@@ -2539,6 +2571,7 @@ const GoalRow = Schema.Struct({
   ended_round_id: Schema.NullOr(Schema.String),
   ended_round_number: Schema.Int,
   ended_round_streak: Schema.NullOr(Schema.Int),
+  paused_by_planner: Schema.NullOr(Schema.fromJsonString(GoalPauseView)),
   intent_count: Schema.Int,
   attempt_count: Schema.Int,
   observation_count: Schema.Int,
@@ -2590,6 +2623,19 @@ const goalSelect = `SELECT goals.id AS id, goals.target_id AS target_id,
     ) AS ended_round_number,
     (SELECT nothing_new_streak FROM planner_rounds
        WHERE planner_rounds.id = goals.ended_round_id) AS ended_round_streak,
+    (SELECT json_object('at', pause.paused_at, 'agent', pause.agent,
+         'roundId', pause.round_id, 'reason', pause.reason,
+         'roundNumber', (SELECT COUNT(*) FROM planner_rounds AS earlier
+            WHERE earlier.goal_id = goals.id
+              AND (earlier.started_at < pauser.started_at
+                   OR (earlier.started_at = pauser.started_at AND earlier.id <= pauser.id))),
+         'constraint', CASE WHEN pause.constraint_id IS NULL THEN NULL
+           ELSE json_object('constraintId', pause.constraint_id,
+                            'rule', pause.constraint_rule) END)
+       FROM goal_pauses AS pause
+       INNER JOIN planner_rounds AS pauser ON pauser.id = pause.round_id
+       WHERE pause.goal_id = goals.id AND goals.status = 'paused'
+         AND pause.resumed_at IS NULL) AS paused_by_planner,
     (SELECT COUNT(*) FROM intents WHERE intents.goal_id = goals.id) AS intent_count,
     (SELECT COUNT(*) FROM attempts INNER JOIN intents ON intents.id = attempts.intent_id
        WHERE intents.goal_id = goals.id) AS attempt_count,
@@ -2668,6 +2714,7 @@ const toStoredGoal = (row: typeof GoalRow.Type): StoredGoal => ({
   endedRoundId: row.ended_round_id,
   endedRoundNumber: row.ended_round_number,
   endedRoundStreak: row.ended_round_streak,
+  pausedByPlanner: row.paused_by_planner,
   intentCount: row.intent_count,
   attemptCount: row.attempt_count,
   observationCount: row.observation_count,
@@ -3101,9 +3148,12 @@ const RoundRow = Schema.Struct({
       "no_useful_next_action",
       "objective_met",
       "ruled_out",
+      "goal_paused",
     ] as const satisfies readonly RoundDisposition[]),
   ),
   disposition_rationale: Schema.NullOr(Schema.String),
+  pause_agent: Schema.NullOr(PausingAgent),
+  pause_constraint_id: Schema.NullOr(Schema.String),
   started_at: Schema.Finite,
   ended_at: Schema.NullOr(Schema.Finite),
   chain: Schema.NullOr(Schema.String),
@@ -3166,6 +3216,7 @@ const toStoredRound = (row: typeof RoundRow.Type): StoredRound => ({
   startedFor: startedForOf(row.started_for),
   disposition: row.disposition,
   dispositionRationale: row.disposition_rationale,
+  pauseConstraintId: row.pause_constraint_id,
   startedAt: row.started_at,
   endedAt: row.ended_at,
 });
@@ -4001,6 +4052,8 @@ const makeStore = Effect.fnUntraced(function* () {
   const goalLoopOperations = yield* makeGoalLoopOperations({ appendEvent });
   /** Pause's and End's wind-down (`windDownStore.ts`, slice 6d). */
   const windDownOperations = yield* makeWindDownOperations({ appendEvent });
+  /** Who paused a goal, and why (`goalPauses.ts`, round savepause1). */
+  const goalPauseOperations = yield* makeGoalPauseOperations;
   /** A session's compactions, recorded once each (`compactionStore.ts`, findings loop PC). */
   const compactionOperations = yield* makeCompactionOperations();
   /** Which goals' observations a goal reads as its own (`goalReadsStore.ts`, ST4). */
@@ -10616,10 +10669,10 @@ const makeStore = Effect.fnUntraced(function* () {
    * ({@link openRound} refuses one) and no new attempt claims one of its intents
    * ({@link claimIntent} refuses it). Nothing running is stopped.
    *
-   * TODO(goal-loop slice 6): Pause's wind-down plugs in here — running agents are asked to
-   * wrap up within 5 minutes, then every session is ended properly, and Resume starts new
-   * attempts with read-only access to the earlier ones. This function stays the one place
-   * the status changes; the wind-down is driven from its `goal.paused` event.
+   * {@link changeGoalPausedWithin} is the one place the status changes, for the operator's
+   * Pause and Resume and for a pause an agent that plans the goal recorded ({@link
+   * settleRound}): it starts the wind-down in the same transaction, and keeps in
+   * `goal_pauses` who paused the goal and why.
    *
    * Idempotent: pausing a paused goal, or resuming a running one, writes nothing and answers
    * `changed: false`. An ended goal is refused `conflict`, naming its status.
@@ -10629,6 +10682,85 @@ const makeStore = Effect.fnUntraced(function* () {
    * a pause can only follow a run. The event says which (`first`), so the log reads "Goal
    * started" rather than "resumed" for a goal that had never run.
    */
+  const changeGoalPausedWithin = Effect.fnUntraced(function* (
+    host: HostContext,
+    goalId: string,
+    /** Who pauses it; null resumes it, which is the operator's alone. */
+    pausedBy: PausedBy | null,
+    now: number,
+  ) {
+    const goal = yield* goalAuthorityRow(goalId).pipe(
+      Effect.mapError(lift("goals", goalId)),
+    );
+    if (Option.isNone(goal) || goal.value.target_id !== host.targetId) {
+      return yield* new MutationError({
+        reason: "invalid",
+        detail: `no goal ${goalId} exists in target ${host.targetId}`,
+      });
+    }
+    const paused = pausedBy !== null;
+    const status = goal.value.status;
+    if (!goalIsOpen(status)) {
+      return yield* new MutationError({
+        reason: "conflict",
+        detail: `goal ${goalId} has ended (${status}), so it can be neither paused nor resumed`,
+      });
+    }
+    const next = paused ? "paused" : "running";
+    if (status === next) return { changed: false, first: false };
+    const first = !paused && goal.value.started_at === null;
+    const updated = yield* sql<{ id: string }>`UPDATE goals
+        SET status = ${next}, status_changed_at = ${now},
+            started_at = COALESCE(started_at, ${now})
+        WHERE id = ${goalId} AND status = ${status}
+        RETURNING id`.pipe(Effect.mapError(asDatabaseError("transaction")));
+    if (updated.length === 0) {
+      return yield* new MutationError({
+        reason: "conflict",
+        detail: `goal ${goalId} changed while it was being ${paused ? "paused" : "resumed"}; nothing was changed`,
+      });
+    }
+    // Pausing starts the wind-down (slice 6d) in the same transaction: what runs is asked
+    // to wrap up. A pause while an earlier wind-down still runs keeps its clock.
+    if (pausedBy !== null) {
+      yield* startWindDownWithin(goalId, now, { why: "paused", roundId: null });
+      yield* goalPauseOperations.recordPause(
+        goalId,
+        host.targetId,
+        pausedBy,
+        now,
+      );
+    } else yield* goalPauseOperations.recordResume(goalId, now);
+    yield* appendEvent({
+      kind: paused ? "goal.paused" : "goal.resumed",
+      targetId: host.targetId,
+      callerScope: host.callerScope,
+      intentId: null,
+      attemptId: null,
+      operation: paused ? "pause_goal" : "resume_goal",
+      operationId: null,
+      subjectId: goalId,
+      payload: {
+        goalId,
+        from: status,
+        to: next,
+        first,
+        ...(pausedBy?._tag === "planner"
+          ? {
+              by: pausedBy.agent,
+              roundId: pausedBy.roundId,
+              reason: pausedBy.reason,
+              ...(pausedBy.constraintId === null
+                ? {}
+                : { constraintId: pausedBy.constraintId }),
+            }
+          : {}),
+      },
+      recordedAt: now,
+    });
+    return { changed: true, first };
+  });
+
   const setGoalPaused = Effect.fn("ObservationStore.setGoalPaused")(function* (
     host: HostContext,
     goalId: string,
@@ -10637,60 +10769,12 @@ const makeStore = Effect.fnUntraced(function* () {
     const now = yield* Clock.currentTimeMillis;
     return yield* sql
       .withTransaction(
-        Effect.gen(function* () {
-          const goal = yield* goalAuthorityRow(goalId).pipe(
-            Effect.mapError(lift("goals", goalId)),
-          );
-          if (Option.isNone(goal) || goal.value.target_id !== host.targetId) {
-            return yield* new MutationError({
-              reason: "invalid",
-              detail: `no goal ${goalId} exists in target ${host.targetId}`,
-            });
-          }
-          const status = goal.value.status;
-          if (!goalIsOpen(status)) {
-            return yield* new MutationError({
-              reason: "conflict",
-              detail: `goal ${goalId} has ended (${status}), so it can be neither paused nor resumed`,
-            });
-          }
-          const next = paused ? "paused" : "running";
-          if (status === next) return { changed: false, first: false };
-          const first = !paused && goal.value.started_at === null;
-          const updated = yield* sql<{ id: string }>`UPDATE goals
-              SET status = ${next}, status_changed_at = ${now},
-                  started_at = COALESCE(started_at, ${now})
-              WHERE id = ${goalId} AND status = ${status}
-              RETURNING id`.pipe(
-            Effect.mapError(asDatabaseError("transaction")),
-          );
-          if (updated.length === 0) {
-            return yield* new MutationError({
-              reason: "conflict",
-              detail: `goal ${goalId} changed while it was being ${paused ? "paused" : "resumed"}; nothing was changed`,
-            });
-          }
-          // Pausing starts the wind-down (slice 6d) in the same transaction: what runs is asked
-          // to wrap up. A pause while an earlier wind-down still runs keeps its clock.
-          if (paused)
-            yield* startWindDownWithin(goalId, now, {
-              why: "paused",
-              roundId: null,
-            });
-          yield* appendEvent({
-            kind: paused ? "goal.paused" : "goal.resumed",
-            targetId: host.targetId,
-            callerScope: host.callerScope,
-            intentId: null,
-            attemptId: null,
-            operation: paused ? "pause_goal" : "resume_goal",
-            operationId: null,
-            subjectId: goalId,
-            payload: { goalId, from: status, to: next, first },
-            recordedAt: now,
-          });
-          return { changed: true, first };
-        }),
+        changeGoalPausedWithin(
+          host,
+          goalId,
+          paused ? { _tag: "operator" } : null,
+          now,
+        ),
       )
       .pipe(
         Effect.mapError((error) =>
@@ -13648,6 +13732,77 @@ const makeStore = Effect.fnUntraced(function* () {
     });
 
   /**
+   * Pauses the goal a settling round's agent paused (round savepause1): the end it recorded
+   * takes effect now that the round is over, on the path of the operator's Pause. Whether the
+   * goal was paused.
+   *
+   * It takes no effect when the operator came first, since they then know more than the agent
+   * did: they stopped the round (Stop round), ended the goal, paused it, or paused and resumed
+   * it while the round ran. Nor on the word of an agent a safety filter stopped, whose end
+   * counts for nothing (round fallback1). A server that stopped between the two writes is no
+   * such case: its startup sweep settles the round here, and the goal pauses then.
+   */
+  const pauseGoalOf = Effect.fnUntraced(function* (
+    round: typeof RoundRow.Type,
+    settledBy: RoundSettler,
+    stop: RoundStop | null,
+    now: number,
+  ) {
+    if (
+      round.disposition !== "goal_paused" ||
+      round.pause_agent === null ||
+      stop !== null ||
+      (settledBy._tag === "supervisor" && settledBy.stoppedByOperator === true)
+    )
+      return false;
+    const goal = (yield* sql<{
+      status: GoalStatus;
+      status_changed_at: number | null;
+    }>`SELECT status, status_changed_at FROM goals WHERE id = ${round.goal_id}`.pipe(
+      Effect.mapError(asDatabaseError("transaction")),
+    ))[0];
+    if (
+      goal === undefined ||
+      goal.status !== "running" ||
+      (goal.status_changed_at ?? 0) > round.started_at
+    )
+      return false;
+    return (yield* changeGoalPausedWithin(
+      {
+        targetId: round.target_id,
+        callerScope: callerScopeOf(
+          round.pause_agent === "butler"
+            ? {
+                _tag: "butler",
+                targetId: round.target_id,
+                roundId: round.id,
+              }
+            : {
+                _tag: "round",
+                targetId: round.target_id,
+                roundId: round.id,
+                ...(round.pause_agent === "fallback"
+                  ? { fallback: true as const }
+                  : {}),
+              },
+        ),
+      },
+      round.goal_id,
+      {
+        _tag: "planner",
+        roundId: round.id,
+        agent: round.pause_agent,
+        reason: round.disposition_rationale ?? "",
+        constraintId: round.pause_constraint_id,
+      },
+      now,
+    ).pipe(
+      // The goal is this target's and running, read in this transaction: nothing to refuse.
+      Effect.catchTag("MutationError", Effect.die),
+    )).changed;
+  });
+
+  /**
    * Records the round's terminal status.
    *
    * Guarded to `status = 'running'`, exactly as {@link settleAttempt} is and for the same
@@ -13757,11 +13912,18 @@ const makeStore = Effect.fnUntraced(function* () {
             },
             recordedAt: endedAt,
           });
+          const pausedGoal = yield* pauseGoalOf(
+            before,
+            settledBy,
+            stop,
+            endedAt,
+          );
           return {
             requested,
             effective: status,
             changed: true,
             finishedGoal,
+            ...(pausedGoal ? { pausedGoal } : {}),
           } satisfies RoundSettlement;
         }),
       )
@@ -13994,6 +14156,8 @@ const makeStore = Effect.fnUntraced(function* () {
       readonly goalId: string;
       readonly targetId: string;
       readonly callerScope: string;
+      /** Whose end it is. */
+      readonly agent: PausingAgent;
     },
     end: HeldEnd,
   ) {
@@ -14006,7 +14170,9 @@ const makeStore = Effect.fnUntraced(function* () {
         : undefined;
     yield* sql`UPDATE planner_rounds
         SET disposition = ${disposition},
-            disposition_rationale = ${rationale}
+            disposition_rationale = ${rationale},
+            pause_agent = ${disposition === "goal_paused" ? round.agent : null},
+            pause_constraint_id = ${end.constraintId ?? null}
       WHERE id = ${round.roundId} AND status = 'running'`.pipe(
       Effect.mapError(asDatabaseError("transaction")),
     );
@@ -14049,6 +14215,112 @@ const makeStore = Effect.fnUntraced(function* () {
     }
     return yield* ended.failure;
   });
+
+  /**
+   * The round an agent is about to end, with its authority checked and no end of that agent
+   * recorded yet. `own` is the agent's stage where its end is held until somebody looked at
+   * its run (round fallback1): the main agent's or its fallback's, never the butler's.
+   */
+  const roundOpenForEnd = Effect.fnUntraced(function* (
+    caller: RoundCaller | ButlerCaller,
+    disposition: RoundDisposition,
+  ) {
+    const round = yield* checkRoundAuthority(caller);
+    const stages = yield* chainOperations.roundStages(caller.roundId);
+    const own =
+      caller._tag === "round" && holdsEnds(stages)
+        ? stages.find(
+            (stage) =>
+              stage.kind === (caller.fallback === true ? "fallback" : "main"),
+          )
+        : undefined;
+    // What the caller recorded before: a fallback's end replaces the main agent's, which is
+    // no earlier answer of its own.
+    const recorded =
+      own === undefined
+        ? round.disposition
+        : (own.recordedEnd?.disposition ?? null);
+    if (recorded !== null)
+      return yield* new MutationError({
+        reason: "conflict",
+        detail: `round ${caller.roundId} already recorded the disposition '${recorded}'; a round concludes once, so '${disposition}' was NOT recorded`,
+      });
+    return { round, stages, own };
+  });
+
+  /** Holds an end on its agent's stage, or makes it the round's. Whether the goal ended. */
+  const takeRoundEnd = Effect.fnUntraced(function* (
+    caller: RoundCaller | ButlerCaller,
+    own: { readonly stage: number } | undefined,
+    end: HeldEnd,
+  ) {
+    if (own === undefined)
+      return yield* concludeRound(
+        {
+          roundId: caller.roundId,
+          goalId: caller.goalId,
+          targetId: caller.targetId,
+          callerScope: caller.callerScope,
+          agent: agentOf(caller),
+        },
+        end,
+      );
+    yield* sql`UPDATE round_stages SET recorded_end = ${encodeHeldEnd(end)}
+        WHERE round_id = ${caller.roundId} AND stage = ${own.stage}`.pipe(
+      Effect.mapError(asDatabaseError("transaction")),
+    );
+    return false;
+  });
+
+  /**
+   * Records that an agent that plans the goal pauses it (round savepause1): the store half of
+   * `pause_goal`, for a round's main agent, its fallback and its butler. It is an end of the
+   * round like {@link recordRoundDisposition}'s five and in place of one, held like them in a
+   * round with a fallback; the goal pauses when the round is over ({@link pauseGoalOf}). The
+   * butler's is never held: nobody looks at a butler's run, and no main agent follows it.
+   *
+   * The round's notes may be unresolved: each waits for the next round, which the operator
+   * starts by resuming the goal.
+   */
+  const recordRoundPause = Effect.fn("ObservationStore.recordRoundPause")(
+    function* (
+      caller: CallerContext,
+      input: { readonly reason: string; readonly constraintId: string | null },
+    ) {
+      if (caller._tag !== "round" && caller._tag !== "butler")
+        return yield* new MutationError({
+          reason: "unauthorized",
+          detail: `${describeCaller(caller)} may not pause a goal: only the agents that plan it may, and nothing was recorded`,
+        });
+      return yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const { own } = yield* roundOpenForEnd(caller, "goal_paused");
+            const pause = yield* goalPauseOperations.checkedPause(
+              caller.targetId,
+              input,
+            );
+            yield* takeRoundEnd(caller, own, {
+              ...heldEndOf("goal_paused", pause.reason, {}),
+              ...(pause.constraintId === null
+                ? {}
+                : { constraintId: pause.constraintId }),
+            });
+            return { roundId: caller.roundId, held: own !== undefined };
+          }),
+        )
+        .pipe(
+          Effect.mapError((error) =>
+            error._tag === "SqlError"
+              ? asDatabaseError("transaction")(error)
+              : // Only a close is refused, and a pause closes nothing.
+                error._tag === "GoalCloseRefused"
+                ? new MutationError({ reason: "invalid", detail: error.detail })
+                : error,
+          ),
+        );
+    },
+  );
 
   /**
    * Records what one planner round concluded, under the round's own authority.
@@ -14110,7 +14382,7 @@ const makeStore = Effect.fnUntraced(function* () {
     "ObservationStore.recordRoundDisposition",
   )(function* (
     caller: CallerContext,
-    disposition: RoundDisposition,
+    disposition: PlannedDisposition,
     rationale: string,
     close: RoundCloseInput = {},
   ) {
@@ -14121,27 +14393,10 @@ const makeStore = Effect.fnUntraced(function* () {
     return yield* sql
       .withTransaction(
         Effect.gen(function* () {
-          const round = yield* checkRoundAuthority(planner);
-          const stages = yield* chainOperations.roundStages(planner.roundId);
-          const own = holdsEnds(stages)
-            ? stages.find(
-                (stage) =>
-                  stage.kind ===
-                  (planner.fallback === true ? "fallback" : "main"),
-              )
-            : undefined;
-          // What the caller recorded before: a fallback's end replaces the main agent's,
-          // which is no earlier answer of its own.
-          const recorded =
-            own === undefined
-              ? round.disposition
-              : (own.recordedEnd?.disposition ?? null);
-          if (recorded !== null) {
-            return yield* new MutationError({
-              reason: "conflict",
-              detail: `round ${planner.roundId} already recorded the disposition '${recorded}'; a round concludes once, so '${disposition}' was NOT recorded`,
-            });
-          }
+          const { round, stages, own } = yield* roundOpenForEnd(
+            planner,
+            disposition,
+          );
           // Every note this round took is resolved first (goal-loop slice 4b): the round's
           // answer to the operator's notes is part of its answer.
           //
@@ -14159,20 +14414,18 @@ const makeStore = Effect.fnUntraced(function* () {
               detail: `the disposition was NOT recorded: this round took ${String(unresolved.length)} note(s) from the operator that you have not resolved — ${unresolved.map((note) => `note #${String(note.number)} (note_id ${note.noteId}): "${note.text}"`).join("; ")}. Resolve each with resolve_planner_note — adopted, naming the intents it became, or declined, saying why — then record the disposition again. A note is the operator's idea; declining one with a real reason is a legitimate answer.`,
             });
           }
-          const end = heldEndOf(disposition, rationale, close);
-          let goalEnded = false;
-          if (own !== undefined) {
-            // Refused now, while the agent can still answer again; checked once more when
-            // it takes effect.
-            if (disposition === "objective_met" || disposition === "ruled_out")
-              yield* closeBasisOrRefuse(planner.goalId, disposition, close);
-            yield* sql`UPDATE round_stages SET recorded_end = ${encodeHeldEnd(end)}
-              WHERE round_id = ${planner.roundId} AND stage = ${own.stage}`.pipe(
-              Effect.mapError(asDatabaseError("transaction")),
-            );
-          } else {
-            goalEnded = yield* concludeRound(planner, end);
-          }
+          // Refused now, while the agent can still answer again; checked once more when
+          // it takes effect.
+          if (
+            own !== undefined &&
+            (disposition === "objective_met" || disposition === "ruled_out")
+          )
+            yield* closeBasisOrRefuse(planner.goalId, disposition, close);
+          const goalEnded = yield* takeRoundEnd(
+            planner,
+            own,
+            heldEndOf(disposition, rationale, close),
+          );
           // In this transaction, for the reason `addRoundIntent`'s count is in its own:
           // a follow-up read could race a sweep and refuse a call that succeeded.
           const counted = yield* countScopedIntents(planner.callerScope).pipe(
@@ -14259,6 +14512,7 @@ const makeStore = Effect.fnUntraced(function* () {
             roundId: round.id,
             ...(found.kind === "fallback" ? { fallback: true as const } : {}),
           }),
+          agent: found.kind,
         },
         found.recordedEnd,
       ),
@@ -17720,10 +17974,23 @@ const makeStore = Effect.fnUntraced(function* () {
             goalId,
             changed.since?.briefedAt ?? 0,
           );
-        const told: StoredWhatChanged =
-          constraintsRetired.length === 0
-            ? changed
-            : { ...changed, constraintsRetired };
+        // And the pauses the operator ended, and the attempts a constraint ended (round
+        // savepause1): what a round looks at before it pauses the goal.
+        const from = changed.since?.briefedAt ?? 0;
+        const pauses = yield* goalPauseOperations.pausesResumedSince(
+          goalId,
+          from,
+        );
+        const constraintStops = yield* goalPauseOperations.constraintStopsSince(
+          goalId,
+          from,
+        );
+        const told: StoredWhatChanged = {
+          ...changed,
+          ...(constraintsRetired.length === 0 ? {} : { constraintsRetired }),
+          ...(pauses.length === 0 ? {} : { pauses }),
+          ...(constraintStops.length === 0 ? {} : { constraintStops }),
+        };
         return told;
       }),
     ...windDownOperations,
@@ -17819,6 +18086,8 @@ const makeStore = Effect.fnUntraced(function* () {
     settleRound,
     supersedeRound,
     recordRoundDisposition,
+    recordRoundPause,
+    openPause: goalPauseOperations.openPause,
     recordStageCheck,
     judgePlanningAgent,
     mainAgentRecords,
@@ -18786,7 +19055,7 @@ export class ObservationStore extends Context.Service<
        */
       readonly recordRoundDisposition: (
         caller: CallerContext,
-        disposition: RoundDisposition,
+        disposition: PlannedDisposition,
         /** Why, in the planner's own words. Stored as given; empty is accepted. */
         rationale: string,
         /** What a closing disposition rests on. Ignored by the three that end nothing. */
@@ -18794,7 +19063,7 @@ export class ObservationStore extends Context.Service<
       ) => Effect.Effect<
         {
           readonly roundId: string;
-          readonly disposition: RoundDisposition;
+          readonly disposition: PlannedDisposition;
           readonly rationale: string;
           readonly goalEnded: boolean;
           /** It takes effect once its agent was found not refused (round fallback1). */
@@ -18808,6 +19077,26 @@ export class ObservationStore extends Context.Service<
         | DatabaseError
         | StoredRowError
       >;
+      /**
+       * Records that an agent that plans the goal pauses it, as the round's end (round
+       * savepause1). The goal pauses when the round is over. See the implementation.
+       */
+      readonly recordRoundPause: (
+        caller: CallerContext,
+        input: {
+          readonly reason: string;
+          readonly constraintId: string | null;
+        },
+      ) => Effect.Effect<
+        {
+          readonly roundId: string;
+          /** It takes effect once its agent was found not refused (round fallback1). */
+          readonly held: boolean;
+        },
+        MutationError | GoalPauseRefused | DatabaseError | StoredRowError
+      >;
+      /** The pause a goal is in now, whoever made it (`goalPauses.ts`). */
+      readonly openPause: GoalPauseOperations["openPause"];
       /**
        * What bit saw itself of an agent that planned a round, or that nobody could look at
        * it (round fallback1); an end that stands takes effect with it. See the

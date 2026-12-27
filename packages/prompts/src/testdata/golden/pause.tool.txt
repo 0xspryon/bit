@@ -1,0 +1,50 @@
+Pause this goal until the operator resumes it. When this round is over, its workers wrap
+up, and no round and no worker starts until the operator has read your reason and resumed
+the goal. Two cases only:
+
+- A constraint says to pause the goal in a case, and the record shows that this case has
+  come up. Give its id in constraint_id.
+- Nothing left in this goal can go on without the operator: the lab expired, the login no
+  longer works, or a tool that every remaining test needs is down.
+
+Not for one blocked intent while other work is left, not for a question, not because
+nothing new came to mind, and never because you would rather not do the work.
+
+It ends the round in place of record_round_disposition: call one of the two, once, as the
+last thing you do.
+
+---
+
+Pause this goal until the operator resumes it. When this round is over, its workers wrap
+up, and no round and no worker starts until the operator has read your reason and resumed
+the goal. Two cases only:
+
+- A constraint says to pause the goal in a case, and the record shows that this case has
+  come up. Give its id in constraint_id.
+- Nothing left in this goal can go on without the operator: the lab expired, the login no
+  longer works, or a tool that every remaining test needs is down.
+
+Not for one blocked intent while other work is left, not for a question, not because
+nothing new came to mind, and never because you would rather not do the work.
+
+It ends the round: no challenger and no main agent runs after you. Call it once, as the
+last thing you do.
+
+---
+
+reason: For the operator, who reads it in a list: what is wrong, and what they need to do before they resume the goal. Two or three sentences.
+
+---
+
+constraint_id: The id of the approved constraint that says to pause, as your briefing or read_constraints prints it. Leave it out when no constraint asks for the pause.
+
+---
+
+Recorded. The goal pauses when this round is over. Nothing more is asked of you: end your turn.
+
+---
+
+Recorded. Another agent looks at this round once you are done, and the goal pauses after that. Nothing more is asked of you: end your turn.
+
+---
+

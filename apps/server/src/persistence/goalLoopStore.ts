@@ -45,6 +45,7 @@ import {
   intentInconclusiveReason,
 } from "@bit/contracts";
 
+import type { ConstraintStop, StoredPause } from "./goalPauses";
 import { INTENT_WORKER_PARKED_SQL } from "./parked";
 import { DatabaseError, asDatabaseError } from "./sql";
 import { TRIAGE_HOLD_KIND } from "./triageStore";
@@ -323,6 +324,10 @@ export interface StoredWhatChanged {
       readonly question: string;
     }[];
   }[];
+  /** The pauses the operator ended since then, and the attempts a constraint ended (round
+   *  savepause1). Both filled in by the store, like {@link constraintsRetired}. */
+  readonly pauses?: readonly StoredPause[];
+  readonly constraintStops?: readonly ConstraintStop[];
   readonly observations: readonly {
     readonly observationId: string;
     readonly intentId: string;
