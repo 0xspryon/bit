@@ -225,7 +225,10 @@ export class NeedsYouState {
             ? this.refusals[item.key]
             : undefined;
         return {
-          words: this.#said.get(questionIdOf(item)) ?? SETTLED_ELSEWHERE,
+          words:
+            item.kind === "round_stopped"
+              ? "The goal has a newer round, or is no longer running"
+              : (this.#said.get(questionIdOf(item)) ?? SETTLED_ELSEWHERE),
           at: Date.now(),
           ...(refusal === undefined ? {} : { notice: refusal }),
         };

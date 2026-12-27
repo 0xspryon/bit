@@ -337,6 +337,9 @@
               approve("Approve anyway"),
             ];
       }
+      // Read on its page, and gone with the goal's next round: nothing to decide here.
+      case "round_stopped":
+        return [];
       default: {
         // The intent's own actions, as its row on the Intents tab offers them.
         const { intent } = item;

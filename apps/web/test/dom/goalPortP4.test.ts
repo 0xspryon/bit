@@ -45,6 +45,9 @@ const stage = (over: Partial<RoundStageView>): RoundStageView => ({
   suggestions: 0,
   given: { drafts: 0, suggestions: 0 },
   messageChars: 1_000,
+  safetyStops: [],
+  check: null,
+  recordedEnd: null,
   ...over,
 });
 

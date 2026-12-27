@@ -13,9 +13,12 @@ import {
   isDeclinedProposal,
   isSideQuest,
   isWithdrawal,
+  refusalWords,
+  roundStopHeadline,
   roundStoppedByServer,
   roundTriggerWords,
   stageNotNeeded,
+  stageRole,
   type HarnessInstanceView,
   type IntentView,
   type PlanRoundView,
@@ -24,6 +27,7 @@ import {
   type RoundStageView,
   type StageBriefingView,
 } from "@bit/contracts";
+import { dispositionLabel } from "./goalFormat";
 import { pillText, resolvePill } from "./modelPill";
 
 import type { App } from "./app.svelte";
@@ -95,7 +99,7 @@ export class PlannerView {
     this.stage = stage.stage;
     if (!stagePanels(stage).includes(this.panel))
       this.panel =
-        stage.kind === "main" && this.panel === "drafts"
+        plansRound(stage) && this.panel === "drafts"
           ? "promoted"
           : stage.kind === "challenger" && this.panel === "promoted"
             ? "drafts"
@@ -195,52 +199,212 @@ export class PlannerView {
 
 /* ── The words ─────────────────────────────────────────────────────────────── */
 
-/** "Butler", "Challenger 2", "Main agent". */
-export const stageLabel = (stage: Pick<RoundStageView, "kind" | "stage">) =>
-  stage.kind === "main"
-    ? "Main agent"
-    : stage.kind === "butler"
-      ? "Butler"
-      : `Challenger ${String(stage.stage)}`;
+type StageAt = Pick<RoundStageView, "kind" | "stage">;
+
+/** Whether a stage plans the round: the main agent, or its fallback (round fallback1). */
+export const plansRound = (stage: Pick<RoundStageView, "kind">): boolean =>
+  stage.kind === "main" || stage.kind === "fallback";
+
+/** The planning stage an evaluator reads: the one just before it. */
+const judgedBy = <S extends StageAt>(
+  evaluator: StageAt,
+  stages: readonly S[],
+): S | undefined =>
+  stages.findLast((each) => each.stage < evaluator.stage && plansRound(each));
+
+/** "Butler", "Challenger 2", "Main agent", "Fallback main agent", "Evaluator". */
+export const stageLabel = (
+  stage: StageAt,
+  stages: readonly StageAt[] = [],
+): string => {
+  switch (stage.kind) {
+    case "main":
+      return "Main agent";
+    case "butler":
+      return "Butler";
+    case "fallback":
+      return "Fallback main agent";
+    case "evaluator":
+      return judgedBy(stage, stages)?.kind === "fallback"
+        ? "Fallback's evaluator"
+        : "Evaluator";
+    case "challenger":
+      return `Challenger ${String(stage.stage)}`;
+  }
+};
+
+/**
+ * The stages the stepper draws. The stages after the main agent (round fallback1) are there
+ * for a refusal: each shows once it began, or was to begin and could not. In a round where
+ * nothing was refused that is the evaluator alone.
+ */
+export const shownStages = (
+  stages: readonly RoundStageView[],
+): readonly RoundStageView[] =>
+  stages.filter(
+    (stage) =>
+      (stage.kind !== "evaluator" && stage.kind !== "fallback") ||
+      (stage.status !== "waiting" &&
+        stage.status !== "not_run" &&
+        !stageNotNeeded(stage)),
+  );
+
+/** The stage a round opens on: the one running, else the agent that planned it last. */
+export const defaultStage = (
+  shown: readonly RoundStageView[],
+): RoundStageView | undefined =>
+  shown.find((stage) => stage.status === "running") ??
+  shown.findLast(plansRound) ??
+  shown.at(-1);
 
 /**
  * The panels beside a stage. A challenger saves drafts, the main agent promotes them; the
  * butler (surface tree ST3b-1) does neither — it steers, stops and resolves notes — so it
- * has its transcript and what it was sent, and no third panel to be empty in.
+ * has its transcript and what it was sent, and no third panel to be empty in. An evaluator
+ * neither.
  */
 export const stagePanels = (
   stage: Pick<RoundStageView, "kind"> | undefined,
 ): readonly StagePanel[] =>
-  stage?.kind === "main"
+  stage !== undefined && plansRound(stage)
     ? ["transcript", "promoted", "briefing"]
-    : stage?.kind === "butler"
+    : stage?.kind === "butler" || stage?.kind === "evaluator"
       ? ["transcript", "briefing"]
       : ["transcript", "drafts", "briefing"];
 
-/** The chain's stages: every stage but the butler, which runs before the chain. */
+/** The chain's stages: its challengers and its main agent, not what runs before or after. */
 export const chainStages = <S extends Pick<RoundStageView, "kind">>(
   stages: readonly S[],
-): readonly S[] => stages.filter((stage) => stage.kind !== "butler");
+): readonly S[] =>
+  stages.filter(
+    (stage) => stage.kind === "challenger" || stage.kind === "main",
+  );
 
 /**
  * A stage's status as a word, telling a stage this server's stop cut from one the operator's
- * Stop round did (goal port P4).
+ * Stop round did (goal port P4). A planning agent that was refused says so in place of
+ * "done", and its evaluator says what it found (round fallback1).
  */
 export const stageWord = (
-  stage: Pick<RoundStageView, "status" | "failure">,
-): string =>
-  stage.status === "interrupted" && stage.failure === STAGE_STOPPED_BY_SERVER
-    ? "cut by a server stop"
-    : // A butler with an empty inbox (surface tree ST3b-1): skipped, and nothing failed.
-      stageNotNeeded(stage)
-      ? "skipped · nothing to do"
-      : stageStatusWord(stage.status);
+  stage: RoundStageView,
+  stages: readonly RoundStageView[] = [],
+): string => {
+  if (
+    stage.status === "interrupted" &&
+    stage.failure === STAGE_STOPPED_BY_SERVER
+  )
+    return "cut by a server stop";
+  // A butler with an empty inbox (surface tree ST3b-1): skipped, and nothing failed.
+  if (stageNotNeeded(stage)) return "skipped · nothing to do";
+  if (stage.kind === "evaluator" && stage.status === "done")
+    return judgedBy(stage, stages)?.check?.answer === "refused"
+      ? "found a refusal"
+      : "done · nothing refused";
+  if (stage.check?.answer === "refused")
+    switch (stage.check.by) {
+      case "filter":
+        return "stopped by a safety filter";
+      case "model":
+        return "refused";
+      case "no_end":
+        return "recorded no end";
+      default:
+        return stageStatusWord(stage.status);
+    }
+  return stage.check?.answer === "not_checked"
+    ? `${stageStatusWord(stage.status)} · not checked`
+    : stageStatusWord(stage.status);
+};
+
+/** Whether a stage is over and its agent did not do its work, whatever its status says. */
+export const stageRefused = (stage: RoundStageView): boolean =>
+  stage.check?.answer === "refused";
+
+/** What was found of a planning agent's run, for the top of its transcript. */
+export interface CheckNote {
+  readonly line: string;
+  /** Its own words, or the provider's; "" for none. */
+  readonly quote: string;
+  /** The end it recorded that did not take effect; "" for none. */
+  readonly end: string;
+}
+
+/** An end that did not take effect: its first words, for `objective_met` ends no goal here. */
+const heldEnd = (stage: RoundStageView): string =>
+  stage.recordedEnd === null
+    ? ""
+    : `It recorded “${dispositionLabel(stage.recordedEnd.disposition).split(" — ")[0] ?? ""}”, which did not take effect: ${stage.recordedEnd.rationale}`;
+
+/**
+ * {@link CheckNote} for a stage that was refused, could not be checked, or recorded an end
+ * nobody looked at before the round was over; `undefined` for any other, whose end stands
+ * and needs no word.
+ */
+export const checkNote = (
+  stage: RoundStageView,
+  live: boolean,
+): CheckNote | undefined => {
+  const { check, recordedEnd } = stage;
+  if (check === null)
+    return recordedEnd === null || live
+      ? undefined
+      : {
+          line: "The round was over before anybody looked at this run.",
+          quote: "",
+          end: heldEnd(stage),
+        };
+  if (check.answer === "not_refused") return undefined;
+  const words = check.words.trim().replace(/[.\s]+$/u, "");
+  const said = words === "" ? "" : `: ${words}`;
+  if (check.answer === "not_checked")
+    return {
+      line: `Not checked: bit could not find out whether its model refused anything${said}. What it recorded stands, and the round does not count toward Not met.`,
+      quote: "",
+      end: "",
+    };
+  return {
+    line: `Refused: ${refusalWords(check.by ?? "model")}${said}.`,
+    quote: check.quote ?? "",
+    end: heldEnd(stage),
+  };
+};
+
+/** What a round says over its stages when a planning agent was refused or not checked. */
+export const roundCheckLine = (round: PlanRoundView): string => {
+  if (round.stopped !== null)
+    return `${roundStopHeadline(round.stopped)}. No agent planned this round to its end; it does not count toward Not met. What was created before stays.`;
+  const main = round.stages.find((stage) => stage.kind === "main");
+  const fallback = round.stages.find((stage) => stage.kind === "fallback");
+  if (main === undefined || fallback === undefined) return "";
+  if (stageRefused(main)) {
+    const why = refusalWords(main.check?.by ?? "model");
+    if (stageRefused(fallback))
+      return `The main agent was refused (${why}), and so was the fallback main agent (${refusalWords(fallback.check?.by ?? "model")}). No agent planned this round to its end.`;
+    switch (fallback.status) {
+      case "running":
+        return `The main agent was refused (${why}). The fallback main agent is planning the round.`;
+      case "done":
+        return `The main agent was refused (${why}). The fallback main agent planned the round.`;
+      case "skipped":
+        return stageNotNeeded(fallback)
+          ? ""
+          : `The main agent was refused (${why}), and the fallback main agent could not take over.`;
+      default:
+        return "";
+    }
+  }
+  return round.notChecked
+    ? "Not checked: bit could not find out whether the main agent's model refused anything. The round neither counts toward Not met nor starts the count again."
+    : "";
+};
 
 /**
  * How a round stands or ended, in a word: the round menu's chip and the heading's lead. A
  * round a server stop cut is not "stopped", which is what Stop round reads as.
  */
 export const roundEndWord = (round: PlanRoundView): string => {
+  if (round.stopped !== null)
+    return roundStopHeadline(round.stopped).toLowerCase();
   switch (round.status) {
     case "running":
       return "running";
@@ -284,7 +448,9 @@ export const stageModel = (
 ): string => {
   const ran = stage.ran;
   if (ran === null)
-    return pillText(resolvePill(stage.requested, harnesses, stage.kind));
+    return pillText(
+      resolvePill(stage.requested, harnesses, stageRole(stage.kind)),
+    );
   const models = harnesses.find(
     (entry) => entry.instanceId === ran.instanceId,
   )?.models;
@@ -298,7 +464,7 @@ export const stageModel = (
     resolvePill(
       { harness: ran.instanceId, model, thinking: ran.thinking },
       harnesses,
-      stage.kind,
+      stageRole(stage.kind),
     ),
   );
 };
@@ -320,6 +486,12 @@ export const stageMarker = (
     return stageNotNeeded(stage)
       ? "Butler · no session: nothing to do"
       : "Butler · fresh session · input: its inbox — the workers running now and your unresolved notes";
+  if (stage.kind === "evaluator")
+    return `${stageLabel(stage, stages)} · fresh session · input: the ${
+      judgedBy(stage, stages)?.kind === "fallback" ? "fallback " : ""
+    }main agent's whole transcript, and nothing else`;
+  if (stage.kind === "fallback")
+    return "Fallback main agent · fresh session · input: the main agent's task as it stood then, what was refused, and what the main agent wrote and recorded";
   const before = stages.filter((each) => each.stage < stage.stage);
   const opened =
     stage.startedAt !== null &&
@@ -353,8 +525,8 @@ export const roundProgress = (round: PlanRoundView): string => {
     const at =
       running === undefined
         ? "between stages"
-        : running.kind === "butler"
-          ? "Butler"
+        : running.kind !== "challenger" && running.kind !== "main"
+          ? stageLabel(running, round.stages)
           : `${stageLabel(running)} of ${String(chainStages(round.stages).length)}`;
     return `${at} · ${
       round.intentsAdded === 0
@@ -362,6 +534,8 @@ export const roundProgress = (round: PlanRoundView): string => {
         : `${String(round.intentsAdded)} promoted so far`
     }`;
   }
+  if (round.stopped !== null)
+    return `Planned by nobody · ${String(round.intentsAdded)} promoted`;
   // Found nothing new while work was still in flight (slice 6c decision 2): it neither
   // counted nor reset the streak.
   if (round.nothingNew === true && round.nothingNewInFlight)
@@ -374,7 +548,7 @@ export const roundProgress = (round: PlanRoundView): string => {
     return `${roundStoppedByServer(round) ? "Server stopped" : "Stopped"} · ${promoted}${closed}`;
   if (round.status === "uncertain")
     return `Ended without a definite outcome · ${promoted}`;
-  return `${promoted}${closed}`;
+  return `${promoted}${closed}${round.notChecked ? " · not checked" : ""}`;
 };
 
 /**
@@ -403,7 +577,13 @@ export const roundShape = (round: PlanRoundView): string => {
   const skipped = round.stages.filter(
     (stage) => stage.status === "skipped" && !stageNotNeeded(stage),
   ).length;
-  const failed = skipped === 0 ? "" : ` · ${String(skipped)} skipped`;
+  const failed = `${
+    round.stages.some(
+      (stage) => stage.kind === "fallback" && stage.startedAt !== null,
+    )
+      ? " + fallback"
+      : ""
+  }${skipped === 0 ? "" : ` · ${String(skipped)} skipped`}`;
   if (chain.length <= 1)
     return `${lead === "" ? "main agent only" : "butler + main agent"}${failed}`;
   return `${lead}${String(chain.length)} stages${failed}`;

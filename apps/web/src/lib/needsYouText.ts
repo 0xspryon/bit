@@ -7,6 +7,8 @@ import {
   TRIAGE_CAUSE_LABELS,
   WHOLE_TARGET_LABEL,
   goalIsOpen,
+  roundStopHeadline,
+  stageWords,
   type GoalView,
   type IntentView,
   type NeedsYouItem,
@@ -52,6 +54,7 @@ const CHIPS: Readonly<Record<NeedsYouItem["kind"], string>> = {
   critical_action: "Critical action",
   agent_question: "Agent question",
   constraint: "Constraint",
+  round_stopped: "Planner round refused",
 };
 
 /** The claim a triage item is about, on its intent. */
@@ -167,6 +170,27 @@ const linesOf = (item: NeedsYouItem): readonly NeedsYouLine[] => {
           ? []
           : [{ label: "Why", text: item.action.why }]),
       ];
+    case "round_stopped": {
+      const { stopped, hasFallback } = item;
+      const words = stageWords(stopped);
+      return [
+        {
+          label: `${words[0]?.toUpperCase() ?? ""}${words.slice(1)}`,
+          text: stopped.words,
+        },
+        ...(stopped.quote === null
+          ? []
+          : [{ label: "It wrote", text: `“${stopped.quote}”` }]),
+        {
+          text:
+            stopped.kind === "fallback"
+              ? "The main agent was refused before it. What both created stays."
+              : hasFallback
+                ? "Its fallback main agent could not take over. The round's page says why."
+                : "This goal has no fallback main agent. With one, a model of another family takes over.",
+        },
+      ];
+    }
     case "agent_question":
       return [
         {
@@ -218,6 +242,8 @@ const subjectOf = (item: NeedsYouItem): string => {
       return item.questions.join("\n");
     case "constraint":
       return item.constraint.rule;
+    case "round_stopped":
+      return `Round ${String(item.roundNumber)}: ${roundStopHeadline(item.stopped).toLowerCase()}`;
     default:
       return item.intent.question;
   }
@@ -300,6 +326,17 @@ export const needsYouLink = (
                   ? {}
                   : { session: item.goalSessionId }),
               },
+      };
+    case "round_stopped":
+      return {
+        label: "Open the round",
+        place: {
+          kind: "goal",
+          targetId,
+          goalId: item.goalId,
+          tab: "planner",
+          round: item.roundId,
+        },
       };
     case "critical_action":
       return {

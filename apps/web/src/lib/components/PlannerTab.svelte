@@ -63,7 +63,12 @@
   import { carriedLine, notesCarried } from "../plannerChannels";
   import {
     PlannerView,
+    checkNote,
+    defaultStage,
+    plansRound,
     promotedChip,
+    roundCheckLine,
+    shownStages,
     stageLabel,
     stageMarker,
     stageModel,
@@ -128,7 +133,12 @@
     if (app.openRoundId === rounds[0]?.roundId) app.openRoundId = "";
   });
 
-  let stages = $derived(selected?.stages ?? []);
+  let allStages = $derived(selected?.stages ?? []);
+  /** What the stepper draws: a stage for a refusal shows once there is one (fallback1). */
+  let stages = $derived(shownStages(allStages));
+  let checkLine = $derived(
+    selected === undefined ? "" : roundCheckLine(selected),
+  );
   /**
    * Stop butler (ST3c, B): offered on the selected round while it runs here and its butler
    * stage is running. Stop round is unchanged beside it.
@@ -148,9 +158,7 @@
     await focusRescue();
   };
   let stage = $derived(
-    stages.find((each) => each.stage === view.stage) ??
-      stages.find((each) => each.status === "running") ??
-      stages.at(-1),
+    stages.find((each) => each.stage === view.stage) ?? defaultStage(stages),
   );
   let live = $derived(selected?.status === "running");
   let panels = $derived<readonly StagePanel[]>(stagePanels(stage));
@@ -213,7 +221,12 @@
         return `Promoted · ${String(roundDrafts?.promoted.length ?? 0)}`;
       case "briefing":
         // The butler is handed its inbox, not the goal's briefing (surface tree ST3b-1).
-        return stage?.kind === "butler" ? "Inbox" : "Briefing";
+        // An evaluator is handed the transcript it reads (round fallback1).
+        return stage?.kind === "butler"
+          ? "Inbox"
+          : stage?.kind === "evaluator"
+            ? "What it read"
+            : "Briefing";
     }
   };
 
@@ -503,7 +516,7 @@
           : `The stage asks ${String(count)} questions`,
     },
     footer: () => ({
-      agent: stage === undefined ? "Planner" : stageLabel(stage),
+      agent: stage === undefined ? "Planner" : stageLabel(stage, stages),
       // A turn's own model, as the session reported it (fix 1, N4; Follow-ups T, B).
       name: (model: string) =>
         turnModelNameIn(
@@ -816,6 +829,18 @@
         -->
         <p class="carried pad" role="note">{carriedLine(carried)}</p>
       {/if}
+      {#if checkLine !== ""}
+        <!-- A planning agent was refused, or nobody could say (round fallback1). -->
+        <div class="refusal" role="note" data-part="round-check">
+          <IconWarning width="13" height="13" aria-hidden="true" />
+          <span>
+            {checkLine}
+            {#if selected.stopped !== null}
+              {stageLabel(selected.stopped)}: “{selected.stopped.words}”
+            {/if}
+          </span>
+        </div>
+      {/if}
       {#if selected.dispositionRationale !== null && selected.dispositionRationale !== ""}
         <p class="rationale pad">{selected.dispositionRationale}</p>
       {/if}
@@ -872,7 +897,7 @@
             onkeydown={onStepKey}
           >
             {#each stages as each, at (each.stage)}
-              {@const line = `${stageModel(each, app.harnesses)} · ${stageWord(each)}`}
+              {@const line = `${stageModel(each, app.harnesses)} · ${stageWord(each, stages)}`}
               {#if at > 0}
                 <span class="chev" aria-hidden="true"
                   ><IconAngleRight width="10" height="10" /></span
@@ -901,7 +926,7 @@
                   {/if}
                 </span>
                 <span class="step-text">
-                  <span class="step-name">{stageLabel(each)}</span>
+                  <span class="step-name">{stageLabel(each, stages)}</span>
                   <span class="step-definition">{each.definitionId}</span>
                   <span class="step-model" title={line}>{line}</span>
                 </span>
@@ -940,6 +965,7 @@
             aria-labelledby="stage-tab-{panel}"
           >
             {#if panel === "transcript"}
+              {@const note = checkNote(stage, live)}
               <!--
                 The stage's session in the chat's look (bug-forge C2, A9 H3): the same thread,
                 tool rows and thinking as the goal chat and the attempt page, read-only. The
@@ -958,12 +984,29 @@
                   Stopped with Stop butler. The round went on to its planners;
                   the notes wait for the next round's butler.
                 </p>
+              {:else if stage.kind === "evaluator" && stage.status === "skipped"}
+                <p class="skipped" role="status">
+                  No answer: {(stage.failure ?? "it failed").replace(
+                    /\.+$/,
+                    "",
+                  )}. What the agent recorded stands, not checked.
+                </p>
+              {:else if plansRound(stage) && note !== undefined}
+                <div class="check-note" role="status" data-part="check-note">
+                  <p class="skipped">{note.line}</p>
+                  {#if note.quote !== ""}<p class="hint">
+                      It wrote: “{note.quote}”
+                    </p>{/if}
+                  {#if note.end !== ""}<p class="hint">{note.end}</p>{/if}
+                </div>
               {:else if stage.status === "skipped" && stage.failure !== null}
                 <p class="skipped" role="status">
                   Skipped: {stage.failure.replace(/\.+$/, "")}. {stage.kind ===
                   "butler"
                     ? "The round carried on with its chain; what the butler did not finish waits for the next round."
-                    : "The chain carried on."}
+                    : stage.kind === "fallback"
+                      ? "The main agent was refused, so no agent planned this round to its end."
+                      : "The chain carried on."}
                 </p>
               {/if}
               {#if view.narration?.key === stageKey && view.narration.state === "failed"}
@@ -1057,10 +1100,13 @@
               {/if}
             {:else if panel === "promoted"}
               <p class="hint">
-                What the main agent did with every stage's drafts: it promotes
-                the round, decides for each intent whether it needs your
-                approval and which worker runs it, and closes a draft that
-                attempts already in the graph answer.
+                What the main agent{stages.some(
+                  (each) => each.kind === "fallback",
+                )
+                  ? " and its fallback"
+                  : ""} did with every stage's drafts: it promotes the round, decides
+                for each intent whether it needs your approval and which worker runs
+                it, and closes a draft that attempts already in the graph answer.
               </p>
               {#if roundDrafts === undefined}
                 <p class="hint" role="status">
@@ -1684,6 +1730,15 @@
   }
   .brief-label {
     font-weight: 500;
+  }
+  .check-note {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .check-note p {
+    margin: 0;
+    overflow-wrap: anywhere;
   }
   .skipped {
     font-size: 12px;

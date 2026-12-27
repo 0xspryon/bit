@@ -76,6 +76,9 @@ const stage = (over: Partial<RoundStageView>): RoundStageView => ({
   suggestions: 0,
   given: { drafts: 0, suggestions: 0 },
   messageChars: 1_000,
+  safetyStops: [],
+  check: null,
+  recordedEnd: null,
   ...over,
 });
 
@@ -689,6 +692,9 @@ describe("a round's butler in the Planner tab (surface tree ST3b-1)", () => {
       harnessSessionId: "ses_butler",
       drafts: 0,
       messageChars: 400,
+      safetyStops: [],
+      check: null,
+      recordedEnd: null,
       ...over,
     });
   const main = (over: Partial<RoundStageView> = {}): RoundStageView =>
@@ -708,6 +714,9 @@ describe("a round's butler in the Planner tab (surface tree ST3b-1)", () => {
     harnessSessionId: null,
     startedAt: null,
     messageChars: 0,
+    safetyStops: [],
+    check: null,
+    recordedEnd: null,
   });
   const round = (
     roundId: string,

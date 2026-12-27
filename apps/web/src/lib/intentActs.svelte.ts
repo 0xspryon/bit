@@ -287,9 +287,10 @@ export const intentButtons = (
             },
           ];
         }
-        // The goal's chat asks these.
+        // The goal's chat asks the first two; a refused round is under no intent.
         case "planner_question":
         case "critical_action":
+        case "round_stopped":
           return [];
       }
     })();
