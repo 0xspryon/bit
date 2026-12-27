@@ -89,6 +89,8 @@ export const BIT_MESSAGE_KINDS = [
   "planner-questions",
   // What agents may do with a service reached through an in-scope host was set (contexts4).
   "permissions-changed",
+  // What the operator answered to the goal agent's request_yolo_mode (round yolo1).
+  "yolo-answer",
 ] as const;
 export type BitMessageKind = (typeof BIT_MESSAGE_KINDS)[number];
 
@@ -163,6 +165,7 @@ const BIT_ONLY_KINDS: ReadonlySet<BitMessageKind> = new Set([
   "report-verdict-notice",
   "planner-questions",
   "permissions-changed",
+  "yolo-answer",
 ]);
 
 /**

@@ -408,6 +408,7 @@ export const JudgeConstraint = Tool.make("judge_constraint", {
 const JUDGED_NOTES: Readonly<Record<string, string>> = {
   approved:
     "Approved. It is in force: every agent working on its node or below is given it.",
+  rejected: "Rejected. It binds nobody.",
   operator_review:
     "Sent to the operator. It binds nobody until they approve it, and nothing waits on it.",
 };
@@ -417,7 +418,11 @@ export const judgeConstraintFor = (
   stores: TargetStores["Service"],
   notices: Option.Option<ConstraintNotices["Service"]>,
   caller: CallerContext,
-  input: typeof JudgeConstraintArgs.Type,
+  input: Omit<typeof JudgeConstraintArgs.Type, "decision"> & {
+    readonly decision: typeof JudgeConstraintArgs.Type.decision | "reject";
+  },
+  /** From `decide_constraint`, a butler's in YOLO mode (round yolo1). */
+  inYolo = false,
 ) =>
   Effect.gen(function* () {
     if (caller._tag !== "butler")
@@ -457,6 +462,7 @@ export const judgeConstraintFor = (
             decision: input.decision,
             duplicateOf,
             remark,
+            ...(inYolo ? { inYolo } : {}),
           },
         ),
     );
@@ -469,11 +475,52 @@ export const judgeConstraintFor = (
     return {
       constraint_id: judged.id,
       status: judged.status,
-      note: `${JUDGED_NOTES[judged.status] ?? `It is ${judged.status} now.`}${judged.replayed ? " You judged it before; nothing was written again." : ""}`,
+      note: `${inYolo && judged.status === "operator_review" ? "YOLO mode was turned off, so this is the operator's to decide again: " : ""}${JUDGED_NOTES[judged.status] ?? `It is ${judged.status} now.`}${judged.replayed ? " You judged it before; nothing was written again." : ""}`,
       workers_told: told,
       replayed: judged.replayed,
     };
   });
+
+/* ── decide_constraint (round yolo1) ─────────────────────────────────────────── */
+
+export const DecideConstraintArgs = Schema.Struct({
+  operation_id: Schema.NonEmptyString.annotate({
+    description:
+      "Stable operation identity. An exact retry replays and decides nothing twice.",
+  }),
+  constraint_id: Schema.NonEmptyString.annotate({
+    description:
+      "The proposal, by the constraint_id your inbox lists it under.",
+  }),
+  decision: Schema.Literals(["approve", "reject"]).annotate({
+    description:
+      "approve: the rule holds from now on for every agent on its node or below. reject: it binds nobody.",
+  }),
+  reason: Schema.NonEmptyString.annotate({
+    description: `Why, in one or two sentences the operator reads later; at most ${String(MAX_CONSTRAINT_WHY_CHARS)} characters.`,
+  }),
+});
+
+export const DecideConstraint = Tool.make("decide_constraint", {
+  description: [
+    "Decide one constraint a worker of this goal proposed: your inbox lists them under",
+    '"Constraint proposals". This goal is in YOLO mode: nobody else decides it, a policy',
+    "rule included, and the operator reads your decision later with its reason.",
+    "",
+    "  approve — a behavioural rule its evidence shows, or a policy rule that is needed:",
+    "            without it the tests would break something, or go outside the goal. It",
+    "            is in force at once, and bit tells the workers it reaches.",
+    "  reject  — its evidence does not show it, an approved constraint already says it, or",
+    "            it is a policy rule that only narrows what may be tested, with no harm",
+    "            named.",
+    "",
+    "Decide every proposal of your inbox. operation_id is yours: reuse it to retry safely.",
+  ].join("\n"),
+  parameters: DecideConstraintArgs,
+  success: JudgeConstraintOutcome,
+  failure: ConstraintToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
 
 /* ── read_constraints ────────────────────────────────────────────────────────── */
 

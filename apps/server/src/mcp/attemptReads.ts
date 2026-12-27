@@ -51,6 +51,7 @@ import {
   contestedLines,
   lateDismissalLine,
   pillText,
+  countedOutcome,
   positiveVerdictVoided,
   renderTranscript,
   unendedOutcomes,
@@ -132,6 +133,8 @@ export const AttemptWire = Schema.Struct({
    * `read_attempt` lists those too, under `triage_dismissals`.)
    */
   positives_dismissed: Schema.optional(Schema.Array(Schema.String)),
+  /** The positives bit could not check and gave up on (round yolo1), one line each. */
+  positives_unchecked: Schema.optional(Schema.Array(Schema.String)),
   /**
    * The observations it recorded that its worker's own result check **contests** (F5
    * review 1, L8 / M3; here since F5 review 2, L4), one line each: which observation, who
@@ -422,7 +425,15 @@ export interface DismissedClaim {
   readonly decidedBy: "triager" | "operator" | null;
   /** A result the attempt ended with (findings loop F5), not a positive it recorded. */
   readonly subject?: "observation" | "result" | undefined;
+  /** Set when bit gave up checking it (round yolo1) rather than anybody dismissing it. */
+  readonly uncheckedAt?: number | null | undefined;
 }
+
+/** Whether a claim is one of those an attempt's line needs: it counts for nothing. */
+export const isVoidClaim = (claim: {
+  readonly status: string;
+  readonly uncheckedAt: number | null;
+}): boolean => claim.status === "dismissed" || claim.uncheckedAt !== null;
 
 const iso = (at: number | null): string | null =>
   at === null ? null : new Date(at).toISOString();
@@ -474,7 +485,7 @@ export const attemptWire = (
   result: ((recorded: string | null) =>
     positiveVerdictVoided({
       endVerdict: row.end_verdict,
-      outcomes: observations.map((observation) => observation.outcome),
+      outcomes: observations.map(countedOutcome),
       dismissed: dismissed.length > 0,
       resultDismissed: dismissed.some(
         (each) => each.subject === "result" && each.observationId !== null,
@@ -484,21 +495,21 @@ export const attemptWire = (
     })
       ? recorded
       : (row.end_verdict ?? recorded))(
-    resultOf(
-      unendedOutcomes(
-        kind,
-        observations.map((observation) => observation.outcome),
-      ),
-    ),
+    resultOf(unendedOutcomes(kind, observations.map(countedOutcome))),
   ),
   observation_count: observations.length,
-  ...(dismissed.some((claim) => claim.observationId !== null)
-    ? {
-        positives_dismissed: dismissed
-          .filter((claim) => claim.observationId !== null)
-          .map((claim) => neutraliseTag(lateDismissalLine(claim))),
-      }
-    : {}),
+  ...((lines) => (lines.length === 0 ? {} : { positives_dismissed: lines }))(
+    dismissed
+      .filter(
+        (claim) => claim.observationId !== null && claim.uncheckedAt == null,
+      )
+      .map((claim) => neutraliseTag(lateDismissalLine(claim))),
+  ),
+  ...((lines) => (lines.length === 0 ? {} : { positives_unchecked: lines }))(
+    dismissed
+      .filter((claim) => claim.uncheckedAt != null)
+      .map((claim) => neutraliseTag(lateDismissalLine(claim))),
+  ),
   // Its observations its worker's result check contests (L4): the mark `read_attempt`
   // and `read_intent` carry on each observation's line, on the attempt's own row.
   ...((lines) =>
@@ -750,7 +761,7 @@ export const attemptReads = (
           // attempt's result (F4 review 1, L1).
           const dismissed = (yield* store.triagesForIntent(
             scope.intentId,
-          )).filter((claim) => claim.status === "dismissed");
+          )).filter(isVoidClaim);
           const compactions = yield* store.compactionsOfAttempts(
             rows.map((row) => row.id),
           );

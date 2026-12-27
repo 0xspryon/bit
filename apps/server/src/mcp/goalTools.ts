@@ -86,7 +86,12 @@ import {
 import { InconclusiveReason } from "@bit/contracts";
 import { Context, Effect, Layer, Option, Schema, Semaphore } from "effect";
 import { Tool } from "effect/ai";
-import { permissionWords } from "@bit/prompts";
+import {
+  permissionWords,
+  REQUEST_YOLO_DESCRIPTION,
+  REQUEST_YOLO_NOTE,
+  REQUEST_YOLO_SUMMARY,
+} from "@bit/prompts";
 import {
   ConstraintNotices,
   FactNotices,
@@ -153,6 +158,7 @@ import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import type { PlanSupervisor, SteerAttempt } from "../plan/planSupervisor";
 import type { RoundOpener } from "../plan/roundOpener";
 import type { GoalCriticalActions } from "../plan/criticalActions";
+import type { YoloRequests } from "../plan/yoloRequests";
 import {
   AttemptSteerRefused,
   type AttemptSteered,
@@ -164,6 +170,7 @@ import {
   attemptReads,
   attemptWire,
   AttemptWire as AttemptWireSchema,
+  isVoidClaim,
   observationConditions,
   ReadAttempt,
   type AttemptWire,
@@ -230,6 +237,13 @@ export class GoalPlanning extends Context.Service<
         readonly detail: string;
       }
     >;
+    /** The question whether to turn on YOLO mode, into the session's dock (round yolo1). */
+    readonly requestYolo: (
+      input: Parameters<YoloRequests["Service"]["request"]>[0],
+    ) => Effect.Effect<
+      Effect.Success<ReturnType<YoloRequests["Service"]["request"]>>,
+      { readonly reason: string; readonly detail: string }
+    >;
   }
 >()("bit/mcp/GoalPlanning") {
   /**
@@ -266,6 +280,12 @@ export class GoalPlanning extends Context.Service<
           reason: "not_running",
           detail: `attempt ${input.attemptId} is not running here: this server has no agent harness`,
         } as const),
+      requestYolo: () =>
+        Effect.fail({
+          reason: "unavailable",
+          detail:
+            "this server has no agent harness, so no fallback main agent could stand in; nothing was asked",
+        }),
       // No harness, so no goal-agent session the operator could have spoken to.
       operatorInputs: () => Effect.succeed(0),
     }),
@@ -377,6 +397,10 @@ export class GoalToolRefused extends Schema.TaggedError<GoalToolRefused>()(
       "not_confirmed",
       // `edit_goal` asked to save a change id this session has no proposal under (goaldef).
       "unknown_change",
+      // `request_yolo_mode` (round yolo1): on already, asked already, or it cannot be on.
+      "already_on",
+      "request_open",
+      "cannot_turn_on",
     ]),
     detail: Schema.String,
   },
@@ -1562,6 +1586,51 @@ export const ReadGraph = Tool.make("read_graph", {
   failureMode: "return",
 }).addDependency(McpInvocation);
 
+/* ── request_yolo_mode (round yolo1) ────────────────────────────────────────── */
+
+/** The most a summary for the operator holds: the dock shows it whole. */
+const YOLO_SUMMARY_MAX = 1000;
+
+export const RequestYoloMode = Tool.make("request_yolo_mode", {
+  description: REQUEST_YOLO_DESCRIPTION,
+  parameters: Schema.Struct({
+    operation_id: Schema.NonEmptyString.annotate({
+      description:
+        "Stable operation identity. An exact retry replays and asks nothing twice.",
+    }),
+    summary: Schema.NonEmptyString.annotate({
+      description: REQUEST_YOLO_SUMMARY,
+    }),
+  }),
+  success: Schema.Struct({
+    request_id: Schema.String,
+    /** `asked` while the operator has not answered, else what came of it. */
+    state: Schema.String,
+    note: Schema.String,
+    replayed: Schema.Boolean,
+  }),
+  failure: GoalToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
+const yoloAskRefusal = (failure: {
+  readonly reason: string;
+  readonly detail: string;
+}): GoalToolRefused => {
+  switch (failure.reason) {
+    case "goal_ended":
+    case "already_on":
+    case "request_open":
+    case "conflict":
+    case "cannot_turn_on":
+      return refused(failure.reason, failure.detail);
+    case "session_not_held":
+      return refused("harness_unavailable", failure.detail);
+    default:
+      return refused("unavailable", failure.detail);
+  }
+};
+
 /**
  * The goal agent's whole tool surface.
  *
@@ -1587,6 +1656,7 @@ export const GoalToolkit = roleToolkit("goal", {
   save_constraint: SaveConstraint,
   message_worker: MessageWorker,
   request_worker_stop: RequestWorkerStop,
+  request_yolo_mode: RequestYoloMode,
   get_goal_briefing: GetGoalBriefing,
   read_graph: ReadGraph,
   list_intents: ListIntents,
@@ -2739,6 +2809,33 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
             };
           }),
 
+          /** `request_yolo_mode` (round yolo1): asks; only the operator's answer turns it on. */
+          request_yolo_mode: Effect.fn("request_yolo_mode")(function* (input) {
+            const caller = yield* goalCaller();
+            const summary = input.summary.trim();
+            if (summary.length > YOLO_SUMMARY_MAX)
+              return yield* refused(
+                "invalid",
+                `nothing was asked: summary has ${String(summary.length)} characters, and ${String(YOLO_SUMMARY_MAX)} fit. Say in two to four short sentences what you saved and what is still open.`,
+              );
+            const asked = yield* planning
+              .requestYolo({
+                caller,
+                operationId: input.operation_id,
+                summary,
+              })
+              .pipe(Effect.mapError(yoloAskRefusal));
+            const pending = asked.request.state === "pending";
+            return {
+              request_id: asked.request.requestId,
+              state: pending ? "asked" : asked.request.state,
+              note: pending
+                ? REQUEST_YOLO_NOTE
+                : "The operator already answered this question; bit told you what they chose.",
+              replayed: asked.replayed,
+            };
+          }),
+
           /** `request_worker_stop` (slice 6a): always the operator's decision, in the dock. */
           request_worker_stop: Effect.fn("request_worker_stop")(
             function* (input) {
@@ -2790,8 +2887,7 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                   // attempt's result here either (F4 review 1, L1).
                   dismissed: Effect.map(
                     store.triagesForGoal(caller.goalId),
-                    (claims) =>
-                      claims.filter((claim) => claim.status === "dismissed"),
+                    (claims) => claims.filter(isVoidClaim),
                   ),
                   sequence: store.currentSequence,
                 }).pipe(
@@ -2940,6 +3036,7 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
           "save_constraint",
           "message_worker",
           "request_worker_stop",
+          "request_yolo_mode",
         ],
         (detail) => new GoalToolRefused({ reason: "task_unread", detail }),
       ),

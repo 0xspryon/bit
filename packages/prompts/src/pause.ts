@@ -6,7 +6,7 @@
  *
  * Browser-safe.
  */
-import { PAUSING_AGENT_WORDS, type PausingAgent } from "@bit/contracts";
+import { GOAL_PAUSER_WORDS, type GoalPauser } from "@bit/contracts";
 
 import { briefingTime } from "./channels";
 import { quotedEnd } from "./quote";
@@ -101,7 +101,7 @@ export interface ToldPause {
   readonly by:
     | "operator"
     | {
-        readonly agent: PausingAgent;
+        readonly agent: GoalPauser;
         /** The round's number in the goal; 0 when it is not known. */
         readonly round: number;
         readonly reason: string;
@@ -126,20 +126,30 @@ export interface ToldConstraintStop {
 /** How many attempts a constraint ended are listed at most: the most recent ones. */
 export const CONSTRAINT_STOPS_LIST_MAX = 20;
 
+/** Who paused it, with their round: bit is no agent of one, and pauses after it. */
+const pauserWords = (
+  by: Exclude<ToldPause["by"], "operator">,
+  round: string,
+): string =>
+  `${GOAL_PAUSER_WORDS[by.agent]}${by.round > 0 ? `${by.agent === "bit" ? ", after" : " of"} ${round} ${String(by.round)}${by.agent === "bit" ? "," : ""}` : ""}`;
+
 const pauseLine = (pause: ToldPause): string => {
   const { by } = pause;
   const resumed = `The operator resumed it at ${briefingTime(pause.resumedAt)}.`;
   if (by === "operator")
     return `- ${briefingTime(pause.pausedAt)}: the operator paused it. ${resumed}`;
-  return `- ${briefingTime(pause.pausedAt)}: the ${PAUSING_AGENT_WORDS[by.agent]}${by.round > 0 ? ` of round ${String(by.round)}` : ""} paused it, saying ${quotedEnd(by.reason)}${by.constraint === null ? "" : ` It named constraint ${by.constraint.constraintId}: ${quotedEnd(by.constraint.rule)}`} ${resumed}`;
+  return `- ${briefingTime(pause.pausedAt)}: ${pauserWords(by, "round")} paused it, saying ${quotedEnd(by.reason)}${by.constraint === null ? "" : ` It named constraint ${by.constraint.constraintId}: ${quotedEnd(by.constraint.rule)}`} ${resumed}`;
 };
+
+const startUpper = (words: string): string =>
+  words.charAt(0).toUpperCase() + words.slice(1);
 
 /** The pause a goal is in now, as its goal agent's task says it. */
 export const goalPausedWords = (by: ToldPause["by"]): string =>
   `${
     by === "operator"
       ? "The operator paused this goal."
-      : `The ${PAUSING_AGENT_WORDS[by.agent]}${by.round > 0 ? ` of planner round ${String(by.round)}` : ""} paused this goal, saying ${quotedEnd(by.reason)}${by.constraint === null ? "" : ` It named constraint ${by.constraint.constraintId}: ${quotedEnd(by.constraint.rule)}`}`
+      : `${startUpper(pauserWords(by, "planner round"))} paused this goal, saying ${quotedEnd(by.reason)}${by.constraint === null ? "" : ` It named constraint ${by.constraint.constraintId}: ${quotedEnd(by.constraint.rule)}`}`
   } No round and no worker starts until the operator resumes it on the goal's page.`;
 
 /**

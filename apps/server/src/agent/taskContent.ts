@@ -32,6 +32,7 @@ import {
   TASK_TEXT_MAX_CHARS,
   taskOpenQuestion,
   workerTaskBody,
+  YOLO_GOAL_TASK,
 } from "@bit/prompts";
 import { intentStatusWords } from "@bit/contracts";
 import { contextLines, readContexts } from "../briefing/contexts";
@@ -248,6 +249,8 @@ export const goalAgentTask = (
                   },
             ),
           };
+    // YOLO mode as the goal stands (round yolo1): turned on or off, its agent is told so.
+    const yolo = yield* store.yoloOf(input.goalId);
     const lines = rankIntents(intents).map((intent) =>
       intentShortLine({
         id: intent.intentId,
@@ -260,7 +263,11 @@ export const goalAgentTask = (
     const body = (count: number) =>
       goalTaskBody({
         targetName: input.targetName,
-        goal: { ...goalView(goal, input.goalId), ...paused },
+        goal: {
+          ...goalView(goal, input.goalId),
+          ...paused,
+          ...(yolo === undefined ? {} : { yolo: YOLO_GOAL_TASK }),
+        },
         intents: lines.slice(0, count),
         notListed: lines.length - count,
       });
@@ -270,6 +277,7 @@ export const goalAgentTask = (
         goal?.title ?? null,
         goal?.status ?? null,
         ...(open === undefined ? [] : [String(open.pausedAt)]),
+        ...(yolo === undefined ? [] : [`yolo ${String(yolo.since)}`]),
       ]),
     };
   });

@@ -31,6 +31,7 @@ import {
   WORKER_CITATIONS_PROTOCOL,
   WORKER_END_PROTOCOL,
 } from "./worker";
+import { FALLBACK_YOLO_RULE, YOLO_RULES } from "./yolo";
 
 /** What a role's protocol is rendered from. */
 export type RoleProtocolInput =
@@ -50,11 +51,17 @@ export type RoleProtocolInput =
        * Absent reads as none.
        */
       readonly constraints?: WorkerConstraintsInput | undefined;
+      /** Its goal is in YOLO mode as the attempt starts (round yolo1). */
+      readonly yolo?: true | undefined;
     }
   | {
       readonly role: "main" | "challenger" | "butler";
       /** The stage's opening, rendered (`stageMessage`'s `opening`). */
       readonly opening: string;
+      /** The round opened in YOLO mode (round yolo1). */
+      readonly yolo?: true | undefined;
+      /** The stage is the round's fallback main agent. */
+      readonly fallback?: true | undefined;
     }
   | {
       readonly role: "goal";
@@ -97,11 +104,18 @@ export const roleProtocolText = (input: RoleProtocolInput): string => {
         WORKER_END_PROTOCOL,
         workerConstraintsBlock(input.constraints),
         input.facts === null ? "" : factsBlock(input.facts),
+        input.yolo === true ? YOLO_RULES.worker : "",
       ]);
     case "main":
     case "challenger":
     case "butler":
-      return joined([input.opening, task(input.role)]);
+      return joined([
+        input.opening,
+        task(input.role),
+        input.yolo === true
+          ? `${YOLO_RULES[input.role]}${input.fallback === true ? FALLBACK_YOLO_RULE : ""}`
+          : "",
+      ]);
     case "goal":
       return joined([
         goalProtocolText(input.opening, input.goal),

@@ -38,7 +38,7 @@ import { attemptEndFacts, intentResultOf } from "../briefing/intentResult";
 import { observationRecord } from "../briefing/goalBriefing";
 import type { ObservationStore, StoredIntent } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
-import { storedMarkerResults } from "../run/workerChain";
+import { countedOutcome, storedMarkerResults } from "../run/workerChain";
 import { evidenceLines } from "./attemptReads";
 import { McpInvocation } from "./invocation";
 
@@ -191,7 +191,9 @@ export const readIntent = (
       ...(yield* store.observationsForIntent(intentId)),
     ].sort((a, b) => a.sequence - b.sequence);
     const unchecked = (yield* store.triagesForIntent(intentId)).some(
-      (claim) => claim.status === "pending" || claim.status === "running",
+      (claim) =>
+        claim.uncheckedAt === null &&
+        (claim.status === "pending" || claim.status === "running"),
     );
     const usedBy =
       (yield* store.findingLinksForGoal(intent.goalId)).get(intentId) ?? [];
@@ -201,7 +203,7 @@ export const readIntent = (
       status: intent.status,
       attempts: rows.map(attemptEndFacts),
       positives: observations
-        .filter((observation) => observation.outcome === "positive")
+        .filter((observation) => countedOutcome(observation) === "positive")
         .map((observation) => ({
           observationId: observation.observationId,
           attemptId: observation.provenance.attemptId,

@@ -65,6 +65,7 @@ import {
   attemptReads,
 } from "./attemptReads";
 import {
+  DecideConstraint,
   JudgeConstraint,
   ReadConstraints,
   constraintRefused,
@@ -255,6 +256,8 @@ export const ButlerToolkit = roleToolkit("butler", {
   merge_path_segments: MergePathSegments,
   // Its goal's proposals, judged (surface tree ST3b-2), and the approved ones by node.
   judge_constraint: JudgeConstraint,
+  // Its place in YOLO mode (round yolo1): the endpoint lists one of the two.
+  decide_constraint: DecideConstraint,
   pause_goal: ButlerPauseGoal,
   read_constraints: ReadConstraints,
   read_facts: ReadFacts,
@@ -330,6 +333,23 @@ export const ButlerToolkitLayer = ButlerToolkit.toLayer(
                         notices,
                         caller,
                         input,
+                      );
+                    },
+                  ),
+                  decide_constraint: Effect.fn("decide_constraint")(
+                    function* (input) {
+                      const caller = yield* McpInvocation;
+                      return yield* judgeConstraintFor(
+                        stores,
+                        notices,
+                        caller,
+                        {
+                          operation_id: input.operation_id,
+                          constraint_id: input.constraint_id,
+                          decision: input.decision,
+                          remark: input.reason,
+                        },
+                        true,
                       );
                     },
                   ),
@@ -672,7 +692,7 @@ export const ButlerToolkitLayer = ButlerToolkit.toLayer(
                     nearest: [],
                   }),
               ),
-              ["judge_constraint"],
+              ["judge_constraint", "decide_constraint"],
               (detail) => constraintRefused("task_unread", detail),
             ),
             ["resolve_planner_note", "pause_goal"],

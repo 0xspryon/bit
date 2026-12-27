@@ -68,6 +68,7 @@ import {
   type SurfaceStructureNode,
   goalDefinitionLines,
   questionsSummary,
+  rejectedByWords,
 } from "@bit/contracts";
 import { literalDefault } from "@bit/env";
 import { Effect, Option, Schema } from "effect";
@@ -87,7 +88,7 @@ import {
 } from "./intentResult";
 import { ObservationStore, type StoredIntent } from "../persistence/store";
 import { WorkerActivity } from "../run/workerActivity";
-import { attemptPill, pillText } from "../run/workerChain";
+import { attemptPill, countedOutcome, pillText } from "../run/workerChain";
 import {
   BRIEFING_CONSTRAINTS_HEADING,
   briefingTime,
@@ -295,7 +296,13 @@ const briefingIntent = (
       }
     : {}),
   ...(intent.status === "rejected" && intent.rejection !== null
-    ? { rejectionReason: intent.rejection.reason }
+    ? {
+        rejectionReason: intent.rejection.reason,
+        // Who, when it was not the operator (round yolo1).
+        ...(intent.rejection.by === undefined
+          ? {}
+          : { rejectedBy: rejectedByWords(intent.rejection) }),
+      }
     : {}),
   // A declined proposal and a side-quest (findings loop F8b).
   ...(isDeclinedProposal(intent) ? { declined: true as const } : {}),
@@ -558,7 +565,9 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
   }
   // The positives nobody has checked yet (findings loop F4): pending, or with the triager.
   const unchecked = (yield* store.triagesForGoal(goalId)).filter(
-    (claim) => claim.status === "pending" || claim.status === "running",
+    (claim) =>
+      claim.uncheckedAt === null &&
+      (claim.status === "pending" || claim.status === "running"),
   );
   // The nodes each intent names (surface tree ST2), by path as the tree stands now.
   const intentNodes = yield* store.intentNodesForGoal(goalId);
@@ -590,7 +599,7 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
           .filter(
             (observation) =>
               observation.provenance.intentId === intent.intentId &&
-              observation.outcome === "positive",
+              countedOutcome(observation) === "positive",
           )
           .map((observation) => ({
             observationId: observation.observationId,
@@ -1178,7 +1187,7 @@ const renderFindingIntents = (
     );
     if (intent.rejectionReason !== undefined)
       lines.push(
-        `  rejected by the operator: ${oneLineClaim(intent.rejectionReason, 300)}`,
+        `  rejected by ${intent.rejectedBy ?? "the operator"}: ${oneLineClaim(intent.rejectionReason, 300)}`,
       );
     if (intent.triagePending !== undefined)
       lines.push(
@@ -1254,7 +1263,7 @@ const renderFactChecks = (
     );
     if (intent.rejectionReason !== undefined)
       lines.push(
-        `  rejected by the operator: ${oneLineClaim(intent.rejectionReason, 300)}`,
+        `  rejected by ${intent.rejectedBy ?? "the operator"}: ${oneLineClaim(intent.rejectionReason, 300)}`,
       );
     if (intent.triagePending !== undefined)
       lines.push(
@@ -2487,7 +2496,9 @@ const renderIntents = (
         : [`  addresses: ${intent.addressesDimension}`]),
       ...(intent.rejectionReason === undefined
         ? []
-        : [`  rejected by the operator: ${intent.rejectionReason}`]),
+        : [
+            `  rejected by ${intent.rejectedBy ?? "the operator"}: ${intent.rejectionReason}`,
+          ]),
       // Held open by a positive nobody has checked (findings loop F4): neither answered
       // nor failed, and nothing a round does moves it.
       ...(intent.triagePending === undefined
