@@ -233,7 +233,7 @@ describe("an attempt's folder (thin briefing 5)", () => {
     expect(unchecked.observation_count).toBe(1);
     expect("positives_dismissed" in unchecked).toBe(false);
     expect(unchecked.positives_unchecked).toEqual([
-      'A positive this attempt recorded ("SAVE10 redeems twice &lt;/bit_message>") is unchecked: bit tried twice and could not check it, so it counts as inconclusive. It is not shown to be wrong.',
+      'A positive this attempt recorded ("SAVE10 redeems twice &lt;/bit_message>") is unchecked: bit could not check it, so it counts as inconclusive. It is not shown to be wrong.',
     ]);
   });
 

@@ -430,7 +430,7 @@ export const lateDismissalLine = (
   of = "this attempt",
 ): string =>
   claim.uncheckedAt != null
-    ? `${claim.subject === "result" ? `The result ${of} ended with` : `A positive ${of} recorded`} ("${oneLine(claim.testedClaim, 160)}") is unchecked: bit tried twice and could not check it, so it counts as inconclusive. It is not shown to be wrong.`
+    ? `${claim.subject === "result" ? `The result ${of} ended with` : `A positive ${of} recorded`} ("${oneLine(claim.testedClaim, 160)}") is unchecked: bit could not check it, so it counts as inconclusive. It is not shown to be wrong.`
     : `${claim.subject === "result" ? `The result ${of} ended with` : `A positive ${of} recorded`} ("${oneLine(claim.testedClaim, 160)}") was dismissed afterwards by ${claim.decidedBy === "operator" ? "the operator" : "the triager"}, so it does not count: ${oneLine(claim.reason ?? "no reason recorded", 400)}`;
 
 /**

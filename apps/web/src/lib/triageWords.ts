@@ -24,7 +24,7 @@ export const leftUnchecked = (
 
 /** What "Unchecked" means, on an attempt's row and over its transcript. */
 export const LEFT_UNCHECKED_TITLE =
-  "bit tried twice and could not check it. It holds nothing back, and no finding rests on it until you check it on the intent";
+  "bit could not check it. It holds nothing back, and no finding rests on it until you check it on the intent";
 
 /** "valid", "marked valid by you", "dismissed by you", "being checked", "pending · timed out",
     "unchecked · timed out". */

@@ -127,7 +127,7 @@ export const verdictAnswerOf = (
           ...base,
           answer: "unchecked",
           notes: null,
-          next: `No verdict will come: bit tried twice and could not check this report, and nobody else will. It confirms nothing. Do not submit it again. End your attempt now with end_attempt, verdict "inconclusive" and inconclusive_reason "tooling_failure", and say in handoff_summary what you found and that report ${report.reportId} is unchecked.`,
+          next: `No verdict will come: bit could not check this report, and nobody else will. It confirms nothing. Do not submit it again. End your attempt now with end_attempt, verdict "inconclusive" and inconclusive_reason "tooling_failure", and say in handoff_summary what you found and that report ${report.reportId} is unchecked.`,
         };
       return {
         ...base,

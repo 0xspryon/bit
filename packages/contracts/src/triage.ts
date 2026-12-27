@@ -623,7 +623,7 @@ export const observationTriageWords = (triage: {
             triage.cause === null
               ? "not checked"
               : TRIAGE_CAUSE_LABELS[triage.cause].toLowerCase()
-          }) — ${triage.unchecked === true ? "unchecked: bit tried twice and could not check it, so it counts as inconclusive and supports no finding and no close" : "its intent stays open until it is checked"}`
+          }) — ${triage.unchecked === true ? "unchecked: bit could not check it, so it counts as inconclusive and supports no finding and no close" : "its intent stays open until it is checked"}`
         : `triage: ${triage.status}`
   }${
     // Never said as settled once its own attempt's result check disagreed (L8 / M3).

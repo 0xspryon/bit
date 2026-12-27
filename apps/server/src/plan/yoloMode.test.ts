@@ -286,8 +286,8 @@ describe("what could not be checked", () => {
       store.decisionsOf(GOAL),
     );
     expect(decisions.map((each) => each.reason)).toEqual([
-      "bit tried twice and could not check it; the last try: no verdict",
-      "bit tried twice and could not check it",
+      "bit could not check it: no verdict",
+      "bit could not check it",
     ]);
   });
 

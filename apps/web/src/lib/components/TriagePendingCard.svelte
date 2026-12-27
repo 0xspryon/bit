@@ -95,9 +95,9 @@
             ? " The intent stays open until it answers."
             : ""}
         {:else if unchecked}
-          bit tried twice, and in YOLO mode it does not wait for you. No finding
-          rests on this {isResult ? "result" : "positive"} and it cannot end the goal
-          until you check it here.
+          bit could not check it, and in YOLO mode it does not wait for you. No
+          finding rests on this {isResult ? "result" : "positive"} and it cannot end
+          the goal until you check it here.
         {:else}
           {triagePendingSentence(triage.cause, workerRunning)}
         {/if}

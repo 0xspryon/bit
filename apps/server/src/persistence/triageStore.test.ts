@@ -1212,7 +1212,7 @@ describe("a positive bit gave up checking, in YOLO mode (round yolo1)", () => {
         yield* store.turnOnYolo(HOST, GOAL, { by: "switch" });
         yield* store.markUnchecked(
           { kind: "triage_pending", id: claim.triageId },
-          "bit tried twice and could not check it",
+          "bit could not check it",
         );
         const given = {
           outcomes: yield* outcomes(),
@@ -1323,7 +1323,7 @@ describe("a positive bit gave up checking, in YOLO mode (round yolo1)", () => {
           }
           yield* store.markUnchecked(
             { kind: "triage_pending", id: triageId },
-            "bit tried twice and could not check it",
+            "bit could not check it",
           );
         }),
       );

@@ -381,7 +381,7 @@ const ROWS: readonly WaitingDecisionView[] = [
     roundId: null,
     roundNumber: null,
     about: "Bob's invoice is readable.",
-    reason: "bit tried twice and the reviewer gave no verdict.",
+    reason: "bit could not check it: the reviewer gave no verdict.",
     overrule: "check_it",
   }),
   decision({
@@ -979,7 +979,7 @@ describe("what the other pages say", () => {
       "Left unchecked · obs_000231_att-2 could not be checked · holds nothing back No proxy access",
     );
     expect(text(card?.querySelector(".why"))).toBe(
-      "bit tried twice, and in YOLO mode it does not wait for you. No finding rests on this positive and it cannot end the goal until you check it here.",
+      "bit could not check it, and in YOLO mode it does not wait for you. No finding rests on this positive and it cannot end the goal until you check it here.",
     );
     expect(all(".triage-chip").map(text)).toEqual(["Unchecked"]);
     await push("Re-triage", card);

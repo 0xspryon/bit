@@ -91,7 +91,7 @@ const unavailable = (failure: { readonly message: string }) =>
 
 /** What an item is marked unchecked with. */
 const couldNot = (reason: string | null): string =>
-  `bit tried twice and could not check it${reason === null || reason.trim() === "" ? "" : `; the last try: ${reason.trim()}`}`.slice(
+  `bit could not check it${reason === null || reason.trim() === "" ? "" : `: ${reason.trim()}`}`.slice(
     0,
     1000,
   );
