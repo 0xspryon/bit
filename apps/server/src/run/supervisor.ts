@@ -201,7 +201,7 @@ import {
   handoffBriefText,
   permissionNoticeBubble,
   permissionSetLines,
-  reachedThroughRules,
+  reachedThroughPart,
   workerPermissionsChangedMessage,
   resumeAfterPauseBriefText,
   resumedSessionMessage,
@@ -7324,7 +7324,7 @@ const make = Effect.fnUntraced(function* (options?: {
       held.targetId,
       sent.revision,
     );
-    const rules = reachedThroughRules("worker", since.now);
+    const rules = reachedThroughPart("worker", since.now);
     return rules === sent.rules
       ? undefined
       : {
@@ -7404,7 +7404,7 @@ const make = Effect.fnUntraced(function* (options?: {
       function* (targetId, change) {
         const told = {
           revision: change.revision,
-          rules: reachedThroughRules("worker", change.now),
+          rules: reachedThroughPart("worker", change.now),
           lines: permissionSetLines({
             target: change.service === null ? change.now.target : undefined,
             services: change.service === null ? [] : [change.service],

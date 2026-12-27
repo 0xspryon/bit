@@ -145,11 +145,14 @@ describe("the detail chips", () => {
     expect(
       [
         { service: "print room", serviceId: "ctx_1", option: "read_only" },
+        { service: "print room", serviceId: "ctx_1", option: "full_access" },
         { service: "print room", serviceId: "ctx_1", option: null },
         { service: null, serviceId: null, option: "excluded" },
       ].map((payload) => chipsOf("permission.set", payload, none)),
     ).toEqual([
+      // From before `full_access` took its place (round access1).
       ["print room", "Read only"],
+      ["print room", "Full access"],
       ["print room", "Follows the target"],
       ["the whole target", "Excluded"],
     ]);

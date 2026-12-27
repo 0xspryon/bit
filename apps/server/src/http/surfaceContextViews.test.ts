@@ -451,15 +451,15 @@ describe("what was reached through a host", () => {
         );
         const set = (
           name: string | null,
-          option: "read_only" | "report_only" | "excluded",
+          option: "full_access" | "report_only" | "excluded",
         ) =>
           store.setServicePermission(TARGET, {
             contextId: name === null ? null : (ids.get(name) ?? ""),
             option,
             by: { by: "operator" },
           });
-        yield* set(null, "read_only");
-        yield* set("database", "read_only");
+        yield* set(null, "full_access");
+        yield* set("database", "full_access");
         yield* set("print room", "excluded");
         yield* set("status board", "report_only");
         yield* store.addScopeEntry(HOST, {
@@ -471,7 +471,7 @@ describe("what was reached through a host", () => {
         return yield* surfaceContexts(store, TARGET, null);
       }),
     );
-    expect(view.target.option).toBe("read_only");
+    expect(view.target.option).toBe("full_access");
     expect(
       Object.fromEntries(
         view.contexts.map(({ name, permission }) => [
@@ -481,7 +481,7 @@ describe("what was reached through a host", () => {
       ),
     ).toEqual({
       "print room": "excluded: excluded own",
-      database: "read_only: excluded front",
+      database: "full_access: excluded front",
       "status board": "report_only: excluded scope_out",
     });
   });

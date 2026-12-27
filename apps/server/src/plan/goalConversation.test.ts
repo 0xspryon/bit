@@ -5670,7 +5670,7 @@ describe("a goal-agent session and what agents may do with a reached service (co
     const steerIds: string[] = [];
     const { first, ready } = world({ events, steerIds });
     await ready;
-    await set(first.runtime, "read_only");
+    await set(first.runtime, "full_access");
     await sending(first.runtime, "what is happening?");
     expect(
       first.recorder.prompts.some((each) => each.text.includes(KIND)),

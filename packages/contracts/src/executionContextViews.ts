@@ -22,6 +22,7 @@ import {
 import {
   HeldPermission,
   PermissionReason,
+  RecordedOption,
   ServiceOption,
 } from "./servicePermission";
 import { TriageDecider } from "./triage";
@@ -98,7 +99,7 @@ export type OptionSetter = typeof OptionSetter.Type;
 /** One option as it was set. Append-only: the newest one holds. */
 export const OptionSetView = Schema.Struct({
   /** Null: it went back to following the target. */
-  option: Schema.NullOr(ServiceOption),
+  option: Schema.NullOr(RecordedOption),
   setBy: OptionSetter,
   setAt: Schema.Finite,
 });

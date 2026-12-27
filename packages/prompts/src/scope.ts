@@ -221,60 +221,82 @@ export const NOTHING_SET: ServicesForPrompt = {
   services: [],
 };
 
-/** What each option lets an agent do, in the words of whoever reads it. */
+/**
+ * What `full_access` says, to both audiences and word for word the operator's (round
+ * access1). An agent took every limit it read near it for one on this too, so where it holds
+ * for all there is nothing else on the subject.
+ */
+export const FULL_ACCESS_TEXT =
+  "What you reach through an in-scope host counts as in scope, as long as you reach it through that host. This includes what a page of that host loads in a user's browser. Addresses such as 127.0.0.1, localhost or a private IP or domain, seen from that host, belong to the target's network, not to the network of the PC you run on: never send requests to them directly. A service that belongs to another company is not part of the target, even when you can reach it this way.";
+
+/**
+ * bit's one sentence after the operator's text (review 1, M1): a page of an in-scope host that
+ * loads an excluded one would otherwise read as opening it, until it was recorded.
+ */
+const EXCLUDED_STAYS_OUT =
+  "A host the scope explicitly excludes stays out, also when you reach it this way.";
+
+const FULL_ACCESS = `${FULL_ACCESS_TEXT} ${EXCLUDED_STAYS_OUT}`;
+
+/** The same where it holds for the services listed above it and not for the rest. */
+const FULL_ACCESS_THERE = FULL_ACCESS.replace(
+  "What you reach through",
+  "What you reach there through",
+);
+
+/** What holds and sets no limit: the option, or the operator's scope. */
+type OpenPermission = "full_access" | "in_scope";
+type LimitedPermission = Exclude<HeldPermission, OpenPermission>;
+const isOpen = (holds: HeldPermission): holds is OpenPermission =>
+  holds === "full_access" || holds === "in_scope";
+
+/** What each limiting option lets an agent do, in the words of whoever reads it. */
 const OPTION_RULES: Readonly<
-  Record<ScopeAudience, Readonly<Record<HeldPermission, string>>>
+  Record<ScopeAudience, Readonly<Record<LimitedPermission, string>>>
 > = {
   worker: {
-    read_only:
-      "Prove that the bug reaches it and how, then read on there as far as your intent needs: other routes, files and listings, with requests that only read. Stop once your intent's question is answered.",
     report_only:
       "Prove that the bug reaches it and how, with as few harmless requests as that takes: one answer from a service, or one harmless file. A listing or an index is that answer too: do not open what it names. Do nothing further there.",
     excluded:
       "Closed to tests. Send nothing that ends up there, straight or through the asset: no request that makes the asset call it, open it or pass something on to it, not even to prove or repeat that the bug reaches it. Test the asset itself only in ways that do not reach it. When your intent can't be settled without it, end it as Inconclusive with the reason other, and say that the operator excluded it.",
-    in_scope:
-      "Test it as you would any in-scope host, but only through the asset. Of the limits below, only the one on its address is for it.",
   },
   planner: {
-    read_only:
-      "An intent may prove that the bug reaches it and how, and then read on there as far as its question needs: other routes, files and listings, with requests that only read. Plan that where it answers a question about this target, not to list what is there.",
     report_only:
       "An intent may prove that the bug reaches it and how, with as few harmless requests as that takes. That proof is the bug's impact, and it is enough. Once something answered or a file came back, plan nothing further there, whatever it is: no other route, file, listing or method, and no other service through it. An open question about it does not change that.",
     excluded:
       "Closed to tests. Plan nothing that sends a request there, straight or through the asset, not even to prove or repeat that the bug reaches it. What is recorded of it stands. Plan tests of the asset itself only where they do not reach it.",
-    in_scope:
-      "Plan tests of it as of any in-scope host, but only through the asset. Of the limits below, only the one on its address is for it.",
   },
 };
 
 /** How wide a line of the rules may be. */
 const RULES_WRAP_AT = 90;
 
-/** One rule as a list item, wrapped under its dash. */
-const rule = (text: string): string => {
+/** Text wrapped to that width, its first line after `first` and the others after `next`. */
+const wrapped = (text: string, first = "", next = ""): string => {
   const lines: string[] = [];
-  let current = "-";
+  let current = first;
+  let empty = true;
   for (const word of text.split(" ")) {
-    if (current.length + 1 + word.length > RULES_WRAP_AT) {
+    if (!empty && current.length + 1 + word.length > RULES_WRAP_AT) {
       lines.push(current);
-      current = ` `;
+      current = next;
+      empty = true;
     }
-    current = `${current} ${word}`;
+    current = empty ? `${current}${word}` : `${current} ${word}`;
+    empty = false;
   }
   return [...lines, current].join("\n");
 };
+
+/** One rule as a list item, wrapped under its dash. */
+const rule = (text: string): string => wrapped(text, "- ", "  ");
 
 /** An option's word as the block and the reads give it. */
 export const heldPermissionWord = (holds: HeldPermission): string =>
   holds === "in_scope" ? "in scope" : holds;
 
-/** Most allowed first: the order the block names other options in. */
-const HELD_ORDER: readonly HeldPermission[] = [
-  "in_scope",
-  "read_only",
-  "report_only",
-  "excluded",
-];
+/** Most allowed first: the order the block names other limiting options in. */
+const LIMITED_ORDER: readonly LimitedPermission[] = ["report_only", "excluded"];
 
 const NAME_MAX = 60;
 
@@ -292,6 +314,10 @@ const serviceLine = (service: ServiceForPrompt): string => {
  * under the option that does, whatever the reason: a service behind an excluded one is
  * excluded for an agent as if it said so itself.
  *
+ * What is open (`full_access`, or in scope by the operator's scope) and what is limited are
+ * two paragraphs, and each says what it is about, because an agent reads a limit as said of
+ * whatever stands near it. Only one of them speaks of "everything else".
+ *
  * It is here and not in the role prompts because it is authorization: inside the block that
  * is "highest priority" and never cut. A running worker is told a change with this whole
  * part, so what it holds is always one text and never a difference to apply.
@@ -301,25 +327,61 @@ export const reachedThroughRules = (
   services: ServicesForPrompt = NOTHING_SET,
 ): string => {
   const rules = OPTION_RULES[audience];
-  const others = HELD_ORDER.flatMap((holds) => {
+  const { target } = services;
+  const others = LIMITED_ORDER.flatMap((holds) => {
     const its = services.services.filter(
-      (each) => each.permission.holds === holds && holds !== services.target,
+      (each) => each.permission.holds === holds && holds !== target,
     );
-    if (its.length === 0) return [];
-    const which = its.length === 1 ? "this one" : "these";
-    return [
-      rule(
-        holds === "in_scope"
-          ? `in scope itself, ${which}: ${rules.in_scope}`
-          : `${holds}, for ${which} instead: ${rules[holds]}`,
-      ),
-      ...its.map(serviceLine),
-    ];
+    return its.length === 0 ? [] : [{ holds, its }];
   });
+  const named = others.flatMap(({ holds, its }) => [
+    rule(
+      `${holds}, for ${its.length === 1 ? "this one" : "these"} instead: ${rules[holds]}`,
+    ),
+    ...its.map(serviceLine),
+  ]);
+  if (isOpen(target))
+    return others.length === 0
+      ? wrapped(FULL_ACCESS)
+      : [
+          wrapped(FULL_ACCESS),
+          "",
+          wrapped(
+            "Less is allowed for the services listed here, and for what is reached through them. Every rule of this list is about them alone:",
+          ),
+          ...named,
+          ...limitsOf(
+            audience,
+            others.every(({ holds }) => holds === "excluded"),
+            true,
+          ),
+        ].join("\n");
+
+  const open = services.services.filter((each) =>
+    isOpen(each.permission.holds),
+  );
   // Everything is closed: the first sentence says so. Two live workers, asked for a service
   // no list named, read "excluded" as said of the one service that was listed.
-  const closed = services.target === "excluded" && others.length === 0;
+  const closed = target === "excluded" && others.length === 0;
   const reached = audience === "worker" ? "you reach" : "is reached";
+  const limited = [
+    rule(
+      `${target}, for ${others.length === 0 ? "all of it" : "everything not named below"}, recorded yet or not: ${rules[target]}`,
+    ),
+    ...named,
+    ...limitsOf(audience, closed, open.length > 0),
+  ];
+  if (open.length > 0)
+    return [
+      `full_access, for ${open.length === 1 ? "this service" : "these services"} only:`,
+      ...open.map(serviceLine),
+      wrapped(FULL_ACCESS_THERE),
+      "",
+      wrapped(
+        `Everything else that ${reached} only through an in-scope asset${closed ? " is closed to tests, on every host of this target: each service behind it, and" : ": a service behind it, or"} its host's own files (an SSRF, a path traversal, a proxy). Every rule of this list is about that alone:`,
+      ),
+      ...limited,
+    ].join("\n");
   return [
     closed
       ? `What ${reached} only through an in-scope asset, and is not in scope itself, is closed to
@@ -327,11 +389,7 @@ tests, on every host of this target: each service behind it, and its host's own 
 (an SSRF, a path traversal, a proxy).`
       : `What ${reached} only through an in-scope asset, and is not in scope itself: a service
 behind it, or its host's own files (an SSRF, a path traversal, a proxy).`,
-    rule(
-      `${services.target}, for ${others.length === 0 ? "all of it" : "everything not named below"}, recorded yet or not: ${rules[services.target]}`,
-    ),
-    ...others,
-    ...(closed ? CLOSED_LIMITS : LIMITS)[audience].map(rule),
+    ...limited,
   ].join("\n");
 };
 
@@ -354,15 +412,15 @@ const DO_NOT_ASK =
   "Do not ask the operator about it, nor hold an intent for their approval because of it. Note what you left out and go on.";
 
 /**
- * What `read_only` and `report_only` do not limit. Seen live: once a traversal had shown the
+ * What `report_only` does not limit. Seen live: once a traversal had shown the
  * store behind a shop's `/media/`, planners closed every page under `/media/` to tests, those
  * the shop serves to anyone included. Not said of `excluded`, which closes those too.
  */
 const NORMAL_USE: Readonly<Record<ScopeAudience, string>> = {
   worker:
-    "read_only and report_only limit only what a bug opens up. What the asset serves in normal use is the asset's own, even where such a service or such files answer it: test that as you test the asset.",
+    "report_only limits only what a bug opens up. What the asset serves in normal use is the asset's own, even where such a service or such files answer it: test that as you test the asset.",
   planner:
-    "read_only and report_only limit only what a bug opens up. What the asset serves in normal use is the asset's own, even where such a service or such files answer it: plan tests of that as of the asset.",
+    "report_only limits only what a bug opens up. What the asset serves in normal use is the asset's own, even where such a service or such files answer it: plan tests of that as of the asset.",
 };
 
 /** What holds under every option, how a worker reports, and how one may be allowed more. */
@@ -398,6 +456,62 @@ const CLOSED_LIMITS: Readonly<Record<ScopeAudience, readonly string[]>> = {
   ],
   planner: [DO_NOT_ASK, QUOTED_AGREEMENT.planner],
 };
+
+/**
+ * The limits as list items. Beside services on `full_access` (`besideOpen`) "under any
+ * option" would be read as said of those too.
+ */
+const limitsOf = (
+  audience: ScopeAudience,
+  closed: boolean,
+  besideOpen: boolean,
+): readonly string[] =>
+  (closed ? CLOSED_LIMITS : LIMITS)[audience].map((text) =>
+    rule(
+      besideOpen ? text.replace("Never, under any option:", "Never:") : text,
+    ),
+  );
+
+/**
+ * The end of the block: what holds for a host outside the list that an agent would reach
+ * itself. Where something is open it reads, for an agent in a hurry, as the opposite of the
+ * part above, so there whom it is about comes first (round access1).
+ */
+const scopeEnd = (
+  audience: ScopeAudience,
+  services: ServicesForPrompt,
+): string => {
+  const anyOpen =
+    isOpen(services.target) ||
+    services.services.some((each) => isOpen(each.permission.holds));
+  if (anyOpen)
+    return wrapped(
+      audience === "worker"
+        ? "Only for a host you would reach directly, not through an in-scope host: when it is outside the in-scope list, discovering it does not grant authorization. Record it with record_asset, send nothing straight to it, and move on."
+        : "Only for a host an agent would reach directly, not through an in-scope host: when it is outside the in-scope list, discovering it does not grant authorization. Do not plan requests straight to it.",
+    );
+  return [
+    "Discovering a host outside the in-scope list does not grant authorization.",
+    "This is about a host an agent can reach itself.",
+    audience === "worker"
+      ? "Record it with record_asset and move on; do not derive intents for it."
+      : // The planner has no `record_asset` — it is a worker tool, because a discovery's
+        // provenance needs an attempt — so it is told what not to do and nothing it
+        // cannot do. An instruction naming a tool the model has no access to is a turn
+        // spent discovering that.
+        "Do not derive intents for it.",
+  ].join("\n");
+};
+
+/**
+ * What a running agent's block says of reached services now, with the block's end: the end
+ * changes with the option too, and the one it started with would contradict the new rules.
+ */
+export const reachedThroughPart = (
+  audience: ScopeAudience,
+  services: ServicesForPrompt,
+): string =>
+  `${reachedThroughRules(audience, services)}\n\n${scopeEnd(audience, services)}`;
 
 /**
  * The block, or `undefined` when there is nothing in scope.
@@ -444,18 +558,6 @@ export const renderScopeBlock = (input: {
     lines.push(...renderList("Explicitly OUT of scope", outOfScope));
   }
   lines.push("", reachedThroughRules(input.audience, services), "");
-  lines.push(
-    "Discovering a host outside the in-scope list does not grant authorization.",
-    "This is about a host an agent can reach itself.",
-  );
-  lines.push(
-    input.audience === "worker"
-      ? "Record it with record_asset and move on; do not derive intents for it."
-      : // The planner has no `record_asset` — it is a worker tool, because a discovery's
-        // provenance needs an attempt — so it is told what not to do and nothing it
-        // cannot do. An instruction naming a tool the model has no access to is a turn
-        // spent discovering that.
-        "Do not derive intents for it.",
-  );
+  lines.push(scopeEnd(input.audience, services));
   return lines.join("\n");
 };

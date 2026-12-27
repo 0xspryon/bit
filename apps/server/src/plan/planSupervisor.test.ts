@@ -4826,7 +4826,7 @@ describe("a round's butler (surface tree ST3b-1)", () => {
     });
     const { root, workspace, runtime, ready } = world(scriptFor, recorder);
     await ready;
-    const option = (set: "read_only" | "excluded") =>
+    const option = (set: "full_access" | "excluded") =>
       onStore((store) =>
         store.setServicePermission(TARGET, {
           contextId: null,
@@ -4838,7 +4838,7 @@ describe("a round's butler (surface tree ST3b-1)", () => {
       Effect.gen(function* () {
         const input = yield* goal(root, workspace, "goal_options");
         yield* withOneChallenger("goal_options");
-        yield* option("read_only");
+        yield* option("full_access");
         const planner = yield* PlanSupervisor;
         const started = yield* planner.start(input);
         const [first] = yield* waitFor(
@@ -4862,10 +4862,14 @@ describe("a round's butler (surface tree ST3b-1)", () => {
         return { challenger: challenger ?? "", main: main ?? "" };
       }).pipe(Effect.orDie),
     );
-    expect(read.challenger).toContain("- read_only, for all of it");
+    expect(read.challenger).toContain(
+      "What you reach through an in-scope host counts as in scope",
+    );
     expect(read.challenger).not.toContain("- excluded, for all of it");
     expect(read.main).toContain("- excluded, for all of it");
-    expect(read.main).not.toContain("- read_only, for all of it");
+    expect(read.main).not.toContain(
+      "What you reach through an in-scope host counts as in scope",
+    );
   });
 
   test("a butler that did not finish loses nothing (fix round 1): the main agent is told so in one line and a challenger is not, the round concludes over the housekeeping note it left, and the next round's butler is handed that note", async () => {

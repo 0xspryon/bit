@@ -4139,6 +4139,25 @@ const contextPermissions = statements(
 );
 
 /**
+ * `0066`: **`read_only` goes** (round access1; design `2026-12-27-yolo-and-full-access`,
+ * section 1). A target or a service it still holds for gets a new row with `report_only`, the
+ * smaller of what is left, by whoever set it and as of then: the operator decided nothing new
+ * now. The older rows stay the history they are. A new row is a new revision, so every goal
+ * session is told of it with its next message, as of any other option.
+ */
+const readOnlyOptionGoes = statements(
+  `INSERT INTO context_permissions (target_id, context_id, decision, set_by, goal_id,
+       goal_session_id, operator_words, set_at)
+     SELECT target_id, context_id, 'report_only', set_by, goal_id,
+            goal_session_id, operator_words, set_at
+       FROM context_permissions AS held
+      WHERE decision = 'read_only'
+        AND id = (SELECT MAX(id) FROM context_permissions
+                   WHERE target_id = held.target_id AND context_id IS held.context_id)
+      ORDER BY id`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -4222,6 +4241,7 @@ export const MIGRATIONS: Record<
   "0063_intent_order": intentOrder,
   "0064_execution_contexts": executionContexts,
   "0065_context_permissions": contextPermissions,
+  "0066_read_only_option_goes": readOnlyOptionGoes,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

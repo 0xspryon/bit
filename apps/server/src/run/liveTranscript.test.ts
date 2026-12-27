@@ -1185,6 +1185,9 @@ describe("projecting the record", () => {
       PERMISSION_SET_HEADLINE,
       "The operator set what agents may do with print room: Read only.",
     ]);
+    expect(line("t/operator", "print room", "full_access")[2]).toEndWith(
+      "with print room: Full access.",
+    );
     expect(line("t/operator", "print room", null)[2]).toEndWith(
       "with print room: it follows the target again.",
     );

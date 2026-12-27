@@ -10714,9 +10714,13 @@ describe("what was reached through a target's hosts (round contexts3)", () => {
     expect(start.target).toEqual({ option: "report_only", lastSet: null });
     const from = permissionChangesTold.length;
 
-    const one = await set(service, "read_only");
+    // What could be set until `full_access` took its place is no option any more.
+    expect((await set(service, "read_only")).status).toBe(400);
+    const one = await set(service, "full_access");
     expect([one.status, one.body]).toEqual([200, { changed: true }]);
-    expect((await set(service, "read_only")).body).toEqual({ changed: false });
+    expect((await set(service, "full_access")).body).toEqual({
+      changed: false,
+    });
     expect((await set(null, "excluded")).status).toBe(200);
     const now = await held();
     expect(now.target).toMatchObject({
@@ -10724,10 +10728,10 @@ describe("what was reached through a target's hosts (round contexts3)", () => {
       lastSet: { option: "excluded", setBy: { by: "operator" } },
     });
     expect(now.contexts[0]?.permission).toMatchObject({
-      own: "read_only",
-      holds: "read_only",
+      own: "full_access",
+      holds: "full_access",
       because: "own",
-      history: [{ option: "read_only", setBy: { by: "operator" } }],
+      history: [{ option: "full_access", setBy: { by: "operator" } }],
     });
     // Following the target again: its option holds, and the history keeps both.
     await set(service, null);
@@ -10735,7 +10739,7 @@ describe("what was reached through a target's hosts (round contexts3)", () => {
       own: null,
       holds: "excluded",
       because: "target",
-      history: [{ option: null }, { option: "read_only" }],
+      history: [{ option: null }, { option: "full_access" }],
     });
     // The worker on that host is told of each change, and of none where nothing was written.
     expect(

@@ -78,7 +78,7 @@ import {
   TriageCause,
   CONNECTION_WITHDRAWN_HEADLINE,
   PERMISSION_SET_HEADLINE,
-  SERVICE_OPTION_LABELS,
+  RECORDED_OPTION_LABELS,
   SURFACE_MERGED_HEADLINE,
   SURFACE_SPLIT_HEADLINE,
   ScopeKind,
@@ -190,7 +190,7 @@ const text = (payload: unknown, name: string): string => {
 
 /** A set option as the pages write it; undefined for one that is no option. */
 const optionLabel = (option: string): string | undefined =>
-  (SERVICE_OPTION_LABELS as Readonly<Record<string, string>>)[option];
+  (RECORDED_OPTION_LABELS as Readonly<Record<string, string>>)[option];
 
 const count = (payload: unknown, name: string): number => {
   const value = field(payload, name);

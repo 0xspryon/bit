@@ -199,7 +199,7 @@ describe("the rows (R1, R2)", () => {
       "127.0.0.1:4310",
       "Observed",
       "Impact demonstrated",
-      "Read only its own option",
+      "Full access its own option",
     ]);
     expect(cells("ctx_backend")).toEqual([
       "Internal service",
@@ -445,12 +445,12 @@ describe("the sheet (R6, R7)", () => {
     expect(cells("ctx_print").slice(2)).toEqual([
       "",
       "",
-      "Read only its own option",
+      "Full access its own option",
     ]);
     click(rowOf("ctx_print"));
     await settle();
     expect(text(`${PANEL} [aria-labelledby="agents-may"] .now`)).toBe(
-      "Read through the way in, as far as a test needs.",
+      "Test it like any host in scope, but only through the way in.",
     );
     expect(
       rowOf("ctx_print").querySelectorAll('[aria-label="loading"]').length,

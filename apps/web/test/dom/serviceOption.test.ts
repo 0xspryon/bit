@@ -162,12 +162,12 @@ describe("the column (R2)", () => {
         PRINT_ROOM,
         {
           ...DATABASE,
-          permission: may({ holds: "read_only", because: "front" }),
+          permission: may({ holds: "full_access", because: "front" }),
         },
         thing("ctx_follows", "backend"),
         thing("ctx_out", "billing", {
           permission: may({
-            own: "read_only",
+            own: "full_access",
             holds: "excluded",
             because: "scope_out",
           }),
@@ -189,8 +189,8 @@ describe("the column (R2)", () => {
         "ctx_images",
       ].map(agents),
     ).toEqual([
-      "Read only its own option",
-      "Read only limited by print room",
+      "Full access its own option",
+      "Full access limited by print room",
       "Report only follows the target",
       "Excluded by the scope",
       "In scope",
@@ -205,7 +205,7 @@ describe("the control on the panel (R9)", () => {
     await panelOf(may());
     expect(choices()).toEqual([
       "● Follows the target (Report only)",
-      "○ Read only",
+      "○ Full access",
       "○ Report only",
       "○ Excluded",
     ]);
@@ -221,25 +221,25 @@ describe("the control on the panel (R9)", () => {
   test("an option of its own, with who set it, their words and the chat they were said in", async () => {
     await panelOf(
       may({
-        own: "read_only",
-        holds: "read_only",
+        own: "full_access",
+        holds: "full_access",
         because: "own",
         history: [
-          setBy("read_only", 0, "You can read the print room."),
+          setBy("full_access", 0, "You can read the print room."),
           setBy(null, 60),
           setBy("excluded", 120),
         ],
       }),
     );
     expect(choices()[0]).toBe("○ Follows the target (Report only)");
-    expect(choices()[1]).toBe("● Read only");
+    expect(choices()[1]).toBe("● Full access");
     expect(text(`${MAY} .now`)).toBe(
-      "Read through the way in, as far as a test needs.",
+      "Test it like any host in scope, but only through the way in.",
     );
     expect(
       [...document.querySelectorAll(`${MAY} .history .set`)].map(flat),
     ).toEqual([
-      "Read only · the goal agent, from the goal chat just now “You can read the print room.”",
+      "Full access · the goal agent, from the goal chat just now “You can read the print room.”",
       "Follows the target · you 1h ago",
       "Excluded · you 2h ago",
     ]);
@@ -248,14 +248,39 @@ describe("the control on the panel (R9)", () => {
     ).toBe("/t/lab/goals/goal_1/chat?session=gs_1");
   });
 
+  test("an old Read only stays in the history, under the Report only it became, and is no choice", async () => {
+    const was = setBy("read_only", 60, "You can read the print room.");
+    await panelOf(
+      may({
+        own: "report_only",
+        because: "own",
+        history: [{ ...was, option: "report_only" }, was],
+      }),
+    );
+    expect(choices()).toEqual([
+      "○ Follows the target (Report only)",
+      "○ Full access",
+      "● Report only",
+      "○ Excluded",
+    ]);
+    expect(
+      [...document.querySelectorAll(`${MAY} .history .set`)].map(flat),
+    ).toEqual(
+      ["Report only", "Read only"].map(
+        (option) =>
+          `${option} · the goal agent, from the goal chat 1h ago “You can read the print room.”`,
+      ),
+    );
+  });
+
   test("a long history starts with the newest three", async () => {
     await panelOf(
       may({
-        own: "read_only",
-        holds: "read_only",
+        own: "full_access",
+        holds: "full_access",
         because: "own",
         history: [1, 2, 3, 4, 5].map((at) =>
-          setBy(at % 2 === 1 ? "read_only" : "excluded", at),
+          setBy(at % 2 === 1 ? "full_access" : "excluded", at),
         ),
       }),
     );
@@ -284,14 +309,14 @@ describe("the control on the panel (R9)", () => {
     );
     expect(choices()).toEqual([
       "● Follows the target (Report only)",
-      "○ off Read only",
+      "○ off Full access",
       "○ Report only",
       "○ Excluded",
     ]);
     expect(text(`${MAY} .now`)).toBe(
       "Reached through print room, which is Report only. It can’t be allowed more than that. Prove that the bug reaches it and how, and report that.",
     );
-    click(radio("Read only"));
+    click(radio("Full access"));
     await settle();
     expect(sent(fake)).toEqual([]);
     click(radio("Excluded"));
@@ -304,25 +329,25 @@ describe("the control on the panel (R9)", () => {
       "/t/lab/surface?reached=ctx_db",
       behind(
         may({ own: "excluded", holds: "excluded", because: "own" }),
-        may({ own: "read_only", holds: "excluded", because: "front" }),
+        may({ own: "full_access", holds: "excluded", because: "front" }),
       ),
     );
     expect(choices()).toEqual([
       "○ Follows the target (Report only)",
-      "● off Read only",
+      "● off Full access",
       "○ off Report only",
       "○ Excluded",
     ]);
     expect(text(`${MAY} .now`)).toBe(
-      "Reached through print room, which is Excluded. Until that changes, this is Excluded too. Its own option, Read only, is kept and applies again once that changes. Send nothing towards it, not even to prove it.",
+      "Reached through print room, which is Excluded. Until that changes, this is Excluded too. Its own option, Full access, is kept and applies again once that changes. Send nothing towards it, not even to prove it.",
     );
   });
 
-  test("behind a Read only one nothing is locked, and no sentence says so", async () => {
+  test("behind a Full access one nothing is locked, and no sentence says so", async () => {
     await open(
       "/t/lab/surface?reached=ctx_db",
       behind(
-        may({ own: "read_only", holds: "read_only", because: "own" }),
+        may({ own: "full_access", holds: "full_access", because: "own" }),
         may(),
       ),
     );
@@ -334,11 +359,11 @@ describe("the control on the panel (R9)", () => {
 
   test("excluded by the target's scope: off, and it leads to the Scope page", async () => {
     const { app, fake } = await panelOf(
-      may({ own: "read_only", holds: "excluded", because: "scope_out" }),
+      may({ own: "full_access", holds: "excluded", because: "scope_out" }),
     );
     expect(choices().every((each) => each.includes("off"))).toBe(true);
     expect(text(`${MAY} .now`)).toBe(
-      "Excluded by the target’s scope: its address is out of scope there, and that is changed on the Scope page. Its own option, Read only, is kept until then. Send nothing towards it, not even to prove it.",
+      "Excluded by the target’s scope: its address is out of scope there, and that is changed on the Scope page. Its own option, Full access, is kept until then. Send nothing towards it, not even to prove it.",
     );
     for (const each of radios()) click(each);
     await settle();
@@ -390,9 +415,9 @@ describe("the control on the panel (R9)", () => {
   test("a pick is sent at once, shown while its answer is out, and only once", async () => {
     const { fake, held } = await panelOf(may());
     const land = fake.holdOne("setServicePermission");
-    click(radio("Read only"));
+    click(radio("Full access"));
     await settle();
-    expect(choices()[1]).toBe("● Read only");
+    expect(choices()[1]).toBe("● Full access");
     // Not said to hold before the server says so.
     expect(text(`${MAY} .now`)).toBe(
       "Prove that the bug reaches it and how, and report that.",
@@ -402,24 +427,26 @@ describe("the control on the panel (R9)", () => {
     held.contexts = [
       thing("ctx_one", "print room", {
         permission: may({
-          own: "read_only",
-          holds: "read_only",
+          own: "full_access",
+          holds: "full_access",
           because: "own",
-          history: [setBy("read_only", 0)],
+          history: [setBy("full_access", 0)],
         }),
       }),
     ];
     land();
     await settle();
     await settle();
-    expect(sent(fake)).toEqual([{ contextId: "ctx_one", option: "read_only" }]);
-    expect(choices()[1]).toBe("● Read only");
+    expect(sent(fake)).toEqual([
+      { contextId: "ctx_one", option: "full_access" },
+    ]);
+    expect(choices()[1]).toBe("● Full access");
     expect(text(`${MAY} .now`)).toBe(
-      "Read through the way in, as far as a test needs.",
+      "Test it like any host in scope, but only through the way in.",
     );
-    expect(agents("ctx_one")).toBe("Read only its own option");
+    expect(agents("ctx_one")).toBe("Full access its own option");
     // What is chosen already is no pick.
-    click(radio("Read only"));
+    click(radio("Full access"));
     await settle();
     expect(sent(fake)).toHaveLength(1);
     click(radio("Follows the target"));
@@ -432,13 +459,13 @@ describe("the control on the panel (R9)", () => {
       server.onSetServicePermission = () =>
         refused(new PermissionRefused({ detail: "print room is Excluded." }));
     });
-    click(radio("Read only"));
+    click(radio("Full access"));
     await settle();
     await settle();
     expect(text(`${MAY} [role="alert"]`)).toBe("print room is Excluded.");
     expect(choices()[0]).toBe("● Follows the target (Report only)");
     fake.onSetServicePermission = () => unreachable("gone");
-    click(radio("Read only"));
+    click(radio("Full access"));
     await settle();
     await settle();
     expect(text(`${MAY} [role="alert"]`)).toBe(
@@ -464,7 +491,7 @@ describe("the control on the panel (R9)", () => {
       seen.push(at());
     }
     expect(seen).toEqual([
-      "Read only",
+      "Full access",
       "Report only",
       "Excluded",
       "Follows the target (Report only)",
@@ -504,7 +531,7 @@ describe("the control on the panel (R9)", () => {
     const answers = fake.onSurfaceContexts;
     fake.onSetServicePermission = () => unreachable("gone");
     fake.onSurfaceContexts = () => unreachable("gone");
-    click(radio("Read only"));
+    click(radio("Full access"));
     await settle();
     await settle();
     expect(text(`${MAY} [role="alert"]`)).toContain("it is not known");
@@ -531,7 +558,7 @@ describe("the target's own, on the Scope page (R10)", () => {
     const { app } = await open("/t/lab/assets/scope", holding());
     expect(text(`${TARGET} h2`)).toBe("Reached through in-scope hosts");
     expect(choices()).toEqual([
-      "○ Read only Read through the way in, as far as a test needs.",
+      "○ Full access Test it like any host in scope, but only through the way in.",
       "● Report only Prove that the bug reaches it and how, and report that.",
       "○ Excluded Send nothing towards it, not even to prove it.",
     ]);
@@ -560,14 +587,14 @@ describe("the target's own, on the Scope page (R10)", () => {
         }),
         thing("ctx_c", "c", {
           permission: may({
-            own: "read_only",
+            own: "full_access",
             holds: "report_only",
             because: "front",
           }),
         }),
         thing("ctx_d", "d", {
           permission: may({
-            own: "read_only",
+            own: "full_access",
             holds: "excluded",
             because: "scope_out",
           }),
@@ -596,13 +623,13 @@ describe("the target's own, on the Scope page (R10)", () => {
     const { app, fake, held } = await open("/t/lab/assets/scope", holding());
     const scopes = fake.countOf("scope");
     fake.onScope = () => ok(emptyScope({ promptBlock: "the new block" }));
-    held.target = { option: "read_only", lastSet: setBy("read_only", 0) };
-    click(radio("Read only"));
+    held.target = { option: "full_access", lastSet: setBy("full_access", 0) };
+    click(radio("Full access"));
     await settle();
     await settle();
     await settle();
-    expect(choices()[0]).toStartWith("● Read only");
-    expect(text(`${TARGET} .set`)).toBe("Read only · you just now");
+    expect(choices()[0]).toStartWith("● Full access");
+    expect(text(`${TARGET} .set`)).toBe("Full access · you just now");
     expect(fake.countOf("scope")).toBe(scopes + 1);
     expect(app.viewScope?.promptBlock).toBe("the new block");
     expect(sent(fake)).toHaveLength(1);
@@ -670,7 +697,7 @@ describe("the target's own, on the Scope page (R10)", () => {
     fake.watch.close({ _tag: "ended" });
     await settle();
     fake.onSetServicePermission = () => unreachable("gone");
-    click(radio("Read only"));
+    click(radio("Full access"));
     await settle();
     await settle();
     await settle();
@@ -713,7 +740,7 @@ describe("the target's own, on the Scope page (R10)", () => {
     await settle();
     held.target = { option: "excluded", lastSet: null };
     await app.targetOption.refresh();
-    held.target = { option: "read_only", lastSet: null };
+    held.target = { option: "full_access", lastSet: null };
     landFirst();
     await settle();
     await settle();

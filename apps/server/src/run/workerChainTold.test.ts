@@ -2141,15 +2141,17 @@ describe("a worker is told what it may do with a service reached through a host,
         await givenTo(world, started.attemptId, started.harnessSessionId),
       ).not.toContain("What you reach only through an in-scope asset");
 
-      const read = await set(world, service, "read_only");
+      const read = await set(world, service, "full_access");
       expect(read.attemptIds).toEqual([started.attemptId]);
       expect(await tell(world, read)).toBe(1);
       const [message] = changedOf(world, started.harnessSessionId);
       expect(message?.text).toContain(
-        `The operator set:\n- ${service} "print room": read_only (set for it by the operator)`,
+        `The operator set:\n- ${service} "print room": full_access (set for it by the operator)`,
       );
-      expect(message?.text).toContain("read_only, for this one instead");
-      expect(message?.text).toContain("report_only, for everything not named");
+      expect(message?.text).toContain(
+        `full_access, for this service only:\n  - ${service} "print room"`,
+      );
+      expect(message?.text).toContain("report_only, for all of it");
       expect(message?.delivery).toMatchObject({
         _tag: "steer",
         urgency: "preemptive",
@@ -2170,7 +2172,7 @@ describe("a worker is told what it may do with a service reached through a host,
       expect(after[0]?.text).toContain(
         "One part of your task's scope block was changed since the task was written.",
       );
-      expect(after[0]?.text).toContain("excluded, for everything not named");
+      expect(after[0]?.text).toContain("excluded, for all of it");
 
       // Back to what its task says: told, and nothing to say after the next compaction.
       await tell(world, await set(world, null, "report_only"));
@@ -2192,7 +2194,7 @@ describe("a worker is told what it may do with a service reached through a host,
     const world = newWorld();
     try {
       const intentId = await seed(world, 0);
-      const before = await set(world, null, "read_only");
+      const before = await set(world, null, "full_access");
       const park = Deferred.makeUnsafe<void>();
       world.fake.knobs.createParked = Deferred.makeUnsafe<void>();
       world.fake.knobs.parkCreate = park;
@@ -2205,7 +2207,7 @@ describe("a worker is told what it may do with a service reached through a host,
       const started = await starting;
       expect(
         await givenTo(world, started.attemptId, started.harnessSessionId),
-      ).toContain("read_only, for all of it");
+      ).toContain("What you reach through an in-scope host counts as in scope");
       const told = await until(
         async () => changedOf(world, started.harnessSessionId),
         (sent) => sent.length > 0,

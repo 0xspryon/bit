@@ -1,7 +1,7 @@
 /**
  * What agents may do with a service or files they reach only through an in-scope host
  * (execution contexts, step 4; design `2026-12-25-execution-contexts-design.md`,
- * "Permission").
+ * "Permission", as `2026-12-27-yolo-and-full-access-design.md`, section 1, changed it).
  *
  * The operator sets one of three options, for the whole target and, where one service needs
  * another, for that service. This module owns the words and **the one place that works out
@@ -24,7 +24,7 @@ import {
 
 /** The options, most allowed first. */
 export const SERVICE_OPTIONS = [
-  "read_only",
+  "full_access",
   "report_only",
   "excluded",
 ] as const;
@@ -36,23 +36,37 @@ export const DEFAULT_SERVICE_OPTION: ServiceOption = "report_only";
 
 /** An option as the pages write it. */
 export const SERVICE_OPTION_LABELS: Readonly<Record<ServiceOption, string>> = {
-  read_only: "Read only",
+  full_access: "Full access",
   report_only: "Report only",
   excluded: "Excluded",
 };
 
+/**
+ * An option as the history keeps it. `read_only` could be set until migration `0066`, which
+ * made each one that still held `report_only`. It is read, and never set or held again.
+ */
+export const RecordedOption = Schema.Literals([
+  ...SERVICE_OPTIONS,
+  "read_only",
+]);
+export type RecordedOption = typeof RecordedOption.Type;
+
+/** An option as the history writes it. */
+export const RECORDED_OPTION_LABELS: Readonly<Record<RecordedOption, string>> =
+  { ...SERVICE_OPTION_LABELS, read_only: "Read only" };
+
 /** What an option lets agents do, as the pages say it. */
 export const SERVICE_OPTION_SENTENCES: Readonly<Record<ServiceOption, string>> =
   {
-    read_only: "Read through the way in, as far as a test needs.",
+    full_access: "Test it like any host in scope, but only through the way in.",
     report_only: "Prove that the bug reaches it and how, and report that.",
     excluded: "Send nothing towards it, not even to prove it.",
   };
 
 /**
  * What holds for one service: an option, or `in_scope` where the operator's scope covers its
- * address and no option of its own says less. Then the options' limits are lifted, and the
- * way in stays the only route.
+ * address and it has no option of its own. Agents may do the same there as under
+ * `full_access`: everything, through the way in.
  */
 export const HeldPermission = Schema.Literals(["in_scope", ...SERVICE_OPTIONS]);
 export type HeldPermission = typeof HeldPermission.Type;
@@ -83,8 +97,9 @@ export interface ServicePermission {
 const RANK: Readonly<Record<HeldPermission, number>> = {
   excluded: 0,
   report_only: 1,
-  read_only: 2,
-  in_scope: 3,
+  full_access: 2,
+  // The same for an agent: neither limits the other in a chain.
+  in_scope: 2,
 };
 
 /** Whether an option allows more than what holds for the service in front. */

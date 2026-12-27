@@ -2,19 +2,24 @@
 In scope: acme.test and every subdomain
 Explicitly OUT of scope: pay.acme.test and every subdomain
 
-What you reach only through an in-scope asset, and is not in scope itself: a service
-behind it, or its host's own files (an SSRF, a path traversal, a proxy).
+full_access, for these services only:
+  - ctx_print "print room" 127.0.0.1:4310
+  - ctx_admin "admin panel" admin.acme.test:8080
+What you reach there through an in-scope host counts as in scope, as long as you reach it
+through that host. This includes what a page of that host loads in a user's browser.
+Addresses such as 127.0.0.1, localhost or a private IP or domain, seen from that host,
+belong to the target's network, not to the network of the PC you run on: never send
+requests to them directly. A service that belongs to another company is not part of the
+target, even when you can reach it this way. A host the scope explicitly excludes stays
+out, also when you reach it this way.
+
+Everything else that you reach only through an in-scope asset: a service behind it, or its
+host's own files (an SSRF, a path traversal, a proxy). Every rule of this list is about
+that alone:
 - report_only, for everything not named below, recorded yet or not: Prove that the bug
   reaches it and how, with as few harmless requests as that takes: one answer from a
   service, or one harmless file. A listing or an index is that answer too: do not open
   what it names. Do nothing further there.
-- in scope itself, this one: Test it as you would any in-scope host, but only through the
-  asset. Of the limits below, only the one on its address is for it.
-  - ctx_admin "admin panel" admin.acme.test:8080
-- read_only, for this one instead: Prove that the bug reaches it and how, then read on
-  there as far as your intent needs: other routes, files and listings, with requests that
-  only read. Stop once your intent's question is answered.
-  - ctx_print "print room" 127.0.0.1:4310
 - excluded, for these instead: Closed to tests. Send nothing that ends up there, straight
   or through the asset: no request that makes the asset call it, open it or pass something
   on to it, not even to prove or repeat that the bug reaches it. Test the asset itself
@@ -25,17 +30,16 @@ behind it, or its host's own files (an SSRF, a path traversal, a proxy).
 - The operator decides this, and it goes before your intent and the goal, which may have
   been written when more was allowed. Leave out what they ask beyond it. It is not one of
   the constraints: name none for it and propose none.
-- read_only and report_only limit only what a bug opens up. What the asset serves in
-  normal use is the asset's own, even where such a service or such files answer it: test
-  that as you test the asset.
+- report_only limits only what a bug opens up. What the asset serves in normal use is the
+  asset's own, even where such a service or such files answer it: test that as you test
+  the asset.
 - Report what the bug reached with that bug, in the connections of record_observation.
-- Never, under any option: change data there, scan ports or addresses, use credentials
-  found there, or go on in a service that seems to belong to someone else, such as a cloud
-  or SaaS provider.
+- Never: change data there, scan ports or addresses, use credentials found there, or go on
+  in a service that seems to belong to someone else, such as a cloud or SaaS provider.
 - Never send a request straight to its address, only through the asset: to you, 127.0.0.1
   and localhost are the operator's own machine, not the target's.
 - An agreement of the operator's that your task quotes holds for that task.
 
-Discovering a host outside the in-scope list does not grant authorization.
-This is about a host an agent can reach itself.
-Record it with record_asset and move on; do not derive intents for it.
+Only for a host you would reach directly, not through an in-scope host: when it is outside
+the in-scope list, discovering it does not grant authorization. Record it with
+record_asset, send nothing straight to it, and move on.

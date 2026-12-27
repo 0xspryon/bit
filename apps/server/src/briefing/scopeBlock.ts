@@ -4,7 +4,7 @@
  * as its task is written.
  */
 import {
-  reachedThroughRules,
+  reachedThroughPart,
   renderScopeBlock,
   type ScopeAudience,
 } from "@bit/prompts";
@@ -22,7 +22,7 @@ export const readScopeBlock = Effect.fnUntraced(function* (
   return {
     block: renderScopeBlock({ scope, audience, services }),
     /** The part on what is reached through a host, with the revision it was read at. */
-    rules: reachedThroughRules(audience, services),
+    rules: reachedThroughPart(audience, services),
     permissionRevision: services.revision,
   };
 });

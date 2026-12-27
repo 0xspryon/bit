@@ -2,7 +2,7 @@
 import type {
   ContextPermissionView,
   OptionSetView,
-  ServiceOption,
+  RecordedOption,
   SurfaceContextView,
   SurfaceContextsView,
   SurfaceNodeView,
@@ -89,7 +89,7 @@ export const may = (
 
 /** An option set by the operator on a page, or by the goal agent with their words. */
 export const setBy = (
-  option: ServiceOption | null,
+  option: RecordedOption | null,
   minutesAgo: number,
   words?: string,
 ): OptionSetView => ({
@@ -130,12 +130,12 @@ export const PRINT_ROOM = thing("ctx_print", "print room", {
   impact: "demonstrated",
   reached: ["GET /tags/{id}"],
   permission: may({
-    own: "read_only",
-    holds: "read_only",
+    own: "full_access",
+    holds: "full_access",
     because: "own",
     history: [
       setBy(
-        "read_only",
+        "full_access",
         2,
         "You can read the print room, but only what this test needs.",
       ),

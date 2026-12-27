@@ -11,9 +11,9 @@ behind it, or its host's own files (an SSRF, a path traversal, a proxy).
 - The operator decides this, and it goes before your intent and the goal, which may have
   been written when more was allowed. Leave out what they ask beyond it. It is not one of
   the constraints: name none for it and propose none.
-- read_only and report_only limit only what a bug opens up. What the asset serves in
-  normal use is the asset's own, even where such a service or such files answer it: test
-  that as you test the asset.
+- report_only limits only what a bug opens up. What the asset serves in normal use is the
+  asset's own, even where such a service or such files answer it: test that as you test
+  the asset.
 - Report what the bug reached with that bug, in the connections of record_observation.
 - Never, under any option: change data there, scan ports or addresses, use credentials
   found there, or go on in a service that seems to belong to someone else, such as a cloud
