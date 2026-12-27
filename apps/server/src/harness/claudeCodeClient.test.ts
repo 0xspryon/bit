@@ -11623,3 +11623,91 @@ describe("bit's skills (thin briefing 9)", () => {
     ]);
   });
 });
+
+/**
+ * An answer a provider's safety filter stopped (round fallback1), through the driver: the
+ * real CLI's frames and its stored messages, against a local endpoint that answers with a
+ * refusal (`testdata/claude-code-frames/safety-stops.jsonl`; what each frame says of a stop
+ * is `safetyStop.test.ts`'s).
+ */
+describe("an answer a safety filter stopped", () => {
+  const recorded = async (which: string, from: "live" | "stored") =>
+    (
+      await readFile(
+        join(
+          import.meta.dir,
+          "testdata",
+          "claude-code-frames",
+          "safety-stops.jsonl",
+        ),
+        "utf8",
+      )
+    )
+      .trim()
+      .split("\n")
+      .map(
+        (line) =>
+          JSON.parse(line) as { case: string; from: string; entry: unknown },
+      )
+      .filter((each) => each.case === which && each.from === from)
+      .map((each) => each.entry);
+
+  test("is marked on what the session narrates, and the turn's own outcome stays what the CLI said", async () => {
+    for (const [which, stops, outcome] of [
+      ["mid", 1, "succeeded"],
+      ["twice", 3, "failed"],
+    ] as const) {
+      const live = await withHarness(
+        { messages: (await recorded(which, "live")) as SDKMessage[] },
+        (harness) =>
+          Effect.gen(function* () {
+            yield* harness.createSession({
+              title: "bit: t",
+              model: "claude-opus-5-5",
+              directory: "/tmp/ws",
+              sessionId: SESSION,
+            });
+            const narration = yield* Effect.forkChild(
+              Stream.runCollect(
+                harness
+                  .sessionEvents(SESSION)
+                  .pipe(
+                    Stream.takeUntil((entry) => entry.outcome !== undefined),
+                  ),
+              ),
+            );
+            yield* harness.prompt(SESSION, "go");
+            return [...(yield* Fiber.join(narration))];
+          }),
+      );
+      expect(
+        live.filter((entry) => entry.safetyStop !== undefined),
+      ).toHaveLength(stops);
+      expect(live.at(-1)?.outcome).toBe(outcome);
+    }
+  });
+
+  test("is marked on the stored entry, with what it had written kept", async () => {
+    const read = async (which: string) =>
+      (
+        await withHarness(
+          { transcript: (await recorded(which, "stored")) as SessionMessage[] },
+          (harness) => harness.messages(SESSION),
+        )
+      ).map((entry) => [
+        entry.text.slice(0, 29),
+        entry.safetyStop !== undefined,
+        entry.error !== undefined,
+      ]);
+    expect(await read("mid")).toEqual([
+      ["Does a coupon apply twice in ", false, false],
+      ["Let me look at the coupon pag", true, false],
+      ["I carry on after the stop.", false, false],
+    ]);
+    expect((await read("twice")).at(-1)).toEqual([
+      "API Error: Opus 4.8's safegua",
+      true,
+      true,
+    ]);
+  });
+});

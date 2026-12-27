@@ -42,6 +42,7 @@ import {
   type TerminalOutcome,
 } from "./agentHarness";
 import type { AttachmentReader } from "./attachments";
+import { piMessageStop } from "./safetyStop";
 
 /** The session-file version this build reads. */
 export const PI_SESSION_VERSION = 3;
@@ -128,6 +129,8 @@ const AssistantMessage = Schema.Struct({
   model: Schema.String,
   usage: Schema.optionalKey(Usage),
   stopReason: Schema.String,
+  /** The provider's own word for it, where Pi keeps one. */
+  rawStopReason: Schema.optionalKey(Schema.String),
   errorMessage: Schema.optionalKey(Schema.String),
   timestamp: Schema.optionalKey(Schema.Number),
 });
@@ -454,6 +457,7 @@ export const piMessageEntries = (
         .flatMap((block) => (block.type === "text" ? [block.text] : []))
         .join("\n");
       const failed = message.stopReason === "error";
+      const safetyStop = piMessageStop(message);
       out.push({
         type: "assistant",
         text,
@@ -461,6 +465,7 @@ export const piMessageEntries = (
           ? (message.errorMessage ??
             "the provider ended the call with an error")
           : undefined,
+        ...(safetyStop === undefined ? {} : { safetyStop }),
         parts,
         model: piModelId(message.provider, message.model),
         at: message.timestamp ?? stored,
@@ -613,6 +618,8 @@ export class PiNarrator {
   private call: CallState | undefined;
   /** The error the run's last call ended with, until `agent_end` says whether it is retried. */
   private lastError: string | undefined;
+  /** The words of that error when a safety filter was behind it (`safetyStop.ts`). */
+  private lastStop: string | undefined;
   /** The run ended on an error nothing retried. */
   private failed = false;
   /**
@@ -635,6 +642,7 @@ export class PiNarrator {
     const say = (
       detail: NarrationDetail,
       outcome: TerminalOutcome | undefined = undefined,
+      safetyStop: string | undefined = undefined,
     ) =>
       out.push({
         type: event.type,
@@ -642,6 +650,7 @@ export class PiNarrator {
         at: now,
         outcome,
         detail,
+        ...(safetyStop === undefined ? {} : { safetyStop }),
       });
     switch (event.type) {
       case "agent_start":
@@ -787,6 +796,7 @@ export class PiNarrator {
         if (message.stopReason === "error") {
           this.lastError =
             message.errorMessage ?? "the provider ended the call with an error";
+          this.lastStop = piMessageStop(message);
         }
         break;
       }
@@ -816,18 +826,25 @@ export class PiNarrator {
         });
         // The attempt that failed is retried: its error is not the run's.
         this.lastError = undefined;
+        this.lastStop = undefined;
         break;
       }
       case "agent_end":
         if (event.willRetry === true) {
           this.lastError = undefined;
+          this.lastStop = undefined;
           break;
         }
         this.runOver = true;
         if (this.lastError !== undefined) {
           this.failed = true;
-          say({ _tag: "error", message: truncateNarration(this.lastError) });
+          say(
+            { _tag: "error", message: truncateNarration(this.lastError) },
+            undefined,
+            this.lastStop,
+          );
           this.lastError = undefined;
+          this.lastStop = undefined;
         }
         break;
       case "compaction_end": {

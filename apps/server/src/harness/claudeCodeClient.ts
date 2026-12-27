@@ -248,6 +248,7 @@ import {
   writeLearnedModelNames,
 } from "./learnedModelNames";
 import { modelSpellings, type ModelSpellings } from "./modelSpellings";
+import { ClaudeCodeStops, claudeCodeMessageStop } from "./safetyStop";
 import { claudeCodeMcpFile, readOperatorMcpServers } from "./operatorMcp";
 import {
   exitNarration,
@@ -1159,6 +1160,8 @@ interface SessionRecord {
    * spelling. Shared by every session of one instance, since the mapping is the instance's.
    */
   readonly spellings: ModelSpellings;
+  /** The answers of this session a safety filter stopped, as its frames say it. */
+  readonly safetyStops: ClaudeCodeStops;
   /**
    * The model this session runs on: what `launch` starts the query with, and, once it is
    * running, what the last `switchModel` the session acknowledged put it on.
@@ -2997,6 +3000,12 @@ const userParts = (
       : [];
   });
 
+/** A stored message's safety stop, as an entry carries it. */
+const stoppedAt = (message: unknown): { readonly safetyStop?: string } => {
+  const safetyStop = claudeCodeMessageStop(message);
+  return safetyStop === undefined ? {} : { safetyStop };
+};
+
 /**
  * A `usage` entry's model, handed through `respell`; every other entry as it came.
  *
@@ -3015,7 +3024,36 @@ const respellDetail = (
   return model === detail.model ? detail : { ...detail, model };
 };
 
+/**
+ * What one frame narrates, with the stop a safety filter made there (`safetyStop.ts`) on its
+ * first entry. A frame that marks a stop and narrates nothing is an `opaque` that carries it.
+ */
 const narrate = (
+  message: SDKMessage,
+  outcome: TerminalOutcome | undefined,
+  session: Parameters<typeof narrateFrame>[2] &
+    Pick<SessionRecord, "safetyStops">,
+): readonly HarnessNarration[] => {
+  const entries = narrateFrame(message, outcome, session);
+  const safetyStop = session.safetyStops.read(message);
+  if (safetyStop === undefined) return entries;
+  const [first, ...rest] = entries;
+  return [
+    {
+      ...(first ?? {
+        type: message.type,
+        sequence: undefined,
+        at: Date.now(),
+        outcome,
+        detail: { _tag: "opaque" },
+      }),
+      safetyStop,
+    },
+    ...rest,
+  ];
+};
+
+const narrateFrame = (
   message: SDKMessage,
   outcome: TerminalOutcome | undefined,
   /**
@@ -3931,6 +3969,7 @@ const flattenTranscript = (
         type: entry.type,
         text,
         error: truncateNarration(text),
+        ...stoppedAt(message),
         parts: [],
         model: undefined,
         at: Number.isFinite(at) ? at : undefined,
@@ -4020,8 +4059,11 @@ const flattenTranscript = (
         : { attachments: split.attachments }),
       // No other error is read from the transcript: a turn's own failure arrives as a
       // `result` message on the live stream only (`resultError`), and the CLI stores none.
-      // A provider's refusal is the synthetic entry above.
+      // A provider's refusal is the synthetic entry above. An answer a safety filter cut
+      // keeps what it had written, and says so (`safetyStop.ts`); one stopped before its
+      // first word leaves nothing here at all.
       error: undefined,
+      ...(entry.type === "assistant" ? stoppedAt(message) : {}),
       parts:
         entry.type === "assistant"
           ? assistantParts(
@@ -5716,6 +5758,7 @@ export const claudeCodeHarness = (
           interrupted: false,
           pendingCompaction: undefined,
           interruptMoved: false,
+          safetyStops: new ClaudeCodeStops(),
           tasks: new Map<string, TrackedTask>(),
           wakeUpSet: false,
           stoppedHere: new Set<string>(),

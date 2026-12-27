@@ -407,6 +407,8 @@ export interface MessageEntry {
    */
   readonly text: string;
   readonly error: string | undefined;
+  /** The words of the safety filter that stopped this entry, as {@link HarnessNarration.safetyStop}. */
+  readonly safetyStop?: string;
   /**
    * The entry's blocks, in order, as the live stream narrates them (A6 F10). Empty for a
    * `user` entry that is only words — those are {@link text} — and for an entry with no
@@ -1165,6 +1167,12 @@ export interface HarnessNarration {
   readonly outcome: TerminalOutcome | undefined;
   /** What this moment is, as this application reads it. See {@link NarrationDetail}. */
   readonly detail: NarrationDetail;
+  /**
+   * Set when a provider's safety filter stopped an answer here (`safetyStop.ts`), with its
+   * words: beside the detail, which says what it always did, since a harness can go on after
+   * a stop (round fallback1).
+   */
+  readonly safetyStop?: string;
 }
 
 /**
