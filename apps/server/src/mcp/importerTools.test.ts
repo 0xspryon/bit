@@ -36,7 +36,7 @@ import { mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { ROLE_TOOLS } from "@bit/prompts";
+import { offeredTools, ROLE_TOOLS } from "@bit/prompts";
 import { Context, Effect, Layer, ManagedRuntime, Redacted } from "effect";
 
 import { IMPORTER_AGENT } from "../agent/registry";
@@ -572,8 +572,11 @@ describe("each role's tools reach Pi through its extension (goal port P2)", () =
     return registered.sort();
   };
 
+  /** Outside YOLO mode; `yoloStage.test.ts` checks the lists a round has in it. */
   const asPi = (role: keyof typeof ROLE_TOOLS) =>
-    ROLE_TOOLS[role].map((name) => `bit_${name}`).sort();
+    offeredTools(role, false)
+      .map((name) => `bit_${name}`)
+      .sort();
 
   test("each role's Pi session is offered its role's tools, and only them", async () => {
     expect(await loadFor(importerUrl, importerToken)).toEqual(asPi("importer"));
