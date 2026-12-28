@@ -1147,10 +1147,13 @@ const intentViewOf = (
       intent.status === "open"
         ? planned
         : planned.map((worker, index) => {
-            const ran = attempts.findLast(
-              (row) =>
-                row.chain_index === index && row.chain_run === intent.chainRun,
-            );
+            const ran = attempts
+              .filter(
+                (row) =>
+                  row.chain_index === index &&
+                  row.chain_run === intent.chainRun,
+              )
+              .at(-1);
             return ran === undefined ? worker : workerAsStarted(worker, ran);
           });
 
