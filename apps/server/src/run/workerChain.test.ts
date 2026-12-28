@@ -16,6 +16,7 @@ import {
   RunRefused,
 } from "@bit/contracts";
 import { afterEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { Deferred, Effect, Fiber } from "effect";
@@ -73,6 +74,9 @@ import {
   until,
   urlsPark,
   type World,
+  huntPath,
+  setDefaultWorker,
+  viewOf,
 } from "./workerChainTestKit";
 
 afterEach(removeTestDirectories);
@@ -97,6 +101,55 @@ const suggest = (
       },
     ),
   );
+
+describe("the goal's default worker, changed after an intent was planned", () => {
+  test("the intent's worker starts as the settings have it then, and its page says so; once it ran, a later change does not rewrite it", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      // As a planner round of the old settings stored it.
+      const database = new Database(huntPath(world));
+      database.run("UPDATE intents SET workers = ? WHERE id = ?", [
+        JSON.stringify([
+          {
+            definitionId: "worker",
+            pill: { harness: null, model: null, thinking: null },
+            from: "default",
+            stage: null,
+          },
+        ]),
+        intentId,
+      ]);
+      database.close();
+      await setDefaultWorker(world, "model-new");
+      const open = await viewOf(world, intentId);
+      expect(open.chain[0]?.pill.model).toBe("model-new");
+      expect(open.workers[0]?.pill.model).toBe("model-new");
+
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const [ran] = await attemptsOf(world, intentId);
+      expect(ran?.model_id).toBe("model-new");
+
+      await setDefaultWorker(world, "model-later");
+      expect((await viewOf(world, intentId)).chain[0]?.pill.model).toBe(
+        "model-new",
+      );
+      await observe(world, started.attemptId, "inconclusive");
+      await release(world, started.harnessSessionId);
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "completed_inconclusive",
+      );
+      const done = await viewOf(world, intentId);
+      expect(done.chain[0]?.pill.model).toBe("model-new");
+      expect(done.workers[0]?.pill.model).toBe("model-new");
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+});
 
 describe("the chain's pure parts", () => {
   test("an empty worker list is the goal's default worker, then the operator's", () => {
@@ -230,6 +283,34 @@ describe("the chain's pure parts", () => {
     expect(
       chainOf({ instanceId: "claude-code", model: null, modelOptions: null }),
     ).toEqual({ harness: "claude-code", model: null, thinking: null });
+  });
+
+  test("a default worker stored with the intent runs as the settings have it now; a definition the planner named, a stage's worker and the operator's stay as they are", () => {
+    const old = { harness: "claude-code", model: null, thinking: null };
+    const now = {
+      definitionId: "worker-new",
+      pill: { harness: "claude-code", model: "model-x", thinking: "high" },
+    };
+    const none = { instanceId: null, model: null, modelOptions: null };
+    const base = { definitionId: "worker", pill: old, stage: null };
+    const chain = effectiveChain(
+      {
+        workers: [
+          { ...base, from: "default", followsDefault: true },
+          { ...base, definitionId: "worker-race", from: "default" },
+          { ...base, from: "stage", stage: 2 },
+        ],
+        suggestedWorkers: [{ ...base, from: "operator" }],
+        suggestion: none,
+      },
+      now,
+    );
+    expect(chain.map((each) => [each.definitionId, each.pill])).toEqual([
+      ["worker-new", now.pill],
+      ["worker-race", now.pill],
+      ["worker", old],
+      ["worker", old],
+    ]);
   });
 
   test("how an attempt that ended is told to the next worker", () => {

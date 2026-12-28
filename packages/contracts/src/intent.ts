@@ -121,7 +121,9 @@ export const isIntentReopenable = (status: IntentStatus): boolean =>
  * Run as a chain since slice 5a: worker 1 first, the next one only when the previous did not
  * come back positive, each continuing from the last one's handoff summary. `from` says where the choice came from:
  * a chain stage that drafted or changed the intent (its harness › model › thinking, on the
- * round's default worker definition), or the goal's default worker.
+ * round's default worker definition), or the goal's default worker. What is stored of a default
+ * worker is what the settings said when the intent was made; it runs on what they say when it
+ * starts.
  */
 export const IntentWorker = Schema.Struct({
   definitionId: Schema.String,
@@ -133,6 +135,12 @@ export const IntentWorker = Schema.Struct({
   from: Schema.Literals(["stage", "default", "operator"]),
   /** The chain stage the choice came from (1-based), or `null` for the default worker. */
   stage: Schema.NullOr(Schema.Int),
+  /**
+   * On a `default` worker: the planner named no definition either, so both its definition and
+   * its pill are the goal's default worker's **as the settings stand when it starts**. Without
+   * it the definition is the planner's choice, and only the pill follows the settings.
+   */
+  followsDefault: Schema.optionalKey(Schema.Literal(true)),
   /** The operator's optional reason for a suggested worker. */
   why: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** When the operator suggested it. */

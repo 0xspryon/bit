@@ -158,6 +158,7 @@ import { PlacementGuide } from "../mcp/placementGuide";
 import * as identifier from "../persistence/identifier";
 import {
   definitionOfWorker,
+  workerAsStarted,
   operatorScope,
   parkedClaimWords,
   type AttemptConstraintsInput,
@@ -4675,7 +4676,15 @@ const make = Effect.fnUntraced(function* (options?: {
           });
         }
         const chain = effectiveChain(intent, settings.settings.defaultWorker);
-        const chainWorker = chain[start.mode.index];
+        const inChain = chain[start.mode.index];
+        // A parked worker is woken as what it was started as: the goal's default may have
+        // changed meanwhile, which is for the workers that have not started.
+        const chainWorker =
+          inChain !== undefined &&
+          start.wake !== undefined &&
+          start.reopenFrom?.chain_index === start.mode.index
+            ? workerAsStarted(inChain, start.reopenFrom)
+            : inChain;
         if (chainWorker === undefined) {
           return yield* new RunRefused({
             reason: "intent_not_open",
@@ -4791,7 +4800,7 @@ const make = Effect.fnUntraced(function* (options?: {
           );
         } else if (from !== undefined && start.wake !== undefined) {
           // A wake that would run as another worker, definition or instance than the one
-          // parked (its pill or the goal's default changed meanwhile): said as a refusal
+          // parked (its pill changed meanwhile): said as a refusal
           // to reopen, since the session is one this start cannot carry on.
           reopenRefused =
             from.harness_session_id === null

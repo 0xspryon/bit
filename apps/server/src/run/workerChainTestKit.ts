@@ -1231,6 +1231,28 @@ export const afterTriage = (world: World, intentId: string) =>
     ),
   );
 
+/** Saves the goal's default worker's model, as the operator does on its Settings tab. */
+export const setDefaultWorker = (
+  world: World,
+  model: string,
+  goalId = "goal-1",
+) =>
+  onStore(world, (store) =>
+    Effect.flatMap(store.goalSettings(goalId), ({ settings, version }) =>
+      store.saveGoalSettings(
+        goalId,
+        {
+          ...settings,
+          defaultWorker: {
+            ...settings.defaultWorker,
+            pill: { harness: null, model, thinking: null },
+          },
+        },
+        version,
+      ),
+    ),
+  );
+
 export const viewOf = async (world: World, intentId: string) => {
   const views = await onStore(world, (store) =>
     Effect.flatMap(store.intent(intentId), (intent) =>

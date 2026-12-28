@@ -82,9 +82,29 @@ export const withIntentSuggestion = (
     : worker;
 
 /**
+ * A default worker as the goal's settings have it now, not as they stood when the intent's
+ * round opened: the operator who changes the default worker means every worker that has not
+ * started. A definition the planner named stays its choice.
+ */
+export const withCurrentDefault = (
+  worker: IntentWorker,
+  defaultWorker: WorkerChoice,
+): IntentWorker =>
+  worker.from === "default"
+    ? {
+        ...worker,
+        definitionId:
+          worker.followsDefault === true
+            ? defaultWorker.definitionId
+            : worker.definitionId,
+        pill: defaultWorker.pill,
+      }
+    : worker;
+
+/**
  * The workers an intent's chain runs, in order. Never empty. The goal's default worker,
- * where it is one, runs on the intent's own suggestion when it made one
- * ({@link withIntentSuggestion}).
+ * where it is one, is as the settings have it now ({@link withCurrentDefault}), and runs on
+ * the intent's own suggestion when it made one ({@link withIntentSuggestion}).
  */
 export const effectiveChain = (
   intent: Pick<StoredIntent, "workers" | "suggestedWorkers" | "suggestion">,
@@ -102,7 +122,9 @@ export const effectiveChain = (
         ]
       : intent.workers),
     ...intent.suggestedWorkers,
-  ].map((worker) => withIntentSuggestion(intent, worker));
+  ].map((worker) =>
+    withIntentSuggestion(intent, withCurrentDefault(worker, defaultWorker)),
+  );
 
 /** How a settled attempt is told to the next worker (A10 T4's `attempt_outcome`). */
 /**
