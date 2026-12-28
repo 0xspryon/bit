@@ -2,6 +2,25 @@
 
 Each release of bit, newest first. `bun run release` writes it.
 
+## 0.0.9 (2026-12-28)
+
+Since bit-v0.0.8:
+
+- Merge yolo1 (YOLO mode: a goal that runs without waiting for its operator; its main agent, butler and bit decide what waited, and each decision is listed with what overrules it; 0071) onto develop (41874deb)
+- Merge savepause1 (the goal agent saves facts and constraints on the operator's word; a goal's planner can pause it, and every later round knows; the Planner tab as designed in A25 and A26; 0069, 0070) onto develop (b91ea885)
+- docs: YOLO design: a vaguer question in place of the one asked is a refusal too (730c12a7)
+- Merge fallback1 (a fallback main agent of another model family after a refusal; a small evaluator reads each main agent's run; rounds stopped by a safety filter say so; 0067, 0068) onto develop (28c9a825)
+- docs: YOLO design: bit's message is added to a Claude Code transcript, never to Pi's (19e18579)
+- docs: YOLO design: the evaluator's transcript starts with what bit sent the main agent (a7248cb3)
+- docs: YOLO design: the evaluator reads the whole transcript; the fallback gets all the main agent had (17cbe5ed)
+- docs: YOLO design: the evaluator knows what the main agent knew (1352ac2a)
+- docs: YOLO design: the evaluator reads the fallback's run too (c200c1e7)
+- docs: YOLO design: a small evaluator finds refusals; the fallback runs only after one (602c2703)
+- Merge access1 (full_access takes read_only's place, 0066: what is reached through an in-scope host counts as in scope; an excluded host stays out; running workers get the block's new end) onto develop (a8f5e550)
+- docs: YOLO design: the fallback main agent checks every main-agent run (796a2399)
+- docs: YOLO design: how a safety stop looks through Pi, measured (f8271349)
+- Merge docs/yolo-mode (approved design: access options, fallback main agent, YOLO mode) onto develop (d5e7da7c)
+
 ## 0.0.8 (2026-12-26)
 
 Since bit-v0.0.7:
