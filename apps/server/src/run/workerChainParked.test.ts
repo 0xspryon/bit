@@ -52,6 +52,7 @@ import {
   resumeAt,
   resumedOk,
   runningOf,
+  setDefaultWorker,
   splitKind,
   startsIn,
   SUMMARY,
@@ -203,6 +204,9 @@ describe("a worker parked on its report, and woken with its verdict (findings lo
       expect(await wakeOf(world, intentId)).toBe("not_due");
       expect(await onStore(world, (store) => store.wakesDue())).toEqual([]);
 
+      // The goal's default worker changes meanwhile: for the workers that have not started.
+      await setDefaultWorker(world, "model-new");
+
       // The reviewer returns it.
       await onStore(world, (store) =>
         runReportStage(store, reportId, "review", "returned", RETURN_NOTES),
@@ -234,6 +238,8 @@ describe("a worker parked on its report, and woken with its verdict (findings lo
         started.harnessSessionId,
         null,
       ]);
+      expect(woken.model_id).toBe(rows[0]?.model_id ?? "");
+      expect(woken.model_id).not.toBe("model-new");
       expect(world.fake.session(started.harnessSessionId).reopens).toHaveLength(
         1,
       );

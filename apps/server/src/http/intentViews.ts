@@ -53,6 +53,7 @@ import {
   type ObservationStore,
   roundIdFromScope,
   type StoredIntent,
+  workerAsStarted,
 } from "../persistence/store";
 import {
   sentBackCounts,
@@ -1134,19 +1135,37 @@ const intentViewOf = (
       intent.status === "open"
         ? yield* store.pauseHeld(intent.intentId)
         : undefined;
-    const chain =
+    const planned =
       goal.defaultWorker === undefined
         ? [...intent.workers, ...intent.suggestedWorkers].map((worker) =>
             withIntentSuggestion(intent, worker),
           )
         : effectiveChain(intent, goal.defaultWorker);
+    // A worker that ran reads as it was started, whatever the goal's default is now; on an
+    // open intent every worker may still start, so each reads as it would.
+    const chain =
+      intent.status === "open"
+        ? planned
+        : planned.map((worker, index) => {
+            const ran = attempts
+              .filter(
+                (row) =>
+                  row.chain_index === index &&
+                  row.chain_run === intent.chainRun,
+              )
+              .at(-1);
+            return ran === undefined ? worker : workerAsStarted(worker, ran);
+          });
 
     /** The definition an attempt ran as (slice 5b, fix 1, M1). */
     const ranAs = (row: (typeof attempts)[number]): string =>
       row.definition_id ?? definitionOfWorker(row.worker);
     /** " as worker-idor" when it ran as other than its chain worker's own definition. */
     const asWords = (row: (typeof attempts)[number]): string => {
-      const own = row.chain_index === null ? undefined : chain[row.chain_index];
+      const inChain =
+        row.chain_index === null ? undefined : planned[row.chain_index];
+      const own =
+        inChain === undefined ? undefined : workerAsStarted(inChain, row);
       const ran = ranAs(row);
       return own === undefined || own.definitionId === ran ? "" : ` as ${ran}`;
     };
@@ -1555,7 +1574,8 @@ const intentViewOf = (
       },
       attempts: intent.attemptCount,
       promotion: intent.promotion,
-      workers: intent.workers,
+      // The main agent's own choices, as they run (a default worker follows the settings).
+      workers: chain.slice(0, intent.workers.length),
       workerSkills: intent.workerSkills,
       closure: intent.closure,
       rejection: intent.rejection,

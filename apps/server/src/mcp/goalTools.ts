@@ -140,7 +140,7 @@ import {
 import { derivedMessageId } from "../harness/messageId";
 import * as identifier from "../persistence/identifier";
 import { ObservationStore, type StoredGoal } from "../persistence/store";
-import { pillText } from "../run/workerChain";
+import { pillText, withCurrentDefault } from "../run/workerChain";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 /*
  * `PlanRefused` from the **contract** rather than from `plan/planSupervisor`, which
@@ -2880,6 +2880,8 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                 Effect.all({
                   goal: store.loadGoal(caller.goalId),
                   intents: store.intentsForGoal(caller.goalId),
+                  // A default worker runs as the settings have it when it starts.
+                  settings: store.goalSettings(caller.goalId),
                   // With the goals it reads (surface tree ST4 fix 1, RV-M1).
                   readable: readableIndex(store, caller.goalId),
                   attempts: store.attemptsForGoal(caller.goalId),
@@ -2932,8 +2934,13 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                 anchored_to: intent.anchoredTo,
                 addresses_dimension: intent.addressesDimension,
                 chain: [...intent.workers, ...intent.suggestedWorkers].map(
-                  (worker) =>
-                    `${worker.definitionId} (${pillText(worker.pill)})`,
+                  (planned) => {
+                    const worker = withCurrentDefault(
+                      planned,
+                      read.settings.settings.defaultWorker,
+                    );
+                    return `${worker.definitionId} (${pillText(worker.pill)})`;
+                  },
                 ),
                 chain_next: intent.chainNext,
                 worker_skills: intent.workerSkills,

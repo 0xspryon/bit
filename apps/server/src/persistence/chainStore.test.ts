@@ -1075,9 +1075,13 @@ describe("the operator's moves on what the planner decided", () => {
     expect(status(read.before, "int-p")?.promotion?.approvalBy).toBe(
       "settings",
     );
-    expect(status(read.before, "int-p")?.workers.map((w) => w.from)).toEqual([
-      "default",
-    ]);
+    // No definition was named either: it follows the goal's settings until it starts.
+    expect(
+      status(read.before, "int-p")?.workers.map((w) => [
+        w.from,
+        w.followsDefault,
+      ]),
+    ).toEqual([["default", true]]);
     expect(status(read.before, "int-c")?.status).toBe("closed_by_planner");
     expect(status(read.before, "int-c")?.closure?.attemptIds).toEqual([
       "att-a",

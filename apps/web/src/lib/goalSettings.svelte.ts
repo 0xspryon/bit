@@ -327,7 +327,7 @@ export class GoalSettingsState {
         ),
       (value: GoalSettingsView) => this.#placeGoal(targetId, goalId, value),
       "This goal's settings could not be saved.",
-      "Saved. Changes apply from the next planner round.",
+      "Saved. Planner changes apply from the next round, the default worker from the next worker that starts.",
     );
   }
 

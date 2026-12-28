@@ -649,6 +649,8 @@
         <h3>Default worker</h3>
         <p>
           Used only when the main agent does not choose a worker for an intent.
+          {#if !showGoalAgent}A change applies to every worker that has not
+            started yet.{/if}
         </p>
       </div>
       <div class="control pills">

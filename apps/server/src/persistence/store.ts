@@ -1283,6 +1283,33 @@ export const definitionOfWorker = (json: string | null): string => {
   }
 };
 
+const decodeAttemptWorker = Schema.decodeUnknownOption(
+  Schema.fromJsonString(IntentWorker),
+);
+
+/**
+ * A chain worker as an attempt of it was started: a default worker follows the goal's
+ * settings until it starts, and an attempt keeps what it started with. Any other worker, or
+ * an attempt that recorded none, is as the chain has it.
+ */
+export const workerAsStarted = (
+  worker: IntentWorker,
+  attempt: Pick<AttemptRow, "worker">,
+): IntentWorker => {
+  if (worker.from !== "default") return worker;
+  const started = Option.getOrUndefined(decodeAttemptWorker(attempt.worker));
+  return started === undefined
+    ? worker
+    : {
+        ...worker,
+        pill: started.pill,
+        definitionId:
+          worker.followsDefault === true
+            ? started.definitionId
+            : worker.definitionId,
+      };
+};
+
 export interface SeedInput {
   readonly targetId: string;
   readonly goalId: string;
@@ -9151,6 +9178,9 @@ const makeStore = Effect.fnUntraced(function* () {
           pill: chain.defaultWorker.pill,
           from: "default",
           stage: null,
+          ...(promotion.workerDefinition === undefined
+            ? { followsDefault: true as const }
+            : {}),
         });
       // In YOLO mode nothing waits for approval (round yolo1): the round's agent, which
       // would have left it to the operator, has decided it by promoting it.
