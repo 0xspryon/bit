@@ -27,7 +27,7 @@ import { Clock, Effect, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 
 import { INTENT_WORKER_PARKED_SQL } from "./parked";
-import { REFUSED_ATTEMPT_SQL } from "./refused";
+import { REFUSED_ATTEMPT_SQL, SETTLED_BY_FALLBACK_SQL } from "./refused";
 import { UNCHECKED_ATTEMPT_SQL, UNCHECKED_OBSERVATION_SQL } from "./unchecked";
 import { DatabaseError, asDatabaseError } from "./sql";
 
@@ -598,6 +598,8 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
   );
   /** Over what an attempt came to: its model refused (round workerfb1). */
   const REFUSED = sql.literal(REFUSED_ATTEMPT_SQL("came_to.attempt_id"));
+  /** Over what an attempt came to: a later fallback worker's own No settles it. */
+  const SETTLED = sql.literal(SETTLED_BY_FALLBACK_SQL("came_to.attempt_id"));
 
   /**
    * What a chain run's attempts came to: what the intent's outcome is derived from when its
@@ -633,6 +635,10 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
    * **What a refused worker did not find counts for nothing** (round workerfb1,
    * `refused.ts`): whatever above comes to anything but a positive is left out for an
    * attempt whose model refused.
+   *
+   * **The fallback worker's No settles the intent** (operator, 2026-12-31): it tested the
+   * whole question after the others could not, so an earlier worker's Inconclusive no longer
+   * outweighs it (`refused.ts`, {@link SETTLED_BY_FALLBACK_SQL}).
    *
    * An exploration intent is as it was: its observations are its answer.
    * `positiveVerdictVoided` and `unendedOutcomes` are this rule in TypeScript, for the
@@ -699,7 +705,8 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
                 )
               )
             )) AS came_to
-          WHERE outcome = 'positive' OR NOT ${REFUSED}`,
+          WHERE outcome = 'positive'
+            OR NOT (${REFUSED} OR (outcome = 'inconclusive' AND ${SETTLED}))`,
       );
       return rows.map((row) => row.outcome);
     },

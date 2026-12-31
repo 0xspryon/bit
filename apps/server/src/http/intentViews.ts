@@ -676,12 +676,16 @@ export const historyLine = (
           who: "loop",
           text: `Completed · ${words} — the chain ended early: its worker ended inconclusive because ${prohibited === "" ? "a constraint" : `constraint ${prohibited}`} prohibits the only way on, and every later worker would meet the same rule${typeof ran === "number" && typeof of === "number" ? ` (${String(ran)} of ${String(of)} workers ran)` : ""}. It may be explored again once the constraint is retired; every worker session was ended.`,
         };
+      const settled =
+        field(payload, "settledByFallback") === true
+          ? " The fallback worker tested the whole question and answered no, which settles it over the inconclusive end before it."
+          : "";
       // A partial chain says how much of it ran (fix 2, M-1).
       if (typeof ran === "number" && typeof of === "number" && ran < of) {
         return {
           at,
           who: "loop",
-          text: `Completed · ${words} — ${String(ran)} of ${String(of)} workers ran${skipped.length === 0 ? "" : `; ${skipped.join("; ")}`}. Its outcome derived from the observations of the workers that ran; every worker session was ended.`,
+          text: `Completed · ${words} — ${String(ran)} of ${String(of)} workers ran${skipped.length === 0 ? "" : `; ${skipped.join("; ")}`}. Its outcome derived from the observations of the workers that ran; every worker session was ended.${settled}`,
         };
       }
       // Completed by an acceptance its parked worker could not be told (F6c fix 1, n7).
@@ -689,7 +693,7 @@ export const historyLine = (
       return {
         at,
         who: "loop",
-        text: `Completed · ${words}: its outcome derived from its observations; every worker session was ended.${
+        text: `Completed · ${words}: its outcome derived from its observations; every worker session was ended.${settled}${
           notWoken === undefined || notWoken === null
             ? ""
             : ` Its parked worker was not woken with the verdict on ${text(field(notWoken, "reportId")) ?? "its report"} (accepted): it could not be started ${inBrackets(text(field(notWoken, "why")) ?? "its session could not be reopened")}. The acceptance completed the intent all the same; the worker had only its own end left to give.`

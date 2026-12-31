@@ -104,6 +104,9 @@ export const isIntentCompleted = (
  * otherwise `completed_negative`. **`null` when there is no observation at all**: a chain
  * that recorded nothing has no outcome to derive, and absence of evidence is never turned
  * into a negative.
+ *
+ * The caller has already left out what does not count: a refused worker's, and what a fallback
+ * worker's own Negative settled (round workerfb1).
  */
 export const deriveIntentOutcome = (
   outcomes: readonly ObservationOutcome[],
