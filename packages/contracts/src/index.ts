@@ -49,6 +49,7 @@ export * from "./goal";
 export * from "./goalSettings";
 export * from "./goalReads";
 export * from "./plan";
+export * from "./fallbackWorker";
 export * from "./plannerChannels";
 export * from "./goalAgent";
 export * from "./needsYou";

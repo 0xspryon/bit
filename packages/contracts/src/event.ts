@@ -276,6 +276,7 @@ export const EventKind = Schema.Literals([
   "fact.moved",
   "fact.kept",
   "fact.contradicted",
+  "fact.contradiction_withdrawn",
   /*
    * Surface tree ST4: the operator let one goal read another's observations
    * (`goal.reads.linked`) or stopped it (`goal.reads.unlinked`), under the reader goal:

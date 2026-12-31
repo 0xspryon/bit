@@ -76,6 +76,8 @@ export const BIT_MESSAGE_KINDS = [
   "planner-fallback",
   // The one run a main agent evaluator reads (round fallback1): its session's only message.
   "main-evaluation",
+  // The one run a worker evaluator reads (round workerfb1): its session's only message.
+  "worker-evaluation",
   // A constraint was approved, edited, moved or retired where a session works (ST3b-2).
   "constraints-changed",
   // The one report a report reviewer checks (findings loop F6b): its session's only message.
@@ -161,6 +163,7 @@ const BIT_ONLY_KINDS: ReadonlySet<BitMessageKind> = new Set([
   "planner-butler",
   "planner-fallback",
   "main-evaluation",
+  "worker-evaluation",
   "report-review",
   "report-verdict-notice",
   "planner-questions",

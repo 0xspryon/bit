@@ -27,9 +27,12 @@
 import { Effect, Schema } from "effect";
 
 import {
+  type FamilyNames,
   fallbackFamilyProblem,
+  MAIN_AGENT_PAIR,
   modelFamilyOf,
   realModelOf,
+  WORKER_PAIR,
 } from "./modelFamily";
 import { listedModelOf, MODEL_OPTION_DEFAULT_CHOICE } from "./modelOption";
 import { TURN_YOLO_OFF_FIRST } from "./yolo";
@@ -68,6 +71,13 @@ export const REPORT_REVIEWER_DEFINITION_ID = "report-reviewer";
  * round whose goal names a fallback, and says whether its model refused.
  */
 export const MAIN_EVALUATOR_DEFINITION_ID = "main-agent-evaluator";
+
+/**
+ * The worker evaluator's definition id (round workerfb1): reads the run of a worker that
+ * ended without a positive, in a goal that names a fallback worker, and says whether its
+ * model refused.
+ */
+export const WORKER_EVALUATOR_DEFINITION_ID = "worker-evaluator";
 
 /** The most challengers one chain holds, before its main agent. */
 export const MAX_CHALLENGERS = 6;
@@ -204,6 +214,12 @@ export const builtInMainEvaluator = (): WorkerChoice => ({
   pill: defaultModelPill(),
 });
 
+/** The worker evaluator a new goal starts with: bit's own, on its default model. */
+export const builtInWorkerEvaluator = (): WorkerChoice => ({
+  definitionId: WORKER_EVALUATOR_DEFINITION_ID,
+  pill: defaultModelPill(),
+});
+
 /**
  * The butler a new record names (surface tree ST3b-1): bit's built-in definition on the
  * default pill, which for this one role means **the main agent's pill**
@@ -317,6 +333,24 @@ const GoalSettingsFields = Schema.Struct({
    */
   mainEvaluator: WorkerChoice.pipe(
     Schema.withDecodingDefaultKey(Effect.sync(() => builtInMainEvaluator())),
+  ),
+  /**
+   * *Fallback worker* (round workerfb1): the last worker of every intent's chain, on a model
+   * of another family than the default worker's. It runs only when no worker before it gave
+   * a real answer. `null` is none, and a record stored before it existed reads `null`. Like
+   * the default worker, a change reaches every worker that has not started.
+   */
+  fallbackWorker: Schema.NullOr(WorkerChoice).pipe(
+    Schema.withDecodingDefaultKey(Effect.sync((): WorkerChoice | null => null)),
+  ),
+  /**
+   * The *Worker evaluator* (round workerfb1): the agent that reads the run of a worker that
+   * ended without a positive and says whether its model refused, and where it runs. Used
+   * only where {@link fallbackWorker} is set. A pill that names nothing runs where the
+   * triager's default would, on another family than the worker's ({@link evaluatorPillFor}).
+   */
+  workerEvaluator: WorkerChoice.pipe(
+    Schema.withDecodingDefaultKey(Effect.sync(() => builtInWorkerEvaluator())),
   ),
   /**
    * After a compaction (findings loop PC): whether bit re-sends a session's state, and after
@@ -627,24 +661,39 @@ const pillProblems = (
       ];
 };
 
+/** A fallback and the agent it stands in for, as {@link fallbackProblems} compares them. */
+interface FallbackPair {
+  /** Where the fallback's pill is in the record. */
+  readonly path: string;
+  readonly names: FamilyNames;
+  readonly given: ModelPill;
+  readonly mainGiven: ModelPill;
+  /** The two as they are stored now, when a save replaces a record. */
+  readonly before: ModelPill | undefined;
+  readonly mainBefore: ModelPill | undefined;
+  /** When it is checked again: "when a round opens". */
+  readonly checkedAgain: string;
+  /** What becomes of one kept against the rule: "and skipped in every round". */
+  readonly keptMeans: string;
+}
+
 /**
- * The fallback main agent's pill, and that its model is of another family than the main
- * agent's (round fallback1). A save that leaves both choices as they were stored is warned
- * and not refused, as for every other pill: what the harness says today must not hold back
- * an unrelated change, and the round finds the same problem when it opens. So is one whose
- * harness is down or has not said which models it runs: that is when a fallback is wanted.
+ * A fallback's pill, and that its model is of another family than the one of the agent it
+ * stands in for (rounds fallback1 and workerfb1). A save that leaves both choices as they
+ * were stored is warned and not refused, as for every other pill: what the harness says
+ * today must not hold back an unrelated change, and the run finds the same problem. So is
+ * one whose harness is down or has not said which models it runs: that is when a fallback
+ * is wanted.
  */
 const fallbackProblems = (
-  given: ModelPill,
-  mainGiven: ModelPill,
+  pair: FallbackPair,
   instances: SettingsCatalogue["instances"],
-  previous: GoalSettingsShape | undefined,
 ): Finding[] => {
-  const before = previous?.fallbackMain ?? undefined;
+  const { given, mainGiven, before, mainBefore, names, path } = pair;
   const own = pillProblems(
     given,
-    "fallbackMain",
-    "The fallback main agent",
+    path,
+    `The ${names.fallback}`,
     instances,
     before,
   );
@@ -658,7 +707,11 @@ const fallbackProblems = (
     const model = pill.model ?? instance?.defaultModel ?? "";
     return { model, real: realModelOf(instance?.models ?? [], model) };
   };
-  const problem = fallbackFamilyProblem(choiceOf(mainGiven), choiceOf(given));
+  const problem = fallbackFamilyProblem(
+    choiceOf(mainGiven),
+    choiceOf(given),
+    names,
+  );
   if (problem === undefined) return own;
   const askLater =
     problem.reason === "unknown_model"
@@ -674,12 +727,11 @@ const fallbackProblems = (
     return [
       ...own,
       {
-        path: "fallbackMain",
-        message: `${askLater.displayName ?? askLater.instanceId} does not say now which model it runs, so bit cannot check that the fallback main agent is of another family than the main agent. The choice is kept, and checked when a round opens.`,
+        path,
+        message: `${askLater.displayName ?? askLater.instanceId} does not say now which model it runs, so bit cannot check that the ${names.fallback} is of another family than the ${names.main}. The choice is kept, and checked ${pair.checkedAgain}.`,
         warning: true,
       },
     ];
-  const mainBefore = previous?.plannerChain.at(-1)?.pill;
   const unchanged =
     before !== undefined &&
     samePill(normalizedPill(before), normalizedPill(given)) &&
@@ -688,9 +740,9 @@ const fallbackProblems = (
   return [
     ...own,
     {
-      path: "fallbackMain",
+      path,
       message: unchanged
-        ? `${problem.message} It is kept as saved, and skipped in every round until this changes.`
+        ? `${problem.message} It is kept as saved, ${pair.keptMeans} until this changes.`
         : problem.message,
       ...(unchanged ? { warning: true as const } : {}),
     },
@@ -1014,15 +1066,73 @@ export const goalSettingsCheck = (
     );
     problems.push(
       ...fallbackProblems(
-        settings.fallbackMain,
-        last?.pill ?? defaultModelPill(),
+        {
+          path: "fallbackMain",
+          names: MAIN_AGENT_PAIR,
+          given: settings.fallbackMain,
+          mainGiven: last?.pill ?? defaultModelPill(),
+          before: scope.previous?.fallbackMain ?? undefined,
+          mainBefore: scope.previous?.plannerChain.at(-1)?.pill,
+          checkedAgain: "when a round opens",
+          keptMeans: "and skipped in every round",
+        },
         catalogue.instances,
-        scope.previous,
       ).map((found) =>
         scope.inYolo === true && found.warning !== true
           ? { ...found, message: `${found.message} ${TURN_YOLO_OFF_FIRST}` }
           : found,
       ),
+    );
+  }
+  // The fallback worker and its evaluator (round workerfb1): the same two checks, against
+  // the default worker. Both are the evaluator's concern only while a fallback is set.
+  const fallbackWorker = settings.fallbackWorker;
+  if (catalogue !== undefined && fallbackWorker !== null) {
+    const role = roleOf(fallbackWorker.definitionId);
+    if (role !== "worker")
+      add(
+        "fallbackWorker.definitionId",
+        role === undefined
+          ? `The fallback worker names ${quoted(fallbackWorker.definitionId)}, which is not in this target's loaded agent definitions.`
+          : `The fallback worker names ${quoted(fallbackWorker.definitionId)}, a ${role} agent, not a worker.`,
+      );
+    problems.push(
+      ...fallbackProblems(
+        {
+          path: "fallbackWorker.pill",
+          names: WORKER_PAIR,
+          given: fallbackWorker.pill,
+          mainGiven: settings.defaultWorker.pill,
+          before: scope.previous?.fallbackWorker?.pill,
+          mainBefore: scope.previous?.defaultWorker.pill,
+          checkedAgain: "when its turn comes",
+          keptMeans:
+            "and will not run after a refusal by a model of its own family",
+        },
+        catalogue.instances,
+      ),
+      ...pillProblems(
+        settings.workerEvaluator.pill,
+        "workerEvaluator.pill",
+        "The worker evaluator",
+        catalogue.instances,
+        scope.previous?.workerEvaluator.pill,
+      ),
+    );
+  }
+  const workerEvaluatorRole = roleOf(settings.workerEvaluator.definitionId);
+  if (catalogue === undefined) {
+    // No roles are judged without the loaded set (`roleOf`).
+  } else if (workerEvaluatorRole === undefined) {
+    if (fallbackWorker !== null)
+      add(
+        "workerEvaluator.definitionId",
+        `The worker evaluator names ${quoted(settings.workerEvaluator.definitionId)}, which is not in this target's loaded agent definitions.`,
+      );
+  } else if (workerEvaluatorRole !== "worker_evaluator") {
+    add(
+      "workerEvaluator.definitionId",
+      `The worker evaluator names ${quoted(settings.workerEvaluator.definitionId)}, a ${workerEvaluatorRole} agent, not a worker evaluator.`,
     );
   }
   const whole = (value: number, min: number, max: number) =>
@@ -1138,6 +1248,17 @@ export const normalizedGoalSettings = <S extends GoalSettingsShape>(
     ...settings.mainEvaluator,
     pill: normalizedPill(settings.mainEvaluator.pill),
   },
+  fallbackWorker:
+    settings.fallbackWorker === null
+      ? null
+      : {
+          ...settings.fallbackWorker,
+          pill: normalizedPill(settings.fallbackWorker.pill),
+        },
+  workerEvaluator: {
+    ...settings.workerEvaluator,
+    pill: normalizedPill(settings.workerEvaluator.pill),
+  },
 });
 
 /** The main agent of a chain: the last entry, which validation guarantees is the main agent. */
@@ -1215,6 +1336,8 @@ export const builtInGoalSettings = (): GoalSettings => ({
   butler: builtInButler(),
   fallbackMain: null,
   mainEvaluator: builtInMainEvaluator(),
+  fallbackWorker: null,
+  workerEvaluator: builtInWorkerEvaluator(),
   compaction: builtInCompaction(),
 });
 
@@ -1294,7 +1417,12 @@ const sectionValue = (
         settings.endAsNotMetAfter,
       ];
     case "workers":
-      return [settings.defaultWorker, settings.compaction];
+      return [
+        settings.defaultWorker,
+        settings.fallbackWorker,
+        settings.workerEvaluator,
+        settings.compaction,
+      ];
     case "triage":
       return settings.triager;
     case "report_review":
@@ -1349,6 +1477,7 @@ export const AgentDefinitionRole = Schema.Literals([
   "butler",
   "report_reviewer",
   "main_evaluator",
+  "worker_evaluator",
 ]);
 export type AgentDefinitionRole = typeof AgentDefinitionRole.Type;
 
@@ -1402,6 +1531,13 @@ export const missingAgentDefinitions = (
     ...(settings.fallbackMain === null
       ? []
       : [settings.mainEvaluator.definitionId]),
+    // The fallback worker, and the evaluator that runs only beside one (round workerfb1).
+    ...(settings.fallbackWorker === null
+      ? []
+      : [
+          settings.fallbackWorker.definitionId,
+          settings.workerEvaluator.definitionId,
+        ]),
   ];
   return named.filter(
     (id, index) => !known.has(id) && named.indexOf(id) === index,
@@ -1632,18 +1768,18 @@ export const triagerPillFor = (
 };
 
 /**
- * The pill a main agent evaluator runs on (round fallback1): its own when it names a harness
- * or a model, else the triager's default among the models of **another family** than the
- * main agent's, whose own family would read its refusals with the same eyes. Where no such
- * model is configured, or the main agent's family cannot be told, the triager's default.
+ * The pill an evaluator runs on (rounds fallback1 and workerfb1): its own when it names a
+ * harness or a model, else the triager's default among the models of **another family** than
+ * the one of the agent it reads, whose own family would read its refusals with the same eyes.
+ * Where no such model is configured, or that family cannot be told, the triager's default.
  */
 export const evaluatorPillFor = (
   pill: ModelPill,
   instances: SettingsCatalogue["instances"],
-  mainFamily: string | undefined,
+  judgedFamily: string | undefined,
 ): ModelPill => {
   const others =
-    mainFamily === undefined
+    judgedFamily === undefined
       ? []
       : instances
           .filter(
@@ -1656,7 +1792,7 @@ export const evaluatorPillFor = (
               const real = realModelOf(instance.models, model.id);
               const family =
                 real === undefined ? undefined : modelFamilyOf(real);
-              return family !== undefined && family !== mainFamily;
+              return family !== undefined && family !== judgedFamily;
             }),
           }))
           .filter((instance) => instance.models.length > 0);

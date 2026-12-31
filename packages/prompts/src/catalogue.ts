@@ -42,6 +42,7 @@ import {
   GOAL_AGENT_DEFINITION_ID,
   MAIN_AGENT_DEFINITION_ID,
   MAIN_EVALUATOR_DEFINITION_ID,
+  WORKER_EVALUATOR_DEFINITION_ID,
   REPORT_REVIEWER_DEFINITION_ID,
   TRIAGER_DEFINITION_ID,
   WORKER_DEFINITION_ID,
@@ -113,6 +114,7 @@ import {
   type MainAgentRun,
 } from "./fallback";
 import { MAIN_EVALUATOR_DESCRIPTION } from "./mainEvaluator";
+import { WORKER_EVALUATOR_DESCRIPTION } from "./workerEvaluator";
 import {
   ANSWER_QUESTION_BRIEF,
   ANSWER_QUESTION_BRIEF_SPEC,
@@ -370,6 +372,15 @@ export const BUILT_IN_DEFINITIONS: readonly DefinitionSpec[] = [
     moments: [],
     noMomentsNote:
       "bit sends a main agent evaluator one message: the whole transcript of the main agent it looks at, from what bit sent that agent to its last word. Its rules are bit's own.",
+  },
+  {
+    id: WORKER_EVALUATOR_DEFINITION_ID,
+    role: "worker_evaluator",
+    description: WORKER_EVALUATOR_DESCRIPTION,
+    // As the main agent evaluator's: bit's own rules (`workerEvaluator.ts`), one message.
+    moments: [],
+    noMomentsNote:
+      "bit sends a worker evaluator one message: the whole transcript of the worker it looks at, from what bit sent that worker to its last word. Its rules are bit's own.",
   },
   {
     id: BUTLER_DEFINITION_ID,

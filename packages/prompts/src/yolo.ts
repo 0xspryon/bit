@@ -20,6 +20,7 @@ import {
   type WaitingDecision,
 } from "@bit/contracts";
 
+import { refusedWorkerWords, type WorkerBefore } from "./fallbackWorker";
 import { wrapBitMessage } from "./tag";
 import { cutToLine } from "./task";
 import { neutraliseTag } from "./template";
@@ -107,6 +108,9 @@ export interface BriefedWaitingItem {
   readonly question: string;
   readonly why: string | null;
   readonly suggestedAnswers: readonly string[];
+  /** Whose refusals left the intent without an answer (round workerfb1). */
+  readonly refused?:
+    readonly NonNullable<WorkerBefore["refused"]>[] | undefined;
   /** How many workers have begun it, and how many of the newest in a row recorded nothing. */
   readonly attempts: number;
   readonly fruitless: number;
@@ -147,12 +151,16 @@ const DECISION_MEANING: Readonly<Record<PlannerDecides, string>> = {
   outcome_unknown: `"resume" lets a worker go on with it, "withdraw" gives it up`,
 };
 
+/** A refused worker's observations are there, and no answer. */
+const countedWords = (item: BriefedWaitingItem): string =>
+  (item.refused ?? []).length === 0 ? "" : " that counts";
+
 const workersWords = (item: BriefedWaitingItem): string =>
   item.fruitless === 0
     ? `${String(item.attempts)}, and the last one recorded an observation`
     : item.fruitless === item.attempts
-      ? `${String(item.attempts)}, with nothing recorded`
-      : `${String(item.attempts)}, the last ${item.fruitless === 1 ? "one" : String(item.fruitless)} with nothing recorded`;
+      ? `${String(item.attempts)}, with nothing recorded${countedWords(item)}`
+      : `${String(item.attempts)}, the last ${item.fruitless === 1 ? "one" : String(item.fruitless)} with nothing recorded${countedWords(item)}`;
 
 const itemLines = (item: BriefedWaitingItem, at: number): readonly string[] => [
   `${String(at + 1)}. item_id ${item.itemId}: ${KIND_WORDS[item.kind]}`,
@@ -161,6 +169,15 @@ const itemLines = (item: BriefedWaitingItem, at: number): readonly string[] => [
     ? []
     : [
         `   ${item.kind === "paused_for_you" || item.kind === "outcome_unknown" ? "How the last worker ended" : "Why it waits"}: ${said(item.why)}`,
+      ]),
+  ...((item.refused ?? []).length === 0
+    ? []
+    : [
+        "   No answer: the models of its workers refused part of the test.",
+        ...(item.refused ?? []).map(
+          (each) => `   - ${refusedWorkerWords(each)}`,
+        ),
+        "   The same question to the same models ends the same way: draft it again in a smaller or other form, or withdraw it, unless you have a reason to resume it.",
       ]),
   ...(item.attempts === 0 ||
   (item.kind !== "paused_for_you" && item.kind !== "outcome_unknown")

@@ -306,6 +306,7 @@ export const LIVE_ITEM_KINDS = [
   "fact.moved",
   "fact.kept",
   "fact.contradicted",
+  "fact.contradiction_withdrawn",
   /**
    * A target's findings moved (findings loop F6a): bit stored one when a finding intent
    * was confirmed, the main agent qualified one, or the operator withdrew one. A reader

@@ -219,6 +219,7 @@ export const ROLE_TOOLS = {
   // Reads the report's files in its folder and the proxy; from bit, these two (F6b).
   report_reviewer: ["read_finding", "submit_verdict"],
   main_evaluator: ["judge_main_agent", "read_main_transcript"],
+  worker_evaluator: ["judge_worker", "read_worker_transcript"],
   butler: [
     "read_task",
     "steer_attempt",
@@ -350,6 +351,7 @@ export const ROLE_CALLER = {
   butler: "butler",
   report_reviewer: "reviewer",
   main_evaluator: "evaluator",
+  worker_evaluator: "worker_evaluator",
 } as const satisfies Record<PromptRole, string | undefined>;
 
 /**
@@ -426,6 +428,7 @@ export const ROLE_PERMISSIONS = {
     report_reviewer: "reads",
     // Reads one transcript, which is in its message, and answers (round fallback1).
     main_evaluator: "reads",
+    worker_evaluator: "reads",
   },
   pi: {
     // Fetches the program's pages with its shell: Pi has no page-reading tool.
@@ -443,6 +446,7 @@ export const ROLE_PERMISSIONS = {
     report_reviewer: "preapproved",
     // Its two bit tools; the transcript is in its message.
     main_evaluator: "preapproved",
+    worker_evaluator: "preapproved",
   },
 } as const satisfies Record<
   PermissionDriver,
@@ -607,6 +611,13 @@ export const ROLES: readonly RoleSpec[] = [
     writes:
       "Whether the model of a round's main agent refused part of its work: refused, with what and a quote, or not refused",
     tools: ROLE_TOOLS.main_evaluator,
+  },
+  {
+    id: "worker_evaluator",
+    label: "Worker evaluator",
+    writes:
+      "Whether the model of a worker that ended without a positive refused part of its test: refused, with what and a quote, or not refused",
+    tools: ROLE_TOOLS.worker_evaluator,
   },
 ];
 

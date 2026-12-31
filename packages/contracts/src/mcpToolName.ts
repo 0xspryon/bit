@@ -64,6 +64,9 @@ export const bitMcpServerName = (callerId: string): string =>
  */
 export const WORKER_MCP_SERVER = `${BIT_MCP_SERVER_PREFIX}worker`;
 
+/** The MCP server name of every worker evaluator (round workerfb1): one, as a worker's. */
+export const WORKER_EVALUATOR_MCP_SERVER = `${BIT_MCP_SERVER_PREFIX}worker-evaluator`;
+
 /** The agents a planner round runs, one session each: the stage's kind (`StageKind`). */
 export type PlannerStageRole =
   "main" | "challenger" | "butler" | "fallback" | "evaluator";

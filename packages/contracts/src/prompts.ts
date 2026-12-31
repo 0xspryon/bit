@@ -100,6 +100,8 @@ export const PromptRole = Schema.Literals([
   "report_reviewer",
   // Reads a main agent's run and says whether its model refused (round fallback1).
   "main_evaluator",
+  // Reads a worker's run and says whether its model refused (round workerfb1).
+  "worker_evaluator",
 ]);
 export type PromptRole = typeof PromptRole.Type;
 

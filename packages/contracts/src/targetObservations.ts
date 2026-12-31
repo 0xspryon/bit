@@ -93,6 +93,8 @@ export const TargetObservationRow = Schema.Struct({
   recordedAt: Schema.Finite,
   /** A positive's triage; absent for any other outcome and for an untriaged positive. */
   triage: Schema.optionalKey(ObservationTriageState),
+  /** Its worker was refused (round workerfb1): it counts for nothing. Never on a positive. */
+  workerRefused: Schema.optionalKey(Schema.Literal(true)),
 });
 export type TargetObservationRow = typeof TargetObservationRow.Type;
 

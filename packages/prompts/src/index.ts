@@ -30,6 +30,8 @@ export * from "./goalAgent";
 export * from "./round";
 export * from "./fallback";
 export * from "./mainEvaluator";
+export * from "./workerEvaluator";
+export * from "./fallbackWorker";
 export * from "./sideQuest";
 export * from "./channels";
 export * from "./pause";
