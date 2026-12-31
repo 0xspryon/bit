@@ -291,6 +291,7 @@ const world = (options?: {
             plannerMcp: "http://bit.test/planner/mcp",
             fallbackMcp: "http://bit.test/fallback/mcp",
             evaluatorMcp: "http://bit.test/evaluator/mcp",
+            workerEvaluatorMcp: "http://bit.test/worker-evaluator/mcp",
             challengerMcp: "http://bit.test/challenger/mcp",
             butlerMcp: "http://bit.test/butler/mcp",
             triagerMcp: "http://bit.test/triager/mcp",

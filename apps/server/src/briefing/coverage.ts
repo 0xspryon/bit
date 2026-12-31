@@ -30,6 +30,8 @@
  * - **not a conclusive result by an inconclusive one** — a positive or negative earlier
  *   observation is never superseded by a later inconclusive one; an inconclusive one is
  *   superseded by anything later that qualifies.
+ * - **never by a refused worker's** (round workerfb1) — what a worker whose model refused
+ *   part of the test did not find is no answer, so it takes no other's place.
  *
  * An observation with no asset link is never superseded: there is nothing to compare it
  * on. When several later observations qualify, the newest is named — it is never itself
@@ -194,8 +196,10 @@ const oneLineLabel = (label: string): string =>
     ? label
     : `${label.slice(0, LABEL_LINE_MAX).trimEnd()}…`;
 
-const isConclusive = (outcome: Observation["outcome"]): boolean =>
-  outcome === "positive" || outcome === "negative";
+/** A refused worker's no is none (round workerfb1). */
+const isConclusive = (observation: Observation): boolean =>
+  observation.outcome === "positive" ||
+  (observation.outcome === "negative" && observation.workerRefused !== true);
 
 /**
  * The assets an observation is about, for superseding: the ones it tested, or — when it
@@ -243,8 +247,8 @@ export const supersededBy = (
         const candidate = ascending[later];
         if (candidate === undefined) continue;
         if (
-          isConclusive(earlier.outcome) &&
-          candidate.outcome === "inconclusive"
+          candidate.workerRefused === true ||
+          (isConclusive(earlier) && candidate.outcome === "inconclusive")
         )
           continue;
         if (!covers(aboutAssets(candidate), about)) continue;
@@ -452,6 +456,9 @@ export const briefedObservations = (input: {
         ...(observation.triage?.contested === undefined
           ? {}
           : { contested: true as const }),
+        ...(observation.workerRefused === true
+          ? { workerRefused: true as const }
+          : {}),
         // The finding intents that took this lead up (findings loop F5).
         ...((input.usedBy?.get(observation.provenance.intentId) ?? [])
           .length === 0

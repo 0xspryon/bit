@@ -87,6 +87,7 @@ import { SqlClient, SqlSchema } from "effect/sql";
 import type { ConstraintChange, ConstraintNotice } from "./constraintStore";
 import type { FactChange } from "./factStore";
 import { newRelationshipId, prefixed } from "./identifier";
+import { REFUSED_OBSERVATION_SQL } from "./refused";
 import { DatabaseError, asDatabaseError } from "./sql";
 
 /**
@@ -715,7 +716,8 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
                  SUM(CASE WHEN EXISTS (
                    SELECT 1 FROM observation_dimension_links l
                      JOIN counted_observations a ON a.id = l.observation_id
-                    WHERE l.dimension_id = d.id AND a.outcome <> 'inconclusive')
+                    WHERE l.dimension_id = d.id AND a.outcome <> 'inconclusive'
+                      AND NOT ${sql.literal(REFUSED_OBSERVATION_SQL("a"))})
                  THEN 0 ELSE 1 END) AS open_questions
             FROM observation_dimensions d
             JOIN counted_observations o ON o.id = d.observation_id

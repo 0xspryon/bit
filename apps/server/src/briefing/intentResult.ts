@@ -21,6 +21,8 @@
 import {
   intentInconclusiveReason,
   isIntentCompleted,
+  isRefused,
+  type AttemptCheck,
   type AttemptResult,
   type InconclusiveReason,
   type IntentKind,
@@ -135,7 +137,10 @@ export const intentResultOf = (input: {
   };
 };
 
-/** One attempt row as {@link intentResultOf} reads it. */
+/**
+ * One attempt row as {@link intentResultOf} reads it. A refused worker's end is none, unless
+ * it is a positive (round workerfb1).
+ */
 export const attemptEndFacts = (row: {
   readonly id: string;
   readonly chain_run: number | null;
@@ -143,11 +148,22 @@ export const attemptEndFacts = (row: {
   readonly end_verdict: string | null;
   readonly end_result: string | null;
   readonly end_inconclusive_reason: InconclusiveReason | null;
-}): AttemptEndFacts => ({
-  attemptId: row.id,
-  chainRun: row.chain_run,
-  endAt: row.end_at,
-  verdict: row.end_verdict,
-  result: row.end_result,
-  inconclusiveReason: row.end_inconclusive_reason,
-});
+  readonly checked: AttemptCheck | null;
+}): AttemptEndFacts =>
+  isRefused(row.checked) && row.end_verdict !== "positive"
+    ? {
+        attemptId: row.id,
+        chainRun: row.chain_run,
+        endAt: null,
+        verdict: null,
+        result: null,
+        inconclusiveReason: null,
+      }
+    : {
+        attemptId: row.id,
+        chainRun: row.chain_run,
+        endAt: row.end_at,
+        verdict: row.end_verdict,
+        result: row.end_result,
+        inconclusiveReason: row.end_inconclusive_reason,
+      };

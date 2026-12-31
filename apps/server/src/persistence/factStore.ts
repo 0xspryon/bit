@@ -1252,6 +1252,74 @@ export const makeFactOperations = Effect.fnUntraced(function* (deps: {
     );
   });
 
+  /**
+   * Takes back the mark an attempt put on a fact (round workerfb1): its model refused, so its
+   * *not confirmed* is no answer. Undefined when it marked none, or the operator or a later
+   * check has decided since; so a second call changes nothing.
+   */
+  const withdrawContradiction = Effect.fn("FactStore.withdrawContradiction")(
+    function* (targetId: string, attemptId: string) {
+      return yield* transaction(
+        Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis;
+          const fact = (yield* inTx(
+            sql<{
+              id: string;
+              body: string;
+              node_id: string | null;
+            }>`UPDATE facts
+                SET contradicted_by = NULL, contradicted_reason = NULL,
+                    contradicted_at = NULL
+                WHERE target_id = ${targetId} AND status = 'approved'
+                  AND contradicted_by = ${attemptId}
+                RETURNING id, body, node_id`,
+          ))[0];
+          if (fact === undefined) return undefined;
+          const state = {
+            body: fact.body,
+            nodeId: fact.node_id,
+            contradictedBy: null,
+            contradictedReason: null,
+          };
+          const revision = yield* changeApprovedSet(
+            targetId,
+            fact.id,
+            state,
+            now,
+          );
+          const reach = yield* loadReach(targetId);
+          const at = { nodeId: fact.node_id };
+          yield* inTx(
+            deps.appendEvent({
+              kind: "fact.contradiction_withdrawn",
+              targetId,
+              callerScope: null,
+              intentId: null,
+              attemptId: null,
+              operation: "withdraw_contradiction",
+              operationId: null,
+              subjectId: fact.id,
+              payload: {
+                factId: fact.id,
+                body: fact.body,
+                nodePath: reach.pathOf(fact.node_id),
+                attemptId,
+                revision,
+              },
+              recordedAt: now,
+            }),
+          );
+          return {
+            id: fact.id,
+            revision,
+            fact: givenNow(reach, fact.id, state),
+            notices: yield* noticesFor(targetId, reach, at, at, true),
+          } satisfies FactChange;
+        }),
+      );
+    },
+  );
+
   /** Whether a fact is an approved fact of the target: what a fact-check intent may name. */
   const isApprovedFact = (targetId: string, id: string) =>
     inTx(selectFact({ targetId, id })).pipe(
@@ -1274,6 +1342,7 @@ export const makeFactOperations = Effect.fnUntraced(function* (deps: {
     keepFact,
     /** In the caller's transaction: the end of a `fact_check` attempt that disagreed. */
     markContradictedWithin,
+    withdrawContradiction,
     /** In the caller's transaction. */
     isApprovedFact,
     contradictionBy,

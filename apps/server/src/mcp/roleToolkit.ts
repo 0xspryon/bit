@@ -26,6 +26,7 @@ export type EndpointRole =
   | "challenger"
   | "triager"
   | "main_evaluator"
+  | "worker_evaluator"
   | "butler"
   | "report_reviewer";
 

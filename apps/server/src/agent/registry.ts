@@ -185,6 +185,8 @@ const SETTINGS_ROLE_ORDER = [
   "report_reviewer",
   // Who says whether a main agent was refused (round fallback1).
   "main_evaluator",
+  // The same of a worker (round workerfb1).
+  "worker_evaluator",
 ] as const;
 
 /**

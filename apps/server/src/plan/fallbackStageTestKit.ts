@@ -497,6 +497,7 @@ export const fallbackWorld = async (
           plannerMcp: at.plannerMcpUrl,
           fallbackMcp: at.fallbackMcpUrl,
           evaluatorMcp: at.evaluatorMcpUrl,
+          workerEvaluatorMcp: at.workerEvaluatorMcpUrl,
           challengerMcp: at.challengerMcpUrl,
           butlerMcp: at.butlerMcpUrl,
           triagerMcp: at.triagerMcpUrl,

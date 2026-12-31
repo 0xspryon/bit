@@ -51,6 +51,7 @@ import {
   constraintNodeLabel,
   intentInconclusiveReason,
   intentResultPhrase,
+  intentStatusWords,
   isDeclinedProposal,
   isSideQuest,
   withInconclusiveReason,
@@ -88,7 +89,13 @@ import {
 } from "./intentResult";
 import { ObservationStore, type StoredIntent } from "../persistence/store";
 import { WorkerActivity } from "../run/workerActivity";
-import { attemptPill, countedOutcome, pillText } from "../run/workerChain";
+import {
+  attemptPill,
+  countedOutcome,
+  pillText,
+  refusalLine,
+  refusedWorkerOf,
+} from "../run/workerChain";
 import {
   BRIEFING_CONSTRAINTS_HEADING,
   briefingTime,
@@ -101,6 +108,7 @@ import {
   SIDE_QUESTS_INTRO,
   neutraliseTag,
   pausesAndStopsLines,
+  refusedWorkerWords,
   sideQuestLine,
   sideQuestsLeftOutLine,
   type WhatChanged,
@@ -271,6 +279,15 @@ const briefingIntent = (
   /** The surface nodes it names, by path (surface tree ST2). */
   nodes: readonly string[] = [],
 ): GoalBriefingIntent => ({
+  // Whose refusals left it without an answer (round workerfb1).
+  ...(intent.refusedWorkers.length === 0
+    ? {}
+    : {
+        refusedWorkers: intent.refusedWorkers.map(
+          (each) =>
+            `worker ${String(each.index + 1)} (${each.attemptId}): ${refusedWorkerWords(each)}`,
+        ),
+      }),
   ...(triagePending.length === 0 ? {} : { triagePending }),
   ...(nodes.length === 0 ? {} : { nodes }),
   // Its kind and what the kind carries, only for one the briefing folds (F5).
@@ -320,6 +337,8 @@ interface WorkerEnd {
   readonly attemptId: string;
   readonly verdict: string | null;
   readonly inconclusiveReason?: InconclusiveReason;
+  /** Its model refused part of the test: what, and that its end is no answer. */
+  readonly refused?: string;
   /** The constraint an end `constraint_prohibited` named. */
   readonly constraintId?: string;
   /** It ended before the operator last resumed the goal, who has seen to it since. */
@@ -540,14 +559,10 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
       attemptEndFacts(row),
     ]);
     const all = attemptEnds.get(row.intent_id) ?? [];
-    all.push({
-      chainRun: row.chain_run,
-      endAt: row.end_at,
-      verdict: row.end_verdict,
-      inconclusiveReason: row.end_inconclusive_reason,
-    });
+    all.push(attemptEndFacts(row));
     attemptEnds.set(row.intent_id, all);
-    if (row.end_at === null) continue;
+    const refused = refusedWorkerOf(row);
+    if (row.end_at === null && refused === null) continue;
     const list = ended.get(row.intent_id) ?? [];
     list.push({
       attemptId: row.id,
@@ -558,7 +573,10 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
       ...(row.end_constraint_id === null
         ? {}
         : { constraintId: row.end_constraint_id }),
-      ...(row.end_at <= lastResumedAt ? { beforeResume: true as const } : {}),
+      ...((row.end_at ?? row.ended_at ?? row.started_at) <= lastResumedAt
+        ? { beforeResume: true as const }
+        : {}),
+      ...(refused === null ? {} : { refused: refusalLine(refused) }),
       reason: row.end_reason ?? "",
     });
     ended.set(row.intent_id, list);
@@ -1193,6 +1211,7 @@ const renderFindingIntents = (
       lines.push(
         `  held open: ${notChecked(intent.triagePending)}. It reaches no result until the operator settles that; do not plan a retest of it meanwhile.`,
       );
+    lines.push(...refusedIntentLines(intent));
   }
   return lines;
 };
@@ -1269,6 +1288,7 @@ const renderFactChecks = (
       lines.push(
         `  held open: ${notChecked(intent.triagePending)}. It reaches no result until the operator settles that.`,
       );
+    lines.push(...refusedIntentLines(intent));
   }
   return lines;
 };
@@ -1426,7 +1446,14 @@ const renderIntentLines = (
         id: intent.intentId,
         kind: intent.kind,
         status: withPlace(
-          withInconclusiveReason(intent.status, intent.inconclusiveReason),
+          intent.refusedWorkers === undefined
+            ? withInconclusiveReason(intent.status, intent.inconclusiveReason)
+            : intentStatusWords({
+                status: intent.status,
+                promotion: null,
+                rejection: null,
+                refusedWorkers: intent.refusedWorkers,
+              }),
           briefing.runOrder,
           intent.intentId,
         ),
@@ -2148,7 +2175,7 @@ const renderCompleted = (briefing: GoalBriefing): readonly string[] => {
       // one line each. The reason is the worker's words, tag-neutralised and on one line.
       ...(intent.workerEnds ?? []).map(
         (end) =>
-          `   ${end.attemptId} ended by its worker: ${withInconclusiveReason(end.verdict ?? "no verdict", end.inconclusiveReason)}${end.constraintId === undefined ? "" : `, ${end.constraintId}`}${end.beforeResume === true ? ", before the goal was resumed" : ""} — ${oneLineClaim(end.reason, 300)}`,
+          `   ${end.attemptId} ${end.refused === undefined ? "ended by its worker" : `refused. ${end.refused} It ended`}: ${withInconclusiveReason(end.verdict ?? "no verdict", end.inconclusiveReason)}${end.constraintId === undefined ? "" : `, ${end.constraintId}`}${end.beforeResume === true ? ", before the goal was resumed" : ""} — ${oneLineClaim(end.reason, 300)}`,
       ),
     );
   });
@@ -2442,6 +2469,17 @@ const renderClosed = (
  * nothing here makes. The same distinction `addressedWithEvidence` carries in the open
  * questions below.
  */
+/** What a planner is told of an intent whose workers' refusals left it unanswered. */
+const refusedIntentLines = (
+  intent: Pick<GoalBriefingIntent, "refusedWorkers">,
+): readonly string[] =>
+  intent.refusedWorkers === undefined
+    ? []
+    : [
+        `  no answer: the models of its workers refused part of the test. Its question is not answered, whatever they recorded. It waits for a decision and no worker starts on it by itself; you may ask the same question again, best in a smaller or other form.`,
+        ...intent.refusedWorkers.map((line) => `  - ${line}`),
+      ];
+
 const renderIntents = (
   intents: readonly GoalBriefingIntent[],
   /** The order the waiting ones start in, of every kind. */
@@ -2506,6 +2544,8 @@ const renderIntents = (
         : [
             `  held open: ${intent.triagePending.join(", ")} ${intent.triagePending.length === 1 ? "is a positive" : "are positives"} the triager has not checked (triage pending). It reaches no outcome until the operator settles that; do not plan a retest of it meanwhile.`,
           ]),
+      // No worker answered it, for a refusal (round workerfb1): the question is still open.
+      ...refusedIntentLines(intent),
     );
   }
   return lines;

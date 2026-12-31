@@ -27,6 +27,7 @@ import { Clock, Effect, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 
 import { INTENT_WORKER_PARKED_SQL } from "./parked";
+import { REFUSED_ATTEMPT_SQL } from "./refused";
 import { UNCHECKED_ATTEMPT_SQL, UNCHECKED_OBSERVATION_SQL } from "./unchecked";
 import { DatabaseError, asDatabaseError } from "./sql";
 
@@ -595,6 +596,8 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
   const UNCHECKED_OBSERVATION = sql.literal(
     UNCHECKED_OBSERVATION_SQL("observations.id"),
   );
+  /** Over what an attempt came to: its model refused (round workerfb1). */
+  const REFUSED = sql.literal(REFUSED_ATTEMPT_SQL("came_to.attempt_id"));
 
   /**
    * What a chain run's attempts came to: what the intent's outcome is derived from when its
@@ -627,6 +630,10 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
    * **What bit gave up checking counts as inconclusive** (round yolo1, `unchecked.ts`): a
    * positive observation, a Positive verdict that rests on nothing else, a report.
    *
+   * **What a refused worker did not find counts for nothing** (round workerfb1,
+   * `refused.ts`): whatever above comes to anything but a positive is left out for an
+   * attempt whose model refused.
+   *
    * An exploration intent is as it was: its observations are its answer.
    * `positiveVerdictVoided` and `unendedOutcomes` are this rule in TypeScript, for the
    * chain's step, the page and `list_attempts`.
@@ -634,7 +641,8 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
   const chainRunOutcomes = Effect.fn("ObservationStore.chainRunOutcomes")(
     function* (intentId: string, run: number) {
       const rows = yield* query(
-        sql<{ outcome: string }>`SELECT
+        sql<{ outcome: string }>`SELECT outcome FROM (SELECT
+              attempts.id AS attempt_id,
               CASE WHEN ${UNCHECKED_OBSERVATION} THEN 'inconclusive'
                 ELSE observations.outcome END AS outcome
           FROM counted_observations AS observations
@@ -645,22 +653,22 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
             AND attempts.end_verdict IS NULL
             AND intents.kind NOT IN ('fact_check', 'verification', 'finding')
           UNION ALL
-          SELECT 'positive' AS outcome FROM report_submissions
+          SELECT attempts.id, 'positive' FROM report_submissions
           JOIN attempts ON attempts.id = report_submissions.attempt_id
           WHERE report_submissions.intent_id = ${intentId}
             AND attempts.chain_run = ${run}
             AND report_submissions.state = 'accepted'
           UNION ALL
-          SELECT 'inconclusive' AS outcome FROM report_submissions
+          SELECT attempts.id, 'inconclusive' FROM report_submissions
           JOIN attempts ON attempts.id = report_submissions.attempt_id
           WHERE report_submissions.intent_id = ${intentId}
             AND attempts.chain_run = ${run}
             AND report_submissions.state = 'review_failed'
             AND report_submissions.unchecked_at IS NOT NULL
           UNION ALL
-          SELECT CASE WHEN attempts.end_verdict = 'positive'
+          SELECT attempts.id, CASE WHEN attempts.end_verdict = 'positive'
                 AND ${sql.literal(UNCHECKED_ATTEMPT_SQL("attempts.id"))}
-              THEN 'inconclusive' ELSE attempts.end_verdict END AS outcome
+              THEN 'inconclusive' ELSE attempts.end_verdict END
           FROM attempts
           JOIN intents ON intents.id = attempts.intent_id
           WHERE attempts.intent_id = ${intentId} AND attempts.chain_run = ${run}
@@ -690,22 +698,25 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
                   )
                 )
               )
-            )`,
+            )) AS came_to
+          WHERE outcome = 'positive' OR NOT ${REFUSED}`,
       );
       return rows.map((row) => row.outcome);
     },
   );
 
-  /** The outcomes one attempt recorded. */
+  /** The outcomes one attempt recorded, less what its model's refusal takes the weight from. */
   const attemptOutcomes = Effect.fn("ObservationStore.attemptOutcomes")(
     function* (attemptId: string) {
       const rows = yield* query(
         sql<{
           outcome: string;
-        }>`SELECT CASE WHEN ${UNCHECKED_OBSERVATION} THEN 'inconclusive'
-              ELSE outcome END AS outcome
+        }>`SELECT outcome FROM (SELECT observations.attempt_id AS attempt_id,
+              CASE WHEN ${UNCHECKED_OBSERVATION} THEN 'inconclusive'
+              ELSE observations.outcome END AS outcome
           FROM counted_observations AS observations
-          WHERE attempt_id = ${attemptId}`,
+          WHERE observations.attempt_id = ${attemptId}) AS came_to
+          WHERE outcome = 'positive' OR NOT ${REFUSED}`,
       );
       return rows.map((row) => row.outcome);
     },

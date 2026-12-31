@@ -11,8 +11,6 @@ import {
   evaluatorPillFor,
   fallbackFamilyProblem,
   modelFamilyOf,
-  realModelOf,
-  type FamilyChoice,
   type ModelPill,
   type RefusalBy,
   type StageCheck,
@@ -23,12 +21,8 @@ import { cutToLine, decidedLine, type MainAgentRun } from "@bit/prompts";
 import type { StoredDecision } from "../persistence/yoloStore";
 import { Effect } from "effect";
 
-import { askModels } from "../harness/modelOptions";
-import {
-  askHarnessModels,
-  type HarnessResolver,
-  type ResolvedHarness,
-} from "../harness/resolver";
+import { choiceOf } from "../harness/modelOptions";
+import { askHarnessModels, type HarnessResolver } from "../harness/resolver";
 import { saysQuotaSpent } from "../harness/safetyStop";
 import type { StoredStage } from "../persistence/chainStore";
 import type { MainAgentRecord } from "../persistence/store";
@@ -40,13 +34,6 @@ export type FallbackState =
   | { readonly _tag: "ready"; readonly pill: ModelPill }
   /** It is set and cannot stand in: its harness, or its model's family. */
   | { readonly _tag: "unusable"; readonly why: string };
-
-/** What a pill runs, as its harness says now. */
-const choiceOf = (pill: ModelPill, harness: ResolvedHarness["harness"]) =>
-  Effect.map(askModels(harness), (): FamilyChoice => {
-    const model = pill.model ?? harness.instance.defaultModel;
-    return { model, real: realModelOf(harness.instance.models, model) };
-  });
 
 /**
  * The state of a goal's fallback main agent. `main` is the main agent's pill; without it the

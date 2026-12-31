@@ -898,6 +898,10 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
     case "intent.worker_suggested":
     case "intent.chain.paused":
     case "intent.chain.no_result":
+    case "intent.chain.refused": // no answer: its workers were refused (round workerfb1)
+    case "intent.attempt_checked":
+    case "intent.fallback.runs":
+    case "intent.fallback.skipped":
     case "intent.chain.start_refused":
     case "intent.chain.none_ran":
     case "intent.chain.triage_pending": // held open by an unchecked positive (F4)
@@ -1058,7 +1062,8 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
     case "fact.retired":
     case "fact.moved":
     case "fact.kept":
-    case "fact.contradicted": {
+    case "fact.contradicted":
+    case "fact.contradiction_withdrawn": {
       const fact = `“${text(event.payload, "body")}”`;
       const where = (key: string): string => {
         const path = text(event.payload, key);
@@ -1077,6 +1082,10 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
         "fact.contradicted": [
           "Fact contradicted",
           `Attempt ${text(event.payload, "attemptId")}, checking it, disagreed with a fact: ${fact} Its reason: ${text(event.payload, "reason")}`,
+        ],
+        "fact.contradiction_withdrawn": [
+          "Fact mark withdrawn",
+          `Attempt ${text(event.payload, "attemptId")} had disagreed with a fact, but its model refused part of the check, so its mark on the fact is gone: ${fact}`,
         ],
         "fact.written": [
           "Fact written",

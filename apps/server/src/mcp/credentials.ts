@@ -285,6 +285,15 @@ export const callerOf = (grant: Grant): CallerContext => {
         unreadFrom: grant.unreadFrom,
         roundFence: grant.roundFence,
       };
+    case "worker_evaluator":
+      return {
+        _tag: "worker_evaluator",
+        callerScope: grant.callerScope,
+        targetId: grant.targetId,
+        attemptId: grant.attemptId,
+        runId: grant.runId,
+        unreadFrom: grant.unreadFrom,
+      };
     case "goal":
       return {
         _tag: "goal",
@@ -336,6 +345,8 @@ const grantOf = (
     case "butler":
       return { ...binding, callerScope, issuedAt, expiresAt };
     case "evaluator":
+      return { ...binding, callerScope, issuedAt, expiresAt };
+    case "worker_evaluator":
       return { ...binding, callerScope, issuedAt, expiresAt };
     case "goal":
       return { ...binding, callerScope, issuedAt, expiresAt };

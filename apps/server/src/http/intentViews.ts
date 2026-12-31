@@ -8,11 +8,13 @@
  * `intent.*` events. Nothing here is stored a second time: the history is the event log read
  * back into sentences, and an attempt's result is derived from its own observations.
  */
+import { ATTEMPT_CHECKED_KIND } from "../persistence/attemptChecks";
 import { LEAVE_KINDS } from "../persistence/goalLoopStore";
 import { WAKE_WAITING_KIND, isParkedNow } from "../persistence/parked";
 import { TRIAGE_HOLD_KIND } from "../persistence/triageStore";
 import { holdsIntent, triageView } from "./triageViews";
 import {
+  type GoalSettings,
   type IntentCapacityWait,
   type IntentRunOrder,
   deriveIntentOutcome,
@@ -29,13 +31,19 @@ import {
   type ReportReviewFailedView,
 } from "@bit/contracts";
 import {
+  CHAIN_REFUSED_KIND,
+  FALLBACK_RUNS_KIND,
+  FALLBACK_SKIPPED_KIND,
+  RefusedWorker,
+  WORKER_REFUSED_MARK,
+  isRefused,
   inconclusiveReasonWords,
   intentHeldWords,
   isSideQuest,
   intentInconclusiveReason,
   settledByResultOnly,
 } from "@bit/contracts";
-import { Effect, Option } from "effect";
+import { Effect, Option, Schema } from "effect";
 
 import { attemptEndFacts, intentResultOf } from "../briefing/intentResult";
 
@@ -244,6 +252,18 @@ const triageHoldWords = (
  * completed event, its failed ones as "worker N failed: why" (5a review 4, nit 4) — in
  * worker order.
  */
+const isRefusedWorker = Schema.is(RefusedWorker);
+/** Who refused, from a `intent.chain.refused` event. */
+const refusedIn = (payload: unknown): readonly RefusedWorker[] => {
+  const list = field(payload, "refused");
+  return Array.isArray(list) ? list.filter(isRefusedWorker) : [];
+};
+/** "Worker 1", "Worker 1 and Worker 2", "Worker 1, Worker 2 and Worker 3". */
+const listed = (names: readonly string[]): string =>
+  names.length < 2
+    ? names.join("")
+    : `${names.slice(0, -1).join(", ")} and ${names.at(-1) ?? ""}`;
+
 const skippedOf = (payload: unknown): string[] => {
   const entries = (key: "skipped" | "failed", verb: string) => {
     const list = field(payload, key);
@@ -554,6 +574,57 @@ export const historyLine = (
             : `Its last worker ended with no outcome to derive: its report ${report} was ${field(payload, "verdict") === "dismissed" ? "dismissed" : "returned"}, and no worker took the verdict up. It is open again.${goalEnded ? "" : " The next worker you start on it is told the verdict with its first message."}`,
       };
     }
+    // What was found of a worker's run (round workerfb1).
+    case ATTEMPT_CHECKED_KIND: {
+      const worker = workerName(field(payload, "index"));
+      const words = text(field(payload, "words")) ?? "no reason given";
+      const quote = text(field(payload, "quote"));
+      switch (field(payload, "answer")) {
+        case "refused":
+          return {
+            at,
+            who: "loop",
+            text: `${worker} was refused ${inBrackets(
+              field(payload, "by") === "filter"
+                ? `a safety filter stopped it: ${words}`
+                : `its model declined part of the test: ${words}`,
+            )}${quote === null ? "" : `. In its words: “${quote.replace(/[.\s]+$/u, "")}”`}. What it did not find is no answer.`,
+          };
+        case "not_checked":
+          return {
+            at,
+            who: "loop",
+            text: `${worker} was not checked for a refusal ${inBrackets(words)}; its answer stands.`,
+          };
+        default:
+          return {
+            at,
+            who: "loop",
+            text: `${worker}'s run was read for a refusal: there was none.`,
+          };
+      }
+    }
+    case FALLBACK_RUNS_KIND:
+      return {
+        at,
+        who: "loop",
+        text: `${workerName(field(payload, "index"))}, the fallback worker, runs: ${text(field(payload, "why")) ?? "no reason given"}.`,
+      };
+    case FALLBACK_SKIPPED_KIND:
+      return {
+        at,
+        who: "loop",
+        text: `The fallback worker did not run: ${text(field(payload, "why")) ?? "no reason given"}.`,
+      };
+    // No answer that counts, for refusals: never "stopped", which is the operator's word.
+    case CHAIN_REFUSED_KIND: {
+      const refused = refusedIn(payload);
+      return {
+        at,
+        who: "loop",
+        text: `No answer: ${refused.length === 0 ? "its workers were" : `${listed(refused.map((each) => `Worker ${String(each.index + 1)}`))} ${refused.length === 1 ? "was" : "were"}`} refused, and nothing recorded counts as an answer. It is open again and waits for a decision.`,
+      };
+    }
     // A positive of it has not been checked (findings loop F4): the chain reached its end
     // and no outcome is recorded until that positive's triage is settled.
     case TRIAGE_HOLD_KIND:
@@ -746,6 +817,7 @@ const STATUS_EVENTS: ReadonlySet<string> = new Set([
   "intent.chain.paused",
   "intent.chain.wound_down",
   "intent.chain.no_result",
+  CHAIN_REFUSED_KIND,
   "intent.chain.none_ran",
   "intent.chain.start_refused",
   TRIAGE_HOLD_KIND,
@@ -932,7 +1004,10 @@ export const intentViewsOf = (store: Store, intents: readonly StoredIntent[]) =>
   Effect.gen(function* () {
     if (intents.length === 0) return [] as IntentView[];
     const goalIds = [...new Set(intents.map((intent) => intent.goalId))];
-    const defaults = new Map<string, Parameters<typeof effectiveChain>[1]>();
+    const defaults = new Map<
+      string,
+      Pick<GoalSettings, "defaultWorker" | "fallbackWorker">
+    >();
     const roundNumbers = new Map<string, number>();
     const ended = new Set<string>();
     /** What waits on the operator under each goal, longest wait first (round intentgroups). */
@@ -974,7 +1049,7 @@ export const intentViewsOf = (store: Store, intents: readonly StoredIntent[]) =>
         needsYou.set(goalId, loaded.value.needsYou);
       const settings = yield* Effect.option(store.goalSettings(goalId));
       if (Option.isSome(settings))
-        defaults.set(goalId, settings.value.settings.defaultWorker);
+        defaults.set(goalId, settings.value.settings);
       const rounds = yield* Effect.orElseSucceed(
         store.roundsForGoal(goalId),
         () => [],
@@ -997,7 +1072,7 @@ export const intentViewsOf = (store: Store, intents: readonly StoredIntent[]) =>
     for (const intent of intents) {
       views.push(
         yield* intentViewOf(store, intent, {
-          defaultWorker: defaults.get(intent.goalId),
+          settings: defaults.get(intent.goalId),
           roundNumber: (roundId) => roundNumbers.get(roundId) ?? null,
           ended: ended.has(intent.goalId),
           usedBy: usedBy.get(intent.goalId)?.get(intent.intentId) ?? [],
@@ -1022,7 +1097,8 @@ const intentViewOf = (
   store: Store,
   intent: StoredIntent,
   goal: {
-    readonly defaultWorker: Parameters<typeof effectiveChain>[1] | undefined;
+    readonly settings:
+      Pick<GoalSettings, "defaultWorker" | "fallbackWorker"> | undefined;
     readonly roundNumber: (roundId: string) => number | null;
     /** The goal has ended: nothing checks its intents again. */
     readonly ended?: boolean | undefined;
@@ -1056,7 +1132,7 @@ const intentViewOf = (
           .map((observation) => ({
             observationId: observation.observationId,
             outcome: observation.outcome,
-            line: observation.resultLine ?? observation.testedClaim,
+            line: `${observation.resultLine ?? observation.testedClaim}${observation.workerRefused === true ? ` (${WORKER_REFUSED_MARK})` : ""}`,
           })),
       });
     }
@@ -1136,11 +1212,15 @@ const intentViewOf = (
         ? yield* store.pauseHeld(intent.intentId)
         : undefined;
     const planned =
-      goal.defaultWorker === undefined
+      goal.settings === undefined
         ? [...intent.workers, ...intent.suggestedWorkers].map((worker) =>
             withIntentSuggestion(intent, worker),
           )
-        : effectiveChain(intent, goal.defaultWorker);
+        : effectiveChain(
+            intent,
+            goal.settings.defaultWorker,
+            goal.settings.fallbackWorker,
+          );
     // A worker that ran reads as it was started, whatever the goal's default is now; on an
     // open intent every worker may still start, so each reads as it would.
     const chain =
@@ -1207,7 +1287,16 @@ const intentViewOf = (
             (each) =>
               each.status === "dismissed" && each.observationId !== null,
           ));
+      const refused = isRefused(row.checked);
+      const result = voided
+        ? resultOf(settledByResultOnly(intent.kind) ? [] : own)
+        : (attemptEndOf(row)?.verdict ??
+          resultOf(settledByResultOnly(intent.kind) ? [] : own));
       return {
+        // What was found of its run (round workerfb1); nothing for one that did not refuse.
+        ...(row.checked === null || row.checked.answer === "not_refused"
+          ? {}
+          : { check: row.checked }),
         ...(positiveDismissed ? { positiveDismissed: true as const } : {}),
         ...(claims.length === 0 ? {} : { triage: claims.map(triageView) }),
         ...(claims.some((each) => each.status === "running")
@@ -1228,10 +1317,8 @@ const intentViewOf = (
         // A Positive verdict with nothing left under it is not its result (F4 review 1, L4).
         // On a fact check or a verification only the end's result is one (F5 review 1, F1):
         // what the attempt recorded on the way is knowledge, shown as observations.
-        result: voided
-          ? resultOf(settledByResultOnly(intent.kind) ? [] : own)
-          : (attemptEndOf(row)?.verdict ??
-            resultOf(settledByResultOnly(intent.kind) ? [] : own)),
+        // A refused worker's no is none (round workerfb1).
+        result: refused && result !== "positive" ? null : result,
         observationCount: own.length,
         conditions: [...new Set(own.map(observationConditions))].join(" · "),
         handoff:
@@ -1498,14 +1585,26 @@ const intentViewOf = (
       }),
     ].sort((a, b) => a.at - b.at);
 
+    // What became of the fallback worker's turn in the latest run (round workerfb1).
+    const turn = events
+      .filter(
+        (event) =>
+          (event.kind === FALLBACK_RUNS_KIND ||
+            event.kind === FALLBACK_SKIPPED_KIND) &&
+          field(event.payload, "chainRun") === intent.chainRun,
+      )
+      .at(-1);
+    const fallbackTurn =
+      turn === undefined
+        ? undefined
+        : {
+            runs: turn.kind === FALLBACK_RUNS_KIND,
+            why: text(field(turn.payload, "why")) ?? "",
+          };
+
     const inconclusiveReason = intentInconclusiveReason(
       intent.status,
-      attempts.map((row) => ({
-        chainRun: row.chain_run,
-        endAt: row.end_at,
-        verdict: row.end_verdict,
-        inconclusiveReason: row.end_inconclusive_reason,
-      })),
+      attempts.map(attemptEndFacts),
     );
     // Where a non-exploration intent stands: the one derivation (`intentResult.ts`).
     const result = intentResultOf({
@@ -1524,7 +1623,8 @@ const intentViewOf = (
     const reported = [...attempts]
       .map((row, index) => ({
         number: index + 1,
-        endAt: row.end_at,
+        // None of a refused worker's (round workerfb1), but for a positive.
+        endAt: attemptEndFacts(row).endAt,
         results: storedMarkerResults(row.end_marker_results),
       }))
       .filter((each) => each.results !== undefined && each.endAt !== null)
@@ -1581,6 +1681,10 @@ const intentViewOf = (
       rejection: intent.rejection,
       chain,
       chainNext: intent.chainNext,
+      ...(fallbackTurn === undefined ? {} : { fallbackTurn }),
+      ...(intent.refusedWorkers.length === 0
+        ? {}
+        : { refusedWorkers: intent.refusedWorkers }),
       attemptList,
       history,
       completedAt: intent.completedAt,

@@ -1884,6 +1884,16 @@ const fleetHandlers = HttpApiBuilder.group(
                     settings.plannerChain.at(-1)?.pill.harness ?? null,
                     settings.mainEvaluator.pill.harness,
                   ],
+            )
+            // The two whose families are compared, and the evaluator (round workerfb1).
+            .concat(
+              settings.fallbackWorker === null
+                ? []
+                : [
+                    settings.fallbackWorker.pill.harness,
+                    settings.defaultWorker.pill.harness,
+                    settings.workerEvaluator.pill.harness,
+                  ],
             );
     /**
      * What a target's settings are checked against: its loaded agents (`agentDefinitionsFor`,
@@ -5598,6 +5608,9 @@ const fleetHandlers = HttpApiBuilder.group(
               ...(observation.triage === undefined
                 ? {}
                 : { triage: observation.triage }),
+              ...(observation.workerRefused === true
+                ? { workerRefused: true as const }
+                : {}),
             }),
           ),
         };

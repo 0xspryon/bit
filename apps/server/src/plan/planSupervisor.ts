@@ -157,7 +157,7 @@ import {
   defaultPillInstance,
   intentResultPhrase,
 } from "@bit/contracts";
-import { withInconclusiveReason } from "@bit/contracts";
+import { WORKER_REFUSED_MARK, withInconclusiveReason } from "@bit/contracts";
 import { literalDefault } from "@bit/env";
 import {
   Cause,
@@ -3579,7 +3579,9 @@ const endedWords = (attempt: StoredWhatChanged["attemptsEnded"][number]) =>
       ? `${attempt.status} · stopped by the planner (${attempt.stopReason ?? "no reason"})`
       : attempt.stoppedBy === "operator"
         ? `${attempt.status} · stopped by the operator`
-        : attempt.status;
+        : attempt.refused === true
+          ? `${attempt.status} · ${WORKER_REFUSED_MARK}`
+          : attempt.status;
 
 /**
  * The pauses the operator ended and the attempts a constraint ended, as a round is told them

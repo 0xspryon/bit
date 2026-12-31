@@ -183,6 +183,7 @@ import {
   builtInCompaction,
   butlerDidNotFinish,
   type GivenConstraint,
+  RefusedWorker,
 } from "@bit/contracts";
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect";
 import { SqlClient, SqlError, SqlSchema } from "effect/sql";
@@ -274,6 +275,8 @@ import {
   encodeHeldEnd,
   encodeRoundStop,
   encodeStageCheck,
+  SafetyStopsJson,
+  StageCheckJson,
   holdsEnds,
   roundStopOf,
   type HeldEnd,
@@ -284,12 +287,19 @@ import {
   type PlannerChannelOperations,
 } from "./plannerChannelsStore";
 import {
+  makeAttemptCheckOperations,
+  type AttemptCheckOperations,
+} from "./attemptChecks";
+import { REFUSED_OBSERVATION_SQL } from "./refused";
+import {
   makeWorkerChainOperations,
   type WorkerChainOperations,
 } from "./workerChainStore";
 import {
   CHAIN_LEFT_OPEN_KINDS,
+  ENDED_WITHOUT_ANSWER,
   LEAVE_KINDS,
+  LEFT_BY_REFUSAL_SQL,
   RESUME_QUEUED_KIND,
   isInFlight,
   makeGoalLoopOperations,
@@ -677,6 +687,7 @@ export type CallerContext =
   | ChallengerCaller
   | ButlerCaller
   | EvaluatorCaller
+  | WorkerEvaluatorCaller
   | GoalCaller
   | ImporterCaller
   | TriagerCaller
@@ -884,6 +895,21 @@ export interface EvaluatorCaller {
   readonly roundFence: number;
 }
 
+/**
+ * One run of the worker evaluator on one attempt (round workerfb1): its credential opens only
+ * that evaluator's endpoint, and its one write is what it found of that attempt
+ * ({@link ObservationStore.judgeWorker}), once, while its run is open.
+ */
+export interface WorkerEvaluatorCaller {
+  readonly _tag: "worker_evaluator";
+  readonly callerScope: string;
+  readonly targetId: string;
+  readonly attemptId: string;
+  readonly runId: string;
+  /** As {@link EvaluatorCaller.unreadFrom}, of the attempt's transcript. */
+  readonly unreadFrom: number | null;
+}
+
 /** An {@link AttemptCaller} before its scope is derived. What a credential is minted from. */
 export type AttemptBinding = Omit<AttemptCaller, "callerScope">;
 /** A {@link RoundCaller} before its scope is derived. */
@@ -893,6 +919,8 @@ export type ChallengerBinding = Omit<ChallengerCaller, "callerScope">;
 export type ButlerBinding = Omit<ButlerCaller, "callerScope">;
 /** An {@link EvaluatorCaller} before its scope is derived. */
 export type EvaluatorBinding = Omit<EvaluatorCaller, "callerScope">;
+/** A {@link WorkerEvaluatorCaller} before its scope is derived. */
+export type WorkerEvaluatorBinding = Omit<WorkerEvaluatorCaller, "callerScope">;
 /** A {@link GoalCaller} before its scope is derived. */
 export type GoalBinding = Omit<GoalCaller, "callerScope">;
 /** An {@link ImporterCaller} before its scope is derived. */
@@ -916,6 +944,7 @@ export type CallerBinding =
   | ChallengerBinding
   | ButlerBinding
   | EvaluatorBinding
+  | WorkerEvaluatorBinding
   | GoalBinding
   | ImporterBinding
   | TriagerBinding
@@ -950,6 +979,11 @@ export type CallerIdentity =
       readonly targetId: string;
       readonly roundId: string;
       readonly judges: number;
+    }
+  | {
+      readonly _tag: "worker_evaluator";
+      readonly targetId: string;
+      readonly runId: string;
     }
   | {
       readonly _tag: "goal";
@@ -1008,6 +1042,7 @@ export interface HostContext {
  * | `<targetId>/round/<roundId>` | a planner round  | its intents (the three `create_…_intent` tools), and a round disposition |
  * | `<targetId>/round/<roundId>/fallback` | its fallback main agent | the same |
  * | `<targetId>/evaluator/<roundId>/<stage>` | the evaluator of that stage's run | what it found of it |
+ * | `<targetId>/worker-evaluator/<runId>` | one run of the worker evaluator | what it found of its attempt |
  * | `<targetId>/butler/<roundId>` | a round's butler stage | steers and stops of running attempts, note resolutions, questions |
  * | `<targetId>/goal/<goalId>`   | a goal agent     | a round steer, and the goal's own ending         |
  * | `<targetId>/import/<importId>` | the scope importer | scope entries, and imported assets           |
@@ -1074,6 +1109,8 @@ export const callerScopeOf = (binding: CallerIdentity): string => {
       return `${binding.targetId}/butler/${binding.roundId}`;
     case "evaluator":
       return `${binding.targetId}/evaluator/${binding.roundId}/${String(binding.judges)}`;
+    case "worker_evaluator":
+      return `${binding.targetId}/worker-evaluator/${binding.runId}`;
     case "goal":
       // The session after the goal (slice 6a): `goalIdFromScope` still reads the goal, and
       // `goalSessionIdFromScope` the session. A scope written before 0011 has no session.
@@ -1209,6 +1246,8 @@ export const describeCaller = (caller: CallerContext): string => {
       return `the butler stage of round ${caller.roundId} (housekeeping on goal ${caller.goalId})`;
     case "evaluator":
       return `the evaluator of stage ${String(caller.judges)} of round ${caller.roundId}`;
+    case "worker_evaluator":
+      return `the evaluator of attempt ${caller.attemptId}`;
     case "goal":
       return `the goal agent for goal ${caller.goalId}`;
     case "importer":
@@ -1664,6 +1703,19 @@ export interface StoredIntent {
   readonly chainRun: number;
   /** The running chain's next worker (0-based), or `null` when no chain is running. */
   readonly chainNext: number | null;
+  /**
+   * The goal's fallback worker once it started in this chain run (round workerfb1): its place
+   * in the chain is then fixed, whatever the operator suggests or the settings say later.
+   */
+  readonly fallbackRan: {
+    readonly index: number;
+    readonly worker: IntentWorker;
+  } | null;
+  /**
+   * Who refused, while it is open because its workers' refusals left it without an answer
+   * (round workerfb1); empty for any other. It waits for a decision, and nobody works on it.
+   */
+  readonly refusedWorkers: readonly RefusedWorker[];
   /** When it reached its current outcome, or `null`. */
   readonly completedAt: number | null;
   /**
@@ -2902,6 +2954,8 @@ const IntentRowSchema = Schema.Struct({
   suggested_workers: Schema.NullOr(Schema.String),
   chain_run: Schema.Int,
   chain_next: Schema.NullOr(Schema.Int),
+  fallback_ran: Schema.NullOr(Schema.String),
+  refused_workers: Schema.NullOr(Schema.String),
   completed_at: Schema.NullOr(Schema.Finite),
   worker_skills: jsonList,
   // What it is for, and what a kind carries beside its question (findings loop F5).
@@ -2946,6 +3000,14 @@ type KnownIntent = ReturnType<typeof knownIntent>;
 const decodeWorkers = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Array(IntentWorker)),
 );
+const decodeFallbackRan = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({ index: Schema.Int, worker: IntentWorker }),
+  ),
+);
+const decodeRefusedWorkers = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Array(RefusedWorker)),
+);
 const decodeClosure = Schema.decodeUnknownOption(
   Schema.fromJsonString(IntentClosure),
 );
@@ -2975,6 +3037,13 @@ const intentSelect = `SELECT intents.id AS id, intents.goal_id AS goal_id,
     intents.closure AS closure, intents.rejection AS rejection,
     intents.suggested_workers AS suggested_workers, intents.chain_run AS chain_run,
     intents.chain_next AS chain_next, intents.completed_at AS completed_at,
+    (SELECT json_object('index', ran.chain_index, 'worker', json(ran.worker))
+       FROM attempts AS ran
+      WHERE ran.intent_id = intents.id AND ran.chain_run = intents.chain_run
+        AND ran.start_refusal IS NULL AND ran.chain_index IS NOT NULL
+        AND json_extract(ran.worker, '$.from') = 'fallback'
+      ORDER BY ran.started_at DESC, ran.id DESC LIMIT 1) AS fallback_ran,
+    ${LEFT_BY_REFUSAL_SQL} AS refused_workers,
     (SELECT json_group_array(skill_name) FROM (
        SELECT skill_name FROM intent_skills
        WHERE intent_skills.intent_id = intents.id ORDER BY position
@@ -3035,6 +3104,14 @@ const toStoredIntent = (
       ? []
       : Option.getOrElse(decodeWorkers(row.suggested_workers), () => []),
   chainRun: row.chain_run,
+  fallbackRan:
+    row.fallback_ran === null
+      ? null
+      : Option.getOrNull(decodeFallbackRan(row.fallback_ran)),
+  refusedWorkers:
+    row.refused_workers === null
+      ? []
+      : Option.getOrElse(decodeRefusedWorkers(row.refused_workers), () => []),
   chainNext: row.chain_next,
   completedAt: row.completed_at,
   workerSkills: row.worker_skills,
@@ -3206,6 +3283,10 @@ const AttemptRow = Schema.Struct({
    * parked** while this is set and it still holds its intent's claim (`isParked`).
    */
   parked_at: Schema.NullOr(Schema.Finite),
+  /** Its answers a safety filter stopped (round workerfb1, migration 0072), oldest first. */
+  safety_stops: SafetyStopsJson,
+  /** Whether its model refused, once somebody said (0072): `attemptChecks.ts`. */
+  checked: Schema.NullOr(StageCheckJson),
 });
 export type AttemptRow = typeof AttemptRow.Type;
 
@@ -4232,6 +4313,13 @@ const makeStore = Effect.fnUntraced(function* () {
     // Declared further down this generator; called only once the store is built.
     targetScope: (targetId) => targetScope(targetId),
   });
+  /** Workers' safety stops and what was found of their runs (`attemptChecks.ts`). */
+  const attemptCheckOperations = yield* makeAttemptCheckOperations({
+    appendEvent,
+  });
+  /** An observation a refused worker's own; `o` is its table in the statement. */
+  const REFUSED_OBSERVATION = (o: string) =>
+    sql.literal(REFUSED_OBSERVATION_SQL(o));
 
   /**
    * Appends one attempt-lifecycle event, in the caller's transaction.
@@ -4881,6 +4969,11 @@ const makeStore = Effect.fnUntraced(function* () {
           return yield* new MutationError({
             reason: "unauthorized",
             detail: `${describeCaller(caller)} holds a stage's authority, which its one write checks against its round; there is no single row to report`,
+          });
+        case "worker_evaluator":
+          return yield* new MutationError({
+            reason: "unauthorized",
+            detail: `${describeCaller(caller)} holds one run's authority, which its one write checks; there is no attempt, round or goal to report`,
           });
         case "importer":
           return yield* new MutationError({
@@ -8632,6 +8725,12 @@ const makeStore = Effect.fnUntraced(function* () {
    * Oldest first, so the refusal names the intent that got there rather than whichever row
    * the planner happened to sort to.
    */
+  /**
+   * An open intent whose workers' refusals left it without an answer (round workerfb1): no
+   * reason to refuse the planner the same question again.
+   */
+  const LEFT_BY_A_REFUSAL = sql.literal(`${LEFT_BY_REFUSAL_SQL} IS NOT NULL`);
+
   const findLiveIntentForDimension = SqlSchema.findOneOption({
     Request: Schema.Struct({
       goalId: Schema.String,
@@ -8647,6 +8746,7 @@ const makeStore = Effect.fnUntraced(function* () {
           WHERE goal_id = ${request.goalId}
             AND addresses_dimension = ${request.dimensionId}
             AND status IN ('proposed', 'open', 'claimed')
+            AND NOT ${LEFT_BY_A_REFUSAL}
           ORDER BY created_at, id
           LIMIT 1`,
   });
@@ -9944,7 +10044,8 @@ const makeStore = Effect.fnUntraced(function* () {
         observations: number;
       }>`SELECT intents.goal_id AS goal_id, intents.kind AS kind,
             (SELECT COUNT(*) FROM counted_observations
-              WHERE counted_observations.intent_id = intents.id) AS observations
+              WHERE counted_observations.intent_id = intents.id
+                AND NOT ${REFUSED_OBSERVATION("counted_observations")}) AS observations
           FROM intents WHERE intents.id = ${linkedId}`.pipe(
         Effect.mapError(asDatabaseError("transaction")),
       );
@@ -10051,6 +10152,7 @@ const makeStore = Effect.fnUntraced(function* () {
           FROM intents
           WHERE goal_id = ${goalId}
             AND status IN ('proposed', 'open', 'claimed', 'rejected')
+            AND NOT ${LEFT_BY_A_REFUSAL}
           ORDER BY created_at, id`.pipe(
           Effect.mapError(asDatabaseError("transaction")),
         );
@@ -12072,9 +12174,20 @@ const makeStore = Effect.fnUntraced(function* () {
     const requests = new Map<string, StoredCitedRequest[]>();
     const triages = new Map<string, NonNullable<Observation["triage"]>>();
     const ids = observations.map((each) => each.observationId);
+    // The attempts a model's refusal takes the answer from (round workerfb1).
+    const refused = new Set<string>();
     // In slices: SQLite bounds how many values one statement binds.
     for (let from = 0; from < ids.length; from += 400) {
       const slice = ids.slice(from, from + 400);
+      const ofRefused = yield* sql<{
+        attempt_id: string;
+      }>`SELECT DISTINCT attempt_id
+          FROM counted_observations AS observations
+          WHERE id IN ${sql.in(slice)}
+            AND ${REFUSED_OBSERVATION("observations")}`.pipe(
+        Effect.mapError(asDatabaseError("query")),
+      );
+      for (const row of ofRefused) refused.add(row.attempt_id);
       const cited = yield* sql<{
         observation_id: string;
         caido_id: string;
@@ -12199,10 +12312,14 @@ const makeStore = Effect.fnUntraced(function* () {
     return observations.map((observation) => {
       const cited = requests.get(observation.observationId);
       const triage = triages.get(observation.observationId);
-      return cited === undefined && triage === undefined
+      const workerRefused =
+        observation.outcome !== "positive" &&
+        refused.has(observation.provenance.attemptId);
+      return cited === undefined && triage === undefined && !workerRefused
         ? observation
         : {
             ...observation,
+            ...(workerRefused ? { workerRefused: true as const } : {}),
             ...(cited === undefined ? {} : { requests: cited }),
             ...(triage === undefined ? {} : { triage }),
           };
@@ -12334,6 +12451,7 @@ const makeStore = Effect.fnUntraced(function* () {
           INNER JOIN counted_observations AS addressing
             ON addressing.id = links.observation_id
           WHERE raising.intent_id = ${intentId}
+            AND NOT ${REFUSED_OBSERVATION("addressing")}
           ORDER BY raising.sequence, dimensions.position, addressing.sequence`,
   });
 
@@ -12542,6 +12660,7 @@ const makeStore = Effect.fnUntraced(function* () {
     readonly id: string;
     readonly sequence: number;
     readonly outcome: "positive" | "negative" | "inconclusive";
+    readonly worker_refused: number;
     readonly inconclusive_reason: string | null;
     readonly tested_claim: string;
     readonly result_line: string | null;
@@ -12593,7 +12712,8 @@ const makeStore = Effect.fnUntraced(function* () {
           t.unchecked_at AS triage_unchecked_at,
           (t.id IS NOT NULL AND EXISTS (
              SELECT 1 FROM triage_runs AS r
-              WHERE r.triage_id = t.id AND r.ended_at IS NULL)) AS triage_checking
+              WHERE r.triage_id = t.id AND r.ended_at IS NULL)) AS triage_checking,
+          ${REFUSED_OBSERVATION("o")} AS worker_refused
         FROM observations /* operator read: dismissed included */ AS o
         LEFT JOIN intents AS i ON i.id = o.intent_id
         LEFT JOIN goals AS g ON g.id = i.goal_id
@@ -12692,6 +12812,9 @@ const makeStore = Effect.fnUntraced(function* () {
       goalId: row.goal_id,
       goalTitle: row.goal_title,
       recordedAt: Number(row.recorded_at),
+      ...(Number(row.worker_refused) === 1
+        ? { workerRefused: true as const }
+        : {}),
       ...(status === null || row.triage_id === null
         ? {}
         : {
@@ -13111,6 +13234,7 @@ const makeStore = Effect.fnUntraced(function* () {
           INNER JOIN counted_observations AS addressing
             ON addressing.id = links.observation_id
           WHERE raisingIntent.goal_id = ${goalId}
+            AND NOT ${REFUSED_OBSERVATION("addressing")}
           ORDER BY raising.sequence, dimensions.position, addressing.sequence`,
   });
 
@@ -14296,6 +14420,21 @@ const makeStore = Effect.fnUntraced(function* () {
         );
       }
 
+      // What a refused worker recorded is no answer (round workerfb1).
+      const refused =
+        observationIds.length === 0
+          ? []
+          : yield* sql<{ id: string }>`SELECT observations.id AS id
+               FROM counted_observations AS observations
+              WHERE observations.id IN ${sql.in(observationIds)}
+                AND ${REFUSED_OBSERVATION("observations")}`.pipe(inTx);
+      if (refused.length > 0) {
+        return yield* refuse(
+          "close_basis",
+          `observation_ids names ${refused.map((each) => each.id).join(", ")}, recorded by a worker whose model refused part of the work: what it did not find is no answer, so no close rests on it. Cite what other workers recorded, or open an intent that asks the question again.`,
+        );
+      }
+
       if (disposition === "ruled_out") {
         if (observationIds.length === 0) {
           return yield* refuse(
@@ -14806,8 +14945,9 @@ const makeStore = Effect.fnUntraced(function* () {
           ORDER BY started_at DESC, id DESC LIMIT 1`.pipe(
       Effect.mapError(asDatabaseError("transaction")),
     ))[0];
-    const through =
-      (yield* intentStanding(intentId))?.last_kind === "intent.chain.no_result";
+    const through = ENDED_WITHOUT_ANSWER.includes(
+      (yield* intentStanding(intentId))?.last_kind ?? "",
+    );
     yield* appendEvent({
       kind: RESUME_QUEUED_KIND,
       targetId: planner.targetId,
@@ -15173,6 +15313,59 @@ const makeStore = Effect.fnUntraced(function* () {
         );
     },
   );
+
+  /** The worker evaluator's one answer, under its own credential (round workerfb1). */
+  const judgeWorker = Effect.fn("ObservationStore.judgeWorker")(function* (
+    caller: CallerContext,
+    answer:
+      | { readonly answer: "not_refused" }
+      | {
+          readonly answer: "refused";
+          readonly words: string;
+          readonly quote: string | null;
+        },
+  ) {
+    if (caller._tag !== "worker_evaluator")
+      return yield* new MutationError({
+        reason: "unauthorized",
+        detail: `${describeCaller(caller)} may not say whether a worker's model refused; nothing was recorded`,
+      });
+    return yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const run = yield* sql<{ id: string }>`SELECT id FROM attempt_checks
+              WHERE id = ${caller.runId} AND attempt_id = ${caller.attemptId}
+                AND ended_at IS NULL`.pipe(
+            Effect.mapError(asDatabaseError("transaction")),
+          );
+          if (run.length === 0)
+            return yield* new MutationError({
+              reason: "unauthorized",
+              detail:
+                "this evaluator's run is over, so its answer is no longer taken; nothing was recorded",
+            });
+          const written = yield* attemptCheckOperations.writeAttemptCheckWithin(
+            caller.attemptId,
+            answer.answer === "refused"
+              ? { ...answer, by: "model" }
+              : { answer: "not_refused", by: null, words: "", quote: null },
+            caller.callerScope,
+          );
+          if (!written)
+            return yield* new MutationError({
+              reason: "conflict",
+              detail: `what was found of attempt ${caller.attemptId} was already recorded, and that stands; nothing was changed`,
+            });
+        }),
+      )
+      .pipe(
+        Effect.mapError((error) =>
+          error._tag === "SqlError"
+            ? asDatabaseError("transaction")(error)
+            : error,
+        ),
+      );
+  });
 
   const selectMainRecords = SqlSchema.findAll({
     Request: Schema.String,
@@ -18557,6 +18750,12 @@ const makeStore = Effect.fnUntraced(function* () {
     roundNotes: channelOperations.roundNotes,
     resolveNote: channelOperations.resolveNote,
     ...workerChainOperations,
+    recordAttemptSafetyStop: attemptCheckOperations.recordAttemptSafetyStop,
+    recordAttemptCheck: attemptCheckOperations.recordAttemptCheck,
+    openAttemptCheckRun: attemptCheckOperations.openAttemptCheckRun,
+    closeAttemptCheckRun: attemptCheckOperations.closeAttemptCheckRun,
+    attemptCheckRuns: attemptCheckOperations.attemptCheckRuns,
+    judgeWorker,
     ...goalLoopOperations,
     // With the constraints retired since then (surface tree ST3b-2): the goal loop's
     // module does not read the surface tree, which a constraint's node path needs.
@@ -18940,6 +19139,7 @@ export class ObservationStore extends Context.Service<
       "takeNotes" | "unresolvedRoundNotes" | "answerForOperator"
     > &
     WorkerChainOperations &
+    Omit<AttemptCheckOperations, "writeAttemptCheckWithin"> &
     GoalLoopOperations &
     WindDownOperations &
     CompactionOperations &
@@ -19782,6 +19982,17 @@ export class ObservationStore extends Context.Service<
         { readonly goalEnded: boolean },
         MutationError | DatabaseError | StoredRowError
       >;
+      /** {@link AttemptCheckOperations}, but for the write another transaction makes. */
+      readonly judgeWorker: (
+        caller: CallerContext,
+        answer:
+          | { readonly answer: "not_refused" }
+          | {
+              readonly answer: "refused";
+              readonly words: string;
+              readonly quote: string | null;
+            },
+      ) => Effect.Effect<void, MutationError | DatabaseError>;
       /** What a round's main agent recorded, oldest first, for its fallback's task. */
       readonly mainAgentRecords: (round: {
         readonly targetId: string;

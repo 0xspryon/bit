@@ -27,6 +27,7 @@ import {
   intentResultPhrase,
   markerLines,
   outdatedFactLine,
+  WORKER_REFUSED_MARK,
   withInconclusiveReason,
   type Observation,
 } from "@bit/contracts";
@@ -39,7 +40,7 @@ import { observationRecord } from "../briefing/goalBriefing";
 import type { ObservationStore, StoredIntent } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { countedOutcome, storedMarkerResults } from "../run/workerChain";
-import { evidenceLines } from "./attemptReads";
+import { evidenceLines, refusedOf } from "./attemptReads";
 import { McpInvocation } from "./invocation";
 
 export const ReadIntentArgs = Schema.Struct({
@@ -56,6 +57,8 @@ const IntentAttemptWire = Schema.Struct({
   status: Schema.String,
   /** Its worker's own verdict, or null when it gave none. */
   verdict: Schema.NullOr(Schema.String),
+  /** Its worker's model refused part of the test: what, and that its no is no answer. */
+  refused: Schema.optional(Schema.String),
   /** The result it gave beside the verdict; absent when it gave none. */
   result: Schema.optionalKey(Schema.String),
   inconclusive_reason: Schema.optionalKey(Schema.String),
@@ -169,7 +172,7 @@ const observationIndexLine = (observation: Observation): string =>
   }${
     // Not settled once its own attempt's result check disagreed (F5 review 1, L8 / M3).
     observation.triage?.contested === undefined ? "" : ` · ${CONTESTED_MARK}`
-  }`;
+  }${observation.workerRefused === true ? ` · ${WORKER_REFUSED_MARK}` : ""}`;
 
 /**
  * One intent as `read_intent` answers it, or `undefined` when no such intent exists.
@@ -236,6 +239,7 @@ export const readIntent = (
           : { marker_results: markerResults }),
         reason: row.end_reason,
         handoff_summary: row.end_summary,
+        ...refusedOf(row),
       };
     });
     return {
@@ -311,6 +315,7 @@ const intentRecord = (input: {
           : `${attempt.verdict}${attempt.result === undefined ? "" : ` · ${attempt.result}`}${attempt.inconclusive_reason === undefined ? "" : ` (${attempt.inconclusive_reason}${attempt.constraint_id === undefined ? "" : ` by ${attempt.constraint_id}`})`}`
       }${attempt.reason === null ? "" : ` — ${oneLine(attempt.reason)}`}${attempt.fact_changed_since === undefined ? "" : ` (${attempt.fact_changed_since})`}`,
     );
+    if (attempt.refused !== undefined) lines.push(`    ${attempt.refused}`);
     for (const each of attempt.marker_results ?? [])
       lines.push(
         `    ${each.marker}: ${each.result}${each.note === undefined || each.note === null || each.note.trim() === "" ? "" : ` — ${oneLine(each.note)}`}`,

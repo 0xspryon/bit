@@ -14,7 +14,10 @@ import {
   listedModelOf,
   MODEL_OPTION_DEFAULT_CHOICE,
   modelOptionDescriptors,
+  realModelOf,
+  type FamilyChoice,
   type ModelOptionSelection,
+  type ModelPill,
 } from "@bit/contracts";
 import { Effect } from "effect";
 
@@ -189,3 +192,13 @@ export const resolveThinkingOptions = (
 export const askModels = (
   harness: AgentHarness["Service"],
 ): Effect.Effect<void> => harness.instance.refreshModels ?? Effect.void;
+
+/** What a pill runs, as its harness says now: the family checks compare it. */
+export const choiceOf = (
+  pill: ModelPill,
+  harness: AgentHarness["Service"],
+): Effect.Effect<FamilyChoice> =>
+  Effect.map(askModels(harness), () => {
+    const model = pill.model ?? harness.instance.defaultModel;
+    return { model, real: realModelOf(harness.instance.models, model) };
+  });

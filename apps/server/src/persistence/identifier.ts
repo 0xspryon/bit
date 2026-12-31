@@ -157,6 +157,8 @@ export const newAssetId = (): string => prefixed("asset");
 export const newScopeEntryId = (): string => prefixed("scope");
 /** One run of the triager on one claim (findings loop F4): a session of its own. */
 export const newTriageRunId = (): string => prefixed("trun");
+/** One run of the worker evaluator on one attempt (round workerfb1). */
+export const newAttemptCheckRunId = (): string => prefixed("acheck");
 /** A worker's report on a finding intent (findings loop F6b-1). */
 export const newReportId = (): string => prefixed("rpt");
 /** One run of a report's triage or review (F6b-1): a session of its own. */

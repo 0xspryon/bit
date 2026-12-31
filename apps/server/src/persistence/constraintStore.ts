@@ -71,6 +71,7 @@ import {
   fromChatOf,
   saveScope,
 } from "./savedFromChat";
+import { REFUSED_ATTEMPT_SQL } from "./refused";
 import { DatabaseError, asDatabaseError } from "./sql";
 import type { SurfaceOperations } from "./surfaceStore";
 import { inYoloSql } from "./inYolo";
@@ -702,6 +703,7 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
             JOIN intents AS i ON i.id = a.intent_id
             JOIN goals AS g ON g.id = i.goal_id
            WHERE a.target_id = ${targetId} AND a.end_constraint_id IS NOT NULL
+             AND NOT ${sql.literal(REFUSED_ATTEMPT_SQL("a.id"))}
            GROUP BY a.end_constraint_id, i.id
            ORDER BY MIN(a.end_at), i.id`,
   });
@@ -745,6 +747,7 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
             JOIN intents AS i ON i.id = a.intent_id
            WHERE i.goal_id = ${goalId} AND c.status = 'retired'
              AND c.retired_at >= ${from}
+             AND NOT ${sql.literal(REFUSED_ATTEMPT_SQL("a.id"))}
            GROUP BY c.id, i.id
            ORDER BY c.retired_at, c.id, MIN(a.end_at), i.id`,
   });

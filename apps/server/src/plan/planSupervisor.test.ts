@@ -647,6 +647,8 @@ const world = (
               plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
               fallbackMcp: "http://127.0.0.1:9/api/v1/fallback/mcp",
               evaluatorMcp: "http://127.0.0.1:9/api/v1/evaluator/mcp",
+              workerEvaluatorMcp:
+                "http://127.0.0.1:9/api/v1/worker-evaluator/mcp",
               challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
               butlerMcp: "http://127.0.0.1:9/api/v1/butler/mcp",
               triagerMcp: "http://127.0.0.1:9/api/v1/triager/mcp",

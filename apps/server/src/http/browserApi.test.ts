@@ -6673,6 +6673,8 @@ describe("what an intent refusal is allowed to claim", () => {
     closure: null,
     rejection: null,
     suggestedWorkers: [],
+    fallbackRan: null,
+    refusedWorkers: [],
     chainRun: 0,
     chainNext: null,
     completedAt: null,

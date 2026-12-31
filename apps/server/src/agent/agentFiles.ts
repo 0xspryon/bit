@@ -98,7 +98,7 @@ export const parseAgentFile = (
     return {
       problem:
         typeof role === "string"
-          ? `role '${role}': a role is importer, goal, main, challenger, worker, triager, report_reviewer, main_evaluator or butler`
+          ? `role '${role}': a role is importer, goal, main, challenger, worker, triager, report_reviewer, main_evaluator, worker_evaluator or butler`
           : "no role: front matter needs name, role and description",
     };
   if (typeof description !== "string" || description.trim() === "")

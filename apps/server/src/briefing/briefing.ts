@@ -44,6 +44,7 @@ import {
   type SummaryObservation,
 } from "@bit/contracts";
 import {
+  WORKER_REFUSED_MARK,
   withInconclusiveReason,
   type InconclusiveReason,
 } from "@bit/contracts";
@@ -450,7 +451,7 @@ export const observationBody = (
   observation: Observation,
 ): readonly string[] => [
   // An inconclusive outcome with its reason (findings loop F1), when it names one.
-  `- outcome: ${withInconclusiveReason(observation.outcome, observation.inconclusiveReason)} — relative to the tested claim only`,
+  `- outcome: ${outcomeOf(observation)} — relative to the tested claim only`,
   // Thin briefing 1: the worker's one line, when it wrote one (every observation recorded
   // before `0022` has none, and is not given one).
   ...(observation.resultLine === null
@@ -733,7 +734,10 @@ export const leftOutLine = (
 export const outcomeOf = (entry: {
   readonly outcome: string;
   readonly inconclusiveReason?: InconclusiveReason | undefined;
-}): string => withInconclusiveReason(entry.outcome, entry.inconclusiveReason);
+  /** Its worker's model refused part of the test (round workerfb1): said beside the word. */
+  readonly workerRefused?: true | undefined;
+}): string =>
+  `${withInconclusiveReason(entry.outcome, entry.inconclusiveReason)}${entry.workerRefused === true ? `, ${WORKER_REFUSED_MARK}` : ""}`;
 
 /** One intent that declared it addresses a question, as Open questions words it. */
 const scheduleLine = (
