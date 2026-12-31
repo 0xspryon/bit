@@ -2503,6 +2503,7 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
       "main-agent.md",
       "report-reviewer.md",
       "triager.md",
+      "worker-evaluator.md",
       "worker.md",
     ]);
     const view = await read(
@@ -2514,7 +2515,7 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
     expect(view.body["defaultFolder"]).toBe(seeded());
     expect(view.body["error"]).toBeNull();
     expect(view.body["problems"]).toEqual([]);
-    expect(view.body["seeded"]).toMatchObject({ count: 9 });
+    expect(view.body["seeded"]).toMatchObject({ count: 10 });
     expect(
       (
         view.body["agents"] as {
@@ -2536,6 +2537,7 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
       "report_reviewer:report-reviewer:default:new",
       "triager:triager:default:new",
       "worker:worker:default:new",
+      "worker_evaluator:worker-evaluator:default:new",
     ]);
   });
 
@@ -2586,6 +2588,7 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
       // Not seeded into the operator's own folder: the target already has a record of it.
       "triager:file_missing",
       "worker:loaded",
+      "worker-evaluator:file_missing",
     ]);
     const problems = loaded.body["problems"] as {
       file: string;
@@ -2599,7 +2602,7 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
       "twin-b.md",
     ]);
     expect(problems[0]?.problem).toBe(
-      "role 'hacker': a role is importer, goal, main, challenger, worker, triager, report_reviewer, main_evaluator or butler",
+      "role 'hacker': a role is importer, goal, main, challenger, worker, triager, report_reviewer, main_evaluator, worker_evaluator or butler",
     );
     expect(problems[1]?.problem).toContain("'model'");
     expect(problems[3]?.problem).toBe(
@@ -2843,7 +2846,7 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
     expect(refused.body["_tag"]).toBe("AgentFolderInvalid");
   });
 
-  test("a workspace whose agents/ already holds a .md file gets only the triager's, the butler's, the report reviewer's and the main agent evaluator's files, which no older set has", async () => {
+  test("a workspace whose agents/ already holds a .md file gets only the triager's, the butler's, the report reviewer's and the two evaluators' files, which no older set has", async () => {
     const id = "agents-existing";
     const folder = join(workspaceRoot, id, "agent_definitions", "agents");
     mkdirSync(folder, { recursive: true });
@@ -2866,13 +2869,14 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
     // butler existed has no file for them, so the defaults every set needs are added once
     // — and none of the others.
     // The report reviewer (findings loop F6b-1) is one more such default, and the main
-    // agent evaluator (round fallback1).
+    // agent evaluator (round fallback1), and the worker evaluator (workerfb1).
     expect(readdirSync(folder).sort()).toEqual([
       "butler.md",
       "main-agent-evaluator.md",
       "mine.md",
       "report-reviewer.md",
       "triager.md",
+      "worker-evaluator.md",
     ]);
     const view = await read(await signedIn(`/targets/${id}/agent-definitions`));
     expect(
@@ -2883,6 +2887,7 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
       "mine",
       "report-reviewer",
       "triager",
+      "worker-evaluator",
     ]);
   });
 

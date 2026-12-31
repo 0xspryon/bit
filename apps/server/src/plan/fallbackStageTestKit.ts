@@ -157,13 +157,32 @@ export interface Agent {
   readonly reads: unknown[];
   /** Resolves when its session is interrupted. */
   readonly interrupted: Promise<void>;
+  /** What it does when it is prompted again after its turn ended. */
+  readonly onceMore: (play: Play) => void;
 }
 
 export type Play = (agent: Agent) => Promise<void> | void;
-export type Stage = "butler" | "planner" | "evaluator" | "fallback";
+export type Stage =
+  | "butler"
+  | "planner"
+  | "evaluator"
+  | "fallback"
+  // An intent's workers, and who looks at their runs (round workerfb1).
+  | "worker"
+  | "worker-evaluator";
 
 /** What each stage's sessions do, in the order they are opened. */
 export type Plays = Partial<Record<Stage, readonly Play[]>>;
+
+/** The same, taken off one by one, with nothing for a stage that has none. */
+export const queued = (plays: Plays): Record<Stage, Play[]> => ({
+  butler: [...(plays.butler ?? [])],
+  planner: [...(plays.planner ?? [])],
+  evaluator: [...(plays.evaluator ?? [])],
+  fallback: [...(plays.fallback ?? [])],
+  worker: [...(plays.worker ?? [])],
+  "worker-evaluator": [...(plays["worker-evaluator"] ?? [])],
+});
 
 const instanceOf = (
   on: "claude" | "pi",
@@ -179,8 +198,10 @@ const instanceOf = (
   models,
 });
 
-const CLAUDE = instanceOf("claude", [{ id: "opus", runs: "claude-opus-5-5" }]);
-const PI = instanceOf("pi", [
+export const CLAUDE = instanceOf("claude", [
+  { id: "opus", runs: "claude-opus-5-5" },
+]);
+export const PI = instanceOf("pi", [
   { id: "zai/glm-5.3" },
   { id: "zai/glm-5.3-flash" },
 ]);
@@ -209,32 +230,36 @@ const newCut = (): Cut => {
   return { promise, resolve };
 };
 
-const scripted = (
+/** One session of a scripted harness, which keeps it as its transcript folder would. */
+export interface ScriptedSession {
+  readonly model: string;
+  readonly system: string;
+  readonly entries: MessageEntry[];
+  readonly events: Queue.Queue<HarnessNarration>;
+  over: Deferred.Deferred<void, HarnessTransportError>;
+  readonly cut: Cut;
+  readonly steers: string[];
+  readonly reads: unknown[];
+  outcome: TerminalOutcome | undefined;
+  onceMore: Play | undefined;
+  tools: { stage: Stage; url: string; bearer: string } | undefined;
+}
+
+export const scripted = (
   instance: HarnessInstance,
   plays: Record<Stage, Play[]>,
   opened: { readonly stage: Stage; readonly agent: Agent }[],
   crashes: unknown[],
+  /** The sessions it kept from before a restart of the server. */
+  sessions = new Map<string, ScriptedSession>(),
 ): AgentHarness["Service"] => {
   const on = instance.driver === "pi" ? ("pi" as const) : ("claude" as const);
-  interface Session {
-    readonly model: string;
-    readonly system: string;
-    readonly entries: MessageEntry[];
-    readonly events: Queue.Queue<HarnessNarration>;
-    readonly over: Deferred.Deferred<void, HarnessTransportError>;
-    readonly cut: Cut;
-    readonly steers: string[];
-    readonly reads: unknown[];
-    outcome: TerminalOutcome | undefined;
-    tools: { stage: Stage; url: string; bearer: string } | undefined;
-  }
-  const sessions = new Map<string, Session>();
-  const held = (id: string): Session => {
+  const held = (id: string): ScriptedSession => {
     const session = sessions.get(id);
     if (session === undefined) throw new Error(`no session ${id}`);
     return session;
   };
-  const end = (session: Session, outcome: TerminalOutcome) => {
+  const end = (session: ScriptedSession, outcome: TerminalOutcome) => {
     if (session.outcome !== undefined) return;
     session.outcome = outcome;
     Queue.offerUnsafe(session.events, {
@@ -276,6 +301,7 @@ const scripted = (
           steers: [],
           reads: [],
           outcome: undefined,
+          onceMore: undefined,
           tools: undefined,
         });
         return { id };
@@ -294,13 +320,20 @@ const scripted = (
       Effect.sync(() => {
         const session = held(id);
         const tools = session.tools;
-        if (delivery !== undefined && delivery._tag === "steer") {
+        if (delivery?._tag === "steer" && session.outcome === undefined) {
           session.steers.push(text);
           session.entries.push(entry("user", text));
           return { delivered: true };
         }
         if (tools === undefined) throw new Error("prompted without its tools");
         session.entries.push(entry("user", text));
+        // Another turn of a session whose last one ended: bit's reminder to a worker that
+        // recorded no end. It says nothing more, unless its first play said what to do.
+        const again = session.outcome !== undefined;
+        if (again) {
+          session.outcome = undefined;
+          session.over = Deferred.makeUnsafe();
+        }
         const agent: Agent = {
           on,
           sessionId: id,
@@ -379,7 +412,20 @@ const scripted = (
           steers: session.steers,
           reads: session.reads,
           interrupted: session.cut.promise,
+          onceMore: (more) => {
+            session.onceMore = more;
+          },
         };
+        if (again) {
+          session.steers.push(text);
+          const more = session.onceMore;
+          session.onceMore = undefined;
+          void (async () => {
+            await more?.(agent);
+            end(session, "succeeded");
+          })();
+          return { delivered: true };
+        }
         opened.push({ stage: tools.stage, agent });
         const play = plays[tools.stage].shift();
         void (async () => {
@@ -421,6 +467,28 @@ const scripted = (
   });
 };
 
+/** Where each role's tools are, on the world's own listener. */
+export const endpoints = Layer.effect(
+  WorkerEndpoints,
+  Effect.map(ControlPlaneEndpoint, (at) =>
+    WorkerEndpoints.of({
+      urls: Effect.succeed({
+        mcp: at.mcpUrl,
+        plannerMcp: at.plannerMcpUrl,
+        fallbackMcp: at.fallbackMcpUrl,
+        evaluatorMcp: at.evaluatorMcpUrl,
+        workerEvaluatorMcp: at.workerEvaluatorMcpUrl,
+        challengerMcp: at.challengerMcpUrl,
+        butlerMcp: at.butlerMcpUrl,
+        triagerMcp: at.triagerMcpUrl,
+        reviewerMcp: at.reviewerMcpUrl,
+        goalMcp: at.goalMcpUrl,
+        importerMcp: at.importerMcpUrl,
+      }),
+    }),
+  ),
+);
+
 /** A target with one running goal, whose main agent has a fallback unless `settings` says. */
 export const fallbackWorld = async (
   plays: Plays,
@@ -438,12 +506,7 @@ export const fallbackWorld = async (
   mkdirSync(workspace, { recursive: true });
   const opened: { readonly stage: Stage; readonly agent: Agent }[] = [];
   const crashes: unknown[] = [];
-  const queues: Record<Stage, Play[]> = {
-    butler: [...(plays.butler ?? [])],
-    planner: [...(plays.planner ?? [])],
-    evaluator: [...(plays.evaluator ?? [])],
-    fallback: [...(plays.fallback ?? [])],
-  };
+  const queues = queued(plays);
   const resolver = HarnessResolver.fromEntries(
     ([CLAUDE, PI] as const).map((instance) => {
       const why = options.down?.[instance.driver === "pi" ? "pi" : "claude"];
@@ -488,26 +551,6 @@ export const fallbackWorld = async (
     tasks: Layer.succeed(SessionTasks, tasks),
     workers: shared as Layer.Layer<never>,
   });
-  const endpoints = Layer.effect(
-    WorkerEndpoints,
-    Effect.map(ControlPlaneEndpoint, (at) =>
-      WorkerEndpoints.of({
-        urls: Effect.succeed({
-          mcp: at.mcpUrl,
-          plannerMcp: at.plannerMcpUrl,
-          fallbackMcp: at.fallbackMcpUrl,
-          evaluatorMcp: at.evaluatorMcpUrl,
-          workerEvaluatorMcp: at.workerEvaluatorMcpUrl,
-          challengerMcp: at.challengerMcpUrl,
-          butlerMcp: at.butlerMcpUrl,
-          triagerMcp: at.triagerMcpUrl,
-          reviewerMcp: at.reviewerMcpUrl,
-          goalMcp: at.goalMcpUrl,
-          importerMcp: at.importerMcpUrl,
-        }),
-      }),
-    ),
-  );
   const runtime = ManagedRuntime.make(
     PlanSupervisor.layerWith({
       askTimeout: "500 millis",

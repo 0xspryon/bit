@@ -1023,10 +1023,11 @@ describe("a goal's Settings tab (H6)", () => {
     const switches = [
       ...document.querySelectorAll<HTMLInputElement>('input[role="switch"]'),
     ];
-    expect(switches.length).toBe(7);
+    expect(switches.length).toBe(8);
     expect(switches.map(accessibleName)).toEqual([
       "Fallback main agent",
       "New intents need my approval",
+      "Fallback worker",
       "Re-send state after a compaction",
       "Observations",
       "Completed and rejected intents, with their conditions",

@@ -62,6 +62,8 @@ export const fallbackWorkerSection = (
     ),
     "",
     "- Do the whole intent yourself, from its start. Use what they found as a lead.",
+    "- A handoff further down may say not to repeat what the last worker tried, and to start",
+    "  from what it ruled out. Here you may repeat it: this section goes first.",
     ...(anyRefused
       ? [
           "- What a refused worker did not find is no answer. Test that part first.",

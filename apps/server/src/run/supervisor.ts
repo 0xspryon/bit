@@ -248,7 +248,11 @@ import {
   SERVER_STOPPED_TURN_TEXT,
   WIND_DOWN_FORCE_STOPPED_TEXT,
 } from "./attemptNarration";
-import { narratesOnSharedBus, RunNarrations } from "./narration";
+import {
+  NARRATED_END_WAIT,
+  narratesOnSharedBus,
+  RunNarrations,
+} from "./narration";
 import { WorkerActivity, makeWorkerActivity } from "./workerActivity";
 import { AttemptMessageRefused } from "@bit/contracts";
 import type { ConstraintChange } from "../persistence/constraintStore";
@@ -787,6 +791,11 @@ interface Supervised extends RunningAttempt {
    * and the chain pauses, rather than leaving the chain to the next start's sweep.
    */
   handoffStopped: boolean;
+  /**
+   * Its chain step waits for what is found of its run (round workerfb1), which takes minutes:
+   * a stop is taken by that wait ({@link stopRequested}), whoever ended the attempt.
+   */
+  beingRead: boolean;
   /**
    * Stop worker… was asked for, at any point (fix 2, L-2). The chain step reads it before it
    * asks for a summary, while it waits for one, and before it starts the next worker: a stop
@@ -4097,6 +4106,7 @@ const make = Effect.fnUntraced(function* (options?: {
           ending: false,
           steered: false,
           handoffStopped: false,
+          beingRead: false,
           stopRequested: false,
           plannerStopping: false,
           started: false,
@@ -4308,6 +4318,13 @@ const make = Effect.fnUntraced(function* (options?: {
           report.narrated = undefined;
         }
 
+        // Its last entries say whether a safety filter stopped it: a run without a recorded
+        // end is labelled by them, so they are waited for (round workerfb1).
+        if (entry.workerEnded === undefined)
+          yield* Effect.sleep("10 millis").pipe(
+            Effect.repeat({ while: () => report.narrated === undefined }),
+            Effect.timeoutOption(NARRATED_END_WAIT),
+          );
         yield* Fiber.interrupt(narrator);
       }).pipe(
         Effect.catchCause((cause) =>
@@ -5568,6 +5585,8 @@ const make = Effect.fnUntraced(function* (options?: {
     }
     if (!evaluate || attempt.harness_session_id === null) return null;
     let why = "no worker evaluator runs on this server";
+    const entry = supervised.get(attempt.id);
+    if (entry !== undefined) entry.beingRead = true;
     if (Option.isSome(checks))
       for (let tries = 0; tries < WORKER_CHECK_TRIES; tries += 1) {
         if (stopRequested()) return "stopped";
@@ -5579,10 +5598,14 @@ const make = Effect.fnUntraced(function* (options?: {
           }),
         );
         const check = yield* taken;
-        if (check !== null) return yield* found(check);
+        if (check !== null) {
+          if (entry !== undefined) entry.beingRead = false;
+          return yield* found(check);
+        }
         if (stopRequested()) return "stopped";
         why = answer ?? why;
       }
+    if (entry !== undefined) entry.beingRead = false;
     yield* Effect.logWarning(
       "nobody could say whether a worker's model refused part of its test, so its answer stands, marked as not checked",
       { attemptId: attempt.id, reason: why },
@@ -6118,11 +6141,20 @@ const make = Effect.fnUntraced(function* (options?: {
                 stopRequested,
               );
         if (check === "stopped") {
+          // The summary its own end carries stays; nobody else can be asked for one now.
+          if (ended?.summary != null)
+            yield* store.recordHandoff(attempt.id, {
+              state: "stored",
+              summary: ended.summary,
+              reason: null,
+            });
           yield* pauseStopped(
             store,
             intentId,
             attempt,
-            "while its run was read for a refusal",
+            ended?.summary != null
+              ? undefined
+              : "while its run was read for a refusal",
           );
           return;
         }
@@ -8516,6 +8548,9 @@ const make = Effect.fnUntraced(function* (options?: {
     }
     const held = supervised.get(attemptId);
     const trimmed = reason?.trim() ?? "";
+    // Its run is being read for a refusal (round workerfb1): that is cut short, and its chain
+    // step pauses the chain.
+    const reading = held?.beingRead === true;
     // Still starting (5a review 4, L1): the reason goes with the stop to the start's cleanup,
     // which records it — there is no supervised entry to record it on yet.
     // Also while its opening prompt is being taken (held, not yet answered): a start the
@@ -8538,9 +8573,10 @@ const make = Effect.fnUntraced(function* (options?: {
     const endedByWorker = held !== undefined && (yield* endRecorded(held));
     // After its turn, the attempt is taking its handoff summary (fix 1, H1): the stop ends
     // that, records the summary missing and pauses the chain.
-    if (held !== undefined && held.ending && !endedByWorker)
+    if (held !== undefined && held.ending && !endedByWorker && !reading)
       held.handoffStopped = true;
-    if (held !== undefined && !endedByWorker) held.stopRequested = true;
+    if (held !== undefined && (!endedByWorker || reading))
+      held.stopRequested = true;
     // The operator's stop is recorded before the interrupt, so the settlement and the chain
     // after it read it as "Stopped by you": the chain does not advance.
     if (held !== undefined && !held.ending && !endedByWorker) {
@@ -8577,7 +8613,7 @@ const make = Effect.fnUntraced(function* (options?: {
           }),
         ),
       );
-    } else if (endedByWorker && held?.ending === true) {
+    } else if (reading || (endedByWorker && held?.ending === true)) {
       yield* Fiber.await(fiber.value);
     } else {
       yield* Fiber.interrupt(fiber.value);
@@ -8995,13 +9031,15 @@ const make = Effect.fnUntraced(function* (options?: {
           ),
         );
         // In its chain step (a handoff summary): the step pauses as on a stop.
-        if (held.ending) held.handoffStopped = true;
+        const reading = held.beingRead;
+        if (held.ending && !reading) held.handoffStopped = true;
         held.stopRequested = true;
         yield* Effect.logInfo(
           "a worker attempt's wind-down ran out; it is stopped by force",
           { attemptId, uncertainCall },
         );
-        yield* Fiber.interrupt(fiber.value);
+        if (reading) yield* Fiber.await(fiber.value);
+        else yield* Fiber.interrupt(fiber.value);
       }),
     ).pipe(Effect.catchCause(() => Effect.void));
 

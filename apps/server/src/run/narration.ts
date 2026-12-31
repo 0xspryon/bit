@@ -385,3 +385,9 @@ export class RunNarrations extends Context.Service<
     }),
   );
 }
+
+/**
+ * How long a supervisor waits for the narration of its session's end once the session is
+ * idle: a safety filter's stop or an error is told there, and the two arrive together.
+ */
+export const NARRATED_END_WAIT = "500 millis";

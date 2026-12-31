@@ -245,7 +245,7 @@ export const seedAgentFolder = (
 /**
  * bit's default definitions that were added after folders already existed (findings loop
  * F4: the triager; surface tree ST3b-1: the butler; F6b: the report reviewer; round fallback1:
- * the main agent evaluator). {@link seedAgentFolder} writes nothing into a folder that holds
+ * the main agent evaluator; workerfb1: the worker evaluator). {@link seedAgentFolder} writes nothing into a folder that holds
  * any `.md` file, so a target that predates one of these would never get it — and a goal's
  * settings name it by default.
  */
@@ -256,6 +256,8 @@ export const LATER_DEFAULT_NAMES: readonly string[] = [
   "report-reviewer",
   // Round fallback1: a goal that names a fallback main agent names it by default.
   "main-agent-evaluator",
+  // Round workerfb1: and one that names a fallback worker, the worker evaluator.
+  "worker-evaluator",
 ];
 
 /**
