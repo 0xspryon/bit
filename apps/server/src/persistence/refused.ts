@@ -33,7 +33,7 @@ export const SETTLED_BY_FALLBACK_SQL = (id: string): string =>
        AND fallback.started_at >= earlier.started_at AND fallback.id <> earlier.id
       WHERE earlier.id = ${id} AND fallback.end_verdict = 'negative'
         AND json_extract(fallback.worker, '$.from') = 'fallback'
-        AND NOT ${REFUSED_ATTEMPT_SQL("fallback.id")})
+        AND json_extract(fallback.checked, '$.answer') IS NOT 'refused')
     AND NOT EXISTS (SELECT 1 FROM observation_triage AS claimed
       WHERE claimed.attempt_id = ${id}
         AND claimed.status = 'pending' AND claimed.unchecked_at IS NOT NULL)
