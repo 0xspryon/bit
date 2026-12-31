@@ -11516,6 +11516,7 @@ describe("a skill body's shell lines never run (F3 review 1, L1)", () => {
       "report_reviewer",
       "triager",
       "worker",
+      "worker_evaluator",
     ]);
     for (const [role, permissions] of roles) {
       for (const resumed of [false, true]) {

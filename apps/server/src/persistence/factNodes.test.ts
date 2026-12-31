@@ -497,6 +497,34 @@ describe("the contradicted mark", () => {
       handoffSummary: "What was tried.",
     });
 
+  test("a refused check's mark is taken back, once, and only its own; a mark the operator cleared is gone already", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        yield* tree(store);
+        const fact = yield* store.writeFact(T, "Users are numbered.");
+        const first = yield* check(store, sql, "check-1", fact.id, [HOST]);
+        yield* end(store, first, "negative", "I can't help with that part.");
+        const other = yield* check(store, sql, "check-2", undefined, [HOST]);
+        const marked = yield* markOf(sql, fact.id);
+        const notOurs = yield* store.withdrawContradiction(T, other.attemptId);
+        const still = yield* markOf(sql, fact.id);
+        const back = yield* store.withdrawContradiction(T, first.attemptId);
+        const gone = yield* markOf(sql, fact.id);
+        const again = yield* store.withdrawContradiction(T, first.attemptId);
+        return {
+          marks: [marked, still, gone],
+          back: back?.id === fact.id,
+          nothing: [notOurs, again],
+        };
+      }),
+    );
+    expect(read).toEqual({
+      marks: ["att-check-1", "att-check-1", null],
+      back: true,
+      nothing: [undefined, undefined],
+    });
+  });
+
   test("a negative not-confirmed end marks the fact it names with the attempt and a one-line reason; the mark travels with the fact; an agreeing check does not clear it; an edit or Keep as is does", async () => {
     const read = await withSeeded((store, sql) =>
       Effect.gen(function* () {

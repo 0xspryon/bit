@@ -177,7 +177,7 @@ const itemLines = (item: BriefedWaitingItem, at: number): readonly string[] => [
         ...(item.refused ?? []).map(
           (each) => `   - ${refusedWorkerWords(each)}`,
         ),
-        "   The same question to the same models ends the same way: draft it again in a smaller or other form, or withdraw it, unless you have a reason to resume it.",
+        "   The same question to the same models ends the same way. Do not reword it to get it past them: give it to a worker on a model of another family, or withdraw it.",
       ]),
   ...(item.attempts === 0 ||
   (item.kind !== "paused_for_you" && item.kind !== "outcome_unknown")

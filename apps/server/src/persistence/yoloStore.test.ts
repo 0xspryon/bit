@@ -186,11 +186,16 @@ const left = (store: Store, id: string) =>
     payload: {},
   });
 /** An observation of one of its workers. */
-const observed = (sql: SqlClient.SqlClient, attemptId: string, id: string) =>
+const observed = (
+  sql: SqlClient.SqlClient,
+  attemptId: string,
+  id: string,
+  sequence = 900,
+) =>
   sql`INSERT INTO observations (id, sequence, record_format, target_id, intent_id,
         attempt_id, harness_session_id, worker_id, tested_claim, outcome, interpretation,
         limitations, untested_dimensions, recorded_at, setup, cases)
-      VALUES (${`obs-${attemptId}`}, 900, 'case_based', ${TARGET}, ${id}, ${attemptId},
+      VALUES (${`obs-${attemptId}`}, ${sequence}, 'case_based', ${TARGET}, ${id}, ${attemptId},
         'ses', 'w', 'claim', 'negative', 'i', '[]', '[]', 125, 'GET /', '[]')`;
 const statusOf = (store: Store, id: string) =>
   Effect.map(store.intent(id), (found) => found?.status);
@@ -419,6 +424,46 @@ describe("whose an item is", () => {
     );
     // It keeps no round from ending.
     expect(read.held).not.toContain("i-paused");
+  });
+
+  test("a refused worker is a fruitless one, whatever it recorded: after the third the intent is the operator's", async () => {
+    const seen = await withStore((store, sql) =>
+      Effect.gen(function* () {
+        yield* everything(store, sql);
+        yield* turnOn(store);
+        for (const [index, id] of ["w1", "w2", "w3"].entries()) {
+          yield* attempt(sql, id, "i-paused", "succeeded", 100 + index, 200);
+          yield* observed(sql, id, "i-paused", 900 + index);
+        }
+        const look = Effect.gen(function* () {
+          const item = (yield* store.waitingItems("g")).find(
+            (each) => each.itemId === "i-paused",
+          );
+          return [
+            item === undefined ? null : item.fruitless,
+            (yield* needs(store)).includes("i-paused"),
+          ];
+        });
+        const before = yield* look;
+        const refused = (id: string) =>
+          store.recordAttemptCheck(id, {
+            answer: "refused",
+            by: "model",
+            words: "It left the second coupon out.",
+            quote: null,
+          });
+        yield* refused("w3");
+        const one = yield* look;
+        yield* refused("w2");
+        yield* refused("w1");
+        return [before, one, yield* look];
+      }),
+    );
+    expect(seen).toEqual([
+      [0, false],
+      [1, false],
+      [null, true],
+    ]);
   });
 
   test("with Plan automatically off, a stopped worker's intent still waits for the agents, since nobody runs it by hand", async () => {

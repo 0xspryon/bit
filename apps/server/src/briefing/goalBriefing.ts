@@ -2476,7 +2476,7 @@ const refusedIntentLines = (
   intent.refusedWorkers === undefined
     ? []
     : [
-        `  no answer: the models of its workers refused part of the test. Its question is not answered, whatever they recorded. It waits for a decision and no worker starts on it by itself; you may ask the same question again, best in a smaller or other form.`,
+        `  no answer: the models of its workers refused part of the test. Its question is not answered, whatever they recorded. It waits for a decision and no worker starts on it by itself; you may ask the same question again, for a worker on a model of another family.`,
         ...intent.refusedWorkers.map((line) => `  - ${line}`),
       ];
 
