@@ -41,8 +41,8 @@
      * the operator can pick another main agent before deleting one (A10 T7b) — or the
      * triager that checks a worker's positives (findings loop F4, A15), or the butler that
      * runs before a round's chain (surface tree ST3b-1), or the reviewer that checks a
-     * worker's report (findings loop F6b), or the evaluator that reads a main agent's run
-     * (round fallback1).
+     * worker's report (findings loop F6b), or the evaluators that read a main agent's run
+     * (round fallback1) and a worker's (round workerfb1).
      */
     role?:
       | "worker"
@@ -50,7 +50,8 @@
       | "triager"
       | "butler"
       | "report_reviewer"
-      | "main_evaluator";
+      | "main_evaluator"
+      | "worker_evaluator";
     disabled?: boolean;
     ondefinition?: ((action: DefinitionAction) => void) | undefined;
     onchange: (definitionId: string) => void;
@@ -66,7 +67,9 @@
         ? "report reviewer"
         : role === "main_evaluator"
           ? "main agent evaluator"
-          : role,
+          : role === "worker_evaluator"
+            ? "worker evaluator"
+            : role,
   );
 </script>
 

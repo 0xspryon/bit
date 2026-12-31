@@ -147,7 +147,7 @@ import { dayText } from "./dates";
 import { browserParkedStore, type ParkedStore } from "./conversationParked";
 import { noteState, noteToEdit, type NoteState } from "./plannerChannels";
 import { PREPARE_YOLO_MESSAGE, answerBriefLine } from "@bit/prompts";
-import { resumeWorkerIndex } from "./goalFormat";
+import { ownWorkers, resumeWorkerIndex } from "./goalFormat";
 import { startErrorReporting } from "./errorReporting";
 import type { ErrorNotice } from "./components/ErrorDialog.svelte";
 import {
@@ -6478,16 +6478,18 @@ export class App {
     this.atTargetLimit = false;
     // Suggest a worker… starts from the chain's last worker, the likeliest starting point
     // for "another model"; the pill is the operator's to change.
-    const last = this.intentById(dialog.intentId)?.chain.at(-1)?.pill;
+    const intent = this.intentById(dialog.intentId);
+    // The goal's fallback worker is not the intent's own (round workerfb1).
+    const lastWorker =
+      intent === undefined ? undefined : ownWorkers(intent).at(-1);
+    const last = lastWorker?.pill;
     this.intentDialogPill =
       dialog.kind === "suggest" && last !== undefined
         ? { ...last }
         : { harness: null, model: null, thinking: null };
     // The definitions as the goal's settings last read them, then read again (slice 5b).
     this.intentDialogDefinitions = this.goalSettings.goal?.definitions ?? [];
-    const lastDefinition = this.intentById(dialog.intentId)?.chain.at(
-      -1,
-    )?.definitionId;
+    const lastDefinition = lastWorker?.definitionId;
     // Suggest starts from the last worker's definition while it is still offered (an
     // archived one is never added); Resume from the chosen chain worker's own.
     this.intentDialogDefinition =

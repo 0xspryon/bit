@@ -20,7 +20,12 @@
   import ModelPillPicker from "./ModelPillPicker.svelte";
   import TargetLimitLink from "./TargetLimitLink.svelte";
   import { IconPlay } from "../icons";
-  import { notRunnableBecause, pillWords, suggestionText } from "../goalFormat";
+  import {
+    notRunnableBecause,
+    ownWorkers,
+    pillWords,
+    suggestionText,
+  } from "../goalFormat";
   import { modelNameIn } from "../modelNames";
   import { samePill } from "../modelPill";
   import type { App } from "../app.svelte";
@@ -105,7 +110,12 @@
         </div>
         {#if !picked && intent.chain.length > 1}
           <p class="quiet">
-            Then {intent.chain.length - 1} more of its workers, one after another.
+            {#if ownWorkers(intent).length > 1}Then {ownWorkers(intent).length -
+                1} more of its workers, one after another{intent.chain.length >
+              ownWorkers(intent).length
+                ? ", and the goal's fallback worker only if it is needed"
+                : ""}.{:else}Then the goal's fallback worker, only if it is
+              needed.{/if}
           </p>
         {:else if picked && intent.chain[0] !== undefined}
           <p class="quiet">

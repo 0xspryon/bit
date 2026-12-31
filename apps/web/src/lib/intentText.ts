@@ -6,7 +6,10 @@
  */
 import {
   DECIDING_AGENT_WORDS,
+  isRefused,
   isWithdrawal,
+  refusalWords,
+  type AttemptCheck,
   type HarnessInstanceView,
   type IntentAttemptView,
   type IntentClosure,
@@ -152,10 +155,71 @@ export const workerState = (intent: IntentView, index: number): string => {
     const label = attemptStateLabel(last);
     return `${label.charAt(0).toLowerCase()}${label.slice(1)}`;
   }
+  if (intent.chain[index]?.from === "fallback") {
+    // It has not run in this run of the chain (round workerfb1).
+    if (intent.fallbackTurn?.runs === false) return "skipped";
+    if (intent.status !== "claimed" && intent.status !== "open")
+      return "not needed";
+    if (intent.fallbackTurn === undefined) return "runs only if needed";
+  }
   if (intent.status === "claimed" && intent.chainNext === index) return "next";
   return intent.status === "claimed" || intent.status === "open"
     ? "queued"
     : "not run";
+};
+
+/**
+ * Why the goal's fallback worker ran, or was skipped, for its line in the chain (round
+ * workerfb1); "" before its turn, and for any other worker.
+ */
+export const fallbackWhy = (
+  intent: Pick<IntentView, "chain" | "fallbackTurn">,
+  index: number,
+): string => {
+  const turn = intent.fallbackTurn;
+  if (turn === undefined || intent.chain[index]?.from !== "fallback") return "";
+  return `${turn.runs ? "Runs because" : "Skipped:"} ${turn.why}`;
+};
+
+/** A sentence's words without the end mark a fuller sentence gives it. */
+const unended = (words: string): string => words.trim().replace(/[.\s]+$/u, "");
+
+/** Who refused and what, as one line: "its model refused: the second coupon". */
+export const refusalLine = (
+  check: Pick<AttemptCheck, "by" | "words">,
+): string => {
+  const said = unended(check.words);
+  return `${refusalWords(check.by ?? "model")}${said === "" ? "" : `: ${said}`}`;
+};
+
+/**
+ * What was found of a worker's run (round workerfb1), for the lines under its attempt:
+ * refused, with its own words when the evaluator quoted them, or not checked. `undefined`
+ * while nobody looked, and for one that did not refuse.
+ */
+export const attemptCheckNote = (
+  attempt: Pick<IntentAttemptView, "check" | "result" | "end">,
+): { readonly line: string; readonly quote: string } | undefined => {
+  const { check } = attempt;
+  if (check === undefined || check.answer === "not_refused") return undefined;
+  if (!isRefused(check)) {
+    const said = unended(check.words);
+    return {
+      line: `Not checked: bit could not find out whether its model refused anything${said === "" ? "" : `: ${said}`}. What it recorded stands.`,
+      quote: "",
+    };
+  }
+  const verdict = attempt.end?.verdict ?? null;
+  return {
+    line: `Refused: ${refusalLine(check)}. ${
+      attempt.result === "positive"
+        ? "Its positive stands; nothing else it recorded counts."
+        : verdict === null
+          ? "What it recorded does not count."
+          : `It ended ${verdict === "negative" ? "Negative" : "Inconclusive"}, which does not count.`
+    }`,
+    quote: check.quote ?? "",
+  };
 };
 
 /**
@@ -354,7 +418,11 @@ export const nextWorker = (
   )
     return undefined;
   const worker = intent.chain[index];
-  return worker === undefined ? undefined : { index, worker };
+  // The goal's fallback is queued only once it is its turn (round workerfb1).
+  return worker === undefined ||
+    (worker.from === "fallback" && intent.chainNext !== index)
+    ? undefined
+    : { index, worker };
 };
 
 /** A worker's thinking and access, as one cell says them: "Default · full access". */
@@ -420,6 +488,10 @@ export const attemptMore = (
 export const attemptInShort = (attempt: IntentAttemptView): string => {
   if (attempt.startRefusal !== null)
     return `Could not start: ${attempt.startRefusal}`;
+  if (isRefused(attempt.check) && attempt.check !== undefined)
+    return attempt.check.quote === null
+      ? refusalLine(attempt.check)
+      : `“${attempt.check.quote}”`;
   if (attempt.failure !== null) return attempt.failure;
   if (attempt.stop !== null && attempt.stop.by !== "planner")
     return attempt.stop.atGoalAgentRequest === true

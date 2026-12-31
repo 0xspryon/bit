@@ -9,7 +9,12 @@
 
   import type { App } from "../app.svelte";
   import { pillParts, suggestionWords, workerFromText } from "../goalFormat";
-  import { ranAs, thinkingWords, workerState } from "../intentText";
+  import {
+    fallbackWhy,
+    ranAs,
+    thinkingWords,
+    workerState,
+  } from "../intentText";
 
   let {
     app,
@@ -46,6 +51,9 @@
           {/if}
           {#if ran?.planned != null}<p>planned: {ran.planned}</p>{/if}
           <p>{workerFromText(worker, intent.suggestion)}</p>
+          {#if fallbackWhy(intent, index) !== ""}
+            <p data-fallback-why>{fallbackWhy(intent, index)}.</p>
+          {/if}
           {#if worker.why}<p>“{worker.why}”</p>{/if}
         </div>
       </li>
@@ -103,7 +111,14 @@
         <span class="from-cell"
           ><span class="from">{workerFromText(worker, intent.suggestion)}</span>
           <span class="state">· {workerState(intent, index)}</span
-          >{#if worker.why}<span class="why"> · “{worker.why}”</span>{/if}</span
+          >{#if fallbackWhy(intent, index) !== ""}<span
+              class="why"
+              data-fallback-why
+            >
+              · {fallbackWhy(intent, index)}</span
+            >{/if}{#if worker.why}<span class="why">
+              · “{worker.why}”</span
+            >{/if}</span
         >
       </li>
     {/each}

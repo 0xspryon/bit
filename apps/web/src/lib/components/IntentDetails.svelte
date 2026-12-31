@@ -15,7 +15,7 @@
   } from "@bit/contracts";
 
   import type { App } from "../app.svelte";
-  import { withReason } from "../goalFormat";
+  import { ownWorkers, withReason } from "../goalFormat";
   import { readObservationsOf } from "../intentActs.svelte";
   import {
     attemptNumber,
@@ -25,6 +25,7 @@
     openQuestion,
     promotionNote,
   } from "../intentText";
+  import { WORKER_REFUSED } from "../observationsText";
   import { ticking } from "../ticking.svelte";
   import { leftUnchecked } from "../triageWords";
   import IntentAttempts from "./IntentAttempts.svelte";
@@ -135,7 +136,7 @@
   {#if intent.status !== "closed_by_planner" && intent.status !== "rejected"}
     <section class="block">
       <h3>
-        {intent.chain.length > 1
+        {ownWorkers(intent).length > 1
           ? "Workers · they run one after another"
           : "Workers"}
       </h3>
@@ -173,6 +174,12 @@
               <span class="faint"
                 >{attemptNumber(intent, observation.attemptId)}</span
               >
+              {#if observation.workerRefused === true}
+                <!-- Its worker was refused (round workerfb1): it counts for nothing. -->
+                <span class="triage-chip contested" data-worker-refused
+                  >{WORKER_REFUSED}</span
+                >
+              {/if}
               {#if observation.triage !== undefined}
                 <!-- Where its triage stands (findings loop F4). -->
                 <span

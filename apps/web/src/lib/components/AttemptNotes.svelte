@@ -22,7 +22,12 @@
     type AttemptRecovery,
   } from "../goalFormat";
   import { IconAngleRight } from "../icons";
-  import { criticalOutcome, startedFreshFrom, workerName } from "../intentText";
+  import {
+    attemptCheckNote,
+    criticalOutcome,
+    startedFreshFrom,
+    workerName,
+  } from "../intentText";
   import { applyPlace } from "../place";
   import { routedInApp } from "../placeLink";
   import CopyButton from "./CopyButton.svelte";
@@ -45,6 +50,8 @@
   } = $props();
 
   let chip = $derived(attemptChip(attempt));
+  /** Its model refused, or nobody could say (round workerfb1). */
+  let check = $derived(attemptCheckNote(attempt));
   let goalRunning = $derived(app.openGoalView?.status === "running");
   let compactions = $derived(
     page && (attempt.compaction?.count ?? 0) > 0
@@ -70,6 +77,14 @@
            its cell (a tablet with the side rail open): one of the two shows. -->
       <p class="quiet why-line">Inconclusive: {chip.reason}</p>
     {/if}
+  {/if}
+  {#if check !== undefined}
+    <div class="check-note" data-check={attempt.check?.answer}>
+      <p>{check.line}</p>
+      {#if check.quote !== ""}<p class="quiet">
+          It wrote: “{check.quote}”
+        </p>{/if}
+    </div>
   {/if}
   {#if recoveryOf(attempt.attemptId) !== undefined}
     {@const recovery = recoveryOf(attempt.attemptId)}
@@ -379,6 +394,13 @@
     flex-direction: column;
     gap: 6px;
     margin: 0 0 8px 84px;
+  }
+  .check-note {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    color: var(--text-base);
+    font: 400 12px/18px var(--font-sans);
   }
   .under:empty {
     display: none;

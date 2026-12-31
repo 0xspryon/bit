@@ -62,6 +62,7 @@
     attemptResultLabel,
     durationText,
     pillParts,
+    refusedAttempt,
     resumableAttempt,
     resumeWorkerIndex,
     reasonLabel,
@@ -73,6 +74,7 @@
     verdictsToldWords,
   } from "../goalFormat";
   import { IconAngleLeft, IconEllipsisH, IconFlag, IconPause } from "../icons";
+  import { attemptCheckNote } from "../intentText";
   import { endConstraintWords } from "../constraintsText";
   import { applyPlace, pathOf, type Place } from "../place";
   import { routedInApp } from "../placeLink";
@@ -116,6 +118,10 @@
     attempt?.chainIndex === null || attempt?.chainIndex === undefined
       ? "Worker"
       : `Worker ${String(attempt.chainIndex + 1)}`,
+  );
+  /** What was found of its run once it had ended (round workerfb1). */
+  let check = $derived(
+    attempt === undefined ? undefined : attemptCheckNote(attempt),
   );
   /** Its worker's own end (end_attempt), when it called it. */
   let ended = $derived(attempt?.end ?? undefined);
@@ -237,10 +243,18 @@
     const index = attempt.chainIndex + 1;
     const worker = intent.chain[index];
     if (worker === undefined) return undefined;
-    const ran = intent.attemptList.find(
-      (each) =>
-        each.chainIndex === index && each.startedAt >= attempt.startedAt,
-    );
+    const ran: IntentView["attemptList"][number] | undefined =
+      intent.attemptList.find(
+        (each) =>
+          each.chainIndex === index && each.startedAt >= attempt.startedAt,
+      );
+    // The goal's fallback worker comes next only once its turn has (round workerfb1).
+    if (
+      ran === undefined &&
+      worker.from === "fallback" &&
+      intent.chainNext !== index
+    )
+      return undefined;
     const parts = pillParts(ran?.pill ?? worker.pill, app.harnesses);
     const name = `Worker ${String(index + 1)}`;
     const pill = [parts.harness, parts.model]
@@ -269,6 +283,8 @@
       return attempt.stop.reason ?? "Stopped by planner";
     // Reopened by a later attempt (bug-forge C4), whatever ended it.
     if (next?.name === "Resumed") return next.line;
+    if (refusedAttempt(attempt))
+      return `does not count${next === undefined ? "" : next.state.startsWith("queued") ? ` · ${next.name} queued next` : ` · ${next.name} continued from it`}`;
     // Paused with no verdict (fix 1, N3): what comes next.
     if (ended?.verdict === null && next !== undefined)
       return next.name === "Resume"
@@ -692,6 +708,22 @@
   {/if}
 {/snippet}
 
+{#snippet checkNote()}
+  {#if check !== undefined}
+    <!-- Its model refused, or nobody could say (round workerfb1). -->
+    <section
+      class="end-card"
+      aria-label="What was found of this run"
+      data-check={attempt?.check?.answer}
+    >
+      <div class="check-note">
+        <p>{check.line}</p>
+        {#if check.quote !== ""}<p>It wrote: “{check.quote}”</p>{/if}
+      </div>
+    </section>
+  {/if}
+{/snippet}
+
 {#snippet endCard()}
   {#if ended !== undefined}
     <!-- end_attempt (A12 W4): the one tool call drawn as a card, always last. -->
@@ -896,6 +928,7 @@
   {/if}
   {#if group.key === session.groups.at(-1)?.key}
     {@render endCard()}
+    {@render checkNote()}
     {#if parkedClose !== undefined && ended === undefined}
       <!-- How a parked turn closed (findings loop F6c): a line of bit's, last. -->
       <p class="parked-close" data-parked-close>
@@ -1289,6 +1322,21 @@
     margin: 0;
     padding: 12px 14px 14px;
     font: 400 13px/20px var(--font-sans);
+  }
+  .check-note {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 12px 14px;
+    color: var(--text-base);
+    font: 400 13px/20px var(--font-sans);
+    overflow-wrap: anywhere;
+  }
+  .check-note p {
+    margin: 0;
+  }
+  .check-note p + p {
+    color: var(--text-muted);
   }
   .end-body dt {
     color: var(--text-muted);

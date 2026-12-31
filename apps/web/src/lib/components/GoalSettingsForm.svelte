@@ -34,6 +34,7 @@
     MIN_HAND_OFF_COMPACTIONS,
     MIN_INTENTS_PER_ROUND,
     MIN_NOT_MET_ROUNDS,
+    WORKER_DEFINITION_ID,
     butlerPillFor,
     defaultModelPill,
     evaluatorPillFor,
@@ -44,6 +45,7 @@
     type AgentDefinitionView,
     type GoalSettings,
     type HarnessInstanceView,
+    type ModelPill,
     type SettingsProblem,
   } from "@bit/contracts";
 
@@ -182,13 +184,38 @@
       real === undefined ? undefined : modelFamilyOf(real),
     );
   });
-  /** One harness for both is allowed; what it costs is said (YOLO design §2). */
-  let sharedHarness = $derived.by((): string => {
-    if (draft.fallbackMain === null) return "";
-    const own = resolvePill(draft.fallbackMain, instances, "main").instance;
-    return own !== undefined && own.instanceId === mainRuns.instance?.instanceId
+  /** The harness a fallback shares with the agent it stands in for, or "" (YOLO design §2). */
+  const shared = (
+    fallback: ModelPill | undefined,
+    first: typeof mainRuns,
+  ): string => {
+    if (fallback === undefined) return "";
+    const own = resolvePill(fallback, instances, "main").instance;
+    return own !== undefined && own.instanceId === first.instance?.instanceId
       ? own.displayName
       : "";
+  };
+  /** One harness for both is allowed; what it costs is said. */
+  let sharedHarness = $derived(
+    shared(draft.fallbackMain ?? undefined, mainRuns),
+  );
+  /** The same for the fallback worker, over the default worker (round workerfb1). */
+  let workerRuns = $derived(
+    resolvePill(draft.defaultWorker.pill, instances, "worker"),
+  );
+  let sharedWorkerHarness = $derived(
+    shared(draft.fallbackWorker?.pill, workerRuns),
+  );
+  let workerEvaluatorPill = $derived.by(() => {
+    const real = realModelOf(
+      workerRuns.instance?.models ?? [],
+      workerRuns.model,
+    );
+    return evaluatorPillFor(
+      draft.workerEvaluator.pill,
+      instances,
+      real === undefined ? undefined : modelFamilyOf(real),
+    );
   });
   /**
    * The warnings to show. **One source**: the server's, which knows whether each harness is
@@ -236,6 +263,8 @@
     path.startsWith("butler") ||
     path === "fallbackMain" ||
     path.startsWith("mainEvaluator") ||
+    path.startsWith("fallbackWorker") ||
+    path.startsWith("workerEvaluator") ||
     path.startsWith("compaction") ||
     (showGoalAgent && path === "goalAgent");
   /**
@@ -677,6 +706,118 @@
         {@render fieldProblems("defaultWorker")}
       </div>
     </div>
+    <!-- The last worker of every intent, for what the others refuse, and who says so (round
+         workerfb1). -->
+    <div class="field" data-field="fallback-worker">
+      <div class="about">
+        <h3 id="settings-fallback-worker-name">Fallback worker</h3>
+        <p>
+          The last worker of every intent. It runs only when no worker before it
+          gave a real answer: a safety filter stopped it, its model declined a
+          part, it failed or its result was inconclusive. It must run a model of
+          another family than the default worker's.
+          {#if !showGoalAgent}A change applies to every intent whose fallback
+            has not run yet.{/if}
+        </p>
+        {#if draft.fallbackWorker === null}
+          <p class="applies">
+            Off: an intent whose workers were all refused waits for you.
+          </p>
+        {/if}
+      </div>
+      <div class="control pills">
+        {@render toggle(
+          "",
+          draft.fallbackWorker !== null,
+          (next) =>
+            edit({
+              fallbackWorker: next
+                ? (settings.fallbackWorker ?? {
+                    definitionId: WORKER_DEFINITION_ID,
+                    pill: suggestedFallback(
+                      draft.defaultWorker.pill,
+                      instances,
+                    ),
+                  })
+                : null,
+            }),
+          "settings-fallback-worker",
+          "settings-fallback-worker-name",
+        )}
+        {#if draft.fallbackWorker !== null}
+          {@const fallback = draft.fallbackWorker}
+          <WorkerDefinitionPicker
+            value={fallback.definitionId}
+            {definitions}
+            disabled={!editable}
+            label="Fallback worker definition"
+            {ondefinition}
+            onchange={(definitionId) =>
+              edit({ fallbackWorker: { ...fallback, definitionId } })}
+          />
+          <ModelPillPicker
+            value={fallback.pill}
+            {instances}
+            disabled={!editable}
+            role="worker"
+            label="Fallback worker harness, model and thinking"
+            subject="The fallback worker"
+            onchange={(next) =>
+              edit({ fallbackWorker: { ...fallback, pill: next } })}
+          />
+          {#if sharedWorkerHarness !== ""}
+            <p class="field-warning" role="status">
+              Both run on {sharedWorkerHarness}: when it is down, neither can
+              test.
+            </p>
+          {/if}
+        {/if}
+        {@render fieldProblems("fallbackWorker")}
+      </div>
+    </div>
+    {#if draft.fallbackWorker !== null}
+      <div class="field" data-field="worker-evaluator">
+        <div class="about">
+          <h3>Worker evaluator</h3>
+          <p>
+            Reads the whole transcript of every worker that ended without a
+            positive and says whether its model refused anything. A refused
+            worker's result does not count.
+          </p>
+        </div>
+        <div class="control pills">
+          <WorkerDefinitionPicker
+            value={draft.workerEvaluator.definitionId}
+            {definitions}
+            disabled={!editable}
+            role="worker_evaluator"
+            label="Worker evaluator definition"
+            {ondefinition}
+            onchange={(definitionId) =>
+              edit({
+                workerEvaluator: { ...draft.workerEvaluator, definitionId },
+              })}
+          />
+          <ModelPillPicker
+            value={draft.workerEvaluator.pill}
+            {instances}
+            disabled={!editable}
+            role="worker_evaluator"
+            label="Worker evaluator harness, model and thinking"
+            subject="The evaluator"
+            inherit={{
+              pill: workerEvaluatorPill,
+              from: "bit's default for it, a fast model of another family than the worker's where there is one",
+            }}
+            onchange={(next) =>
+              edit({
+                workerEvaluator: { ...draft.workerEvaluator, pill: next },
+              })}
+          />
+          {@render fieldProblems("workerEvaluator")}
+        </div>
+      </div>
+    {/if}
     <!-- What bit does when a harness compacts a session (findings loop PC). -->
     <div class="field">
       <div class="about">

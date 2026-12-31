@@ -10,6 +10,7 @@
   import { reasonLabel } from "../goalFormat";
   import { IconAngleRight } from "../icons";
   import { attemptNumber, contestedWhy, observationLabel } from "../intentText";
+  import { WORKER_REFUSED } from "../observationsText";
   import { triageWord } from "../triageWords";
   import OutcomePill from "./OutcomePill.svelte";
   import PlaceLink from "./PlaceLink.svelte";
@@ -67,6 +68,9 @@
             ><IconAngleRight width="11" height="11" /></span
           >
         </span>
+        {#if row.workerRefused === true}
+          <span class="contested" data-worker-refused>{WORKER_REFUSED}</span>
+        {/if}
         {#if row.triage?.contested !== undefined}
           <span class="contested" data-contested
             >{contestedWhy(intent, row.triage.contested)}</span
