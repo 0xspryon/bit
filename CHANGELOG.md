@@ -2,6 +2,15 @@
 
 Each release of bit, newest first. `bun run release` writes it.
 
+## 0.0.10 (2026-12-31)
+
+Since bit-v0.0.9:
+
+- Merge fallbackno (a fallback worker's genuine No settles the intent as Negative, also over an earlier worker's Inconclusive; a positive nobody could check still keeps it Inconclusive) onto develop (1d228b35)
+- Merge workerfb1 (a fallback worker, last in every intent's chain, that runs only when no worker before it gave a real answer; a worker evaluator that finds which workers' models refused, whose No then counts for nothing; 0072) onto develop (74b6bf34)
+- Design: a fallback worker, the last of an intent's chain, run only when no worker before it gave a real answer (fc25447b)
+- Merge liveworker (a change of the goal's default worker reaches every worker that has not started, on intents already planned too; the save message says so) onto develop (8f04ba74)
+
 ## 0.0.9 (2026-12-28)
 
 Since bit-v0.0.8:
