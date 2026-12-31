@@ -1237,6 +1237,7 @@ const assetView = (
     ...(ref.inconclusiveReason === null
       ? {}
       : { inconclusiveReason: ref.inconclusiveReason }),
+    ...(ref.workerRefused === true ? { workerRefused: true as const } : {}),
     testedClaim: ref.testedClaim,
     resultLine: ref.resultLine,
     intentId: ref.intentId,

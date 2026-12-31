@@ -3779,6 +3779,8 @@ export interface AssetObservationRef {
   readonly outcome: ObservationOutcome;
   /** Why that outcome is inconclusive (findings loop F1), or null when it names none. */
   readonly inconclusiveReason: InconclusiveReason | null;
+  /** Its worker's model refused part of the test, so it counts for nothing. */
+  readonly workerRefused?: true | undefined;
   readonly testedClaim: string;
   /** The worker's one-line result (thin briefing 1), or null for an older observation. */
   readonly resultLine: string | null;
@@ -17888,6 +17890,7 @@ const makeStore = Effect.fnUntraced(function* () {
       goal_id: Schema.String,
       sequence: Schema.Finite,
       recorded_at: Schema.Finite,
+      worker_refused: Schema.Finite,
       total: Schema.Finite,
     }),
     execute: ({ targetId, bound }) =>
@@ -17899,6 +17902,7 @@ const makeStore = Effect.fnUntraced(function* () {
                    o.intent_id AS intent_id,
                    i.goal_id AS goal_id, o.sequence AS sequence,
                    o.recorded_at AS recorded_at,
+                   ${REFUSED_OBSERVATION("o")} AS worker_refused,
                    ROW_NUMBER() OVER (
                      PARTITION BY oa.asset_id, oa.relation ORDER BY o.sequence DESC
                    ) AS rank,
@@ -17911,7 +17915,7 @@ const makeStore = Effect.fnUntraced(function* () {
           )
           SELECT asset_id, observation_id, relation, outcome, inconclusive_reason,
                  tested_claim, result_line,
-                 intent_id, goal_id, sequence, recorded_at, total
+                 intent_id, goal_id, sequence, recorded_at, worker_refused, total
           FROM ranked
           WHERE rank <= ${bound}
           ORDER BY asset_id, sequence DESC, relation`,
@@ -17941,6 +17945,7 @@ const makeStore = Effect.fnUntraced(function* () {
           relation: row.relation,
           outcome: row.outcome,
           inconclusiveReason: row.inconclusive_reason,
+          ...(row.worker_refused === 1 ? { workerRefused: true as const } : {}),
           testedClaim: row.tested_claim,
           resultLine: row.result_line,
           intentId: row.intent_id,

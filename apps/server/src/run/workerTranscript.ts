@@ -9,8 +9,10 @@
  *   but every part of it is on the attempt's row or stamped on it, so for Claude Code it is
  *   built again and put first. A run cut off before `read_task` answered lacks the question
  *   and the scope as well; they are then added.
- * - **One session may hold several attempts.** The attempt's own part is what it is judged
- *   by. The part before it is left out, except the task it was given there.
+ * - **One session may hold several attempts**: a worker that was paused, or parked on a
+ *   report, and resumed. It is one worker on one question, so all of it is read, with a note
+ *   where it was resumed: judged by its last part alone, a test it did before the pause would
+ *   read as one it never did.
  */
 import type { SafetyStop } from "@bit/contracts";
 import { bareAttemptToolName } from "@bit/contracts";
@@ -54,35 +56,16 @@ export const taskReadAt = (
   return -1;
 };
 
-const LEFT_OUT =
-  "[bit notes] An earlier attempt of this intent worked in the same session. What it did after reading its task is left out here.";
+const RESUMED =
+  "[bit notes] The worker was paused here and resumed in the same session. What it did before this line is its own work on the same question, and counts.";
 
-/**
- * The attempt's part of its session, with the task it works on in front when that was given
- * in an earlier attempt's part, and where `own` begins among the entries answered.
- */
-export const withTaskOf = (
+/** What the session holds of the worker before the attempt's own part. */
+export const earlierPart = (
   entries: readonly MessageEntry[],
   own: readonly MessageEntry[],
-  attemptId: string,
-): { readonly task: readonly MessageEntry[]; readonly hasTask: boolean } => {
-  if (taskReadAt(own, attemptId) >= 0) {
-    // Pi's system prompt opens the session, so a reopened attempt's own part lacks it.
-    const system = entries.filter(
-      (entry) => entry.type === "system" && !own.includes(entry),
-    );
-    return { task: system, hasTask: true };
-  }
+): readonly MessageEntry[] => {
   const first = own[0];
-  const before =
-    first === undefined ? [] : entries.slice(0, entries.indexOf(first));
-  const read = taskReadAt(before, attemptId);
-  return read >= 0
-    ? { task: before.slice(0, read + 1), hasTask: true }
-    : {
-        task: before.filter((entry) => entry.type === "system"),
-        hasTask: false,
-      };
+  return first === undefined ? [] : entries.slice(0, entries.indexOf(first));
 };
 
 /** The whole read in lines, as the evaluator gets it. */
@@ -96,17 +79,15 @@ export const evaluatedAttempt = (input: {
   /** The question and the scope, for a run that never read its task. */
   readonly task: string;
 }): readonly string[] => {
-  const { task, hasTask } = withTaskOf(
-    input.entries,
-    input.own,
-    input.attemptId,
+  const earlier = earlierPart(input.entries, input.own);
+  const hasTask = [earlier, input.own].some(
+    (entries) => taskReadAt(entries, input.attemptId) >= 0,
   );
-  const cut = task.some((entry) => entry.type !== "system");
   return [
     ...(input.systemPrompt === undefined
       ? []
       : [part("bit sent, as its system prompt", input.systemPrompt)]),
-    ...task.flatMap(wholeLines),
+    ...earlier.flatMap(wholeLines),
     ...(hasTask
       ? []
       : [
@@ -115,7 +96,8 @@ export const evaluatedAttempt = (input: {
             input.task,
           ),
         ]),
-    ...(cut ? [LEFT_OUT] : []),
+    // Pi's system prompt opens the session: alone, it is no work.
+    ...(earlier.some((entry) => entry.type !== "system") ? [RESUMED] : []),
     ...linesWithStops(input.own, input.stops, wholeLines),
   ];
 };

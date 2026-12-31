@@ -807,6 +807,8 @@ export const AssetObservationView = Schema.Struct({
    * for an inconclusive observation recorded before the reason existed.
    */
   inconclusiveReason: Schema.optionalKey(InconclusiveReason),
+  /** Its worker's model refused part of the test: it counts for no answer. Absent otherwise. */
+  workerRefused: Schema.optionalKey(Schema.Literal(true)),
   testedClaim: Schema.String,
   /** The worker's one-line result (thin briefing fix 1, L3), or null for an older one. */
   resultLine: Schema.NullOr(Schema.String),

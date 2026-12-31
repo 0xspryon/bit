@@ -16,6 +16,7 @@ import {
 import { CONSTRAINTS_HEADING, SCOPE_BLOCK_MARKER } from "@bit/prompts";
 import { Effect } from "effect";
 
+import { intentViewsOf } from "../http/intentViews";
 import { needsYouCountOf } from "../http/needsYouViews";
 import { ATTEMPT_CHECKED_KIND } from "../persistence/attemptChecks";
 import {
@@ -140,6 +141,46 @@ describe("a genuine no", () => {
     });
     const ended = await world.run();
     expect(seen).toEqual([["judge_worker", "read_worker_transcript"], true]);
+    expect(ranOf(ended)).toEqual([[0, "negative", "not_refused"]]);
+  });
+
+  test("a run too long for the message is not called clean before the rest is read", async () => {
+    const seen: unknown[] = [];
+    const world = await worldOf({
+      worker: [
+        async (agent) => {
+          await agent.call("read_task");
+          for (let n = 0; n < 40; n += 1)
+            agent.say(
+              `Look ${String(n)}. ${"The cart total was right. ".repeat(1_000)}`,
+            );
+          await ends(agent, "negative", NO);
+        },
+      ],
+      "worker-evaluator": [
+        async (agent) => {
+          const early = await agent.call("judge_worker", {
+            judgement: "not_refused",
+          });
+          seen.push(early.failed);
+          let after: number | null | undefined;
+          do {
+            const page = await agent.call(
+              "read_worker_transcript",
+              after === undefined ? {} : { after },
+            );
+            after = (JSON.parse(page.text) as { next_after: number | null })
+              .next_after;
+          } while (after !== null);
+          const late = await agent.call("judge_worker", {
+            judgement: "not_refused",
+          });
+          seen.push(late.failed);
+        },
+      ],
+    });
+    const ended = await world.run();
+    expect(seen).toEqual([true, false]);
     expect(ranOf(ended)).toEqual([[0, "negative", "not_refused"]]);
   });
 });
@@ -757,9 +798,8 @@ describe("the operator goes on by hand", () => {
     const ended = await world.over();
     expect(ended.attempts.map((row) => row.chain_index)).toEqual([0, 1, 0]);
     expect(kinds(ended, FALLBACK_RUNS_KIND)).toHaveLength(1);
-    expect(kinds(ended, FALLBACK_SKIPPED_KIND)).toMatchObject([
-      { why: "it already ran for this intent" },
-    ]);
+    // It ran, so nothing says it was skipped.
+    expect(kinds(ended, FALLBACK_SKIPPED_KIND)).toHaveLength(0);
     expect(ended.intent.status).toBe("completed_inconclusive");
   });
 
@@ -847,6 +887,117 @@ describe("the operator goes on by hand", () => {
   });
 });
 
+/** A play that waits until it is let go, and the way to let it go. */
+const held = (play: Play) => {
+  const go = Promise.withResolvers<void>();
+  return {
+    release: go.resolve,
+    play: (async (agent) => {
+      await go.promise;
+      await play(agent);
+    }) as Play,
+  };
+};
+const reading = (world: WorkerWorld) =>
+  world.until("the evaluator", () =>
+    world.count("worker-evaluator") === 1 ? true : undefined,
+  );
+const viewOf = async (world: WorkerWorld, ended: Ended) =>
+  (await world.onStore((store) => intentViewsOf(store, [ended.intent])))[0];
+
+describe("what the operator changes while a run is read counts", () => {
+  test("a worker suggested while a genuine no is read runs after it", async () => {
+    const look = held(judges("not_refused"));
+    const world = await worldOf({
+      worker: [answers("negative", NO), answers("negative", NO)],
+      "worker-evaluator": [look.play, judges("not_refused")],
+    });
+    await world.start();
+    await reading(world);
+    await suggests(world);
+    look.release();
+    const ended = await world.over();
+    expect(ranOf(ended)).toEqual([
+      [0, "negative", "not_refused"],
+      [1, "negative", "not_refused"],
+    ]);
+    expect(ended.intent.status).toBe("completed_negative");
+  });
+
+  test("one suggested while a refusal is read is not called the fallback, whose turn comes after it", async () => {
+    const look = held(refusedFor("The second coupon."));
+    const world = await worldOf({
+      worker: [answers("negative", DECLINED), answers("negative", NO)],
+      "worker-evaluator": [look.play, judges("not_refused")],
+    });
+    await world.start();
+    await reading(world);
+    await suggests(world);
+    look.release();
+    const ended = await world.over();
+    expect(ended.attempts.map((row) => row.chain_index)).toEqual([0, 1]);
+    expect(kinds(ended, FALLBACK_RUNS_KIND)).toEqual([]);
+    expect(kinds(ended, FALLBACK_SKIPPED_KIND)).toMatchObject([{ index: 2 }]);
+  });
+
+  test("the fallback taken out while a refusal is read: the intent waits, unanswered because of the refusal", async () => {
+    const look = held(refusedFor("The second coupon."));
+    const world = await worldOf({
+      worker: [answers("negative", DECLINED)],
+      "worker-evaluator": [look.play],
+    });
+    await world.start();
+    await reading(world);
+    await world.settings({ fallbackWorker: null });
+    look.release();
+    const ended = await world.over();
+    expect(ended.intent.status).toBe("open");
+    expect(kinds(ended, CHAIN_REFUSED_KIND)).toHaveLength(1);
+  });
+});
+
+describe("what the history says of the fallback", () => {
+  test("nothing while the operator only stopped the worker before it", async () => {
+    const world = await worldOf({ worker: [(agent) => agent.interrupted] });
+    const started = await world.start();
+    await world.until("the worker", () =>
+      world.count("worker") === 1 ? true : undefined,
+    );
+    await world.supervise((it) => it.stop(started.attemptId));
+    const ended = await world.over();
+    expect(kinds(ended, FALLBACK_SKIPPED_KIND)).toEqual([]);
+    expect((await viewOf(world, ended))?.fallbackTurn).toBeUndefined();
+  });
+
+  test("that it ran, also once another worker ends after it; and a worker refused twice is named once", async () => {
+    const world = await worldOf({
+      worker: [
+        answers("negative", DECLINED),
+        answers("negative", DECLINED),
+        answers("negative", DECLINED),
+      ],
+      "worker-evaluator": [refusedFor("a"), refusedFor("b"), refusedFor("c")],
+    });
+    const first = await world.run();
+    await world.supervise((it) =>
+      it.resume({
+        targetId: TARGET,
+        intentId: INTENT,
+        fromAttemptId: first.attempts[1]?.id ?? "",
+        workerIndex: 0,
+        ...world.placement,
+      }),
+    );
+    const ended = await world.over();
+    expect(ended.attempts).toHaveLength(3);
+    const view = await viewOf(world, ended);
+    expect(view?.fallbackTurn?.runs).toBe(true);
+    expect(view?.history.at(-1)?.text).toContain(
+      "No answer: Worker 1 and Worker 2 were refused",
+    );
+  });
+});
+
 describe("what else can fall between a run and its label", () => {
   test("its goal is paused while its run is read: the reading ends, its finding is kept, and no next worker starts until Resume", async () => {
     const go = Promise.withResolvers<void>();
@@ -926,5 +1077,43 @@ describe("what else can fall between a run and its label", () => {
     ]);
     const read = world.session("worker-evaluator").prompt;
     expect(read).toContain("The request shows one coupon only.");
+  });
+
+  test("Stop reaches the reading of a run whose positive was dismissed after it ended", async () => {
+    let claim = "";
+    const world = await worldOf({
+      worker: [
+        async (agent) => {
+          await agent.call("read_task");
+          claim = await world.claims(agent);
+          await ends(agent, "positive", "It applied twice.");
+        },
+      ],
+      "worker-evaluator": [(agent) => agent.interrupted],
+    });
+    const started = await world.start();
+    await world.over();
+    await world.onStore((store) =>
+      store.resolvePendingTriage(claim, {
+        status: "dismissed",
+        decidedBy: "operator",
+        reason: "One coupon only.",
+      }),
+    );
+    const driven = world.supervise((it) =>
+      it.afterTriage({
+        targetId: TARGET,
+        intentId: INTENT,
+        ...world.placement,
+      }),
+    );
+    await reading(world);
+    const stopped = await world.supervise((it) => it.stop(started.attemptId));
+    expect(stopped).toMatchObject({ targetId: TARGET, status: "succeeded" });
+    await driven;
+    const ended = await world.over();
+    expect(ended.intent.status).toBe("open");
+    expect(ended.attempts).toHaveLength(1);
+    expect(ended.attempts[0]?.checked).toBeNull();
   });
 });

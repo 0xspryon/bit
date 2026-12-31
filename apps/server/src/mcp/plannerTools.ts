@@ -78,6 +78,7 @@ import {
   optionalNone,
   optionalNoneId,
   PlannerDecision,
+  WORKER_REFUSED_MARK,
 } from "@bit/contracts";
 import {
   InconclusiveReason,
@@ -1362,6 +1363,8 @@ export const PlannerObservationWire = Schema.Struct({
   outcome: ObservationOutcome,
   /** Why an inconclusive outcome is inconclusive (findings loop F1); absent for none. */
   inconclusive_reason: Schema.optionalKey(InconclusiveReason),
+  /** Its worker's model refused part of the test: it counts for no answer. Absent otherwise. */
+  worker_refused: Schema.optionalKey(Schema.String),
   /** The worker's one line (thin briefing 1); null before `0022`. */
   result_line: Schema.NullOr(Schema.String),
   interpretation: Schema.String,
@@ -2820,6 +2823,9 @@ export const observationWire = (
   ...(observation.inconclusiveReason === undefined
     ? {}
     : { inconclusive_reason: observation.inconclusiveReason }),
+  ...(observation.workerRefused === true
+    ? { worker_refused: WORKER_REFUSED_MARK }
+    : {}),
   result_line: observation.resultLine,
   interpretation: observation.interpretation,
   limitations: observation.limitations,

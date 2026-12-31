@@ -618,11 +618,16 @@ export const historyLine = (
       };
     // No answer that counts, for refusals: never "stopped", which is the operator's word.
     case CHAIN_REFUSED_KIND: {
-      const refused = refusedIn(payload);
+      // One worker may have been refused more than once: a Resume starts it again.
+      const refused = [
+        ...new Set(
+          refusedIn(payload).map((each) => `Worker ${String(each.index + 1)}`),
+        ),
+      ];
       return {
         at,
         who: "loop",
-        text: `No answer: ${refused.length === 0 ? "its workers were" : `${listed(refused.map((each) => `Worker ${String(each.index + 1)}`))} ${refused.length === 1 ? "was" : "were"}`} refused, and nothing recorded counts as an answer. It is open again and waits for a decision.`,
+        text: `No answer: ${refused.length === 0 ? "its workers were" : `${listed(refused)} ${refused.length === 1 ? "was" : "were"}`} refused, and nothing recorded counts as an answer. It is open again and waits for a decision.`,
       };
     }
     // A positive of it has not been checked (findings loop F4): the chain reached its end

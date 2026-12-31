@@ -49,6 +49,8 @@ export const SurfaceNodeObservation = Schema.Struct({
   outcome: ObservationOutcome,
   /** Why an inconclusive one is inconclusive; null otherwise, and for one recorded before reasons existed. */
   inconclusiveReason: Schema.NullOr(InconclusiveReason),
+  /** Its worker's model refused part of the test: it counts for no answer. Absent otherwise. */
+  workerRefused: Schema.optionalKey(Schema.Literal(true)),
   /** The Caido request ids it cites, in the order given. */
   requestIds: Schema.Array(Schema.String),
   recordedAt: Schema.Finite,

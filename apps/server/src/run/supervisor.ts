@@ -1699,6 +1699,11 @@ const make = Effect.fnUntraced(function* (options?: {
 
   /** What each supervisor registers so `running` can answer without asking a fiber. */
   const supervised = new Map<string, Supervised>();
+  /** Settled attempts whose run is read for a refusal with no run of their own going on. */
+  const readAlone = new Map<
+    string,
+    { attempt: AttemptRow; stopped: boolean }
+  >();
   /** Operator messages this process has sent, for their ids (fix 2). */
   let operatorSends = 0;
   /**
@@ -5563,7 +5568,27 @@ const make = Effect.fnUntraced(function* (options?: {
    * else — where the goal names a fallback worker — what the worker evaluator says, else
    * *not checked*, and the worker's answer stands. Its row keeps it. `null`: nobody looks.
    */
-  const lookAtWorker = Effect.fnUntraced(function* (
+  const lookAtWorker = (
+    store: ObservationStore["Service"],
+    attempt: AttemptRow,
+    evaluate: boolean,
+    stopRequested: () => boolean,
+  ): Effect.Effect<AttemptCheck | null | "stopped", unknown> =>
+    Effect.suspend(() => {
+      if (supervised.has(attempt.id))
+        return lookOnce(store, attempt, evaluate, stopRequested);
+      // A step with no run of its own, after a triage or a restart: Stop finds it here.
+      const alone = { attempt, stopped: false };
+      readAlone.set(attempt.id, alone);
+      return lookOnce(
+        store,
+        attempt,
+        evaluate,
+        () => alone.stopped || stopRequested(),
+      ).pipe(Effect.ensuring(Effect.sync(() => readAlone.delete(attempt.id))));
+    });
+
+  const lookOnce = Effect.fnUntraced(function* (
     store: ObservationStore["Service"],
     attempt: AttemptRow,
     evaluate: boolean,
@@ -5716,11 +5741,14 @@ const make = Effect.fnUntraced(function* (options?: {
     index: number,
     turn: FallbackTurn,
   ) =>
-    store.recordChainEvent({
-      intentId: intent.intentId,
-      kind: turn.runs ? FALLBACK_RUNS_KIND : FALLBACK_SKIPPED_KIND,
-      payload: { index, why: turn.why, chainRun: intent.chainRun },
-    });
+    // One that ran already is passed by: that it ran, and why, is what the history says.
+    !turn.runs && intent.fallbackRan !== null
+      ? Effect.void
+      : store.recordChainEvent({
+          intentId: intent.intentId,
+          kind: turn.runs ? FALLBACK_RUNS_KIND : FALLBACK_SKIPPED_KIND,
+          payload: { index, why: turn.why, chainRun: intent.chainRun },
+        });
 
   /** The place of the chain's next worker, from `from`: past a fallback nobody needs. */
   const pastFallback = Effect.fnUntraced(function* (
@@ -6172,16 +6200,42 @@ const make = Effect.fnUntraced(function* (options?: {
           ended.inconclusiveReason === "constraint_prohibited"
             ? (ended.constraint?.id ?? "")
             : undefined;
+        /*
+         * The look takes a while, and the operator may have suggested a worker or changed the
+         * goal's workers meanwhile: what follows is decided from how both stand now.
+         */
+        const now = yield* store.intent(intentId);
+        if (now === undefined) return;
+        const workers = (yield* store.goalSettings(now.goalId)).settings;
+        const chainNow = effectiveChain(
+          now,
+          workers.defaultWorker,
+          workers.fallbackWorker,
+        );
+        const plannerStopped =
+          attempt.stopped_at !== null && attempt.stopped_by === "planner";
+        /** A stop, or an attempt nobody can say finished: the chain does not advance (2.). */
+        const cutOff =
+          !plannerStopped &&
+          !handedOff &&
+          (attempt.stopped_at !== null ||
+            attempt.status === "interrupted" ||
+            attempt.status === "uncertain");
+        /** It pauses here, a stop or its goal's pause: the fallback's turn has not come. */
+        const pausesHere =
+          (cutOff && (attempt.stopped_at !== null || ended?.verdict == null)) ||
+          (attempt.wind_down_at !== null &&
+            attempt.stopped_at === null &&
+            !handedOff &&
+            ended?.verdict == null);
         /** Who runs next: past a fallback worker that is not needed. */
+        const following = (attempt.chain_index ?? 0) + 1;
         const next =
-          prohibitedBy === undefined
-            ? yield* pastFallback(
-                store,
-                intent,
-                chain,
-                (attempt.chain_index ?? 0) + 1,
-              )
-            : chain.length;
+          prohibitedBy !== undefined
+            ? chainNow.length
+            : pausesHere
+              ? following
+              : yield* pastFallback(store, now, chainNow, following);
         // 1b. Its goal's wind-down asked it to wrap up (slice 6d): a paused-stop. The chain
         //     does not advance and the intent is not completed: it goes back to open, keeping
         //     its place, and the attempt's answer to the request is its handoff for the one
@@ -6194,7 +6248,7 @@ const make = Effect.fnUntraced(function* (options?: {
           // A verdict given while it wound down (bug-forge C3) is the attempt's result: the
           // chain is held at the next worker, or, after the last, the intent reaches its
           // outcome. Without one it is a paused-stop, as before.
-          if (ended?.verdict != null && next >= chain.length) {
+          if (ended?.verdict != null && next >= chainNow.length) {
             if (unchecked.length > 0) return yield* holdForTriage;
             yield* store.recordHandoff(attempt.id, {
               state: "stored",
@@ -6204,7 +6258,7 @@ const make = Effect.fnUntraced(function* (options?: {
             yield* endAttemptSession(attempt);
             yield* finish(
               store,
-              intent,
+              now,
               attempt.id,
               attempt.chain_run,
               prohibitedBy,
@@ -6212,7 +6266,7 @@ const make = Effect.fnUntraced(function* (options?: {
             return;
           }
           if (!handedOff) {
-            yield* windDownHandoff(store, intent, attempt);
+            yield* windDownHandoff(store, now, attempt);
             return;
           }
           /*
@@ -6241,18 +6295,10 @@ const make = Effect.fnUntraced(function* (options?: {
         // 2a. A planner round stopped it (slice 6c): no summary is asked, and the chain
         //     moves on — to the next worker, which is handed the stop message, or, after the
         //     last, to the intent's outcome under the usual rules.
-        const plannerStopped =
-          attempt.stopped_at !== null && attempt.stopped_by === "planner";
         // 2. A stop, or an attempt nobody can say finished, does not advance the chain. (An
         //    attempt its worker ended with a verdict is settled `succeeded`, live and by the
         //    startup sweep alike — bug-forge C3 fix 1, M1 and L1 — so it does not come here.)
-        if (
-          !plannerStopped &&
-          !handedOff &&
-          (attempt.stopped_at !== null ||
-            attempt.status === "interrupted" ||
-            attempt.status === "uncertain")
-        ) {
+        if (cutOff) {
           const why =
             attempt.stopped_at !== null
               ? "stopped by the operator"
@@ -6301,7 +6347,7 @@ const make = Effect.fnUntraced(function* (options?: {
 
         // 3. The last worker ended — or one a constraint stopped (ST3c, item 13), or every
         //    worker after it is a fallback nobody needs.
-        if (next >= chain.length) {
+        if (next >= chainNow.length) {
           if (unchecked.length > 0) return yield* holdForTriage;
           if (!plannerStopped && !voided && !handedOff)
             yield* store.recordHandoff(
@@ -6317,7 +6363,7 @@ const make = Effect.fnUntraced(function* (options?: {
           yield* endAttemptSession(attempt);
           yield* finish(
             store,
-            intent,
+            now,
             attempt.id,
             attempt.chain_run,
             prohibitedBy,
@@ -6428,10 +6474,10 @@ const make = Effect.fnUntraced(function* (options?: {
 
         const settled =
           (yield* store.loadAttempt(attempt.id, targetId)) ?? attempt;
-        const handoff = yield* handoffFrom(store, intent, settled);
-        yield* startFrom(store, intent, {
+        const handoff = yield* handoffFrom(store, now, settled);
+        yield* startFrom(store, now, {
           from: next,
-          chainLength: chain.length,
+          chainLength: chainNow.length,
           handoff,
           placement,
           heldBy: attempt.id,
@@ -6752,7 +6798,9 @@ const make = Effect.fnUntraced(function* (options?: {
         readonly chainRun?: unknown;
       };
       return payload.chainRun === intent.chainRun &&
-        typeof payload.index === "number"
+        typeof payload.index === "number" &&
+        // A worker that ran in this place later was not skipped.
+        !runRows.some((row) => row.chain_index === payload.index)
         ? [
             {
               index: payload.index,
@@ -8540,6 +8588,19 @@ const make = Effect.fnUntraced(function* (options?: {
     "RunSupervisor.stop",
   )(function* (attemptId, reason) {
     const fiber = yield* FiberMap.get(fibers, attemptId);
+    const alone = Option.isNone(fiber) ? readAlone.get(attemptId) : undefined;
+    if (alone !== undefined) {
+      // Its run is over; what is stopped is the reading of it, and the chain pauses.
+      alone.stopped = true;
+      return {
+        attemptId,
+        targetId: alone.attempt.target_id,
+        harnessSessionId: alone.attempt.harness_session_id ?? "",
+        status: alone.attempt.status as AttemptTerminalStatus,
+        credentialsRevoked: 0,
+        stoppedAt: Date.now(),
+      } satisfies RunStopped;
+    }
     if (Option.isNone(fiber)) {
       return yield* new RunRefused({
         reason: "unknown_attempt",

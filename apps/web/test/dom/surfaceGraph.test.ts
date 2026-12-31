@@ -459,6 +459,7 @@ const fakeWith = (setup: (fake: FakeServer) => void = () => {}) => {
         claim: "Order ids can be walked.",
         outcome: "inconclusive",
         inconclusiveReason: "rate_limited",
+        workerRefused: true,
         requestIds: [],
         recordedAt: Date.now() - 5 * 60_000,
         goalId: "goal_1",
@@ -1594,6 +1595,12 @@ describe("the sheet", () => {
     expect(
       text("aside section[aria-label='Observations'] li:nth-child(2) .meta"),
     ).toBe("#344 #345 · 14 min ago · IDOR across customers");
+    // One whose worker was refused says so; the others do not.
+    expect(
+      all("aside section[aria-label='Observations'] li").map((line) =>
+        line.includes("Does not count: its worker was refused"),
+      ),
+    ).toEqual([true, false, false]);
     expect(text("aside section[aria-label='Questions'] li")).toBe(
       "?open Does the id belong to the session's customer? obs_1#u1 · IDOR across customers",
     );
@@ -2504,7 +2511,11 @@ describe("an asset's linked observations (estate fix 1, M2)", () => {
                 outcome: "inconclusive",
                 inconclusiveReason: "rate_limited",
               }),
-              link("obs_c", { relation: "used", outcome: "negative" }),
+              link("obs_c", {
+                relation: "used",
+                outcome: "negative",
+                workerRefused: true,
+              }),
             ],
           }
         : asset,
@@ -2513,7 +2524,7 @@ describe("an asset's linked observations (estate fix 1, M2)", () => {
   const LINES = [
     "tested +claim held Claim of obs_a. Another customer's order came back.",
     `tested ?inconclusive · ${INCONCLUSIVE_REASON_LABELS.rate_limited} Claim of obs_b.`,
-    "used −claim refuted Claim of obs_c.",
+    "used −claim refuted Claim of obs_c. Does not count: its worker was refused",
   ];
 
   test("each says how it relates, how it came out and its claim, in one goal's view and the whole target's", async () => {

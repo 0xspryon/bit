@@ -489,10 +489,12 @@ export const attemptMore = (
 export const attemptInShort = (attempt: IntentAttemptView): string => {
   if (attempt.startRefusal !== null)
     return `Could not start: ${attempt.startRefusal}`;
-  if (isRefused(attempt.check) && attempt.check !== undefined)
+  if (isRefused(attempt.check) && attempt.check !== undefined) {
+    const line = refusalLine(attempt.check);
     return attempt.check.quote === null
-      ? refusalLine(attempt.check)
+      ? `${line.slice(0, 1).toUpperCase()}${line.slice(1)}`
       : `“${attempt.check.quote}”`;
+  }
   if (attempt.failure !== null) return attempt.failure;
   if (attempt.stop !== null && attempt.stop.by !== "planner")
     return attempt.stop.atGoalAgentRequest === true

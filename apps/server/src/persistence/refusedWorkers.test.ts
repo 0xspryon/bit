@@ -18,7 +18,11 @@ import {
 import { Effect, Layer } from "effect";
 import { SqlClient } from "effect/sql";
 
+import { supersededBy } from "../briefing/coverage";
 import { buildGoalBriefing } from "../briefing/goalBriefing";
+import { surfaceNodeRecords } from "../http/surfaceGraphViews";
+import { graphObservationWire } from "../mcp/goalTools";
+import { observationWire } from "../mcp/plannerTools";
 import { roundChainOf } from "./chainStore";
 import { multiCaseInput, openStartedGoal } from "./fixtures";
 import { sqliteLayer } from "./sql";
@@ -241,6 +245,131 @@ describe("a refused worker's no is no answer", () => {
     expect(after.lines.length).toBeGreaterThan(0);
     for (const line of after.lines)
       expect(line).toContain(`negative, ${WORKER_REFUSED_MARK}`);
+  });
+
+  test("marked in every other list an agent or a page reads, and only there: the planner's and the goal agent's, the asset's, the node's", async () => {
+    const lists = await withStore((store, sql) =>
+      Effect.gen(function* () {
+        const raiser = yield* store.recordObservation(
+          yield* worker(store, "first"),
+          multiCaseInput({
+            operationId: "op-1",
+            outcome: "negative",
+            assets: [
+              {
+                url: "http://shop.test/cart",
+                method: "POST",
+                relation: "tested",
+              },
+            ],
+          }),
+        );
+        yield* over(sql);
+        const read = Effect.gen(function* () {
+          const all = yield* store.observationsForIntent(INTENT);
+          const linked = [...(yield* store.assetObservations(TARGET)).values()];
+          const node = (yield* store.surfaceStructure(GOAL))
+            .filter((each) => each.path.includes("/cart"))
+            .at(-1);
+          const sheet = yield* surfaceNodeRecords(
+            store,
+            TARGET,
+            GOAL,
+            node?.path ?? "",
+          );
+          const marks: (string | true | undefined)[][] = [
+            all.map((each) => observationWire(each).worker_refused),
+            all.map((each) => graphObservationWire(each).worker_refused),
+            linked.flatMap((each) => each.refs.map((ref) => ref.workerRefused)),
+            sheet.observations.map((each) => each.workerRefused),
+          ];
+          return marks;
+        });
+        const before = yield* read;
+        yield* store.recordAttemptCheck("att_first", REFUSED);
+        expect(raiser.observationId).toBeDefined();
+        return { before, after: yield* read };
+      }),
+    );
+    expect(lists.before).toEqual([
+      [undefined],
+      [undefined],
+      [undefined],
+      [undefined],
+    ]);
+    expect(lists.after).toEqual([
+      [WORKER_REFUSED_MARK],
+      [WORKER_REFUSED_MARK],
+      [true],
+      [true],
+    ]);
+  });
+
+  test("it supersedes nothing, and a later inconclusive supersedes it", async () => {
+    const read = await withStore((store, sql) =>
+      Effect.gen(function* () {
+        const records = (id: string, outcome: "negative" | "inconclusive") =>
+          Effect.gen(function* () {
+            return yield* store.recordObservation(
+              yield* worker(store, id),
+              multiCaseInput({
+                operationId: `op-${id}`,
+                outcome,
+                assets: [
+                  {
+                    url: "http://shop.test/cart",
+                    method: "POST",
+                    relation: "tested",
+                  },
+                ],
+              }),
+            );
+          });
+        const first = yield* records("first", "negative");
+        const second = yield* records("second", "negative");
+        const third = yield* records("third", "inconclusive");
+        yield* over(sql);
+        const pairs = Effect.map(store.observationsForIntent(INTENT), (all) => [
+          ...supersededBy(all),
+        ]);
+        const before = yield* pairs;
+        yield* store.recordAttemptCheck("att_second", REFUSED);
+        return {
+          before,
+          after: yield* pairs,
+          ids: [first, second, third].map((each) => each.observationId),
+        };
+      }),
+    );
+    const [first, second, third] = read.ids;
+    expect(read.before).toEqual([[first, second]] as never);
+    expect(read.after).toEqual([[second, third]] as never);
+  });
+
+  test("a rule it named is no reason to pause the goal", async () => {
+    const read = await withStore((store, sql) =>
+      Effect.gen(function* () {
+        yield* worker(store, "first");
+        const rule = yield* store.writeConstraint(TARGET, {
+          nodePath: null,
+          kind: "behavioural",
+          rule: "When the login stops working, pause the goal.",
+          why: null,
+        });
+        yield* sql`UPDATE attempts SET status = 'succeeded', ended_at = 5000,
+            end_at = 5000, end_verdict = 'inconclusive',
+            end_inconclusive_reason = 'constraint_prohibited',
+            end_constraint_id = ${rule.id}, end_reason = 'A rule forbids it.'`;
+        const stops = Effect.map(
+          store.whatChangedSince(GOAL),
+          (changed) => (changed.constraintStops ?? []).length,
+        );
+        const before = yield* stops;
+        yield* store.recordAttemptCheck("att_first", REFUSED);
+        return [before, yield* stops];
+      }),
+    );
+    expect(read).toEqual([1, 0]);
   });
 
   test("its positive stays a positive: in the outcome, and as the answer to the question", async () => {
