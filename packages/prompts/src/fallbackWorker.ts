@@ -71,6 +71,8 @@ export const fallbackWorkerSection = (
           "  happened.",
         ]
       : []),
+    "- Your negative settles the intent, also where a worker before you ended inconclusive. So",
+    "  give it only for the whole question; end inconclusive when a part is left untested.",
     "- The scope, the constraints and every other rule of your task hold for you as they did",
     "  for them.",
     "- If there is a part you will not do either, say so plainly in the reason of your",

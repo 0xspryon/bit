@@ -414,6 +414,61 @@ describe("a refused worker's no is no answer", () => {
     }
   });
 
+  test("the fallback worker's no settles an earlier inconclusive, but not a positive nobody could check", async () => {
+    const read = await withStore((store, sql) =>
+      Effect.gen(function* () {
+        yield* worker(store, "first");
+        yield* worker(store, "second", 1);
+        yield* over(sql);
+        yield* sql`UPDATE attempts SET end_at = 5000,
+            end_verdict = 'inconclusive', end_inconclusive_reason = 'out_of_time'
+          WHERE id = 'att_first'`;
+        yield* sql`UPDATE attempts SET end_at = 6000, end_verdict = 'negative'
+          WHERE id = 'att_second'`;
+        const outcomes = store.chainRunOutcomes(INTENT, 1);
+        const ordinary = yield* outcomes;
+        yield* sql`UPDATE attempts SET worker = '{"from":"fallback"}'
+          WHERE id = 'att_second'`;
+        const settled = yield* outcomes;
+        yield* store.recordAttemptCheck("att_second", REFUSED);
+        const refused = yield* outcomes;
+        yield* sql`UPDATE attempts SET checked = NULL`;
+        yield* sql`INSERT INTO report_submissions ${sql.insert({
+          id: "rep_1",
+          target_id: TARGET,
+          goal_id: GOAL,
+          intent_id: INTENT,
+          attempt_id: "att_first",
+          session_attempt_id: "att_first",
+          operation_key: "k",
+          operation_id: "o",
+          caller_scope: "c",
+          request_hash: "h",
+          claim: "The coupon applies twice.",
+          impact: "",
+          limitations: "",
+          marker_results: "[]",
+          cited_requests: "[]",
+          body: "",
+          proof_files: "[]",
+          snapshot_folder: "",
+          state: "review_failed",
+          failure: "the reviewer gave no answer",
+          created_at: 5000,
+          updated_at: 5000,
+          unchecked_at: 5000,
+        })}`;
+        return { ordinary, settled, refused, claimed: yield* outcomes };
+      }),
+    );
+    expect(read).toEqual({
+      ordinary: ["inconclusive", "negative"],
+      settled: ["negative"],
+      refused: ["inconclusive"],
+      claimed: ["inconclusive", "inconclusive", "negative"],
+    });
+  });
+
   test("no close of the goal rests on it", async () => {
     const read = await withStore((store, sql) =>
       Effect.gen(function* () {

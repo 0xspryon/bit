@@ -6929,7 +6929,17 @@ const make = Effect.fnUntraced(function* (options?: {
       yield* endIntentSessions(store, intent.intentId);
       return;
     }
+    // Beside an Inconclusive that counts, a Negative outcome is the fallback worker's doing.
+    const overruled =
+      status === "completed_negative" &&
+      (yield* store.attemptsForIntent(intent.intentId)).some(
+        (row) =>
+          row.chain_run === chainRun &&
+          row.end_verdict === "inconclusive" &&
+          !isRefused(row.checked),
+      );
     yield* complete(store, intent, heldBy, status, {
+      ...(overruled ? { settledByFallback: true as const } : {}),
       ran: ran - failed.length,
       of: chain.length,
       skipped,
@@ -6961,6 +6971,8 @@ const make = Effect.fnUntraced(function* (options?: {
       }[];
       /** The constraint that ended the chain before its last worker (ST3c, item 13). */
       readonly constraintProhibited?: string;
+      /** The fallback worker's No outweighed an earlier worker's Inconclusive. */
+      readonly settledByFallback?: true;
     },
     /**
      * Its parked worker was owed the verdict on this accepted report and could not be woken

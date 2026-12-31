@@ -64,6 +64,10 @@ The first row that fits decides:
 
 The intent shows it as its last worker from the start, "runs only if needed", and then why it ran or was skipped.
 
+**What its No counts for** (operator, 2026-12-31). The fallback's genuine negative settles the intent as Negative, also where
+a worker before it ended inconclusive. For any other worker one inconclusive still outweighs the negatives. A positive an
+earlier worker claimed and nobody could check is not settled by it: that intent stays Inconclusive.
+
 **What the fallback gets.** The ordinary worker's task and tools and the usual handoff, and on top who was refused and what
 they declined. The scope and the constraints hold for it as for any worker. Its own run is labelled in the same way.
 

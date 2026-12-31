@@ -714,8 +714,9 @@
         <p>
           The last worker of every intent. It runs only when no worker before it
           gave a real answer: a safety filter stopped it, its model declined a
-          part, it failed or its result was inconclusive. It must run a model of
-          another family than the default worker's.
+          part, it failed or its result was inconclusive. If it then answers no,
+          that settles the intent as Negative. It must run a model of another
+          family than the default worker's.
           {#if !showGoalAgent}A change applies to every intent whose fallback
             has not run yet.{/if}
         </p>

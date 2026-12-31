@@ -17,3 +17,26 @@ export const REFUSED_ATTEMPT_SQL = (id: string): string =>
 /** An observation that counts for nothing because its worker refused; `o` is its table. */
 export const REFUSED_OBSERVATION_SQL = (o: string): string =>
   `(${o}.outcome <> 'positive' AND ${REFUSED_ATTEMPT_SQL(`${o}.attempt_id`)})`;
+
+/**
+ * An attempt whose Inconclusive no longer counts: the fallback worker ran after it in the
+ * same chain run, was not refused and ended Negative itself (operator, 2026-12-31). A
+ * fallback runs only because no worker before it could answer, and it does the whole intent.
+ *
+ * Never one that claimed a positive nobody could check (`unchecked.ts`): that is a claim, not
+ * a test that did not finish, and the No leaves it standing.
+ */
+export const SETTLED_BY_FALLBACK_SQL = (id: string): string =>
+  `(EXISTS (SELECT 1 FROM attempts AS earlier JOIN attempts AS fallback
+        ON fallback.intent_id = earlier.intent_id
+       AND fallback.chain_run = earlier.chain_run
+       AND fallback.started_at >= earlier.started_at AND fallback.id <> earlier.id
+      WHERE earlier.id = ${id} AND fallback.end_verdict = 'negative'
+        AND json_extract(fallback.worker, '$.from') = 'fallback'
+        AND NOT ${REFUSED_ATTEMPT_SQL("fallback.id")})
+    AND NOT EXISTS (SELECT 1 FROM observation_triage AS claimed
+      WHERE claimed.attempt_id = ${id}
+        AND claimed.status = 'pending' AND claimed.unchecked_at IS NOT NULL)
+    AND NOT EXISTS (SELECT 1 FROM report_submissions AS claimed
+      WHERE claimed.attempt_id = ${id}
+        AND claimed.state = 'review_failed' AND claimed.unchecked_at IS NOT NULL))`;

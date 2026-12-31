@@ -482,9 +482,61 @@ describe("the fallback's turn", () => {
       });
       const ended = await world.run();
       expect(ended.attempts).toHaveLength(runs ? 2 : 1);
-      // One inconclusive outweighs any number of negatives, as in every chain.
-      expect(ended.intent.status).toBe("completed_inconclusive");
+      // The fallback tested the whole question: its no settles what the first could not.
+      expect(ended.intent.status).toBe(
+        runs ? "completed_negative" : "completed_inconclusive",
+      );
+      const [completed] = kinds(ended, "intent.completed");
+      expect(completed?.["settledByFallback"]).toBe(runs ? true : undefined);
+      expect(
+        (await viewOf(world, ended))?.history
+          .at(-1)
+          ?.text.includes("which settles it over the inconclusive end"),
+      ).toBe(runs);
     });
+
+  test("its no settles nothing when its own model refused, and nothing when it is inconclusive too", async () => {
+    for (const [last, found] of [
+      [answers("negative", NO), refusedFor("It did not apply the coupon.")],
+      [
+        answers("inconclusive", "It is not settled.", {
+          inconclusive_reason: "out_of_time",
+        }),
+        judges("not_refused"),
+      ],
+    ] as const) {
+      const world = await worldOf({
+        worker: [
+          answers("inconclusive", "No time.", {
+            inconclusive_reason: "out_of_time",
+          }),
+          last,
+        ],
+        "worker-evaluator": [judges("not_refused"), found],
+      });
+      const ended = await world.run();
+      expect(ended.attempts).toHaveLength(2);
+      expect(ended.intent.status).toBe("completed_inconclusive");
+    }
+  });
+
+  test("an ordinary next worker's no does not outweigh an inconclusive", async () => {
+    const world = await worldOf(
+      {
+        worker: [
+          answers("inconclusive", "No time.", {
+            inconclusive_reason: "out_of_time",
+          }),
+          answers("negative", NO),
+        ],
+        "worker-evaluator": [judges("not_refused"), judges("not_refused")],
+      },
+      { more: [ON_CLAUDE] },
+    );
+    const ended = await world.run();
+    expect(ended.attempts).toHaveLength(2);
+    expect(ended.intent.status).toBe("completed_inconclusive");
+  });
 
   test("the default worker cannot start: the fallback runs", async () => {
     const world = await worldOf(
@@ -550,7 +602,9 @@ describe("the fallback's turn", () => {
       });
       go.resolve();
       const ended = await world.over();
-      expect(ended.intent.status).toBe("completed_inconclusive");
+      expect(ended.intent.status).toBe(
+        set ? "completed_negative" : "completed_inconclusive",
+      );
       expect(ended.attempts).toHaveLength(set ? 2 : 1);
     }
   });
