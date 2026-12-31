@@ -774,6 +774,11 @@ const observationCommonFields = {
    * inconclusive one, and a positive recorded before triage existed.
    */
   triage: Schema.optionalKey(ObservationTriage),
+  /**
+   * Its worker was refused (round workerfb1): this Negative or Inconclusive counts for
+   * nothing. It stays readable, and nobody may take it for an answer. Never on a positive.
+   */
+  workerRefused: Schema.optionalKey(Schema.Literal(true)),
 };
 
 /**

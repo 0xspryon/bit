@@ -144,7 +144,7 @@ const row = (agent: {
 }) => `${agent.name}:${agent.label}:${agent.mark ?? "-"}:${agent.state}`;
 
 describe("seeding", () => {
-  test("a new target's folder is filled in, its empty agents/ seeded with bit's nine defaults, and scanned: each new, each default, each revision recorded", async () => {
+  test("a new target's folder is filled in, its empty agents/ seeded with bit's ten defaults, and scanned: each new, each default, each revision recorded", async () => {
     const w = await world(true);
     const view = await w.run((fleet, stores) =>
       Effect.andThen(
@@ -164,14 +164,15 @@ describe("seeding", () => {
       "main-agent.md",
       "report-reviewer.md",
       "triager.md",
+      "worker-evaluator.md",
       "worker.md",
     ]);
     expect(readFileSync(join(folder, "agents", "worker.md"), "utf8")).toContain(
       `# ${AGENT_SEEDED_COMMENT}`,
     );
-    expect(view.seeded).toEqual({ count: 9, at: view.loadedAt ?? -1 });
+    expect(view.seeded).toEqual({ count: 10, at: view.loadedAt ?? -1 });
     expect(view.summary).toEqual({
-      new: 9,
+      new: 10,
       changed: 0,
       fileMissing: 0,
       claimedTwice: 0,
@@ -186,6 +187,7 @@ describe("seeding", () => {
       "main-agent:default:new:loaded",
       "report-reviewer:default:new:loaded",
       "triager:default:new:loaded",
+      "worker-evaluator:default:new:loaded",
       "worker:default:new:loaded",
     ]);
     const set = await w.stored();
@@ -202,11 +204,12 @@ describe("seeding", () => {
         "report-reviewer",
         "triager",
         "worker",
+        "worker-evaluator",
       ].map((name) => `${name}:${defaultAgentRevision(name) ?? "?"}`),
     );
     // The next scan writes nothing, and the marks and the seeded line clear.
     const again = await w.refresh();
-    expect(readdirSync(join(folder, "agents"))).toHaveLength(9);
+    expect(readdirSync(join(folder, "agents"))).toHaveLength(10);
     expect(again.seeded).toBeNull();
     expect(again.agents.map(row).sort()).toEqual([
       "butler:default:-:loaded",
@@ -217,6 +220,7 @@ describe("seeding", () => {
       "main-agent:default:-:loaded",
       "report-reviewer:default:-:loaded",
       "triager:default:-:loaded",
+      "worker-evaluator:default:-:loaded",
       "worker:default:-:loaded",
     ]);
     await w.runtime.dispose();
@@ -239,14 +243,15 @@ describe("seeding", () => {
       "notes.txt",
       "report-reviewer.md",
       "triager.md",
+      "worker-evaluator.md",
       "worker.md",
     ]);
-    expect(view.seeded?.count).toBe(9);
+    expect(view.seeded?.count).toBe(10);
     expect(view.summary.fileMissing).toBe(0);
     await w.runtime.dispose();
   });
 
-  test("a folder holding one .md file is not seeded with bit's defaults: its agent is held, and only the triager, the butler, the report reviewer and the main agent evaluator — defaults added after folders existed — are written beside it, once (findings loop F4, surface tree ST3b-1, F6b, fallback1)", async () => {
+  test("a folder holding one .md file is not seeded with bit's defaults: its agent is held, and only the triager, the butler, the report reviewer and the two evaluators — defaults added after folders existed — are written beside it, once (findings loop F4, surface tree ST3b-1, F6b, fallback1, workerfb1)", async () => {
     const w = await world(true);
     const agents = join(w.work, "agent_definitions", "agents");
     mkdirSync(agents, { recursive: true });
@@ -258,20 +263,23 @@ describe("seeding", () => {
       "report-reviewer.md",
       "solo.md",
       "triager.md",
+      "worker-evaluator.md",
     ]);
-    expect(view.seeded).toEqual({ count: 4, at: view.loadedAt ?? -1 });
+    expect(view.seeded).toEqual({ count: 5, at: view.loadedAt ?? -1 });
     expect(view.agents.map(row).sort()).toEqual([
       "butler:default:new:loaded",
       "main-agent-evaluator:default:new:loaded",
       "report-reviewer:default:new:loaded",
       "solo:custom:new:loaded",
       "triager:default:new:loaded",
+      "worker-evaluator:default:new:loaded",
     ]);
     // Removed on purpose: its record is kept (file missing), so it is not written again.
     rmSync(join(agents, "triager.md"));
     rmSync(join(agents, "butler.md"));
     rmSync(join(agents, "report-reviewer.md"));
     rmSync(join(agents, "main-agent-evaluator.md"));
+    rmSync(join(agents, "worker-evaluator.md"));
     const after = await w.refresh();
     expect(readdirSync(agents)).toEqual(["solo.md"]);
     expect(after.seeded).toBeNull();
@@ -284,7 +292,7 @@ describe("seeding", () => {
     await w.runtime.dispose();
   });
 
-  test("an operator's own triager, butler, report reviewer and main agent evaluator files are never written over, and a folder that has them is given none", async () => {
+  test("an operator's own triager, butler, report reviewer and evaluators' files are never written over, and a folder that has them is given none", async () => {
     const w = await world(true);
     const agents = join(w.work, "agent_definitions", "agents");
     mkdirSync(agents, { recursive: true });
@@ -305,6 +313,10 @@ describe("seeding", () => {
       join(agents, "main-agent-evaluator.md"),
       file("main-agent-evaluator", "main_evaluator", "MY OWN EVALUATOR."),
     );
+    writeFileSync(
+      join(agents, "worker-evaluator.md"),
+      file("worker-evaluator", "worker_evaluator", "MY OWN SECOND EVALUATOR."),
+    );
     const view = await w.refresh();
     expect(readdirSync(agents).sort()).toEqual([
       "butler.md",
@@ -312,6 +324,7 @@ describe("seeding", () => {
       "report-reviewer.md",
       "solo.md",
       "triager.md",
+      "worker-evaluator.md",
     ]);
     expect(
       readFileSync(join(agents, "main-agent-evaluator.md"), "utf8"),
@@ -339,7 +352,7 @@ describe("seeding", () => {
     );
     const view = await w.refresh();
     expect(existsSync(join(folder, "worker-old.md"))).toBe(true);
-    expect(readdirSync(join(folder, "agents"))).toHaveLength(9);
+    expect(readdirSync(join(folder, "agents"))).toHaveLength(10);
     expect(view.agents.map((agent) => agent.name)).not.toContain("worker-old");
     expect(view.problems).toEqual([]);
     await w.runtime.dispose();
@@ -354,7 +367,7 @@ describe("seeding", () => {
       agentFolderView(fleet, stores, "acme"),
     );
     expect(view.defaultFolder).toBe(folder);
-    expect(view.agents).toHaveLength(9);
+    expect(view.agents).toHaveLength(10);
     await w.runtime.dispose();
   });
 });
@@ -503,6 +516,7 @@ describe("a scan", () => {
       "main-agent:default:new:loaded",
       "report-reviewer:default:new:loaded",
       "triager:default:new:loaded",
+      "worker-evaluator:default:new:loaded",
       "worker:default:new:loaded",
     ]);
     await w.runtime.dispose();
@@ -527,7 +541,7 @@ describe("a scan", () => {
       setAgentFolder(fleet, stores, "acme", `${made}/`),
     );
     expect(view.folder).toBe(made);
-    expect(readdirSync(join(made, "agents"))).toHaveLength(9);
+    expect(readdirSync(join(made, "agents"))).toHaveLength(10);
     await w.runtime.dispose();
   });
 
@@ -544,7 +558,7 @@ describe("a scan", () => {
     await w.run((fleet, stores) =>
       setAgentFolder(fleet, stores, "beta", shared),
     );
-    expect(readdirSync(agents)).toHaveLength(10);
+    expect(readdirSync(agents)).toHaveLength(11);
     const beta = await w.stored("beta");
     expect(
       beta?.agents.find((agent) => agent.name === "worker")?.seededRevision,
@@ -1081,6 +1095,7 @@ describe("the retired editor's edits", () => {
       "report-reviewer.md",
       "retired-prompt-edits.txt",
       "triager.md",
+      "worker-evaluator.md",
       "worker.md",
     ]);
     const read = readAgentFolder(folder);
@@ -1105,7 +1120,7 @@ describe("the retired editor's edits", () => {
       view.agents.filter((agent) => agent.name === "worker").map(row),
     ).toEqual(["worker:edited:new:loaded"]);
     await w.refresh();
-    expect(readdirSync(folder)).toHaveLength(11);
+    expect(readdirSync(folder)).toHaveLength(12);
     const written = new Database(w.paths.huntFile("acme"));
     expect(
       written

@@ -4,6 +4,7 @@
  * (`IntentView.needsYou`) and comes before its status; nothing here decides it again.
  */
 import {
+  NO_ANSWER_REFUSED,
   TRIAGE_CAUSE_LABELS,
   isDeclinedProposal,
   type IntentStatus,
@@ -197,7 +198,14 @@ export const needsWords = (intent: IntentView): readonly NeedWords[] =>
       case "outcome_unknown":
         return { ...need, words: "outcome unknown · last attempt" };
       case "paused_for_you":
-        return { ...need, words: "paused for you" };
+        // Its workers were refused and nothing counts as an answer (round workerfb1).
+        return intent.refusedWorkers === undefined
+          ? { ...need, words: "paused for you" }
+          : {
+              ...need,
+              label: NO_ANSWER_REFUSED,
+              words: "waits for your decision",
+            };
       // The goal's chat asks the first two, and a round or a paused goal is under no intent;
       // no intent's row carries them.
       case "planner_question":

@@ -7,7 +7,7 @@
   import type { TargetObservationDetail } from "@bit/contracts";
 
   import type { App } from "../app.svelte";
-  import { nodePlace } from "../observationsText";
+  import { WORKER_REFUSED, nodePlace } from "../observationsText";
   import PlaceLink from "./PlaceLink.svelte";
   import RecordSection from "./RecordSection.svelte";
 
@@ -21,6 +21,10 @@
 </script>
 
 <div class={["conclusion", { page }]}>
+  {#if record.row.workerRefused === true}
+    <!-- Its worker's model refused part of the test (round workerfb1). -->
+    <p class="refused" data-worker-refused>{WORKER_REFUSED}.</p>
+  {/if}
   <RecordSection title="Interpretation">
     <p class="interpretation">{record.observation.interpretation}</p>
   </RecordSection>
@@ -83,6 +87,9 @@
     gap: 2px;
     margin: 0;
     padding: 0 0 0 16px;
+  }
+  .refused {
+    color: var(--state-fg-warning);
   }
   .muted {
     color: var(--text-muted);

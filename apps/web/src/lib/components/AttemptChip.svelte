@@ -10,7 +10,7 @@
    * is set only while the words are cut, so a chip that fits says nothing twice.
    */
   import type { AttemptChipKind } from "../goalFormat";
-  import { IconClock, IconClose, IconPause, IconStop } from "../icons";
+  import { IconBan, IconClock, IconClose, IconPause, IconStop } from "../icons";
 
   let {
     label,
@@ -60,6 +60,8 @@
       <IconPause width="8" height="8" />
     {:else if kind === "failed"}
       <IconClose width="9" height="9" />
+    {:else if kind === "refused"}
+      <IconBan width="10" height="10" />
     {/if}
   </span>
   <span class="words" {@attach titleWhenCut}>{label}</span>

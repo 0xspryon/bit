@@ -17,6 +17,7 @@ import {
   type DecidingAgent,
   type PlannerDecides,
   PLANNER_DECIDES,
+  type RefusedWorker,
   type WaitingDecision,
   type YoloRequestState,
   type YoloTurnedOnBy,
@@ -25,6 +26,7 @@ import { Clock, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 
 import { newDecisionId } from "./identifier";
+import { LEFT_BY_REFUSAL_SQL } from "./goalLoopStore";
 import { inYoloSql } from "./inYolo";
 import { fruitlessWorkersSql, needsYouSql, yoloWaitingSql } from "./needsYou";
 import { DatabaseError, asDatabaseError } from "./sql";
@@ -76,6 +78,8 @@ export interface WaitingItem {
   /** Why it waits, in its writer's words, when there are any. */
   readonly why: string | null;
   readonly suggestedAnswers: readonly string[];
+  /** Whose refusals left the intent without an answer (round workerfb1); else absent. */
+  readonly refused?: readonly RefusedWorker[];
   /** How many workers began the intent. */
   readonly attempts: number;
   /** How many of its newest workers in a row recorded nothing. */
@@ -431,6 +435,7 @@ export const makeYoloOperations = Effect.fnUntraced(function* (deps: {
           why: string | null;
           end_reason: string | null;
           start_refusal: string | null;
+          refused: string | null;
           attempts: number;
           fruitless: number;
         }>`SELECT intents.question AS question,
@@ -441,6 +446,7 @@ export const makeYoloOperations = Effect.fnUntraced(function* (deps: {
               (SELECT attempts.start_refusal FROM attempts
                 WHERE attempts.intent_id = intents.id
                 ORDER BY attempts.started_at DESC, attempts.id DESC LIMIT 1) AS start_refusal,
+              ${sql.literal(LEFT_BY_REFUSAL_SQL)} AS refused,
               (SELECT COUNT(*) FROM attempts WHERE attempts.intent_id = intents.id)
                 AS attempts,
               ${sql.literal(fruitlessWorkersSql("intents.id"))} AS fruitless
@@ -452,7 +458,13 @@ export const makeYoloOperations = Effect.fnUntraced(function* (deps: {
             why:
               item.kind === "approval" || item.kind === "side_quest"
                 ? row.why
-                : (row.end_reason ?? row.start_refusal),
+                : row.refused === null
+                  ? (row.end_reason ?? row.start_refusal)
+                  : null,
+            refused:
+              row.refused === null
+                ? []
+                : (JSON.parse(row.refused) as readonly RefusedWorker[]),
             suggestedAnswers: [],
             attempts: Number(row.attempts),
             fruitless: Number(row.fruitless),

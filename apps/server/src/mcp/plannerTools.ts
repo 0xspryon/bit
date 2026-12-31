@@ -78,6 +78,7 @@ import {
   optionalNone,
   optionalNoneId,
   PlannerDecision,
+  WORKER_REFUSED_MARK,
 } from "@bit/contracts";
 import {
   InconclusiveReason,
@@ -132,6 +133,7 @@ import {
   PAUSE_HELD_NOTE,
   PAUSE_REASON_PARAMETER,
   PAUSE_RECORDED_NOTE,
+  refusedWorkerWords,
 } from "@bit/prompts";
 import { LoopSignals, announce } from "../run/steering";
 import { HarnessResolver } from "../harness/resolver";
@@ -1224,6 +1226,8 @@ export const PlannerIntentWire = Schema.Struct({
    * side-quest the operator approved is an ordinary intent that still carries it.
    */
   side_quest_why: Schema.optionalKey(Schema.String),
+  /** No worker answered it and at least one refused (round workerfb1): what. Else absent. */
+  no_answer: Schema.optionalKey(Schema.String),
   /** A declined proposal's reason from the operator (F8b). Absent otherwise. */
   declined_reason: Schema.optionalKey(Schema.String),
 });
@@ -1359,6 +1363,8 @@ export const PlannerObservationWire = Schema.Struct({
   outcome: ObservationOutcome,
   /** Why an inconclusive outcome is inconclusive (findings loop F1); absent for none. */
   inconclusive_reason: Schema.optionalKey(InconclusiveReason),
+  /** Its worker's model refused part of the test: it counts for no answer. Absent otherwise. */
+  worker_refused: Schema.optionalKey(Schema.String),
   /** The worker's one line (thin briefing 1); null before `0022`. */
   result_line: Schema.NullOr(Schema.String),
   interpretation: Schema.String,
@@ -1501,6 +1507,8 @@ export const ReadObservationOutcome = Schema.Struct({
   triage: Schema.optionalKey(Schema.String),
   /** The stored proxy requests it cites, in one line; absent when it cites none. */
   cited_requests: Schema.optionalKey(Schema.String),
+  /** Its worker's model refused part of the test: it counts for no answer. Absent otherwise. */
+  worker_refused: Schema.optionalKey(Schema.String),
   /**
    * What it reached through its assets (execution contexts), a line each; one the operator
    * took back says so. Absent when it recorded none.
@@ -2815,6 +2823,9 @@ export const observationWire = (
   ...(observation.inconclusiveReason === undefined
     ? {}
     : { inconclusive_reason: observation.inconclusiveReason }),
+  ...(observation.workerRefused === true
+    ? { worker_refused: WORKER_REFUSED_MARK }
+    : {}),
   result_line: observation.resultLine,
   interpretation: observation.interpretation,
   limitations: observation.limitations,
@@ -2947,6 +2958,13 @@ export const intentList = (
         ...(isDeclinedProposal(intent)
           ? { declined_reason: intent.rejection?.reason ?? "" }
           : {}),
+        ...(intent.refusedWorkers.length === 0
+          ? {}
+          : {
+              no_answer: intent.refusedWorkers
+                .map(refusedWorkerWords)
+                .join(" "),
+            }),
       })),
       finished_omitted: all.length - page.total,
     };

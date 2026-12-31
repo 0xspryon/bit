@@ -86,6 +86,7 @@ import {
   memberKeyOf,
   type OpenQuestion,
   type UntestedDimensionInput,
+  WORKER_REFUSED_MARK,
 } from "@bit/contracts";
 import { Effect, Option, PubSub, Schema } from "effect";
 import { openQuestionsOf } from "../briefing/briefing";
@@ -627,6 +628,8 @@ export const AssetListingWire = Schema.Struct({
       outcome: Schema.String,
       /** Why an inconclusive outcome is inconclusive (findings loop F1); absent for none. */
       inconclusive_reason: Schema.optionalKey(InconclusiveReason),
+      /** Its worker's model refused part of the test: it counts for no answer. */
+      worker_refused: Schema.optionalKey(Schema.String),
     }),
   ),
   tested_by_more: Schema.Int,
@@ -1650,6 +1653,9 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
                   ...(ref.inconclusiveReason === null
                     ? {}
                     : { inconclusive_reason: ref.inconclusiveReason }),
+                  ...(ref.workerRefused === true
+                    ? { worker_refused: WORKER_REFUSED_MARK }
+                    : {}),
                 })),
                 tested_by_more: tested.more,
                 used_by: used.shown.map((ref) => ref.observationId),

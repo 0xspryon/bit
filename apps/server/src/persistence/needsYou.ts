@@ -43,6 +43,7 @@ import {
 } from "./goalLoopStore";
 import { inYoloSql } from "./inYolo";
 import { INTENT_WORKER_PARKED_SQL } from "./parked";
+import { REFUSED_OBSERVATION_SQL } from "./refused";
 
 /** One thing the operator has to decide, as the store reads it. */
 export const StoredNeedsYou = Schema.Struct({
@@ -91,13 +92,17 @@ const TAKEN_BACK = `EXISTS (SELECT 1 FROM waiting_decisions
  *  operator's, YOLO mode or not. */
 export const FRUITLESS_WORKERS_MAX = 3;
 
-/** How many of an intent's newest workers in a row recorded no observation. */
+/**
+ * How many of an intent's newest workers in a row recorded no observation that counts: a
+ * refused worker's are no answer (round workerfb1), so it is one of them.
+ */
 export const fruitlessWorkersSql = (intentId: string): string =>
   `(SELECT COUNT(*) FROM attempts AS tried
     WHERE tried.intent_id = ${intentId}
       AND tried.started_at > COALESCE((SELECT MAX(got.started_at) FROM attempts AS got
         WHERE got.intent_id = ${intentId} AND EXISTS (SELECT 1 FROM observations
-          WHERE observations.attempt_id = got.id)), -1))`;
+          WHERE observations.attempt_id = got.id
+            AND NOT ${REFUSED_OBSERVATION_SQL("observations")})), -1))`;
 
 /** An intent that worker after worker left with nothing recorded. */
 const GOT_NOWHERE = `(waits.kind IN ('paused_for_you', 'outcome_unknown')

@@ -1237,6 +1237,7 @@ const assetView = (
     ...(ref.inconclusiveReason === null
       ? {}
       : { inconclusiveReason: ref.inconclusiveReason }),
+    ...(ref.workerRefused === true ? { workerRefused: true as const } : {}),
     testedClaim: ref.testedClaim,
     resultLine: ref.resultLine,
     intentId: ref.intentId,
@@ -1883,6 +1884,16 @@ const fleetHandlers = HttpApiBuilder.group(
                     settings.fallbackMain.harness,
                     settings.plannerChain.at(-1)?.pill.harness ?? null,
                     settings.mainEvaluator.pill.harness,
+                  ],
+            )
+            // The two whose families are compared, and the evaluator (round workerfb1).
+            .concat(
+              settings.fallbackWorker === null
+                ? []
+                : [
+                    settings.fallbackWorker.pill.harness,
+                    settings.defaultWorker.pill.harness,
+                    settings.workerEvaluator.pill.harness,
                   ],
             );
     /**
@@ -5598,6 +5609,9 @@ const fleetHandlers = HttpApiBuilder.group(
               ...(observation.triage === undefined
                 ? {}
                 : { triage: observation.triage }),
+              ...(observation.workerRefused === true
+                ? { workerRefused: true as const }
+                : {}),
             }),
           ),
         };

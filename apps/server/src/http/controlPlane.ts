@@ -60,6 +60,7 @@ import {
   IMPORTER_MCP_PATH,
   MCP_PATH,
   EVALUATOR_MCP_PATH,
+  WORKER_EVALUATOR_MCP_PATH,
   FALLBACK_MCP_PATH,
   PLANNER_MCP_PATH,
   BUTLER_MCP_PATH,
@@ -211,6 +212,8 @@ export interface ControlPlaneHandle {
   readonly fallbackMcpUrl: string;
   /** Where the **main agent evaluator**'s MCP client connects (round fallback1). */
   readonly evaluatorMcpUrl: string;
+  /** Where the **worker evaluator**'s MCP client connects (round workerfb1). */
+  readonly workerEvaluatorMcpUrl: string;
   /** Where a **challenger stage**'s MCP client connects (goal-loop slice 4a). */
   readonly challengerMcpUrl: string;
   /** Where a round's **butler stage**'s MCP client connects (surface tree ST3b-1). */
@@ -565,6 +568,7 @@ export class ControlPlaneEndpoint extends Context.Service<
           plannerMcpUrl: `${origin}${PLANNER_MCP_PATH}`,
           fallbackMcpUrl: `${origin}${FALLBACK_MCP_PATH}`,
           evaluatorMcpUrl: `${origin}${EVALUATOR_MCP_PATH}`,
+          workerEvaluatorMcpUrl: `${origin}${WORKER_EVALUATOR_MCP_PATH}`,
           challengerMcpUrl: `${origin}${CHALLENGER_MCP_PATH}`,
           butlerMcpUrl: `${origin}${BUTLER_MCP_PATH}`,
           triagerMcpUrl: `${origin}${TRIAGER_MCP_PATH}`,

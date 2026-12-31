@@ -119,6 +119,10 @@ import {
 import { asksForTools, hiddenTools, toolsListedFor } from "./yoloTools";
 import { FallbackToolkit, FallbackToolkitLayer } from "./fallbackTools";
 import { EvaluatorToolkit, EvaluatorToolkitLayer } from "./evaluatorTools";
+import {
+  WorkerEvaluatorToolkit,
+  WorkerEvaluatorToolkitLayer,
+} from "./workerEvaluatorTools";
 import { ImporterToolkit, ImporterToolkitLayer } from "./importerTools";
 import { ChallengerToolkit, ChallengerToolkitLayer } from "./challengerTools";
 import { ButlerToolkit, ButlerToolkitLayer } from "./butlerTools";
@@ -160,6 +164,8 @@ export const FALLBACK_MCP_PATH = apiPath("fallback/mcp");
  * end stand, so no agent that plans a round can reach it.
  */
 export const EVALUATOR_MCP_PATH = apiPath("evaluator/mcp");
+/** Where the **worker evaluator** connects (round workerfb1): exclusive for the same reason. */
+export const WORKER_EVALUATOR_MCP_PATH = apiPath("worker-evaluator/mcp");
 /**
  * Where a **goal agent**'s MCP client connects. `steer_planner` and `wake_planner` live here.
  *
@@ -453,6 +459,7 @@ const ROLE_NAMES: Readonly<Record<Door, string>> = {
   challenger: "a challenger stage of a planner round",
   butler: "the butler stage of a planner round",
   evaluator: "the evaluator of a planner round's main agent",
+  worker_evaluator: "the evaluator of a worker's attempt",
   goal: "a goal agent",
   importer: "the scope importer",
   triager: "a triager's run",
@@ -709,6 +716,13 @@ const evaluatorRegistered = evaluatorRegistration as Layer.Layer<
   Exclude<Layer.Services<typeof evaluatorRegistration>, McpInvocation>
 >;
 
+const workerEvaluatorRegistration = toolkitRegistration(WorkerEvaluatorToolkit);
+const workerEvaluatorRegistered = workerEvaluatorRegistration as Layer.Layer<
+  never,
+  never,
+  Exclude<Layer.Services<typeof workerEvaluatorRegistration>, McpInvocation>
+>;
+
 const challengerRegistration = toolkitRegistration(ChallengerToolkit);
 const challengerRegistered = challengerRegistration as Layer.Layer<
   never,
@@ -933,6 +947,15 @@ export const mcpApplicationLayer = (options?: {
       serves: "evaluator",
       registration: evaluatorRegistered.pipe(
         Layer.provide(EvaluatorToolkitLayer),
+        Layer.provide(options?.workers ?? Layer.empty),
+      ),
+    }),
+    /** The worker evaluator's endpoint (round workerfb1): the same two, on one attempt. */
+    roleEndpoint({
+      path: WORKER_EVALUATOR_MCP_PATH,
+      serves: "worker_evaluator",
+      registration: workerEvaluatorRegistered.pipe(
+        Layer.provide(WorkerEvaluatorToolkitLayer),
         Layer.provide(options?.workers ?? Layer.empty),
       ),
     }),

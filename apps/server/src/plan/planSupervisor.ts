@@ -157,7 +157,7 @@ import {
   defaultPillInstance,
   intentResultPhrase,
 } from "@bit/contracts";
-import { withInconclusiveReason } from "@bit/contracts";
+import { WORKER_REFUSED_MARK, withInconclusiveReason } from "@bit/contracts";
 import { literalDefault } from "@bit/env";
 import {
   Cause,
@@ -244,7 +244,11 @@ import {
   settlementFor,
   type SupervisionEnd,
 } from "../run/settlement";
-import { narratesOnSharedBus, RunNarrations } from "../run/narration";
+import {
+  NARRATED_END_WAIT,
+  narratesOnSharedBus,
+  RunNarrations,
+} from "../run/narration";
 import { WorkerEndpoints } from "../run/supervisor";
 import { LoopSignals, announce } from "../run/steering";
 import { whyNoVerdict } from "../run/proxyLookup";
@@ -828,12 +832,6 @@ interface StageReport {
   /** The words of the last answer a safety filter stopped. */
   stopped: string | undefined;
 }
-
-/**
- * How long a stage waits for the narration of its session's end once the session is idle: a
- * stop or an error is told there, and the two arrive together.
- */
-const NARRATED_END_WAIT = "500 millis";
 
 /**
  * How long one run of the main agent evaluator may take (round fallback1): it reads one
@@ -3579,7 +3577,9 @@ const endedWords = (attempt: StoredWhatChanged["attemptsEnded"][number]) =>
       ? `${attempt.status} · stopped by the planner (${attempt.stopReason ?? "no reason"})`
       : attempt.stoppedBy === "operator"
         ? `${attempt.status} · stopped by the operator`
-        : attempt.status;
+        : attempt.refused === true
+          ? `${attempt.status} · ${WORKER_REFUSED_MARK}`
+          : attempt.status;
 
 /**
  * The pauses the operator ended and the attempts a constraint ended, as a round is told them

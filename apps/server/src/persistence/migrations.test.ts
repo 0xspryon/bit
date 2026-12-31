@@ -290,6 +290,8 @@ const BUILT_IN_AT_0005 = (() => {
     "reportReviewer",
     "fallbackMain",
     "mainEvaluator",
+    "fallbackWorker",
+    "workerEvaluator",
   ];
   const then = Object.fromEntries(
     Object.entries(builtInGoalSettings()).filter(
@@ -352,6 +354,7 @@ describe("a fresh database", () => {
       "asset_imports",
       "asset_scope_labels",
       "assets",
+      "attempt_checks",
       "attempt_constraints",
       "attempt_goal_messages",
       "attempt_reads",
@@ -1563,6 +1566,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [69, "saved_from_chat"],
       [70, "goal_pauses"],
       [71, "yolo_mode"],
+      [72, "fallback_worker"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -3695,6 +3699,9 @@ describe("0033: a target's facts (findings loop F2)", () => {
         end_outdated_fact_id: null,
         // 0055's: nor was it ever parked on a report.
         parked_at: null,
+        // 0072's: nor was its run looked at.
+        safety_stops: "[]",
+        checked: null,
       })),
     );
     expect(after.counts).toEqual([
@@ -4103,6 +4110,9 @@ describe("0037: a session's compactions (findings loop PC)", () => {
         end_outdated_fact_id: null,
         // 0055's: nor was it ever parked on a report.
         parked_at: null,
+        // 0072's: nor was its run looked at.
+        safety_stops: "[]",
+        checked: null,
       })),
     );
     expect(after.attempts.map((row) => row["wind_down_why"])).toEqual([
@@ -5335,6 +5345,9 @@ describe("0042: constraints (surface tree ST3b-2)", () => {
         end_outdated_fact_id: null,
         // 0055's: nor was it ever parked on a report.
         parked_at: null,
+        // 0072's: nor was its run looked at.
+        safety_stops: "[]",
+        checked: null,
       })),
     );
     expect(after.counts).toEqual([
@@ -7423,6 +7436,96 @@ describe("0071: YOLO mode (round yolo1)", () => {
     expect(after.on).toEqual(["Success", "Failure"]);
     expect(after.bitPauses).toEqual(["Success", "Failure"]);
     expect(after.retries).toEqual(["Success", "Success"]);
+    expect<unknown>(after.integrity).toEqual([{ integrity_check: "ok" }]);
+  });
+});
+
+describe("0072: what was found of a worker's run (round workerfb1)", () => {
+  test("on a 0071 database every attempt keeps its row, with no stop and no check; the agent records stay and take the new role; a check's run is numbered once", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 72,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    const read = (sql: SqlClient.SqlClient) =>
+      Effect.gen(function* () {
+        return {
+          attempts: yield* sql<
+            Record<string, unknown>
+          >`SELECT * FROM attempts ORDER BY id`,
+          records: yield* sql<
+            Record<string, unknown>
+          >`SELECT * FROM agent_records ORDER BY name`,
+        };
+      });
+    const old = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`PRAGMA foreign_keys = OFF`;
+        yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id, provider_id,
+            model_id, status, started_at, ended_at, end_at, end_verdict, end_reason)
+          VALUES ('att', 'i', 't', 'w', 'p', 'm', 'completed', 1, 5, 4, 'negative', 'No.')`;
+        yield* sql`INSERT INTO agent_records (target_id, name, role, description, body, file,
+            file_text, text_hash, loaded_at, first_seen_at)
+          VALUES ('t', 'main-agent-evaluator', 'main_evaluator', 'D', 'B',
+            'main-agent-evaluator.md', 'x', 'h', 3, 2)`;
+        return yield* read(sql);
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const kept = yield* read(sql);
+        const tag = (statement: Effect.Effect<unknown, unknown>) =>
+          Effect.map(Effect.result(statement), (result) => result._tag);
+        const check = (id: string, attempt: string, number: number) =>
+          tag(sql`INSERT INTO attempt_checks (id, target_id, attempt_id, number,
+              definition_id, harness_session_id, harness_instance_id, provider_id, model_id,
+              started_at)
+            VALUES (${id}, 't', ${attempt}, ${number}, 'worker-evaluator', 'h', 'pi', 'p',
+              'm', 6)`);
+        const role = (name: string, value: string) =>
+          tag(sql`INSERT INTO agent_records (target_id, name, role, description, body, file,
+              loaded_at, first_seen_at)
+            VALUES ('t', ${name}, ${value}, 'D', 'B', ${`${name}.md`}, 3, 2)`);
+        yield* sql`PRAGMA foreign_keys = ON`;
+        return {
+          kept,
+          checks: [
+            yield* check("c1", "att", 1),
+            yield* check("c2", "att", 2),
+            // The same number again, none at all, and an attempt nobody has.
+            yield* check("c3", "att", 2),
+            yield* check("c4", "att", 0),
+            yield* check("c5", "gone", 1),
+          ],
+          roles: [
+            yield* role("worker-evaluator", "worker_evaluator"),
+            yield* role("other", "scanner"),
+          ],
+          integrity: yield* sql`PRAGMA integrity_check`,
+        };
+      }),
+    );
+    expect(after.kept.attempts).toEqual(
+      old.attempts.map((row) => ({
+        ...row,
+        safety_stops: "[]",
+        checked: null,
+      })),
+    );
+    expect(after.kept.records).toEqual(old.records);
+    expect(after.checks).toEqual([
+      "Success",
+      "Success",
+      "Failure",
+      "Failure",
+      "Failure",
+    ]);
+    expect(after.roles).toEqual(["Success", "Failure"]);
     expect<unknown>(after.integrity).toEqual([{ integrity_check: "ok" }]);
   });
 });

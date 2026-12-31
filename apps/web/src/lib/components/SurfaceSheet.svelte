@@ -55,6 +55,7 @@
     type SurfaceNodeQuestion,
     type SurfaceNodeRecordsView,
   } from "@bit/contracts";
+  import { WORKER_REFUSED } from "../observationsText";
   import { untrack } from "svelte";
 
   import CopyButton from "./CopyButton.svelte";
@@ -474,6 +475,10 @@
                           onobservation(ref.observationId, event)}
                         >{ref.testedClaim}</a
                       >
+                      <!-- On its own line: the claim is cut to fit. -->
+                      {#if ref.workerRefused === true}<span class="result"
+                          >{WORKER_REFUSED}</span
+                        >{/if}
                       {#if ref.relation === "tested" && ref.resultLine !== null}
                         <span class="result" title={ref.resultLine}
                           >{ref.resultLine}</span
@@ -594,6 +599,9 @@
                   )}
                   <span class="text">{observation.claim}</span>
                 </div>
+                {#if observation.workerRefused === true}<div class="meta">
+                    {WORKER_REFUSED}
+                  </div>{/if}
                 <div class="meta">
                   {#each observation.requestIds as id (id)}<span
                       class="mono request">#{id}</span

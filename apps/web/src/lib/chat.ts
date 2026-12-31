@@ -100,6 +100,7 @@ const KIND_LABELS: Record<string, string | undefined> = {
   "fact.moved": "Fact moved",
   "fact.kept": "Fact kept as is",
   "fact.contradicted": "Fact contradicted",
+  "fact.contradiction_withdrawn": "Fact mark withdrawn",
   "goal.reads.linked": "Goal reads from another",
   "goal.reads.unlinked": "Goal stopped reading from another",
   /** A target's constraints moved (surface tree ST3b-2): the body says which and how. */

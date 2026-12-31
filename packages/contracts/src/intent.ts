@@ -29,6 +29,11 @@
 import { Schema } from "effect";
 
 import { AttemptEndView } from "./attemptEnd";
+import {
+  AttemptCheck,
+  NO_ANSWER_REFUSED,
+  RefusedWorker,
+} from "./fallbackWorker";
 import { InconclusiveReason } from "./inconclusiveReason";
 import {
   IntentKind,
@@ -131,8 +136,10 @@ export const IntentWorker = Schema.Struct({
   /**
    * `stage` and `default` are the main agent's choices (slice 4a); `operator` is a worker the
    * operator suggested with Suggest a worker… (slice 5a), appended to the end of the chain.
+   * `fallback` is the goal's fallback worker (round workerfb1), after all of them: never
+   * stored on an intent, but read from the settings, and on the attempt it ran as.
    */
-  from: Schema.Literals(["stage", "default", "operator"]),
+  from: Schema.Literals(["stage", "default", "operator", "fallback"]),
   /** The chain stage the choice came from (1-based), or `null` for the default worker. */
   stage: Schema.NullOr(Schema.Int),
   /**
@@ -224,14 +231,18 @@ export const intentStatusWords = (intent: {
   readonly status: IntentStatus;
   readonly promotion: IntentPromotion | null;
   readonly rejection: IntentRejection | null;
+  readonly refusedWorkers?: readonly unknown[] | undefined;
 }): string =>
-  !isSideQuest(intent)
-    ? intent.status
-    : intent.status === "proposed"
-      ? "proposed side-quest"
-      : isDeclinedProposal(intent)
-        ? "declined side-quest"
-        : intent.status;
+  // Open, and no worker of it gave an answer, for a refusal (round workerfb1).
+  (intent.refusedWorkers ?? []).length > 0
+    ? `${intent.status} (${NO_ANSWER_REFUSED.toLowerCase()})`
+    : !isSideQuest(intent)
+      ? intent.status
+      : intent.status === "proposed"
+        ? "proposed side-quest"
+        : isDeclinedProposal(intent)
+          ? "declined side-quest"
+          : intent.status;
 
 /**
  * The hint an approved side-quest carries where the operator sees it (findings loop F8b): it
@@ -736,6 +747,13 @@ export const IntentAttemptView = Schema.Struct({
    * handoff summary. Absent or null for an attempt that did not call it.
    */
   end: Schema.optional(Schema.NullOr(AttemptEndView)),
+  /**
+   * What was found of its run (round workerfb1), once it ended without a positive: its model
+   * refused, by whose word and in which words, or nobody could say. A refused attempt's
+   * {@link result} is null: what it recorded stays readable and counts for nothing. Absent
+   * while nobody looked, and for one that did not refuse.
+   */
+  check: Schema.optionalKey(AttemptCheck),
   /** Why it failed, for an attempt that failed for a technical reason. */
   failure: Schema.NullOr(Schema.String),
   /** The stopped or uncertain attempt this one resumed, with Resume in another worker…. */
@@ -933,6 +951,18 @@ export const IntentView = Schema.Struct({
    * Equal to `chain.length` between the last worker and the outcome.
    */
   chainNext: Schema.NullOr(Schema.Int),
+  /**
+   * What became of the fallback worker's turn in the intent's latest run (round workerfb1):
+   * it ran or was skipped, and why. Absent until its turn came, or without one.
+   */
+  fallbackTurn: Schema.optionalKey(
+    Schema.Struct({ runs: Schema.Boolean, why: Schema.String }),
+  ),
+  /**
+   * An Open intent whose chain ended with no answer that counts because workers were refused
+   * (round workerfb1): who, and in which words. Absent otherwise.
+   */
+  refusedWorkers: Schema.optionalKey(Schema.Array(RefusedWorker)),
   /** Every attempt against it, oldest first. */
   attemptList: Schema.Array(IntentAttemptView),
   history: Schema.Array(IntentHistoryEntry),
@@ -1276,5 +1306,7 @@ export const GoalObservationView = Schema.Struct({
   requests: Schema.optionalKey(Schema.Array(StoredCitedRequest)),
   /** Where a positive's triage stands (F4): valid, or pending with why. Absent when untriaged. */
   triage: Schema.optionalKey(ObservationTriage),
+  /** Its worker was refused (round workerfb1): it counts for nothing. */
+  workerRefused: Schema.optionalKey(Schema.Literal(true)),
 });
 export type GoalObservationView = typeof GoalObservationView.Type;

@@ -30,6 +30,7 @@ import type { MessageEntry } from "../harness/agentHarness";
 import type { HarnessResolver } from "../harness/resolver";
 import type { StoredStage } from "../persistence/chainStore";
 import {
+  linesWithStops,
   safetyStopLine,
   transcriptLines,
   type TranscriptReader,
@@ -39,36 +40,6 @@ const FALLBACKS_TRANSCRIPT: TranscriptReader = {
   wordsMax: 12_000,
   ends: true,
   steers: true,
-};
-
-/** How far apart a stop's time on its row and in the transcript may be and still be one. */
-const SAME_STOP_MS = 15_000;
-
-/** A session's messages in lines, with the stops its harness did not store put in by time. */
-const linesWithStops = (
-  entries: readonly MessageEntry[],
-  stops: readonly SafetyStop[],
-  linesOf: (entry: MessageEntry) => readonly string[],
-): readonly string[] => {
-  const left = [...stops].sort((a, b) => a.at - b.at);
-  for (const entry of entries) {
-    if (entry.safetyStop === undefined) continue;
-    const same = left.findIndex(
-      (stop) =>
-        entry.at === undefined || Math.abs(stop.at - entry.at) <= SAME_STOP_MS,
-    );
-    if (same !== -1) left.splice(same, 1);
-  }
-  const lines: string[] = [];
-  for (const entry of entries) {
-    const at = entry.at;
-    if (at !== undefined)
-      while (left[0] !== undefined && left[0].at < at)
-        lines.push(safetyStopLine(left.shift()?.words ?? ""));
-    lines.push(...linesOf(entry));
-  }
-  lines.push(...left.map((stop) => safetyStopLine(stop.words)));
-  return lines;
 };
 
 /** The main agent's session as its fallback reads it. */
@@ -85,7 +56,7 @@ export const mainTranscriptLines = (
  * them, each indented, so nothing in it can pass for a label of bit's or for the line that
  * ends the record.
  */
-const part = (label: string, text: string): string => {
+export const part = (label: string, text: string): string => {
   const words = neutraliseTag(text.trim());
   return /[\n\r\u0085\u2028\u2029]/u.test(words)
     ? `[${label}]\n${words
@@ -96,7 +67,7 @@ const part = (label: string, text: string): string => {
 };
 
 /** One message, whole. */
-const wholeLines = (entry: MessageEntry): readonly string[] => {
+export const wholeLines = (entry: MessageEntry): readonly string[] => {
   if (entry.type === "system")
     return [part("bit sent, as its system prompt", entry.text)];
   if (entry.type === "user" && entry.marker === "compacted")

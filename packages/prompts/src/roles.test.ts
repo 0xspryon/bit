@@ -30,6 +30,7 @@ describe("each role's permissions, per harness", () => {
       report_reviewer: "reads",
       // Reads another agent's record and answers one question (round fallback1).
       main_evaluator: "reads",
+      worker_evaluator: "reads",
     });
   });
 
@@ -44,6 +45,7 @@ describe("each role's permissions, per harness", () => {
       butler: "preapproved",
       report_reviewer: "preapproved",
       main_evaluator: "preapproved",
+      worker_evaluator: "preapproved",
     });
   });
 

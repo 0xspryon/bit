@@ -216,3 +216,9 @@ export const callText = (action: {
   action.endpoint.startsWith(`${action.method} `)
     ? action.endpoint
     : `${action.method} ${action.endpoint}`;
+
+/**
+ * A Negative or Inconclusive whose worker was refused (round workerfb1): it is readable, and
+ * it is no answer.
+ */
+export const WORKER_REFUSED = "Does not count: its worker was refused";

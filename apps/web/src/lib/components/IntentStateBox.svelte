@@ -8,6 +8,7 @@
    * one of its buttons, so neither is drawn here.
    */
   import {
+    NO_ANSWER_REFUSED,
     SIDE_QUEST_WIDEN_HINT,
     isDeclinedProposal,
     isWithdrawal,
@@ -18,7 +19,12 @@
   import { outcomeSentence, sideQuestMark } from "../goalFormat";
   import { IconBan, IconUndo } from "../icons";
   import { intentActs } from "../intentActs.svelte";
-  import { closedInRound, closureWords, rejectedBy } from "../intentText";
+  import {
+    closedInRound,
+    closureWords,
+    refusalLine,
+    rejectedBy,
+  } from "../intentText";
   import Button from "./Button.svelte";
 
   let {
@@ -53,6 +59,27 @@
   <p class="box side-quest widen" data-side-quest-widen>
     {SIDE_QUEST_WIDEN_HINT}
   </p>
+{/if}
+{#if intent.refusedWorkers !== undefined}
+  <!-- Its workers refused and nothing else counts as an answer (round workerfb1). -->
+  <div class="box" data-part="refused">
+    <strong class="box-head"
+      ><IconBan width="11" height="11" /> {NO_ANSWER_REFUSED}</strong
+    >
+    {#each intent.refusedWorkers as refused (refused.attemptId)}
+      <p>
+        Worker {refused.index + 1}: {refusalLine(
+          refused,
+        )}.{#if refused.quote !== null}{" "}It wrote: “{refused.quote}”{/if}
+      </p>
+    {/each}
+    <p>
+      Nothing recorded for this intent counts as an answer, so it is open again.
+      {yolo
+        ? "YOLO mode is on: the planner's next round decides it, unless you do first."
+        : "Run it again, suggest a worker with a model of another family, or reject it."}
+    </p>
+  </div>
 {/if}
 {#if intent.status === "proposed" && sideQuest !== undefined}
   <!-- A side-quest (findings loop F8b): outside the goal's objective, the planner's why. -->

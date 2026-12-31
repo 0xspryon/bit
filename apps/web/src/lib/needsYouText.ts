@@ -4,6 +4,7 @@
  * read the same strings.
  */
 import {
+  NO_ANSWER_REFUSED,
   TRIAGE_CAUSE_LABELS,
   WHOLE_TARGET_LABEL,
   goalIsOpen,
@@ -19,6 +20,7 @@ import {
 
 import { dayText } from "./dates";
 import { ageText } from "./goalFormat";
+import { refusalLine } from "./intentText";
 import type { Place } from "./place";
 import { questionParts } from "./questionText";
 
@@ -132,6 +134,18 @@ const linesOf = (item: NeedsYouItem): readonly NeedsYouLine[] => {
       ];
     }
     case "paused_for_you": {
+      // Nobody stopped it: its workers' models refused (round workerfb1).
+      const refused = item.intent.refusedWorkers;
+      if (refused !== undefined)
+        return refused.flatMap((each) => [
+          {
+            label: `Worker ${String(each.index + 1)}`,
+            text: `${refusalLine(each)}.`,
+          },
+          ...(each.quote === null
+            ? []
+            : [{ label: "It wrote", text: `“${each.quote}”` }]),
+        ]);
       const { words, stoppedByYou } = lastAttempt(item.intent);
       return [
         {
@@ -265,7 +279,10 @@ export const needsYouText = (
   chips: [
     item.kind === "constraint" && item.constraint.duplicateOf !== null
       ? "Duplicate constraint"
-      : CHIPS[item.kind],
+      : item.kind === "paused_for_you" &&
+          item.intent.refusedWorkers !== undefined
+        ? NO_ANSWER_REFUSED
+        : CHIPS[item.kind],
     ...(item.kind === "side_quest" ? ["Side-quest"] : []),
     ...(goal !== undefined && !goalIsOpen(goal.status) ? ["Goal ended"] : []),
   ],

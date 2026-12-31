@@ -11,8 +11,9 @@
  * ## The order of a chain
  *
  * The main agent's workers, in the order it stored them — or the goal's default worker when
- * it chose none — then every worker the operator suggested, in the order suggested. Workers
- * run one after another, never side by side.
+ * it chose none — then every worker the operator suggested, in the order suggested, and last
+ * the goal's fallback worker, where it names one (round workerfb1). Workers run one after
+ * another, never side by side.
  */
 import type {
   AttemptRunStatus,
@@ -23,8 +24,10 @@ import type {
 import {
   bitMessagePieces,
   neutraliseTag,
+  refusedWorkerWords,
   steeredWords,
   type HandoffAttemptOutcome,
+  type WorkerBefore,
 } from "@bit/prompts";
 
 import {
@@ -36,11 +39,17 @@ import {
   AttemptResult,
   CONTESTED_MARK,
   MarkerResult,
+  INCONCLUSIVE_REASON_LABELS,
   POSITIVE_RESULT,
+  isRefused,
   settledByResultOnly,
   type AttemptEndView,
+  type InconclusiveReason,
   type IntentKind,
   type Observation,
+  type RefusedWorker,
+  type SafetyStop,
+  type WorkerEnding,
 } from "@bit/contracts";
 import { Option, Schema } from "effect";
 import type { AttemptRow, StoredIntent } from "../persistence/store";
@@ -105,8 +114,41 @@ export const withCurrentDefault = (
  * The workers an intent's chain runs, in order. Never empty. The goal's default worker,
  * where it is one, is as the settings have it now ({@link withCurrentDefault}), and runs on
  * the intent's own suggestion when it made one ({@link withIntentSuggestion}).
+ *
+ * `fallback` is the goal's fallback worker as the settings have it now, last (round
+ * workerfb1): an intent's own suggested harness does not move it. Once it ran in the current
+ * chain run it stays at the place it ran in (`fallbackRan`), whatever the settings say later
+ * and whoever is suggested after it: `chain_index` is stored on attempts.
  */
 export const effectiveChain = (
+  intent: Pick<StoredIntent, "workers" | "suggestedWorkers" | "suggestion"> &
+    Partial<Pick<StoredIntent, "fallbackRan">>,
+  defaultWorker: WorkerChoice,
+  fallback: WorkerChoice | null = null,
+): readonly IntentWorker[] => {
+  const workers = workersBeforeFallback(intent, defaultWorker);
+  const ran = intent.fallbackRan ?? null;
+  if (ran !== null)
+    return [
+      ...workers.slice(0, ran.index),
+      ran.worker,
+      ...workers.slice(ran.index),
+    ];
+  return fallback === null
+    ? workers
+    : [
+        ...workers,
+        {
+          definitionId: fallback.definitionId,
+          pill: fallback.pill,
+          from: "fallback",
+          stage: null,
+        },
+      ];
+};
+
+/** The chain without its fallback. */
+const workersBeforeFallback = (
   intent: Pick<StoredIntent, "workers" | "suggestedWorkers" | "suggestion">,
   defaultWorker: WorkerChoice,
 ): readonly IntentWorker[] =>
@@ -214,6 +256,7 @@ export const handoffOutcomeOf = (
         | "end_reason"
         | "wind_down_at"
         | "wind_down_why"
+        | "checked"
       >
     >,
   outcomes: readonly string[],
@@ -224,6 +267,9 @@ export const handoffOutcomeOf = (
     return attempt.stopped_by === "planner"
       ? "when the planner stopped it"
       : "when the operator stopped it";
+  // Its model refused part of the test: its own verdict, if it gave one, is no answer.
+  if (isRefused(attempt.checked))
+    return "with part of the work refused, so what it did not find is no answer";
   // Its worker's own verdict (bug-forge C3) is how it ended: a positive one hands nothing on.
   const verdict = attemptEndOf(attempt)?.verdict;
   if (verdict === "negative" || verdict === "inconclusive") return verdict;
@@ -243,6 +289,193 @@ export const handoffOutcomeOf = (
   if (outcomes.includes("inconclusive")) return "inconclusive";
   return "negative";
 };
+
+/* ── How each worker of a chain run ended, for the fallback's turn ──────── */
+
+/** One worker of a chain run and how it ended. */
+export interface EndedWorker {
+  /** Its place in the chain, 0-based. */
+  readonly index: number;
+  /** `null` for one that never started. */
+  readonly attemptId: string | null;
+  readonly ending: WorkerEnding;
+  readonly refused: RefusedWorker | null;
+}
+
+type EndingRow = Pick<
+  AttemptRow,
+  | "id"
+  | "status"
+  | "chain_index"
+  | "stopped_at"
+  | "start_refusal"
+  | "wind_down_at"
+  | "wind_down_why"
+  | "checked"
+  | "end_at"
+  | "end_verdict"
+  | "end_inconclusive_reason"
+>;
+
+/** Whether nobody can say how it ended: cut off, or ended by its goal's pause. */
+const cutOff = (row: EndingRow): boolean =>
+  (row.status === "interrupted" || row.status === "uncertain") &&
+  !(row.wind_down_at !== null && row.wind_down_why === "compactions");
+
+const endingOf = (
+  row: EndingRow,
+  recorded: readonly {
+    readonly outcome: string;
+    readonly reason: InconclusiveReason | undefined;
+  }[],
+  family: string | undefined,
+  voided: boolean,
+): WorkerEnding => {
+  if (row.stopped_at !== null) return { _tag: "stopped" };
+  if (row.start_refusal !== null) return { _tag: "not_started" };
+  if (isRefused(row.checked)) return { _tag: "refused", family };
+  if (row.end_at !== null && row.end_verdict !== null)
+    switch (row.end_verdict) {
+      case "negative":
+        return { _tag: "negative" };
+      case "inconclusive":
+        return {
+          _tag: "inconclusive",
+          reason: row.end_inconclusive_reason ?? undefined,
+        };
+      default:
+        // A positive that still counts ends the chain, so this one was taken away.
+        return voided
+          ? { _tag: "inconclusive", reason: "triage_dismissed" }
+          : { _tag: "no_answer" };
+    }
+  if (row.status === "failed") return { _tag: "failed" };
+  if (cutOff(row)) return { _tag: "no_answer" };
+  const inconclusive = recorded.find((each) => each.outcome === "inconclusive");
+  if (inconclusive !== undefined)
+    return { _tag: "inconclusive", reason: inconclusive.reason };
+  return recorded.some((each) => each.outcome === "negative")
+    ? { _tag: "negative" }
+    : { _tag: "no_answer" };
+};
+
+/**
+ * How each worker of one chain run ended, in the order they ran: what the fallback's turn is
+ * decided from (`fallbackTurn`), and what its briefing says of them. An attempt that a later
+ * one of the same worker carried on is that later one's to answer for.
+ */
+export const endedWorkers = (input: {
+  readonly kind: IntentKind | undefined;
+  /** The run's attempts, oldest first. */
+  readonly attempts: readonly EndingRow[];
+  /** The intent's observations that still count or are readable, any attempt's. */
+  readonly observations: readonly Observation[];
+  /** The workers of the run that could not start, by place. */
+  readonly skipped: readonly number[];
+  readonly familyOf: (attemptId: string) => string | undefined;
+  /** Whether a Positive verdict of this attempt no longer stands. */
+  readonly voided: (attemptId: string) => boolean;
+}): readonly EndedWorker[] => {
+  const ran = input.attempts.flatMap((row, at): readonly EndedWorker[] => {
+    const index = row.chain_index;
+    if (index === null) return [];
+    const carriedOn =
+      row.end_verdict === null &&
+      !isRefused(row.checked) &&
+      input.attempts
+        .slice(at + 1)
+        .some(
+          (later) =>
+            later.chain_index === index && later.start_refusal === null,
+        );
+    if (carriedOn) return [];
+    const observed = input.observations.filter(
+      (each) => each.provenance.attemptId === row.id,
+    );
+    const counts = unendedOutcomes(input.kind, observed.map(countedOutcome));
+    return [
+      {
+        index,
+        attemptId: row.id,
+        ending: endingOf(
+          row,
+          counts.map((outcome, each) => ({
+            outcome,
+            reason: observed[each]?.inconclusiveReason,
+          })),
+          input.familyOf(row.id),
+          input.voided(row.id),
+        ),
+        refused: refusedWorkerOf(row),
+      },
+    ];
+  });
+  return [
+    ...ran,
+    ...input.skipped
+      .filter((index) => !ran.some((each) => each.index === index))
+      .map((index): EndedWorker => ({
+        index,
+        attemptId: null,
+        ending: { _tag: "not_started" },
+        refused: null,
+      })),
+  ].sort((a, b) => a.index - b.index);
+};
+
+/** A refused attempt as the intent's history and page name it, or null. */
+export const refusedWorkerOf = (
+  row: Pick<AttemptRow, "id" | "chain_index" | "checked">,
+): RefusedWorker | null =>
+  row.checked?.answer === "refused"
+    ? {
+        attemptId: row.id,
+        index: row.chain_index ?? 0,
+        by: row.checked.by ?? "model",
+        words: row.checked.words,
+        quote: row.checked.quote,
+      }
+    : null;
+
+const ENDED_WORDS: Readonly<
+  Record<Exclude<WorkerEnding["_tag"], "inconclusive">, string>
+> = {
+  negative: "It answered no",
+  refused: "It was refused",
+  failed: "It failed before it gave an answer",
+  not_started: "It could not start",
+  no_answer: "It ended without an answer",
+  stopped: "It was stopped",
+};
+
+/** The workers before the fallback, as its briefing names them. */
+export const workersBefore = (
+  ended: readonly EndedWorker[],
+): readonly WorkerBefore[] =>
+  ended.map((each) => ({
+    number: each.index + 1,
+    attemptId: each.attemptId,
+    ended:
+      each.ending._tag === "inconclusive"
+        ? `It ended inconclusive${
+            each.ending.reason === undefined
+              ? ""
+              : ` (${INCONCLUSIVE_REASON_LABELS[each.ending.reason].toLowerCase()})`
+          }`
+        : ENDED_WORDS[each.ending._tag],
+    refused:
+      each.refused === null
+        ? null
+        : {
+            by: each.refused.by,
+            words: each.refused.words,
+            quote: each.refused.quote,
+          },
+  }));
+
+/** What a refused worker declined, said to whoever is handed its attempt. */
+export const refusalLine = (refused: RefusedWorker): string =>
+  `${refusedWorkerWords(refused)} What it did not find is no answer: do not count on it.`;
 
 /** The most a handoff brief quotes of the last worker's requests. */
 export const LAST_REQUESTS = 10;
@@ -294,12 +527,18 @@ const bitKindWords = (kind: string): string =>
 /**
  * An attempt's transcript as text for `read_attempt`: each message's words, and each tool
  * call with its result, oldest first. Over {@link TRANSCRIPT_MAX_CHARS} the oldest part is
- * cut and the cut is said.
+ * cut and the cut is said. One whose model refused, or was stopped, shows each stop and
+ * error where it happened (round workerfb1): that is what its reader looks for.
  */
-export const renderTranscript = (entries: readonly MessageEntry[]): string => {
-  const text = entries
-    .flatMap((entry) => transcriptLines(entry, WORKERS_TRANSCRIPT))
-    .join("\n");
+export const renderTranscript = (
+  entries: readonly MessageEntry[],
+  row?: Pick<AttemptRow, "checked" | "safety_stops">,
+): string => {
+  const stops = row?.safety_stops ?? [];
+  const ends = stops.length > 0 || isRefused(row?.checked);
+  const text = linesWithStops(entries, stops, (entry) =>
+    transcriptLines(entry, { ...WORKERS_TRANSCRIPT, ends }),
+  ).join("\n");
   if (text.length <= TRANSCRIPT_MAX_CHARS) return text;
   return `(the oldest ${String(text.length - TRANSCRIPT_MAX_CHARS)} characters are cut)\n${text.slice(-TRANSCRIPT_MAX_CHARS)}`;
 };
@@ -323,6 +562,36 @@ const WORKERS_TRANSCRIPT: TranscriptReader = {
 /** The line for a stop, where the transcript or bit's own row holds one. */
 export const safetyStopLine = (words: string): string =>
   neutraliseTag(`[a safety filter stopped it here] ${oneLine(words, 600)}`);
+
+/** How far apart a stop's time on its row and in the transcript may be and still be one. */
+const SAME_STOP_MS = 15_000;
+
+/** A session's messages in lines, with the stops its harness did not store put in by time. */
+export const linesWithStops = (
+  entries: readonly MessageEntry[],
+  stops: readonly SafetyStop[],
+  linesOf: (entry: MessageEntry) => readonly string[],
+): readonly string[] => {
+  const left = [...stops].sort((a, b) => a.at - b.at);
+  for (const entry of entries) {
+    if (entry.safetyStop === undefined) continue;
+    const same = left.findIndex(
+      (stop) =>
+        entry.at === undefined || Math.abs(stop.at - entry.at) <= SAME_STOP_MS,
+    );
+    if (same !== -1) left.splice(same, 1);
+  }
+  const lines: string[] = [];
+  for (const entry of entries) {
+    const at = entry.at;
+    if (at !== undefined)
+      while (left[0] !== undefined && left[0].at < at)
+        lines.push(safetyStopLine(left.shift()?.words ?? ""));
+    lines.push(...linesOf(entry));
+  }
+  lines.push(...left.map((stop) => safetyStopLine(stop.words)));
+  return lines;
+};
 
 /** One message of a transcript in lines: see {@link renderTranscript}. */
 export const transcriptLines = (

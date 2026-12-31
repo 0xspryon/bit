@@ -480,7 +480,9 @@ export type HandoffAttemptOutcome =
   // It submitted a report and never called end_attempt (findings loop F6c fix 1, L4): its
   // turn ended while the report was checked, and bit parked it. Not "negative": it gave no
   // verdict, and what it recorded may be a positive.
-  | "with a report submitted, before it gave its own verdict on the intent";
+  | "with a report submitted, before it gave its own verdict on the intent"
+  // Its model refused part of the work (round workerfb1), whatever verdict it recorded.
+  | "with part of the work refused, so what it did not find is no answer";
 
 /** What the "Next-worker handoff" brief is built from. */
 export interface HandoffBriefInput {

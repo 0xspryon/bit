@@ -29,6 +29,7 @@
     contestedLine,
     noObservationMatch,
     observationCount,
+    WORKER_REFUSED,
     triageLine,
   } from "../observationsText";
   import { pathOf, placeOf, type Place } from "../place";
@@ -290,6 +291,11 @@
                     class="reason"
                     title={INCONCLUSIVE_REASON_MEANINGS[row.inconclusiveReason]}
                     >{INCONCLUSIVE_REASON_LABELS[row.inconclusiveReason]}</span
+                  >
+                {/if}
+                {#if row.workerRefused === true}
+                  <span class="triage contested" data-worker-refused
+                    ><span class="words">{WORKER_REFUSED}</span></span
                   >
                 {/if}
                 {#if triage !== undefined}

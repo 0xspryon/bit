@@ -83,7 +83,7 @@ import {
   steerNotDeliveredWords,
   type Observation,
 } from "@bit/contracts";
-import { InconclusiveReason } from "@bit/contracts";
+import { InconclusiveReason, WORKER_REFUSED_MARK } from "@bit/contracts";
 import { Context, Effect, Layer, Option, Schema, Semaphore } from "effect";
 import { Tool } from "effect/ai";
 import {
@@ -913,6 +913,8 @@ export const GoalIntentWire = Schema.Struct({
   ...RUN_ORDER_FIELDS.entry,
   /** A side-quest (findings loop F8b): the main agent's why. Absent for any other intent. */
   side_quest_why: Schema.optionalKey(Schema.String),
+  /** No worker answered it and at least one refused (round workerfb1): what. Else absent. */
+  no_answer: Schema.optionalKey(Schema.String),
   /** A declined proposal's reason from the operator (F8b). Absent otherwise. */
   declined_reason: Schema.optionalKey(Schema.String),
 });
@@ -1535,6 +1537,8 @@ export const GraphObservationWire = Schema.Struct({
   outcome: Schema.String,
   /** Why an inconclusive outcome is inconclusive (findings loop F1); absent for none. */
   inconclusive_reason: Schema.optionalKey(InconclusiveReason),
+  /** Its worker's model refused part of the test: it counts for no answer. Absent otherwise. */
+  worker_refused: Schema.optionalKey(Schema.String),
   /** The worker's one line (thin briefing 1); null before `0022`. */
   result_line: Schema.NullOr(Schema.String),
   conditions: Schema.String,
@@ -1552,6 +1556,9 @@ export const graphObservationWire = (
   ...(observation.inconclusiveReason === undefined
     ? {}
     : { inconclusive_reason: observation.inconclusiveReason }),
+  ...(observation.workerRefused === true
+    ? { worker_refused: WORKER_REFUSED_MARK }
+    : {}),
   result_line:
     observation.resultLine === null
       ? null

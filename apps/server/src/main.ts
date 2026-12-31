@@ -205,6 +205,7 @@ import { WindDownWindow } from "./run/windDownWindow";
 import { WorkerActivity } from "./run/workerActivity";
 import { BitSkills, makeBitSkills } from "./skills/skillStore";
 import { triageLayer } from "./run/triage";
+import { workerChecksLayer } from "./run/workerCheck";
 import { Triage } from "./run/triageApi";
 import { reportReviewLayer } from "./run/reportReview";
 import { ReportReview } from "./run/reportReviewApi";
@@ -1023,6 +1024,8 @@ const withoutHarness = Layer.mergeAll(
  * goal's wind-down runs. One layer value, because a layer is memoised by reference.
  */
 const runSupervisorLayer = RunSupervisor.layer.pipe(
+  // The worker evaluator (round workerfb1), which a chain's step asks.
+  Layer.provide(workerChecksLayer()),
   Layer.provide(Layer.succeed(WindDownWindow, SETTINGS.windDownMs)),
 );
 
@@ -1846,6 +1849,7 @@ const program = Effect.gen(function* () {
     plannerMcp: control.plannerMcpUrl,
     fallbackMcp: control.fallbackMcpUrl,
     evaluatorMcp: control.evaluatorMcpUrl,
+    workerEvaluatorMcp: control.workerEvaluatorMcpUrl,
     challengerMcp: control.challengerMcpUrl,
     butlerMcp: control.butlerMcpUrl,
     triagerMcp: control.triagerMcpUrl,
@@ -1917,6 +1921,9 @@ const program = Effect.gen(function* () {
   );
   console.log(
     `  mcp, main agent evaluator tools (bearer required): ${control.evaluatorMcpUrl}`,
+  );
+  console.log(
+    `  mcp, worker evaluator tools (bearer required): ${control.workerEvaluatorMcpUrl}`,
   );
   console.log(
     `  mcp, challenger tools (bearer required): ${control.challengerMcpUrl}`,

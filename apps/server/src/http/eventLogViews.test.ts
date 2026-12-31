@@ -7,11 +7,14 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import {
+  CHAIN_REFUSED_KIND,
   EVENT_GROUPS,
   EVENT_KIND_LABELS,
   eventCauseWords,
   eventGroupOf,
   eventLabel,
+  FALLBACK_RUNS_KIND,
+  FALLBACK_SKIPPED_KIND,
 } from "@bit/contracts";
 
 import type { StoredEventRow, StoredEventsPage } from "../persistence/store";
@@ -357,6 +360,7 @@ const NOT_KINDS = new Set([
   "standing.id",
   "intents.id",
   "waits.subject_id",
+  "a.id",
 ]);
 
 /** A dotted literal that names a file, not an event. */
@@ -387,6 +391,10 @@ describe("every kind the server writes", () => {
     kinds.add("report.dismissed");
     kinds.add("report.returned");
     kinds.add("report.accepted");
+    // Named in the contracts, for the pages too.
+    kinds.add(CHAIN_REFUSED_KIND);
+    kinds.add(FALLBACK_RUNS_KIND);
+    kinds.add(FALLBACK_SKIPPED_KIND);
     expect(kinds.size).toBeGreaterThan(80);
     const unlabelled = [...kinds].filter(
       (kind) => !(kind in EVENT_KIND_LABELS),

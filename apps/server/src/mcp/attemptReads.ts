@@ -24,7 +24,9 @@
 import {
   InconclusiveReason,
   MAX_TRIAGE_DISMISSALS,
+  WORKER_REFUSED_MARK,
   citedRequestWords,
+  isRefused,
   observationTriageWords,
   outdatedFactLine,
   type IntentKind,
@@ -53,6 +55,8 @@ import {
   pillText,
   countedOutcome,
   positiveVerdictVoided,
+  refusalLine,
+  refusedWorkerOf,
   renderTranscript,
   unendedOutcomes,
 } from "../run/workerChain";
@@ -70,8 +74,16 @@ import { McpInvocation } from "./invocation";
  * Request ids and a "why not replayed" are the worker's text: bit's tag is made inert.
  */
 export const evidenceLines = (
-  observation: Pick<Observation, "triage" | "requests">,
-): { readonly triage?: string; readonly cited_requests?: string } => ({
+  observation: Pick<Observation, "triage" | "requests" | "workerRefused">,
+): {
+  readonly triage?: string;
+  readonly cited_requests?: string;
+  readonly worker_refused?: string;
+} => ({
+  // It is still what was seen, and answers nothing (round workerfb1).
+  ...(observation.workerRefused === true
+    ? { worker_refused: WORKER_REFUSED_MARK }
+    : {}),
   ...(observation.triage === undefined
     ? {}
     : { triage: observationTriageWords(observation.triage) }),
@@ -83,6 +95,14 @@ export const evidenceLines = (
         ),
       }),
 });
+
+/** What a refused attempt's readers are told of it: that its no is no answer, and why. */
+export const refusedOf = (
+  row: Pick<AttemptRow, "id" | "chain_index" | "checked">,
+): { readonly refused?: string } => {
+  const refused = refusedWorkerOf(row);
+  return refused === null ? {} : { refused: refusalLine(refused) };
+};
 
 /** A read of attempts this server declined. */
 export class AttemptReadRefused extends Schema.TaggedError<AttemptReadRefused>()(
@@ -124,6 +144,12 @@ export const AttemptWire = Schema.Struct({
    * `positives_dismissed` says why.
    */
   result: Schema.NullOr(Schema.String),
+  /**
+   * Its worker's model refused part of the test (round workerfb1): what was refused, and that
+   * what it did not find is no answer. Its result is then null, unless a positive stands.
+   * Absent for any other attempt.
+   */
+  refused: Schema.optional(Schema.String),
   observation_count: Schema.Int,
   /**
    * The positives it recorded that were dismissed **afterwards**, by a re-triage or by the
@@ -311,6 +337,8 @@ export const AttemptObservationWire = Schema.Struct({
   triage: Schema.optionalKey(Schema.String),
   /** The stored proxy requests it cites, in one line; absent when it cites none. */
   cited_requests: Schema.optionalKey(Schema.String),
+  /** Its worker's model refused part of the test: it counts for no answer. Absent otherwise. */
+  worker_refused: Schema.optionalKey(Schema.String),
 });
 
 export const ReadAttemptOutcome = Schema.Struct({
@@ -482,21 +510,26 @@ export const attemptWire = (
   // Positive verdict whose positive triage took away is not one (F4 review 1, L1): the
   // chain does not count it (`chainRunOutcomes`), so a worker listing attempts is not told
   // it either.
-  result: ((recorded: string | null) =>
-    positiveVerdictVoided({
-      endVerdict: row.end_verdict,
-      outcomes: observations.map(countedOutcome),
-      dismissed: dismissed.length > 0,
-      resultDismissed: dismissed.some(
-        (each) => each.subject === "result" && each.observationId !== null,
-      ),
-      kind,
-      endResult: row.end_result,
-    })
-      ? recorded
-      : (row.end_verdict ?? recorded))(
-    resultOf(unendedOutcomes(kind, observations.map(countedOutcome))),
+  // A refused worker's no is no result (round workerfb1); a positive of it is.
+  result: ((said: string | null) =>
+    isRefused(row.checked) && said !== "positive" ? null : said)(
+    ((recorded: string | null) =>
+      positiveVerdictVoided({
+        endVerdict: row.end_verdict,
+        outcomes: observations.map(countedOutcome),
+        dismissed: dismissed.length > 0,
+        resultDismissed: dismissed.some(
+          (each) => each.subject === "result" && each.observationId !== null,
+        ),
+        kind,
+        endResult: row.end_result,
+      })
+        ? recorded
+        : (row.end_verdict ?? recorded))(
+      resultOf(unendedOutcomes(kind, observations.map(countedOutcome))),
+    ),
   ),
+  ...refusedOf(row),
   observation_count: observations.length,
   ...((lines) => (lines.length === 0 ? {} : { positives_dismissed: lines }))(
     dismissed
@@ -715,7 +748,7 @@ const transcriptOf = Effect.fnUntraced(function* (
             : "its transcript holds nothing of it; work from its handoff summary and observations",
     };
   return {
-    transcript: renderTranscript(own.entries),
+    transcript: renderTranscript(own.entries, row),
     // A cut read (bug-forge E, C4 review 2 L1): its part starts at a compaction.
     note:
       own.partial === true

@@ -38,6 +38,7 @@ import { Clock, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 
 import {
+  CHAIN_REFUSED_KIND,
   DEFAULT_TARGET_CONCURRENT,
   InconclusiveReason,
   IntentKind,
@@ -48,6 +49,7 @@ import {
 import type { ConstraintStop, StoredPause } from "./goalPauses";
 import { inYoloSql } from "./inYolo";
 import { INTENT_WORKER_PARKED_SQL } from "./parked";
+import { REFUSED_ATTEMPT_SQL } from "./refused";
 import { DatabaseError, asDatabaseError } from "./sql";
 import { TRIAGE_HOLD_KIND } from "./triageStore";
 
@@ -64,11 +66,21 @@ type AppendEvent = (input: {
   readonly recordedAt: number;
 }) => Effect.Effect<unknown, unknown>;
 
+/**
+ * How a chain that ran through ends with no answer: its workers recorded nothing, or those
+ * that did refused part of the work and what they recorded does not count (round workerfb1).
+ */
+export const ENDED_WITHOUT_ANSWER: readonly string[] = [
+  "intent.chain.no_result",
+  CHAIN_REFUSED_KIND,
+];
+
 /** The intent events that leave an intent open for the operator, not for the loop. */
 export const CHAIN_LEFT_OPEN_KINDS = [
   "intent.chain.paused",
   "intent.chain.none_ran",
   "intent.chain.no_result",
+  CHAIN_REFUSED_KIND,
 ] as const;
 
 /**
@@ -95,6 +107,19 @@ export const LEAVE_KINDS = [
   // operator's Resume nor the loop moves it; its triage does (`triageStore.ts`).
   TRIAGE_HOLD_KIND,
 ] as const;
+
+/**
+ * Who refused, as a JSON array, for an open intent whose workers' refusals left it without an
+ * answer (round workerfb1); null for any other. Over a row of `intents`. Such an intent waits
+ * for a decision and nobody works on it.
+ */
+export const LEFT_BY_REFUSAL_SQL = `(SELECT CASE
+      WHEN intents.status = 'open' AND leave.kind = '${CHAIN_REFUSED_KIND}'
+      THEN json_extract(leave.payload, '$.refused') END
+    FROM events AS leave
+    WHERE leave.subject_id = intents.id
+      AND leave.kind IN (${LEAVE_KINDS.map((kind) => `'${kind}'`).join(", ")})
+    ORDER BY leave.sequence DESC LIMIT 1)`;
 
 /** Where an intent the pause held resumes from (slice 6d). */
 export interface PauseHeld {
@@ -332,6 +357,8 @@ export interface StoredWhatChanged {
     readonly stoppedBy: string | null;
     readonly stopReason: string | null;
     readonly startRefusal: string | null;
+    /** Its worker's model refused part of the test (round workerfb1). */
+    readonly refused?: true;
     readonly endedAt: number;
   }[];
   /**
@@ -429,8 +456,7 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
             FROM intents
             WHERE intents.goal_id = ${goalId} AND intents.status = 'open')
           WHERE COALESCE(last_kind, 'intent.added')
-              NOT IN ('intent.chain.paused', 'intent.chain.none_ran',
-                'intent.chain.no_result', ${TRIAGE_HOLD_KIND})
+              NOT IN ${sql.in([...CHAIN_LEFT_OPEN_KINDS, TRIAGE_HOLD_KIND])}
           ORDER BY created_at, id`,
       );
       return inRunOrder(
@@ -851,11 +877,14 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
           end_verdict: string | null;
           end_result: string | null;
           end_inconclusive_reason: string | null;
+          refused: number;
         }>`SELECT attempts.id AS id, attempts.intent_id AS intent_id,
             attempts.chain_run AS chain_run,
             attempts.end_at AS end_at, attempts.end_verdict AS end_verdict,
             attempts.end_result AS end_result,
-            attempts.end_inconclusive_reason AS end_inconclusive_reason
+            attempts.end_inconclusive_reason AS end_inconclusive_reason,
+            (attempts.end_verdict IS NOT 'positive'
+              AND ${sql.literal(REFUSED_ATTEMPT_SQL("attempts.id"))}) AS refused
           FROM attempts JOIN intents ON intents.id = attempts.intent_id
           WHERE intents.goal_id = ${goalId}
             AND intents.status LIKE 'completed_%'
@@ -869,12 +898,22 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
         intent_id: row.intent_id,
         attemptId: row.id,
         chainRun: row.chain_run === null ? null : Number(row.chain_run),
-        endAt: row.end_at === null ? null : Number(row.end_at),
-        verdict: row.end_verdict,
-        result: row.end_result,
-        inconclusiveReason: isReason(row.end_inconclusive_reason)
-          ? row.end_inconclusive_reason
-          : null,
+        // A refused worker's end is none, as `attemptEndFacts` reads it (round workerfb1).
+        ...(row.refused === 1
+          ? {
+              endAt: null,
+              verdict: null,
+              result: null,
+              inconclusiveReason: null,
+            }
+          : {
+              endAt: row.end_at === null ? null : Number(row.end_at),
+              verdict: row.end_verdict,
+              result: row.end_result,
+              inconclusiveReason: isReason(row.end_inconclusive_reason)
+                ? row.end_inconclusive_reason
+                : null,
+            }),
       }));
       const attempts = yield* query(
         sql<{
@@ -884,11 +923,14 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
           stopped_by: string | null;
           stop_reason: string | null;
           start_refusal: string | null;
+          refused: number;
           ended_at: number;
         }>`SELECT attempts.id AS id, attempts.intent_id AS intent_id,
             attempts.status AS status, attempts.stopped_by AS stopped_by,
             attempts.stop_reason AS stop_reason,
-            attempts.start_refusal AS start_refusal, attempts.ended_at AS ended_at
+            attempts.start_refusal AS start_refusal,
+            ${sql.literal(REFUSED_ATTEMPT_SQL("attempts.id"))} AS refused,
+            attempts.ended_at AS ended_at
           FROM attempts JOIN intents ON intents.id = attempts.intent_id
           WHERE intents.goal_id = ${goalId} AND attempts.status <> 'running'
             AND attempts.ended_at IS NOT NULL AND attempts.ended_at >= ${fromTime}
@@ -948,6 +990,7 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
           stoppedBy: row.stopped_by,
           stopReason: row.stop_reason,
           startRefusal: row.start_refusal,
+          ...(row.refused === 1 ? { refused: true as const } : {}),
           endedAt: Number(row.ended_at),
         })),
         observations: observations.map((row) => ({

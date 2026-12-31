@@ -16,6 +16,7 @@ import type { GoalPauser, PausingAgent } from "@bit/contracts";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 
+import { REFUSED_ATTEMPT_SQL } from "./refused";
 import { DatabaseError, asDatabaseError } from "./sql";
 
 /**
@@ -226,7 +227,8 @@ export const makeGoalPauseOperations = Effect.gen(function* () {
 
   /**
    * The attempts of a goal a constraint ended since `from`, oldest first: what says in the
-   * next round's briefing that the case a constraint names has come up.
+   * next round's briefing that the case a constraint names has come up. Not one whose worker
+   * named a rule for what its model refused (round workerfb1).
    */
   const constraintStopsSince = (goalId: string, from: number) =>
     sql<{
@@ -244,6 +246,7 @@ export const makeGoalPauseOperations = Effect.gen(function* () {
         INNER JOIN constraints ON constraints.id = attempts.end_constraint_id
         WHERE intents.goal_id = ${goalId} AND attempts.end_at >= ${from}
           AND constraints.status = 'approved'
+          AND NOT ${sql.literal(REFUSED_ATTEMPT_SQL("attempts.id"))}
         ORDER BY attempts.end_at, attempts.id`.pipe(
       query,
       Effect.map((rows) =>

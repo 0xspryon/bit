@@ -242,6 +242,9 @@ export const GoalBriefingIntent = Schema.Struct({
         verdict: Schema.NullOr(Schema.String),
         /** Why an inconclusive verdict is inconclusive (findings loop F1); absent for none. */
         inconclusiveReason: Schema.optionalKey(InconclusiveReason),
+        /** Its model refused part of the test (round workerfb1): what, and that its end is
+         *  no answer. */
+        refused: Schema.optionalKey(Schema.String),
         /** The constraint an end `constraint_prohibited` named (round savepause1). */
         constraintId: Schema.optionalKey(Schema.String),
         /** It ended before the operator last resumed the goal (round savepause1). */
@@ -280,6 +283,11 @@ export const GoalBriefingIntent = Schema.Struct({
    * intent made before intents named nodes.
    */
   nodes: Schema.optionalKey(Schema.Array(Schema.String)),
+  /**
+   * For an open intent whose workers' refusals left it without an answer (round workerfb1):
+   * one line a refused worker. Nobody works on it, and it waits for a decision.
+   */
+  refusedWorkers: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type GoalBriefingIntent = typeof GoalBriefingIntent.Type;
 
@@ -441,6 +449,11 @@ export const BriefedObservation = Schema.Struct({
    * planner does not build on it as settled. Absent for every other observation.
    */
   contested: Schema.optionalKey(Schema.Literal(true)),
+  /**
+   * Its worker's model refused part of the test (round workerfb1) and it is no positive: it
+   * answers nothing. Absent for every other observation.
+   */
+  workerRefused: Schema.optionalKey(Schema.Literal(true)),
   /**
    * The finding intents that build on this observation's intent (findings loop F5), oldest
    * first: its line ends `→ <intent id>` once the lead has been taken up. Absent when

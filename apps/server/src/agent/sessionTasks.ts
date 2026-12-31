@@ -144,6 +144,8 @@ export const taskKey = (caller: CallerContext): string => {
     // An evaluator has no task (round fallback1): its key names its run and nothing reads it.
     case "evaluator":
       return `evaluator:${caller.roundId}:${String(caller.judges)}`;
+    case "worker_evaluator":
+      return `worker_evaluator:${caller.runId}`;
     case "goal":
       return `goal:${caller.goalSessionId}`;
     case "importer":

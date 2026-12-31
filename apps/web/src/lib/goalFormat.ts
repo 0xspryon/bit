@@ -11,6 +11,7 @@ import type {
   GoalStatus,
   GoalView,
   HarnessInstanceView,
+  IntentAttemptView,
   IntentStatus,
   IntentView,
   NeedsYouKind,
@@ -27,6 +28,7 @@ import {
   intentResultPhrase,
   isDeclinedProposal,
   isIntentCompleted,
+  isRefused,
   isSideQuest,
 } from "@bit/contracts";
 import type { AttemptResult, IntentKind } from "@bit/contracts";
@@ -663,13 +665,15 @@ export const workerFromText = (
   worker: IntentView["chain"][number],
   suggestion?: IntentView["suggestion"],
 ): string =>
-  worker.from === "operator"
-    ? "suggested by you"
-    : worker.from === "default"
-      ? suggestion?.instanceId != null
-        ? "the goal's default worker, on this intent's suggestion"
-        : "the goal's default worker"
-      : `main agent · as stage ${String(worker.stage ?? "?")} ran`;
+  worker.from === "fallback"
+    ? "the goal's fallback worker"
+    : worker.from === "operator"
+      ? "suggested by you"
+      : worker.from === "default"
+        ? suggestion?.instanceId != null
+          ? "the goal's default worker, on this intent's suggestion"
+          : "the goal's default worker"
+        : `main agent · as stage ${String(worker.stage ?? "?")} ran`;
 
 /**
  * An intent history line as a browser reads it: the `{pill}` it names said in the pill's
@@ -746,7 +750,9 @@ export const resumableAttempt = (
 /**
  * Which chain worker a resume runs by default (0-based): the one after the attempt's, or the
  * same one again when it was the last — or when its goal's wind-down stopped it (slice 6d):
- * a paused-stop keeps the intent's place in the chain, so its own worker carries on.
+ * a paused-stop keeps the intent's place in the chain, so its own worker carries on. The
+ * goal's fallback worker is never the default while bit has not decided it is needed (round
+ * workerfb1): it is there to pick.
  */
 export const resumeWorkerIndex = (
   intent: IntentView,
@@ -763,10 +769,18 @@ export const resumeWorkerIndex = (
       Math.max(0, intent.chain.length - 1),
     );
   const next = (attempt?.chainIndex ?? -1) + 1;
-  return next < intent.chain.length
+  const last = ownWorkers(intent).length - 1;
+  return next < intent.chain.length &&
+    (next <= last || intent.chainNext === next)
     ? next
-    : Math.max(0, intent.chain.length - 1);
+    : Math.max(0, Math.max(last, attempt?.chainIndex ?? 0));
 };
+
+/** The workers of an intent's chain that are not the goal's fallback. */
+export const ownWorkers = (
+  intent: Pick<IntentView, "chain">,
+): IntentView["chain"] =>
+  intent.chain.filter((worker) => worker.from !== "fallback");
 
 export const intentActions = (
   status: IntentStatus,
@@ -928,6 +942,16 @@ const showsPositiveDismissed = (
 const wasParked = (attempt: IntentView["attemptList"][number]): boolean =>
   attempt.parked === undefined && (attempt.parkedAt ?? null) !== null;
 
+/**
+ * A worker whose model refused (round workerfb1), unless its positive stands: what it
+ * recorded counts for nothing, so no page shows its verdict as a result.
+ */
+export const refusedAttempt = (
+  attempt: Pick<IntentAttemptView, "check" | "result">,
+): boolean => isRefused(attempt.check) && attempt.result !== "positive";
+/** Its chip: never "Stopped", which is what the operator's own Stop reads. */
+const REFUSED = "Refused";
+
 /** An attempt's own state as its chip says it (H4g). */
 export const attemptStateLabel = (
   attempt: IntentView["attemptList"][number],
@@ -945,6 +969,7 @@ export const attemptStateLabel = (
       ? "Stopped by planner"
       : `Stopped by planner · ${attempt.stop.reason}`;
   if (attempt.stop !== null) return "Stopped by you";
+  if (refusedAttempt(attempt)) return REFUSED;
   // Nobody can say how it ended: that beats any reason it was given (bug-forge B fix 1, M1).
   if (attempt.status === "uncertain") return "Outcome unknown";
   // Its goal's wind-down (slice 6d): the two-word reason, the force-stop, or what cut it off.
@@ -1087,11 +1112,13 @@ export const workersText = (
   workers
     .map((worker) => {
       const where = pillText(resolvePill(worker.pill, harnesses, "worker"));
-      return worker.from === "default"
-        ? `${where} (the default worker)`
-        : worker.from === "operator"
-          ? `${where} (suggested by you)`
-          : `${where} (as stage ${String(worker.stage ?? "?")} ran)`;
+      return worker.from === "fallback"
+        ? `${where} (the fallback worker)`
+        : worker.from === "default"
+          ? `${where} (the default worker)`
+          : worker.from === "operator"
+            ? `${where} (suggested by you)`
+            : `${where} (as stage ${String(worker.stage ?? "?")} ran)`;
     })
     .join(", then ");
 
@@ -1389,6 +1416,7 @@ export type AttemptChipKind =
   | "parked"
   | "failed"
   | "unknown"
+  | "refused"
   | "none";
 
 /**
@@ -1475,6 +1503,8 @@ const attemptChipOf = (
           ? "Stopped by you at the goal agent's request"
           : "Stopped by you",
     };
+  if (refusedAttempt(attempt))
+    return { label: REFUSED, kind: "refused", lead: "" };
   if (attempt.status === "uncertain")
     return { label: "Outcome unknown", kind: "unknown", lead: "" };
   if (attempt.windDown != null) {

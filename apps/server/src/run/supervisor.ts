@@ -102,6 +102,15 @@ import {
   factLines,
   type GivenFact,
   shownToolName,
+  CHAIN_REFUSED_KIND,
+  FALLBACK_RUNS_KIND,
+  FALLBACK_SKIPPED_KIND,
+  fallbackTurn,
+  isRefused,
+  modelFamilyOf,
+  type AttemptCheck,
+  type FallbackTurn,
+  type IntentWorker,
 } from "@bit/contracts";
 import { mkdirSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -144,10 +153,12 @@ import {
 } from "./compactions";
 import { WindDownWindow, windowMinutes } from "./windDownWindow";
 import {
+  choiceOf,
   resolveSessionModelOptions,
   resolveThinkingOptions,
 } from "../harness/modelOptions";
 import {
+  askHarnessModels,
   HarnessResolver,
   type HarnessNotReady,
   type ResolvedHarness,
@@ -218,6 +229,7 @@ import {
   roleSystemPrompt,
   taskReadyMessage,
   workerBriefText,
+  fallbackWorkerSection,
   type HandoffAttemptOutcome,
   type ResumedSessionStory,
 } from "@bit/prompts";
@@ -236,7 +248,11 @@ import {
   SERVER_STOPPED_TURN_TEXT,
   WIND_DOWN_FORCE_STOPPED_TEXT,
 } from "./attemptNarration";
-import { narratesOnSharedBus, RunNarrations } from "./narration";
+import {
+  NARRATED_END_WAIT,
+  narratesOnSharedBus,
+  RunNarrations,
+} from "./narration";
 import { WorkerActivity, makeWorkerActivity } from "./workerActivity";
 import { AttemptMessageRefused } from "@bit/contracts";
 import type { ConstraintChange } from "../persistence/constraintStore";
@@ -265,7 +281,11 @@ export {
 import {
   attemptEndOf,
   effectiveChain,
+  endedWorkers,
   handoffOutcomeOf,
+  refusalLine,
+  refusedWorkerOf,
+  workersBefore,
   lastRequestsOf,
   isDismissedResult,
   lateDismissalLine,
@@ -274,6 +294,12 @@ import {
   stoppedCounting,
   unendedOutcomes,
 } from "./workerChain";
+import {
+  WorkerChecks,
+  ranFamily,
+  seenWorkerRefusal,
+  wasCutShort,
+} from "./workerCheckApi";
 import { inBrackets } from "./sentences";
 import {
   SETTLEMENT_ASK_TIMEOUT,
@@ -332,6 +358,8 @@ export interface WorkerUrls {
   readonly fallbackMcp: string;
   /** Where the main agent evaluator's MCP client connects (round fallback1). */
   readonly evaluatorMcp: string;
+  /** Where the worker evaluator's MCP client connects (round workerfb1). */
+  readonly workerEvaluatorMcp: string;
   /** Where a challenger stage's MCP client connects (goal-loop slice 4a). */
   readonly challengerMcp: string;
   /** Where a round's butler stage's MCP client connects (surface tree ST3b-1). */
@@ -380,6 +408,7 @@ export class WorkerEndpoints extends Context.Service<
           plannerMcp: endpoint.plannerMcpUrl,
           fallbackMcp: endpoint.fallbackMcpUrl,
           evaluatorMcp: endpoint.evaluatorMcpUrl,
+          workerEvaluatorMcp: endpoint.workerEvaluatorMcpUrl,
           challengerMcp: endpoint.challengerMcpUrl,
           butlerMcp: endpoint.butlerMcpUrl,
           triagerMcp: endpoint.triagerMcpUrl,
@@ -762,6 +791,11 @@ interface Supervised extends RunningAttempt {
    * and the chain pauses, rather than leaving the chain to the next start's sweep.
    */
   handoffStopped: boolean;
+  /**
+   * Its chain step waits for what is found of its run (round workerfb1), which takes minutes:
+   * a stop is taken by that wait ({@link stopRequested}), whoever ended the attempt.
+   */
+  beingRead: boolean;
   /**
    * Stop worker… was asked for, at any point (fix 2, L-2). The chain step reads it before it
    * asks for a summary, while it waits for one, and before it starts the next worker: a stop
@@ -1617,6 +1651,8 @@ const make = Effect.fnUntraced(function* (options?: {
   // The placement guide's guided set (placement guide round), re-armed on a compaction.
   const placementGuide = yield* Effect.serviceOption(PlacementGuide);
   const endpoints = yield* WorkerEndpoints;
+  /** The worker evaluator (round workerfb1), when this process has one. */
+  const checks = yield* Effect.serviceOption(WorkerChecks);
   const narrations = yield* RunNarrations;
   // The process's shared registry when one is provided (the round briefing reads it), else
   // one of its own: a supervisor in a test needs nobody to read it.
@@ -1663,6 +1699,11 @@ const make = Effect.fnUntraced(function* (options?: {
 
   /** What each supervisor registers so `running` can answer without asking a fiber. */
   const supervised = new Map<string, Supervised>();
+  /** Settled attempts whose run is read for a refusal with no run of their own going on. */
+  const readAlone = new Map<
+    string,
+    { attempt: AttemptRow; stopped: boolean }
+  >();
   /** Operator messages this process has sent, for their ids (fix 2). */
   let operatorSends = 0;
   /**
@@ -3010,6 +3051,29 @@ const make = Effect.fnUntraced(function* (options?: {
       );
     });
 
+  /**
+   * An answer of a worker's a provider's safety filter stopped, on its row at once: the chain's
+   * step reads it once the attempt has settled, and a server that dies keeps it.
+   */
+  const keepSafetyStop = (
+    targetId: string,
+    attemptId: string,
+    stop: { readonly at: number; readonly words: string },
+  ): Effect.Effect<void> =>
+    Effect.scoped(
+      Effect.flatMap(stores.open(targetId), (store) =>
+        store.recordAttemptSafetyStop(attemptId, stop),
+      ),
+    ).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logError(
+          "a safety filter stopped a worker's answer, and that could not be recorded",
+          { attemptId, cause },
+        ),
+      ),
+      Effect.uninterruptible,
+    );
+
   const narrateSession = Effect.fnUntraced(function* (
     targetId: string,
     attemptId: string,
@@ -3019,6 +3083,8 @@ const make = Effect.fnUntraced(function* (options?: {
       /** Tool calls without a result yet (slice 6d): what a force-stop leaves uncertain. */
       readonly openCalls?: Map<string, string> | undefined;
     },
+    /** Whether a safety filter's stop here is one of the attempt's work: not of its summary. */
+    itsWork = false,
   ) {
     const harness = yield* AgentHarness;
     // Each call's tool, by call id: a result does not always name its own (M1 below).
@@ -3049,6 +3115,13 @@ const make = Effect.fnUntraced(function* (options?: {
               : Effect.void,
             Effect.suspend(() => {
               if (entry.outcome !== undefined) report.narrated = entry.outcome;
+              const stopped =
+                itsWork && entry.safetyStop !== undefined
+                  ? keepSafetyStop(targetId, attemptId, {
+                      at: entry.at,
+                      words: entry.safetyStop,
+                    })
+                  : Effect.void;
               let callsMoved = false;
               // Frozen once the server starts closing or a force-stop began (bug-forge B fix 1,
               // live): what was in flight then stays uncertain, even when the harness then
@@ -3074,7 +3147,7 @@ const make = Effect.fnUntraced(function* (options?: {
                   ? keepOpenCalls(targetId, attemptId, report.openCalls)
                   : Effect.void;
               return Effect.andThen(
-                kept,
+                Effect.andThen(stopped, kept),
                 entry.detail._tag === "toolCall"
                   ? activity.toolCall(
                       attemptId,
@@ -3588,7 +3661,12 @@ const make = Effect.fnUntraced(function* (options?: {
     // A report of its worker that was sent back is not said here any more (findings loop
     // F6c): the verdict bit owes on it reaches the next worker in its first message, in
     // full ({@link verdictsOwed}), whether or not it is handed anything else.
-    const notes = dismissed.map((each) => lateDismissalLine(each));
+    const refused = refusedWorkerOf(attempt);
+    const notes = [
+      ...dismissed.map((each) => lateDismissalLine(each)),
+      // What its model declined (round workerfb1), beside what it says it did.
+      ...(refused === null ? [] : [refusalLine(refused)]),
+    ];
     const dismissedNote = notes.length === 0 ? undefined : notes.join("\n");
     const ownSummary =
       attempt.stopped_by === "planner" && attempt.stop_message !== null
@@ -4033,6 +4111,7 @@ const make = Effect.fnUntraced(function* (options?: {
           ending: false,
           steered: false,
           handoffStopped: false,
+          beingRead: false,
           stopRequested: false,
           plannerStopping: false,
           started: false,
@@ -4065,6 +4144,7 @@ const make = Effect.fnUntraced(function* (options?: {
             ids.attemptId,
             harnessSessionId,
             report,
+            true,
           ),
         );
 
@@ -4243,6 +4323,13 @@ const make = Effect.fnUntraced(function* (options?: {
           report.narrated = undefined;
         }
 
+        // Its last entries say whether a safety filter stopped it: a run without a recorded
+        // end is labelled by them, so they are waited for (round workerfb1).
+        if (entry.workerEnded === undefined)
+          yield* Effect.sleep("10 millis").pipe(
+            Effect.repeat({ while: () => report.narrated === undefined }),
+            Effect.timeoutOption(NARRATED_END_WAIT),
+          );
         yield* Fiber.interrupt(narrator);
       }).pipe(
         Effect.catchCause((cause) =>
@@ -4429,6 +4516,11 @@ const make = Effect.fnUntraced(function* (options?: {
        * session the harness no longer holds, starts fresh from {@link handoff}.
        */
       readonly reopenFrom?: AttemptRow | undefined;
+      /**
+       * The first workers of this new chain run that could not start, by place (round
+       * workerfb1): their history is written once the run they are part of exists.
+       */
+      readonly couldNotStart?: readonly number[] | undefined;
       /**
        * The attempts that worked in {@link reopenFrom}'s session before it, newest first,
        * each with its number among the intent's attempts (bug-forge C4 fix 1, L2): its
@@ -4675,7 +4767,11 @@ const make = Effect.fnUntraced(function* (options?: {
             detail: `intent ${claim.intentId} could not be read back after it was claimed`,
           });
         }
-        const chain = effectiveChain(intent, settings.settings.defaultWorker);
+        const chain = effectiveChain(
+          intent,
+          settings.settings.defaultWorker,
+          settings.settings.fallbackWorker,
+        );
         const inChain = chain[start.mode.index];
         // A parked worker is woken as what it was started as: the goal's default may have
         // changed meanwhile, which is for the workers that have not started.
@@ -4898,7 +4994,7 @@ const make = Effect.fnUntraced(function* (options?: {
         const briefQuestion = withIntentKind(claim.question, kindBrief);
         // The briefing `bit_read_task` hands it (slice F): the brief bit used to send as
         // its first message, with no opening — the persona is in its system prompt.
-        const briefing =
+        const ordinaryBriefing =
           reopen !== undefined
             ? workerBriefText(attemptTemplate, {
                 question: briefQuestion,
@@ -4961,6 +5057,27 @@ const make = Effect.fnUntraced(function* (options?: {
                     scopeBlock,
                     folders,
                   });
+        /*
+         * The goal's fallback worker is told first who ran before it and what they declined
+         * (round workerfb1). Everything after that is an ordinary worker's.
+         */
+        const briefing =
+          chainWorker.from !== "fallback"
+            ? ordinaryBriefing
+            : `${fallbackWorkerSection(
+                workersBefore(
+                  yield* Effect.scoped(
+                    Effect.flatMap(stores.open(input.targetId), (store) =>
+                      endedBefore(
+                        store,
+                        intent,
+                        start.mode.index,
+                        start.couldNotStart,
+                      ),
+                    ),
+                  ).pipe(Effect.mapError(refuse)),
+                ),
+              )}${ordinaryBriefing}`;
         /*
          * The attempt the worker last worked as in this session (bug-forge C4 fix 1, L2): the
          * one reopened, unless its first message never reached the session (a crash between
@@ -5444,6 +5561,212 @@ const make = Effect.fnUntraced(function* (options?: {
     });
   });
 
+  /* ── The fallback worker and the evaluator (round workerfb1) ──────────── */
+
+  /**
+   * What is found of a settled attempt that ended without a positive: what bit saw itself,
+   * else — where the goal names a fallback worker — what the worker evaluator says, else
+   * *not checked*, and the worker's answer stands. Its row keeps it. `null`: nobody looks.
+   */
+  const lookAtWorker = (
+    store: ObservationStore["Service"],
+    attempt: AttemptRow,
+    evaluate: boolean,
+    stopRequested: () => boolean,
+  ): Effect.Effect<AttemptCheck | null | "stopped", unknown> =>
+    Effect.suspend(() => {
+      if (supervised.has(attempt.id))
+        return lookOnce(store, attempt, evaluate, stopRequested);
+      // A step with no run of its own, after a triage or a restart: Stop finds it here.
+      const alone = { attempt, stopped: false };
+      readAlone.set(attempt.id, alone);
+      return lookOnce(
+        store,
+        attempt,
+        evaluate,
+        () => alone.stopped || stopRequested(),
+      ).pipe(Effect.ensuring(Effect.sync(() => readAlone.delete(attempt.id))));
+    });
+
+  const lookOnce = Effect.fnUntraced(function* (
+    store: ObservationStore["Service"],
+    attempt: AttemptRow,
+    evaluate: boolean,
+    stopRequested: () => boolean,
+  ): Effect.fn.Return<AttemptCheck | null | "stopped", unknown> {
+    const taken = Effect.map(
+      store.loadAttempt(attempt.id, attempt.target_id),
+      (row) => row?.checked ?? null,
+    );
+    const found = (check: AttemptCheck) =>
+      isRefused(check)
+        ? Effect.as(takeBackFactMark(store, attempt), check)
+        : Effect.succeed(check);
+    if (attempt.checked !== null) return yield* found(attempt.checked);
+    const seen = seenWorkerRefusal(attempt);
+    if (seen !== undefined) {
+      yield* store.recordAttemptCheck(attempt.id, seen);
+      return yield* found(seen);
+    }
+    if (!evaluate || attempt.harness_session_id === null) return null;
+    let why = "no worker evaluator runs on this server";
+    const entry = supervised.get(attempt.id);
+    if (entry !== undefined) entry.beingRead = true;
+    if (Option.isSome(checks))
+      for (let tries = 0; tries < WORKER_CHECK_TRIES; tries += 1) {
+        if (stopRequested()) return "stopped";
+        const answer = yield* Effect.raceFirst(
+          Effect.interruptible(checks.value.run(attempt.target_id, attempt.id)),
+          Effect.gen(function* () {
+            while (!stopRequested()) yield* Effect.sleep("100 millis");
+            return "stopped" as const;
+          }),
+        );
+        const check = yield* taken;
+        if (check !== null) {
+          if (entry !== undefined) entry.beingRead = false;
+          return yield* found(check);
+        }
+        if (stopRequested()) return "stopped";
+        why = answer ?? why;
+      }
+    if (entry !== undefined) entry.beingRead = false;
+    yield* Effect.logWarning(
+      "nobody could say whether a worker's model refused part of its test, so its answer stands, marked as not checked",
+      { attemptId: attempt.id, reason: why },
+    );
+    const unchecked: AttemptCheck = {
+      answer: "not_checked",
+      by: null,
+      words: why,
+      quote: null,
+    };
+    yield* store.recordAttemptCheck(attempt.id, unchecked);
+    return unchecked;
+  });
+
+  /** A refused fact check's *not confirmed* is no answer: its mark on the fact goes. */
+  const takeBackFactMark = (
+    store: ObservationStore["Service"],
+    attempt: AttemptRow,
+  ): Effect.Effect<void> =>
+    store.withdrawContradiction(attempt.target_id, attempt.id).pipe(
+      Effect.flatMap((change) =>
+        change === undefined
+          ? Effect.void
+          : Effect.asVoid(tellFactChange(attempt.target_id, change)),
+      ),
+      Effect.catchCause((cause) =>
+        Effect.logWarning(
+          "a refused check's mark on a fact could not be taken back; the operator can keep the fact",
+          { attemptId: attempt.id, cause },
+        ),
+      ),
+    );
+
+  /** How the other workers of the intent's current chain run ended, without `index`'s own. */
+  const endedBefore = Effect.fnUntraced(function* (
+    store: ObservationStore["Service"],
+    intent: StoredIntent,
+    index: number,
+    couldNotStart: readonly number[] = [],
+  ) {
+    const attempts = (yield* store.attemptsForIntent(intent.intentId)).filter(
+      (row) => row.chain_run === intent.chainRun && row.chain_index !== index,
+    );
+    // What each choice of a refused worker's instance runs is the harness's to say.
+    const instances = attempts
+      .filter((row) => isRefused(row.checked))
+      .map((row) => row.harness_instance_id);
+    if (instances.length > 0) yield* askHarnessModels(resolver, instances);
+    const claims = yield* store.triagesForIntent(intent.intentId);
+    const { skipped } = yield* chainCoverage(store, intent);
+    return endedWorkers({
+      kind: intent.kind,
+      attempts,
+      observations: yield* store.observationsForIntent(intent.intentId),
+      skipped: [...skipped.map((each) => each.index), ...couldNotStart].filter(
+        (each) => each !== index,
+      ),
+      familyOf: (attemptId) => {
+        const row = attempts.find((each) => each.id === attemptId);
+        return row === undefined ? undefined : ranFamily(resolver, row);
+      },
+      voided: (attemptId) =>
+        claims.some(
+          (claim) =>
+            claim.attemptId === attemptId &&
+            (claim.status === "dismissed" || claim.uncheckedAt !== null),
+        ),
+    });
+  });
+
+  /** Whether the chain's fallback worker, at `index`, runs now, and why. */
+  const fallbackTurnAt = Effect.fnUntraced(function* (
+    store: ObservationStore["Service"],
+    intent: StoredIntent,
+    chain: readonly IntentWorker[],
+    index: number,
+    couldNotStart: readonly number[] = [],
+  ) {
+    if (intent.fallbackRan !== null)
+      return { runs: false, why: "it already ran for this intent" };
+    const before = yield* endedBefore(store, intent, index, couldNotStart);
+    const pill = chain[index]?.pill;
+    const family =
+      pill === undefined
+        ? undefined
+        : yield* resolver
+            .resolve(
+              pill.harness ??
+                defaultPillInstance(resolver.instances)?.instance.instanceId,
+            )
+            .pipe(
+              Effect.flatMap((resolved) => choiceOf(pill, resolved.harness)),
+              Effect.map(({ real }) =>
+                real === undefined ? undefined : modelFamilyOf(real),
+              ),
+              Effect.orElseSucceed(() => undefined),
+            );
+    return fallbackTurn(
+      before.map((each) => each.ending),
+      family,
+    );
+  });
+
+  /** Why the fallback worker ran, or was not needed, in the intent's history. */
+  const recordTurn = (
+    store: ObservationStore["Service"],
+    intent: StoredIntent,
+    index: number,
+    turn: FallbackTurn,
+  ) =>
+    // One that ran already is passed by: that it ran, and why, is what the history says.
+    !turn.runs && intent.fallbackRan !== null
+      ? Effect.void
+      : store.recordChainEvent({
+          intentId: intent.intentId,
+          kind: turn.runs ? FALLBACK_RUNS_KIND : FALLBACK_SKIPPED_KIND,
+          payload: { index, why: turn.why, chainRun: intent.chainRun },
+        });
+
+  /** The place of the chain's next worker, from `from`: past a fallback nobody needs. */
+  const pastFallback = Effect.fnUntraced(function* (
+    store: ObservationStore["Service"],
+    intent: StoredIntent,
+    chain: readonly IntentWorker[],
+    from: number,
+  ) {
+    let next = from;
+    while (chain[next]?.from === "fallback") {
+      const turn = yield* fallbackTurnAt(store, intent, chain, next);
+      if (turn.runs) break;
+      yield* recordTurn(store, intent, next, turn);
+      next += 1;
+    }
+    return next;
+  });
+
   /**
    * What follows an attempt of an intent's chain, once it has settled.
    *
@@ -5500,23 +5823,9 @@ const make = Effect.fnUntraced(function* (options?: {
           attempt.chain_run !== intent.chainRun
         )
           return;
-        const settings = yield* store.goalSettings(intent.goalId);
-        const chain = effectiveChain(intent, settings.settings.defaultWorker);
         const outcomes = yield* store.attemptOutcomes(attempt.id);
         // Its worker's own end (bug-forge C3, `end_attempt`), when it called it.
         const ended = attemptEndOf(attempt);
-        /*
-         * It ended inconclusive because a constraint stands in the way (ST3c, item 13): the
-         * chain ends here. Every later worker of the intent gets the same constraints and
-         * would meet the same rule; the intent takes its outcome now, and the planner may
-         * ask again once the constraint is retired.
-         */
-        const prohibitedBy =
-          ended?.verdict === "inconclusive" &&
-          ended.inconclusiveReason === "constraint_prohibited"
-            ? (ended.constraint?.id ?? "")
-            : undefined;
-
         /*
          * P. **Parked** (findings loop F6c). Its turn ended while a report of the intent is
          *    still with the triager, the reviewer or — its review failed — the operator, or
@@ -5599,6 +5908,8 @@ const make = Effect.fnUntraced(function* (options?: {
             attempt.wind_down_at === null &&
             // A parked attempt's session was ended when it was parked (F6c).
             attempt.parked_at === null &&
+            // A model a safety filter stopped is not asked for more (round workerfb1).
+            seenWorkerRefusal(attempt) === undefined &&
             !stopRequested()
           ) {
             yield* store.recordHandoff(attempt.id, {
@@ -5835,6 +6146,91 @@ const make = Effect.fnUntraced(function* (options?: {
           attempt.stopped_at === null &&
           attempt.wind_down_why === "compactions" &&
           !windDownCutOff(windDownEndOfRow(attempt));
+
+        /*
+         * 1c. Whether its model refused part of the test (round workerfb1), before anything
+         *     is made of what it did not find: the handoff says it, and its Negative or
+         *     Inconclusive then counts for nothing. Its row keeps the answer, so a step run
+         *     again after a restart asks only where there is none.
+         */
+        const check =
+          wasCutShort(attempt) || (attempt.wind_down_at !== null && !handedOff)
+            ? null
+            : yield* lookAtWorker(
+                store,
+                attempt,
+                (yield* store.goalSettings(intent.goalId)).settings
+                  .fallbackWorker !== null,
+                stopRequested,
+              );
+        if (check === "stopped") {
+          // The summary its own end carries stays; nobody else can be asked for one now.
+          if (ended?.summary != null)
+            yield* store.recordHandoff(attempt.id, {
+              state: "stored",
+              summary: ended.summary,
+              reason: null,
+            });
+          yield* pauseStopped(
+            store,
+            intentId,
+            attempt,
+            ended?.summary != null
+              ? undefined
+              : "while its run was read for a refusal",
+          );
+          return;
+        }
+        const refused = isRefused(check);
+        /*
+         * It ended inconclusive because a constraint stands in the way (ST3c, item 13): the
+         * chain ends here. Every later worker of the intent gets the same constraints and
+         * would meet the same rule; the intent takes its outcome now, and the planner may
+         * ask again once the constraint is retired. Not when its model was found to have
+         * refused: the constraint is then only what it said.
+         */
+        const prohibitedBy =
+          !refused &&
+          ended?.verdict === "inconclusive" &&
+          ended.inconclusiveReason === "constraint_prohibited"
+            ? (ended.constraint?.id ?? "")
+            : undefined;
+        /*
+         * The look takes a while, and the operator may have suggested a worker or changed the
+         * goal's workers meanwhile: what follows is decided from how both stand now.
+         */
+        const now = yield* store.intent(intentId);
+        if (now === undefined) return;
+        const workers = (yield* store.goalSettings(now.goalId)).settings;
+        const chainNow = effectiveChain(
+          now,
+          workers.defaultWorker,
+          workers.fallbackWorker,
+        );
+        const plannerStopped =
+          attempt.stopped_at !== null && attempt.stopped_by === "planner";
+        /** A stop, or an attempt nobody can say finished: the chain does not advance (2.). */
+        const cutOff =
+          !plannerStopped &&
+          !handedOff &&
+          (attempt.stopped_at !== null ||
+            attempt.status === "interrupted" ||
+            attempt.status === "uncertain");
+        /** It pauses here, a stop or its goal's pause: the fallback's turn has not come. */
+        const pausesHere =
+          (cutOff && (attempt.stopped_at !== null || ended?.verdict == null)) ||
+          (attempt.wind_down_at !== null &&
+            attempt.stopped_at === null &&
+            !handedOff &&
+            ended?.verdict == null);
+        /** Who runs next: past a fallback worker that is not needed. */
+        const following = (attempt.chain_index ?? 0) + 1;
+        const next =
+          prohibitedBy !== undefined
+            ? chainNow.length
+            : pausesHere
+              ? following
+              : yield* pastFallback(store, now, chainNow, following);
         // 1b. Its goal's wind-down asked it to wrap up (slice 6d): a paused-stop. The chain
         //     does not advance and the intent is not completed: it goes back to open, keeping
         //     its place, and the attempt's answer to the request is its handoff for the one
@@ -5847,11 +6243,7 @@ const make = Effect.fnUntraced(function* (options?: {
           // A verdict given while it wound down (bug-forge C3) is the attempt's result: the
           // chain is held at the next worker, or, after the last, the intent reaches its
           // outcome. Without one it is a paused-stop, as before.
-          const after = (attempt.chain_index ?? 0) + 1;
-          if (
-            ended?.verdict != null &&
-            (after >= chain.length || prohibitedBy !== undefined)
-          ) {
+          if (ended?.verdict != null && next >= chainNow.length) {
             if (unchecked.length > 0) return yield* holdForTriage;
             yield* store.recordHandoff(attempt.id, {
               state: "stored",
@@ -5861,7 +6253,7 @@ const make = Effect.fnUntraced(function* (options?: {
             yield* endAttemptSession(attempt);
             yield* finish(
               store,
-              intent,
+              now,
               attempt.id,
               attempt.chain_run,
               prohibitedBy,
@@ -5869,7 +6261,7 @@ const make = Effect.fnUntraced(function* (options?: {
             return;
           }
           if (!handedOff) {
-            yield* windDownHandoff(store, intent, attempt);
+            yield* windDownHandoff(store, now, attempt);
             return;
           }
           /*
@@ -5898,18 +6290,10 @@ const make = Effect.fnUntraced(function* (options?: {
         // 2a. A planner round stopped it (slice 6c): no summary is asked, and the chain
         //     moves on — to the next worker, which is handed the stop message, or, after the
         //     last, to the intent's outcome under the usual rules.
-        const plannerStopped =
-          attempt.stopped_at !== null && attempt.stopped_by === "planner";
         // 2. A stop, or an attempt nobody can say finished, does not advance the chain. (An
         //    attempt its worker ended with a verdict is settled `succeeded`, live and by the
         //    startup sweep alike — bug-forge C3 fix 1, M1 and L1 — so it does not come here.)
-        if (
-          !plannerStopped &&
-          !handedOff &&
-          (attempt.stopped_at !== null ||
-            attempt.status === "interrupted" ||
-            attempt.status === "uncertain")
-        ) {
+        if (cutOff) {
           const why =
             attempt.stopped_at !== null
               ? "stopped by the operator"
@@ -5956,9 +6340,9 @@ const make = Effect.fnUntraced(function* (options?: {
           });
         }
 
-        // 3. The last worker ended — or one a constraint stopped (ST3c, item 13).
-        const next = (attempt.chain_index ?? 0) + 1;
-        if (next >= chain.length || prohibitedBy !== undefined) {
+        // 3. The last worker ended — or one a constraint stopped (ST3c, item 13), or every
+        //    worker after it is a fallback nobody needs.
+        if (next >= chainNow.length) {
           if (unchecked.length > 0) return yield* holdForTriage;
           if (!plannerStopped && !voided && !handedOff)
             yield* store.recordHandoff(
@@ -5974,7 +6358,7 @@ const make = Effect.fnUntraced(function* (options?: {
           yield* endAttemptSession(attempt);
           yield* finish(
             store,
-            intent,
+            now,
             attempt.id,
             attempt.chain_run,
             prohibitedBy,
@@ -6021,6 +6405,13 @@ const make = Effect.fnUntraced(function* (options?: {
               reason: null,
               from: "end_attempt",
             },
+          });
+        } else if (refused && attempt.handoff_state !== "stored") {
+          yield* store.recordHandoff(attempt.id, {
+            state: "not_asked",
+            summary: null,
+            reason:
+              "its model refused part of the test; the next worker reads the attempt itself",
           });
         } else if (
           attempt.parked_at !== null &&
@@ -6078,10 +6469,10 @@ const make = Effect.fnUntraced(function* (options?: {
 
         const settled =
           (yield* store.loadAttempt(attempt.id, targetId)) ?? attempt;
-        const handoff = yield* handoffFrom(store, intent, settled);
-        yield* startFrom(store, intent, {
+        const handoff = yield* handoffFrom(store, now, settled);
+        yield* startFrom(store, now, {
           from: next,
-          chainLength: chain.length,
+          chainLength: chainNow.length,
           handoff,
           placement,
           heldBy: attempt.id,
@@ -6195,7 +6586,11 @@ const make = Effect.fnUntraced(function* (options?: {
     },
   ) {
     const settings = yield* store.goalSettings(intent.goalId);
-    const chain = effectiveChain(intent, settings.settings.defaultWorker);
+    const chain = effectiveChain(
+      intent,
+      settings.settings.defaultWorker,
+      settings.settings.fallbackWorker,
+    );
     // The chain run this step drives (fix 3, F2): every claim it acts on must still be its.
     const chainRun = intent.chainRun;
     for (let index = next.from; index < next.chainLength; index += 1) {
@@ -6210,6 +6605,15 @@ const make = Effect.fnUntraced(function* (options?: {
         current.chainRun !== chainRun
       )
         return;
+      // The fallback's turn, decided from how the workers before it ended.
+      const turn =
+        chain[index]?.from === "fallback"
+          ? yield* fallbackTurnAt(store, current, chain, index)
+          : undefined;
+      if (turn?.runs === false) {
+        yield* recordTurn(store, current, index, turn);
+        continue;
+      }
       const mode: ClaimMode = { _tag: "handover", from: next.heldBy, index };
       const started = yield* Effect.result(
         begin(
@@ -6228,7 +6632,10 @@ const make = Effect.fnUntraced(function* (options?: {
           },
         ),
       );
-      if (started._tag === "Success") return;
+      if (started._tag === "Success") {
+        if (turn !== undefined) yield* recordTurn(store, current, index, turn);
+        return;
+      }
       const refusal = started.failure;
       if (!isWorkersOwnFailure(refusal)) {
         // Nothing about this worker: the goal, the server. The chain pauses —
@@ -6386,7 +6793,9 @@ const make = Effect.fnUntraced(function* (options?: {
         readonly chainRun?: unknown;
       };
       return payload.chainRun === intent.chainRun &&
-        typeof payload.index === "number"
+        typeof payload.index === "number" &&
+        // A worker that ran in this place later was not skipped.
+        !runRows.some((row) => row.chain_index === payload.index)
         ? [
             {
               index: payload.index,
@@ -6402,7 +6811,8 @@ const make = Effect.fnUntraced(function* (options?: {
   const finish = Effect.fnUntraced(function* (
     store: ObservationStore["Service"],
     intent: StoredIntent,
-    heldBy: string,
+    /** The attempt that holds the claim; `null` for a chain its goal's pause left open. */
+    heldBy: string | null,
     /** The chain run that reached its end (fix 3, F2). */
     chainRun: number,
     /**
@@ -6414,7 +6824,7 @@ const make = Effect.fnUntraced(function* (options?: {
     // Only the chain run that holds the claim ends it (fix 3, F2): a claim that moved on —
     // to another run, another attempt — is not this step's to settle.
     if (
-      intent.status !== "claimed" ||
+      intent.status !== (heldBy === null ? "open" : "claimed") ||
       intent.claimedByAttemptId !== heldBy ||
       intent.chainRun !== chainRun
     ) {
@@ -6436,8 +6846,18 @@ const make = Effect.fnUntraced(function* (options?: {
     // Which of the chain's workers ran an attempt in this chain run, and which were skipped
     // (fix 2, M-1): an outcome needs at least one that ran, and a partial chain says so.
     const settings = yield* store.goalSettings(intent.goalId);
-    const chain = effectiveChain(intent, settings.settings.defaultWorker);
     const { ran, failed, skipped } = yield* chainCoverage(store, intent);
+    // A fallback worker nobody needed is no worker that did not run.
+    const chain = effectiveChain(
+      intent,
+      settings.settings.defaultWorker,
+      settings.settings.fallbackWorker,
+    ).filter(
+      (worker, index) =>
+        worker.from !== "fallback" ||
+        intent.fallbackRan !== null ||
+        skipped.some((each) => each.index === index),
+    );
     if (ran === 0) {
       yield* store
         .endChain({
@@ -6463,6 +6883,29 @@ const make = Effect.fnUntraced(function* (options?: {
           outcome === "inconclusive",
       ),
     );
+    // Nothing that counts is left, and a model refused (round workerfb1): the intent goes
+    // back to open under an event of its own, which names who refused and why.
+    const refused =
+      status === null
+        ? (yield* store.attemptsForIntent(intent.intentId)).flatMap((row) => {
+            const each =
+              row.chain_run === chainRun ? refusedWorkerOf(row) : null;
+            return each === null ? [] : [each];
+          })
+        : [];
+    if (refused.length > 0) {
+      yield* store
+        .endChain({
+          intentId: intent.intentId,
+          heldBy,
+          status: "open",
+          kind: CHAIN_REFUSED_KIND,
+          payload: { chainRun: intent.chainRun, refused },
+        })
+        .pipe(Effect.catchTag("ChainStepRefused", () => Effect.void));
+      yield* endIntentSessions(store, intent.intentId);
+      return;
+    }
     if (status === null) {
       // No observation, yet not nothing (F6c fix 1, n4): a report of the intent was
       // returned or dismissed and no worker took the verdict up. The history says that.
@@ -6594,8 +7037,94 @@ const make = Effect.fnUntraced(function* (options?: {
     // "Run this intent": a new chain run, from its first worker.
     return yield* operatorClaim(
       input.intentId,
-      begin(input, { mode: { _tag: "new_run", index: 0 } }),
+      Effect.gen(function* () {
+        const first = yield* Effect.result(
+          begin(input, { mode: { _tag: "new_run", index: 0 } }),
+        );
+        if (first._tag === "Success") return first.success;
+        // Worker 1 cannot start: with a fallback worker set, the workers after it are tried
+        // as they are between two workers (round workerfb1). Never past the operator's pick.
+        if (
+          !isWorkersOwnFailure(first.failure) ||
+          input.instanceId !== undefined
+        )
+          return yield* first.failure;
+        return yield* startPastFirst(input, first.failure);
+      }),
     );
+  });
+
+  /**
+   * Starts an intent's chain at the first worker after worker 1 that can start, the fallback
+   * included, when the goal names one. Refused as worker 1 was when none can: the intent then
+   * stays as it was, and the goal loop tries again.
+   */
+  const startPastFirst = Effect.fnUntraced(function* (
+    input: RunInput,
+    refusal: RunRefused,
+  ) {
+    const skipped: { readonly index: number; readonly reason: string }[] = [
+      { index: 0, reason: refusal.detail },
+    ];
+    const read = yield* Effect.scoped(
+      Effect.gen(function* () {
+        const store = yield* stores.open(input.targetId);
+        const intent = yield* store.intent(input.intentId);
+        if (intent === undefined) return undefined;
+        const { settings } = yield* store.goalSettings(intent.goalId);
+        return settings.fallbackWorker === null
+          ? undefined
+          : effectiveChain(
+              // A new run: whatever ran as the fallback before belongs to an earlier one.
+              { ...intent, fallbackRan: null },
+              settings.defaultWorker,
+              settings.fallbackWorker,
+            );
+      }),
+    ).pipe(Effect.mapError(refuse));
+    for (let index = 1; index < (read?.length ?? 0); index += 1) {
+      const started = yield* Effect.result(
+        begin(input, {
+          mode: { _tag: "new_run", index },
+          couldNotStart: skipped.map((each) => each.index),
+        }),
+      );
+      if (started._tag === "Failure") {
+        if (!isWorkersOwnFailure(started.failure))
+          return yield* started.failure;
+        skipped.push({ index, reason: started.failure.detail });
+        continue;
+      }
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const store = yield* stores.open(input.targetId);
+          const intent = yield* store.intent(input.intentId);
+          if (intent === undefined) return;
+          for (const each of skipped)
+            yield* store.recordChainEvent({
+              intentId: input.intentId,
+              kind: "intent.worker_skipped",
+              payload: { ...each, chainRun: intent.chainRun },
+            });
+          if (read?.[index]?.from === "fallback")
+            yield* recordTurn(
+              store,
+              intent,
+              index,
+              fallbackTurn([{ _tag: "not_started" }], undefined),
+            );
+        }),
+      ).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning(
+            "the workers that could not start before this one could not be recorded",
+            { intentId: input.intentId, cause },
+          ),
+        ),
+      );
+      return started.success;
+    }
+    return yield* refusal;
   });
 
   const continueAttempt: RunSupervisor["Service"]["continueAttempt"] =
@@ -6639,6 +7168,44 @@ const make = Effect.fnUntraced(function* (options?: {
         },
       );
     });
+
+  /**
+   * Whether the fallback worker at `index` runs when the intent is resumed there: decided as
+   * between two workers when the goal's pause held it before it started, and always when the
+   * operator picked it. `undefined` for an ordinary worker, or one that ran there already.
+   */
+  const turnOnResume = Effect.fnUntraced(function* (
+    store: ObservationStore["Service"],
+    intent: StoredIntent,
+    attempts: readonly AttemptRow[],
+    index: number,
+    heldByPause: boolean,
+  ) {
+    if (
+      attempts.some(
+        (row) =>
+          row.chain_run === intent.chainRun &&
+          row.chain_index === index &&
+          row.start_refusal === null,
+      )
+    )
+      return undefined;
+    const { settings } = yield* store.goalSettings(intent.goalId);
+    const chain = effectiveChain(
+      intent,
+      settings.defaultWorker,
+      settings.fallbackWorker,
+    );
+    const worker = chain[index];
+    if (worker === undefined)
+      return heldByPause
+        ? { runs: false, why: "the goal names no fallback worker any more" }
+        : undefined;
+    if (worker.from !== "fallback") return undefined;
+    return heldByPause
+      ? yield* fallbackTurnAt(store, intent, chain, index)
+      : { runs: true, why: "the operator started it" };
+  });
 
   const resume: RunSupervisor["Service"]["resume"] = Effect.fn(
     "RunSupervisor.resume",
@@ -6732,13 +7299,49 @@ const make = Effect.fnUntraced(function* (options?: {
         ? attempt
         : undefined;
     const afterPause = held?.resumeFrom === input.fromAttemptId;
+    /*
+     * The pause held the chain before its fallback worker, or before a worker the chain no
+     * longer has (round workerfb1): the settings, or what is known of the workers before it,
+     * may have changed meanwhile. Its turn is decided now, and when nobody is left to run
+     * the chain ends with what it has.
+     */
+    const turn = yield* Effect.scoped(
+      Effect.flatMap(stores.open(input.targetId), (store) =>
+        turnOnResume(
+          store,
+          intent,
+          attempts,
+          input.workerIndex,
+          afterPause && held?.workerIndex === input.workerIndex,
+        ),
+      ),
+    ).pipe(Effect.mapError(refuse));
+    if (turn?.runs === false) {
+      yield* operatorClaim(
+        input.intentId,
+        Effect.scoped(
+          Effect.flatMap(stores.open(input.targetId), (store) =>
+            Effect.gen(function* () {
+              const now = yield* store.intent(input.intentId);
+              if (now === undefined) return;
+              yield* recordTurn(store, now, input.workerIndex, turn);
+              yield* finish(store, now, null, intent.chainRun);
+            }),
+          ),
+        ).pipe(Effect.mapError(refuse)),
+      );
+      return yield* new RunRefused({
+        reason: "intent_not_open",
+        detail: `intent ${input.intentId} has no worker left to run (${turn.why}); its chain ended with what its workers recorded`,
+      });
+    }
     // The operator ran the held attempt on a pick of their own (bug-forge B fix 1): the same
     // chain worker resuming it runs on that pick again, not on the worker's pill.
     const pick =
       afterPause && held?.workerIndex === input.workerIndex
         ? held.pick
         : undefined;
-    return yield* operatorClaim(
+    const resumed = yield* operatorClaim(
       input.intentId,
       begin(
         {
@@ -6766,8 +7369,8 @@ const make = Effect.fnUntraced(function* (options?: {
           resumedFrom: input.fromAttemptId,
           definitionId: input.definitionId,
           // The pause held this intent's work at this attempt (slice 6d): "Resume after
-          // pause", whoever resumes it.
-          afterPause,
+          // pause", whoever resumes it. A fallback worker that has not run takes nothing up.
+          afterPause: afterPause && turn === undefined,
           reopenFrom,
           reopenLineage:
             reopenFrom === undefined
@@ -6776,6 +7379,20 @@ const make = Effect.fnUntraced(function* (options?: {
         },
       ),
     );
+    if (turn !== undefined)
+      yield* Effect.scoped(
+        Effect.flatMap(stores.open(input.targetId), (store) =>
+          recordTurn(store, intent, input.workerIndex, turn),
+        ),
+      ).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("why a fallback worker ran could not be recorded", {
+            intentId: input.intentId,
+            cause,
+          }),
+        ),
+      );
+    return resumed;
   });
 
   const steer: RunSupervisor["Service"]["steer"] = Effect.fn(
@@ -7914,6 +8531,20 @@ const make = Effect.fnUntraced(function* (options?: {
       ),
     );
 
+  /** Whether an intent's goal names a fallback worker. One that cannot be read says no. */
+  const namesFallback = (targetId: string, intentId: string) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const store = yield* stores.open(targetId);
+        const intent = yield* store.intent(intentId);
+        return (
+          intent !== undefined &&
+          (yield* store.goalSettings(intent.goalId)).settings.fallbackWorker !==
+            null
+        );
+      }),
+    ).pipe(Effect.orElseSucceed(() => false));
+
   const resumeChains: RunSupervisor["Service"]["resumeChains"] = Effect.fn(
     "RunSupervisor.resumeChains",
   )(function* (targets) {
@@ -7924,7 +8555,7 @@ const make = Effect.fnUntraced(function* (options?: {
         Effect.flatMap(stores.open(targetId), (store) => store.chainsWaiting()),
       ).pipe(Effect.orElseSucceed(() => []));
       for (const entry of waiting) {
-        yield* chainLock(entry.intent_id).withPermit(
+        const step = chainLock(entry.intent_id).withPermit(
           chainStep(targetId, entry.intent_id, place).pipe(
             Effect.catchCause((cause) =>
               Effect.logError(
@@ -7938,6 +8569,10 @@ const make = Effect.fnUntraced(function* (options?: {
             ),
           ),
         );
+        // A step that may ask the worker evaluator takes minutes: the start does not wait.
+        if (yield* namesFallback(targetId, entry.intent_id))
+          yield* Effect.forkIn(step, serviceScope);
+        else yield* step;
         driven += 1;
       }
     }
@@ -7948,6 +8583,19 @@ const make = Effect.fnUntraced(function* (options?: {
     "RunSupervisor.stop",
   )(function* (attemptId, reason) {
     const fiber = yield* FiberMap.get(fibers, attemptId);
+    const alone = Option.isNone(fiber) ? readAlone.get(attemptId) : undefined;
+    if (alone !== undefined) {
+      // Its run is over; what is stopped is the reading of it, and the chain pauses.
+      alone.stopped = true;
+      return {
+        attemptId,
+        targetId: alone.attempt.target_id,
+        harnessSessionId: alone.attempt.harness_session_id ?? "",
+        status: alone.attempt.status as AttemptTerminalStatus,
+        credentialsRevoked: 0,
+        stoppedAt: Date.now(),
+      } satisfies RunStopped;
+    }
     if (Option.isNone(fiber)) {
       return yield* new RunRefused({
         reason: "unknown_attempt",
@@ -7956,6 +8604,9 @@ const make = Effect.fnUntraced(function* (options?: {
     }
     const held = supervised.get(attemptId);
     const trimmed = reason?.trim() ?? "";
+    // Its run is being read for a refusal (round workerfb1): that is cut short, and its chain
+    // step pauses the chain.
+    const reading = held?.beingRead === true;
     // Still starting (5a review 4, L1): the reason goes with the stop to the start's cleanup,
     // which records it — there is no supervised entry to record it on yet.
     // Also while its opening prompt is being taken (held, not yet answered): a start the
@@ -7978,9 +8629,10 @@ const make = Effect.fnUntraced(function* (options?: {
     const endedByWorker = held !== undefined && (yield* endRecorded(held));
     // After its turn, the attempt is taking its handoff summary (fix 1, H1): the stop ends
     // that, records the summary missing and pauses the chain.
-    if (held !== undefined && held.ending && !endedByWorker)
+    if (held !== undefined && held.ending && !endedByWorker && !reading)
       held.handoffStopped = true;
-    if (held !== undefined && !endedByWorker) held.stopRequested = true;
+    if (held !== undefined && (!endedByWorker || reading))
+      held.stopRequested = true;
     // The operator's stop is recorded before the interrupt, so the settlement and the chain
     // after it read it as "Stopped by you": the chain does not advance.
     if (held !== undefined && !held.ending && !endedByWorker) {
@@ -8017,7 +8669,7 @@ const make = Effect.fnUntraced(function* (options?: {
           }),
         ),
       );
-    } else if (endedByWorker && held?.ending === true) {
+    } else if (reading || (endedByWorker && held?.ending === true)) {
       yield* Fiber.await(fiber.value);
     } else {
       yield* Fiber.interrupt(fiber.value);
@@ -8435,13 +9087,15 @@ const make = Effect.fnUntraced(function* (options?: {
           ),
         );
         // In its chain step (a handoff summary): the step pauses as on a stop.
-        if (held.ending) held.handoffStopped = true;
+        const reading = held.beingRead;
+        if (held.ending && !reading) held.handoffStopped = true;
         held.stopRequested = true;
         yield* Effect.logInfo(
           "a worker attempt's wind-down ran out; it is stopped by force",
           { attemptId, uncertainCall },
         );
-        yield* Fiber.interrupt(fiber.value);
+        if (reading) yield* Fiber.await(fiber.value);
+        else yield* Fiber.interrupt(fiber.value);
       }),
     ).pipe(Effect.catchCause(() => Effect.void));
 
@@ -8589,6 +9243,9 @@ const handoverDetail = (intentId: string): string =>
 
 /** How long a finishing worker gets to write its handoff summary. */
 export const HANDOFF_SUMMARY_TIMEOUT: Duration.Input = "5 minutes";
+
+/** How often the worker evaluator is asked before a run is left unchecked: as the planner's. */
+const WORKER_CHECK_TRIES = 2;
 
 /** What the next worker is told about the attempt before it. */
 interface HandoffSource {

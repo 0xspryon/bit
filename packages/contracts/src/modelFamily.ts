@@ -1,8 +1,8 @@
 /**
- * Which family a model is of, and whether a fallback main agent is of another one than the
- * main agent (round fallback1).
+ * Which family a model is of, and whether a fallback is of another one than the agent it
+ * stands in for: the main agent (round fallback1), or the default worker (workerfb1).
  *
- * A provider's safety filter goes with the model family, so a second main agent helps only
+ * A provider's safety filter goes with the model family, so a second agent helps only
  * when it runs a model of another family. The family is the first word of the **real**
  * model's name: `claude-opus-5-5` is `claude`, `glm-5.3` is `glm`. bit keeps no list of
  * models or families, but for OpenAI's, which go by several first words and one filter; the names are the harness's ({@link realModelOf}), and a choice whose
@@ -64,13 +64,30 @@ export interface FallbackFamilyProblem {
   readonly message: string;
 }
 
+/** What the two are called in a problem's sentence, without an article's capital. */
+export interface FamilyNames {
+  readonly main: string;
+  readonly fallback: string;
+}
+
+export const MAIN_AGENT_PAIR: FamilyNames = {
+  main: "main agent",
+  fallback: "fallback main agent",
+};
+export const WORKER_PAIR: FamilyNames = {
+  main: "default worker",
+  fallback: "fallback worker",
+};
+
 /**
- * Why this fallback cannot stand in for this main agent, or `undefined` when their models
- * are of two families. The one rule the settings check and an opening round share.
+ * Why this fallback cannot stand in for this main agent (or default worker), or `undefined`
+ * when their models are of two families. The one rule the settings check and an opening
+ * round share.
  */
 export const fallbackFamilyProblem = (
   main: FamilyChoice,
   fallback: FamilyChoice,
+  names: FamilyNames = MAIN_AGENT_PAIR,
 ): FallbackFamilyProblem | undefined => {
   const mainFamily =
     main.real === undefined ? undefined : modelFamilyOf(main.real);
@@ -78,15 +95,15 @@ export const fallbackFamilyProblem = (
     fallback.real === undefined ? undefined : modelFamilyOf(fallback.real);
   const unknown = (who: string, choice: FamilyChoice) => ({
     reason: "unknown_model" as const,
-    message: `The real model behind ${who}'s '${choice.model}' cannot be told: its harness does not say which model it runs. The fallback main agent must run a model of another family than the main agent, and that cannot be checked.`,
+    message: `The real model behind ${who}'s '${choice.model}' cannot be told: its harness does not say which model it runs. The ${names.fallback} must run a model of another family than the ${names.main}, and that cannot be checked.`,
   });
   if (fallbackFamily === undefined)
-    return unknown("the fallback main agent", fallback);
-  if (mainFamily === undefined) return unknown("the main agent", main);
+    return unknown(`the ${names.fallback}`, fallback);
+  if (mainFamily === undefined) return unknown(`the ${names.main}`, main);
   return mainFamily === fallbackFamily
     ? {
         reason: "same_family",
-        message: `The fallback main agent runs ${fallback.real ?? ""} and the main agent runs ${main.real ?? ""}, both of the ${mainFamily} family. A safety filter that stops one would stop the other too: pick a fallback of another family.`,
+        message: `The ${names.fallback} runs ${fallback.real ?? ""} and the ${names.main} runs ${main.real ?? ""}, both of the ${mainFamily} family. A safety filter that stops one would stop the other too: pick a fallback of another family.`,
       }
     : undefined;
 };

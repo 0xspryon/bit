@@ -79,6 +79,9 @@ export const surfaceNodeRecords = (
           claim: observation.testedClaim,
           outcome: observation.outcome,
           inconclusiveReason: observation.inconclusiveReason ?? null,
+          ...(observation.workerRefused === true
+            ? { workerRefused: true as const }
+            : {}),
           requestIds: (observation.requests ?? []).map(
             (request) => request.caidoId,
           ),

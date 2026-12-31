@@ -4504,6 +4504,67 @@ const yoloMode = statements(
 );
 
 /**
+ * `0072`: **what was found of a worker's run** (round workerfb1).
+ *
+ * - `attempts.safety_stops` — its answers a safety filter stopped, `[{at, words}]`, written
+ *   as bit sees each. `attempts.checked` — whether its model refused, `{answer, by, words,
+ *   quote}`, once, after it ended without a positive. An attempt from before has neither,
+ *   and what it recorded counts as it did.
+ * - `attempt_checks` — one row per run of the worker evaluator on an attempt: its session,
+ *   where it ran, and why it gave no answer when it gave none.
+ * - `agent_records.role` gains `worker_evaluator`: rebuilt as `0068` rebuilt it.
+ */
+const fallbackWorker = statements(
+  `ALTER TABLE attempts ADD COLUMN safety_stops TEXT NOT NULL DEFAULT '[]'`,
+  `ALTER TABLE attempts ADD COLUMN checked TEXT`,
+  `CREATE TABLE attempt_checks (
+     id TEXT PRIMARY KEY,
+     target_id TEXT NOT NULL,
+     attempt_id TEXT NOT NULL REFERENCES attempts(id),
+     number INTEGER NOT NULL CHECK (number >= 1),
+     definition_id TEXT NOT NULL CHECK (length(definition_id) > 0),
+     harness_session_id TEXT NOT NULL,
+     harness_instance_id TEXT NOT NULL,
+     provider_id TEXT NOT NULL,
+     model_id TEXT NOT NULL,
+     thinking TEXT,
+     started_at INTEGER NOT NULL,
+     ended_at INTEGER,
+     failure TEXT,
+     UNIQUE (attempt_id, number)
+   )`,
+  `CREATE TABLE agent_records_with_worker_evaluator (
+     target_id TEXT NOT NULL,
+     name TEXT NOT NULL CHECK (length(name) > 0),
+     role TEXT NOT NULL CHECK (role IN
+       ('importer', 'goal', 'main', 'challenger', 'worker', 'triager', 'butler',
+        'report_reviewer', 'main_evaluator', 'worker_evaluator')),
+     description TEXT NOT NULL,
+     body TEXT NOT NULL,
+     file TEXT NOT NULL,
+     file_text TEXT,
+     text_hash TEXT NOT NULL DEFAULT '',
+     loaded_at INTEGER NOT NULL,
+     first_seen_at INTEGER NOT NULL,
+     mark TEXT CHECK (mark IS NULL OR mark IN ('new', 'changed')),
+     state TEXT NOT NULL DEFAULT 'loaded'
+       CHECK (state IN ('loaded', 'file_missing', 'claimed_twice', 'file_not_offered')),
+     claimed_by TEXT NOT NULL DEFAULT '[]',
+     seeded_revision TEXT,
+     PRIMARY KEY (target_id, name)
+   )`,
+  `INSERT INTO agent_records_with_worker_evaluator (
+     target_id, name, role, description, body, file, file_text, text_hash, loaded_at,
+     first_seen_at, mark, state, claimed_by, seeded_revision
+   )
+   SELECT target_id, name, role, description, body, file, file_text, text_hash, loaded_at,
+          first_seen_at, mark, state, claimed_by, seeded_revision
+     FROM agent_records`,
+  `DROP TABLE agent_records`,
+  `ALTER TABLE agent_records_with_worker_evaluator RENAME TO agent_records`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -4593,6 +4654,7 @@ export const MIGRATIONS: Record<
   "0069_saved_from_chat": savedFromChat,
   "0070_goal_pauses": goalPauses,
   "0071_yolo_mode": yoloMode,
+  "0072_fallback_worker": fallbackWorker,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */
