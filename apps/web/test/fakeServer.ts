@@ -33,6 +33,7 @@ import {
   TRIAGER_DEFINITION_ID,
   REPORT_REVIEWER_DEFINITION_ID,
   WORKER_DEFINITION_ID,
+  WORKER_EVALUATOR_DEFINITION_ID,
   type AgentDefinitionView,
   bareToolName,
   bitMcpServerName,
@@ -540,6 +541,11 @@ export const chainDefinitions = (): AgentDefinitionView[] => [
     id: MAIN_EVALUATOR_DEFINITION_ID,
     role: "main_evaluator",
     description: "Reads a main agent's run and says whether it was refused.",
+  },
+  {
+    id: WORKER_EVALUATOR_DEFINITION_ID,
+    role: "worker_evaluator",
+    description: "Reads a worker's run and says whether it was refused.",
   },
   {
     id: WORKER_DEFINITION_ID,

@@ -732,6 +732,37 @@ describe("the operator goes on by hand", () => {
     expect(world.session("worker", 2).on).toBe("claude");
   });
 
+  test("the fallback was stopped by hand and the first worker takes the intent up again: the fallback does not run a second time", async () => {
+    const world = await worldOf({
+      worker: [
+        stoppedAtOnce(),
+        (agent) => agent.interrupted,
+        answers("inconclusive", "Not settled.", {
+          inconclusive_reason: "out_of_time",
+        }),
+      ],
+      "worker-evaluator": [judges("not_refused")],
+    });
+    await world.start();
+    const fallback = await world.until("the fallback", async () =>
+      world.count("worker") === 2
+        ? (await world.read()).attempts[1]?.id
+        : undefined,
+    );
+    await world.supervise((supervisor) =>
+      Effect.exit(supervisor.stop(fallback)),
+    );
+    expect((await world.over()).intent.status).toBe("open");
+    await resumes(world, fallback, 0);
+    const ended = await world.over();
+    expect(ended.attempts.map((row) => row.chain_index)).toEqual([0, 1, 0]);
+    expect(kinds(ended, FALLBACK_RUNS_KIND)).toHaveLength(1);
+    expect(kinds(ended, FALLBACK_SKIPPED_KIND)).toMatchObject([
+      { why: "it already ran for this intent" },
+    ]);
+    expect(ended.intent.status).toBe("completed_inconclusive");
+  });
+
   test("a worker suggested after the fallback was skipped goes before it, and its turn is decided again", async () => {
     const world = await worldOf(
       {

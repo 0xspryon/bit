@@ -203,8 +203,8 @@ describe("seeding", () => {
         "main-agent-evaluator",
         "report-reviewer",
         "triager",
-        "worker-evaluator",
         "worker",
+        "worker-evaluator",
       ].map((name) => `${name}:${defaultAgentRevision(name) ?? "?"}`),
     );
     // The next scan writes nothing, and the marks and the seeded line clear.
@@ -220,6 +220,7 @@ describe("seeding", () => {
       "main-agent:default:-:loaded",
       "report-reviewer:default:-:loaded",
       "triager:default:-:loaded",
+      "worker-evaluator:default:-:loaded",
       "worker:default:-:loaded",
     ]);
     await w.runtime.dispose();

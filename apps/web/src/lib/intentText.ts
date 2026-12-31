@@ -178,7 +178,7 @@ export const fallbackWhy = (
 ): string => {
   const turn = intent.fallbackTurn;
   if (turn === undefined || intent.chain[index]?.from !== "fallback") return "";
-  return `${turn.runs ? "Runs because" : "Skipped:"} ${turn.why}`;
+  return `${turn.runs ? "Needed:" : "Skipped:"} ${turn.why}`;
 };
 
 /** A sentence's words without the end mark a fuller sentence gives it. */
@@ -210,8 +210,9 @@ export const attemptCheckNote = (
     };
   }
   const verdict = attempt.end?.verdict ?? null;
+  const who = refusalLine(check);
   return {
-    line: `Refused: ${refusalLine(check)}. ${
+    line: `${who.slice(0, 1).toUpperCase()}${who.slice(1)}. ${
       attempt.result === "positive"
         ? "Its positive stands; nothing else it recorded counts."
         : verdict === null
