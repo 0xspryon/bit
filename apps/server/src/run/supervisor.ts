@@ -5823,12 +5823,6 @@ const make = Effect.fnUntraced(function* (options?: {
           attempt.chain_run !== intent.chainRun
         )
           return;
-        const settings = yield* store.goalSettings(intent.goalId);
-        const chain = effectiveChain(
-          intent,
-          settings.settings.defaultWorker,
-          settings.settings.fallbackWorker,
-        );
         const outcomes = yield* store.attemptOutcomes(attempt.id);
         // Its worker's own end (bug-forge C3, `end_attempt`), when it called it.
         const ended = attemptEndOf(attempt);
@@ -6165,7 +6159,8 @@ const make = Effect.fnUntraced(function* (options?: {
             : yield* lookAtWorker(
                 store,
                 attempt,
-                settings.settings.fallbackWorker !== null,
+                (yield* store.goalSettings(intent.goalId)).settings
+                  .fallbackWorker !== null,
                 stopRequested,
               );
         if (check === "stopped") {
