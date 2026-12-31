@@ -7511,7 +7511,11 @@ describe("0072: what was found of a worker's run (round workerfb1)", () => {
       }),
     );
     expect(after.kept.attempts).toEqual(
-      old.attempts.map((row) => ({ ...row, safety_stops: "[]", checked: null })),
+      old.attempts.map((row) => ({
+        ...row,
+        safety_stops: "[]",
+        checked: null,
+      })),
     );
     expect(after.kept.records).toEqual(old.records);
     expect(after.checks).toEqual([
